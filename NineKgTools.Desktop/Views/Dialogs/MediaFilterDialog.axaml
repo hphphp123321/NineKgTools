@@ -84,7 +84,8 @@
                 <Grid Margin="0,8,0,0"
                       ColumnDefinitions="*,*"
                       ColumnSpacing="12">
-                    <StackPanel Grid.Column="0" Spacing="6">
+                    <StackPanel Grid.Column="0" Spacing="6"
+                                IsVisible="{Binding ShowFavoriteSection}">
                         <TextBlock Text="收藏夹" FontWeight="SemiBold" />
                         <ComboBox ItemsSource="{Binding FavoriteNameOptions}"
                                   SelectedItem="{Binding SelectedFavoriteName, Mode=TwoWay}"

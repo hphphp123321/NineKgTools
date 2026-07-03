@@ -73,6 +73,21 @@
                           AnchorOrigin="Origin.BottomCenter"
                           ValueChanged="OnSortOptionChanged"
                           Style="min-width: 150px;">
+                    @if (ShowFavoriteTimeSort)
+                    {
+                        <MudSelectItem T="MediaSortOption" Value="MediaSortOption.FavoriteTimeDesc">
+                            <div class="d-flex align-center gap-1">
+                                <MudIcon Icon="@Icons.Material.Filled.Favorite" Size="Size.Small" />
+                                <span>收藏时间↓</span>
+                            </div>
+                        </MudSelectItem>
+                        <MudSelectItem T="MediaSortOption" Value="MediaSortOption.FavoriteTimeAsc">
+                            <div class="d-flex align-center gap-1">
+                                <MudIcon Icon="@Icons.Material.Filled.Favorite" Size="Size.Small" />
+                                <span>收藏时间↑</span>
+                            </div>
+                        </MudSelectItem>
+                    }
                     <MudSelectItem T="MediaSortOption" Value="MediaSortOption.StoreDateDesc">
                         <div class="d-flex align-center gap-1">
                             <MudIcon Icon="@Icons.Material.Filled.Archive" Size="Size.Small" />

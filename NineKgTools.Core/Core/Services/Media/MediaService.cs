@@ -168,8 +168,11 @@ public class MediaService
         var filterSpec = new MediaFilterSpecification(parameters);
         query = filterSpec.Apply(query);
 
-        // 应用排序规范
-        var sortSpec = new MediaSortSpecification(parameters.SortOption);
+        // 应用排序规范（收藏时间排序需要 MediaFavorite 连接表做关联子查询）
+        var sortSpec = new MediaSortSpecification(
+            parameters.SortOption,
+            favoriteLinks: _dbContext.MediaFavorites.AsNoTracking(),
+            favoriteNames: parameters.FavoriteNames);
         query = sortSpec.Apply(query);
 
         // 使用 X.PagedList 进行分页

@@ -123,27 +123,29 @@ public partial class MediaDbContext(DbContextOptions<MediaDbContext> options) : 
                         j.ToTable("MediaTag"); // 指定连接表名称
                     });
 
-            // 将Favorite单对多关系改为多对多关系
+            // 将Favorite单对多关系改为多对多关系；
+            // 连接表用显式实体 MediaFavorite 承载"收藏时间"payload（CreatedTime），
+            // 表名 / 外键 / 复合主键与旧 shadow 连接表完全一致，skip navigation 不变
             entity.HasMany(e => e.Favorites)
                 .WithMany(f => f.Medias)
-                .UsingEntity<Dictionary<string, object>>(
-                    "MediaFavorite", // 连接表的名称
+                .UsingEntity<MediaFavorite>(
                     j => j
-                        .HasOne<Favorite>()
+                        .HasOne(mf => mf.Favorite)
                         .WithMany()
-                        .HasForeignKey("FavoriteId")
+                        .HasForeignKey(mf => mf.FavoriteId)
                         .HasConstraintName("FK_MediaFavorite_Favorites_FavoriteId")
                         .OnDelete(DeleteBehavior.Cascade),
                     j => j
-                        .HasOne<MediaBase>()
+                        .HasOne(mf => mf.Media)
                         .WithMany()
-                        .HasForeignKey("MediaBaseId")
+                        .HasForeignKey(mf => mf.MediaBaseId)
                         .HasConstraintName("FK_MediaFavorite_MediaBases_MediaBaseId")
                         .OnDelete(DeleteBehavior.Cascade),
                     j =>
                     {
-                        j.HasKey("MediaBaseId", "FavoriteId"); // 复合主键
+                        j.HasKey(mf => new { mf.MediaBaseId, mf.FavoriteId }); // 复合主键
                         j.ToTable("MediaFavorite"); // 指定连接表名称
+                        j.Property(mf => mf.CreatedTime); // 收藏时间
                     });
 
             // 配置Creator多对多关系

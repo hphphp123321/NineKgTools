@@ -59,9 +59,10 @@ public partial class MediaFilterDialog : UserControl
         float? initialMinRating = null,
         string initialDateFilterType = "ReleaseDate",
         DateTime? initialStartDate = null,
-        DateTime? initialEndDate = null)
+        DateTime? initialEndDate = null,
+        bool showFavoriteFilter = true)
     {
-        var ctx = new MediaFilterDialogContext(currentTopCategory, allTags, allFavorites);
+        var ctx = new MediaFilterDialogContext(currentTopCategory, allTags, allFavorites, showFavoriteFilter);
         ctx.Initialize(
             initialOnlyTop,
             initialSelectedTopFilter,

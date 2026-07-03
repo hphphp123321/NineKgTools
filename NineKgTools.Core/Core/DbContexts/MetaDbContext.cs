@@ -14,6 +14,7 @@ public partial class MediaDbContext
     public DbSet<TagMapping> TagMappings { get; set; } = null!;
     public DbSet<Category> Categories { get; set; }
     public DbSet<Favorite> Favorites { get; set; }
+    public DbSet<MediaFavorite> MediaFavorites { get; set; } = null!;
     public DbSet<Image> Images { get; set; } = null!;
     public DbSet<Circle> Circles { get; set; }
     public DbSet<Creator> Creators { get; set; }

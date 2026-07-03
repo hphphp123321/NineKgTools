@@ -18,12 +18,17 @@ public partial class MediaFilterDialogContext : ObservableObject
     /// <summary>限制 TopCategory 选项（Unknown=允许全部）</summary>
     public TopCategory FilterTopCategory { get; }
 
+    /// <summary>是否显示"收藏夹"筛选段——收藏夹页复用本对话框时收藏夹条件已固定，隐藏该段</summary>
+    public bool ShowFavoriteSection { get; }
+
     public MediaFilterDialogContext(
         TopCategory filterTopCategory,
         IEnumerable<Tag> allTags,
-        IEnumerable<Favorite> allFavorites)
+        IEnumerable<Favorite> allFavorites,
+        bool showFavoriteSection = true)
     {
         FilterTopCategory = filterTopCategory;
+        ShowFavoriteSection = showFavoriteSection;
 
         TopCategoryOptions = new ObservableCollection<TopCategoryChoice>
         {

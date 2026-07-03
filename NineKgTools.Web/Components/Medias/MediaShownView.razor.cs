@@ -83,6 +83,12 @@ public partial class MediaShownView : ComponentBase
     /// <summary>localStorage 是否已尝试加载，避免重复触发首次加载逻辑</summary>
     private bool _pageSizeLoaded;
 
+    /// <summary>
+    /// 是否在排序下拉中提供"收藏时间"选项——仅当调用方以收藏夹为基础筛选
+    /// （如 FavoritesPage 传入 FavoriteNames）时才有意义
+    /// </summary>
+    private bool ShowFavoriteTimeSort => InitialQueryParameters.FavoriteNames is { Count: > 0 };
+
 
     protected override async Task OnInitializedAsync()
     {

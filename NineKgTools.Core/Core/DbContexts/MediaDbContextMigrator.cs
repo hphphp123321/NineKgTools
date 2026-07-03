@@ -15,19 +15,17 @@ namespace NineKgTools.Core.DbContexts;
 /// <item><b>库不存在</b>（CanConnectAsync=false）：EnsureCreatedAsync 首次建库 +
 /// 把全部已知 migrations 标记为已应用（避免下次启动以为有 pending）。</item>
 /// <item><b>库存在但无 __EFMigrationsHistory 表</b>：判定为旧版 EnsureCreated 创建的库。
-/// 假设其 schema 等价于"应用了已发布的全部 migrations 之后"，盖 baseline——
-/// 创建 history 表 + 把全部 migrations 写进去——之后启动会按正常路径只跑新增的 migrations。</item>
+/// 其 schema 等价于<b>首个</b> InitialCreate migration 的运行结果（EnsureCreated 时代的库都诞生于引入
+/// Migrations 之前）——因此只把首个 migration 盖 baseline 进 history（不重跑其 SQL），
+/// 之后的 pending migrations 落到分支 4 照常执行，旧库才能拿到后续 schema 变更（如 MediaFavorite.CreatedTime 列）。</item>
 /// <item><b>库存在且 history 完整</b>：MigrateAsync 应用 pending migrations。</item>
 /// </list>
 ///
 /// <para><b>NINEKG_DB_AUTO_MIGRATE=false</b>：在第 4 路上禁用自动 Migrate（仅记日志，方便生产手动选时机升级）。
 /// 第 1/2/3 路不受此变量影响——首次建库与 baseline 是必须做的。</para>
 ///
-/// <para><b>引入第一个 Migration 的注意事项</b>：
-/// 团队首次执行 <c>dotnet ef migrations add InitialCreate</c> 之后，
-/// 现网旧库（无 history）启动时会走分支 3，把 InitialCreate 直接 baseline 进 history 而不重新执行其 SQL——
-/// 因为旧库的表已经被 EnsureCreated 建过了。<b>前提</b>：InitialCreate 生成的 schema 与当前 EnsureCreated 的运行结果一致。
-/// 具体校验方法见 docs/operations/deployment.md "数据库迁移" 章节。</para>
+/// <para><b>baseline 的前提</b>：首个 InitialCreate migration 生成的 schema 与旧版 EnsureCreated 的运行结果一致
+/// （两者都由同一份 model 生成，正常情况下天然成立）。具体校验方法见 docs/operations/deployment.md "数据库迁移" 章节。</para>
 /// </summary>
 public static class MediaDbContextMigrator
 {
@@ -83,7 +81,8 @@ public static class MediaDbContextMigrator
         var historyExists = await HistoryTableExistsAsync(db, ct);
         var allMigrations = db.Database.GetMigrations().ToList();
 
-        // 分支 3：库存在但缺 history → baseline
+        // 分支 3：库存在但缺 history → baseline（只 stamp 首个 InitialCreate）
+        var wasBaselined = false;
         if (!historyExists)
         {
             if (allMigrations.Count == 0)
@@ -92,18 +91,22 @@ public static class MediaDbContextMigrator
                 return MigrationOutcome.Skipped;
             }
 
+            // EnsureCreated 时代的旧库 schema 等价于首个 InitialCreate migration；
+            // 只把它 stamp 进 history，后续 migrations 留给下方分支 4 照常执行——
+            // 若把全部 migrations 都 stamp，旧库将永远拿不到 InitialCreate 之后的 schema 变更。
             Log.Warning(
-                "检测到旧库（EnsureCreated 创建，无 __EFMigrationsHistory），baseline 全部 {Count} 个已知 migrations。" +
-                "确认现有 schema 与首个 InitialCreate migration 一致后再继续；不一致请清库重建。",
-                allMigrations.Count);
-            await StampHistoryWithAllMigrationsAsync(db, ct);
-            return MigrationOutcome.Baselined;
+                "检测到旧库（EnsureCreated 创建，无 __EFMigrationsHistory），baseline 首个 migration {Migration}；" +
+                "其余 {Count} 个后续迁移将照常执行。前提：现有 schema 与该 InitialCreate migration 一致，不一致请清库重建。",
+                allMigrations[0], allMigrations.Count - 1);
+            await StampHistoryAsync(db, new[] { allMigrations[0] }, ct);
+            wasBaselined = true;
         }
 
-        // 分支 4：库存在且 history 完整
+        // 分支 4：库存在且 history 完整（或刚 baseline 完首个迁移）
         var pending = (await db.Database.GetPendingMigrationsAsync(ct)).ToList();
         if (pending.Count == 0)
         {
+            if (wasBaselined) return MigrationOutcome.Baselined;
             Log.Debug("数据库已是最新，无待执行迁移");
             return MigrationOutcome.AlreadyUpToDate;
         }
@@ -150,7 +153,7 @@ public static class MediaDbContextMigrator
 
     /// <summary>
     /// 创建 __EFMigrationsHistory（如不存在）+ 把全部已知 migrations 写入。
-    /// 用 EF 内部 IHistoryRepository 拼 SQL，比手写更稳——schema 和插入语义跟 EF 同步。
+    /// 用于分支 1/2（EnsureCreated 刚按最新 model 建完库，所有 migrations 视为已应用）。
     /// </summary>
     private static async Task StampHistoryWithAllMigrationsAsync(MediaDbContext db, CancellationToken ct)
     {
@@ -161,6 +164,16 @@ public static class MediaDbContextMigrator
             return;
         }
 
+        await StampHistoryAsync(db, migrations, ct);
+    }
+
+    /// <summary>
+    /// 创建 __EFMigrationsHistory（如不存在）+ 把指定 migrations 写入（不执行其 SQL）。
+    /// 用 EF 内部 IHistoryRepository 拼 SQL，比手写更稳——schema 和插入语义跟 EF 同步。
+    /// </summary>
+    private static async Task StampHistoryAsync(
+        MediaDbContext db, IReadOnlyList<string> migrations, CancellationToken ct)
+    {
         var historyRepo = db.Database.GetService<IHistoryRepository>();
         await db.Database.ExecuteSqlRawAsync(historyRepo.GetCreateIfNotExistsScript(), ct);
 

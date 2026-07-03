@@ -156,7 +156,9 @@ public partial class FavoritesPage : ComponentBase
         _selectedFavorite = favorite;
         _initialParams = new MediaQueryParameters
         {
-            FavoriteNames = new List<string> { favorite.Name }
+            FavoriteNames = new List<string> { favorite.Name },
+            // 收藏夹内默认按收藏时间倒序（最近收藏的排最前）
+            SortOption = MediaSortOption.FavoriteTimeDesc
         };
         StateHasChanged();
     }

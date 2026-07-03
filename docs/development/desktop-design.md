@@ -327,6 +327,24 @@ Row 3 (Auto): 分页栏
 - 类别切换栏带 indicator 横条（见 Tab Indicator 规范）
 - 三态切换（empty/loading/error）共用 Row 2 单元格，IsVisible 互斥
 
+### 收藏夹（FavoritesPage · 排序 / 筛选 / 分页）
+
+**结构**：左列（240px）收藏夹列表 + 右区 5 行 Grid：
+
+```
+Row 0 (Auto): 头部（收藏夹名 + 计数 + 浏览态/批量态按钮组互斥切换）
+Row 1 (Auto): 工具栏（筛选按钮 + 排序 ComboBox）
+Row 2 (Auto): 已应用筛选状态条（仅 HasActiveFilter 显示，attention 背景 + "清除筛选"）
+Row 3 (*):    媒体卡片网格 / 空状态
+Row 4 (Auto): 分页栏（仅 TotalPages > 1 显示）
+```
+
+**关键决策**：
+- **媒体加载走 `MediaService.GetPagedMediaList(FavoriteNames=[当前收藏夹])`**（与 Web 端 MediaShownView / 媒体库页同一条查询路径），不再用 `FavoriteService.GetMediaFavoritesAsync` 全量加载——排序 / 筛选 / 分页全部在 Core 层完成，PageSize 24 与媒体库页一致
+- **排序默认"最近收藏"**（`MediaSortOption.FavoriteTimeDesc`，收藏时间见 CLAUDE.md §2.8）；排序在切换收藏夹时保留，高级筛选则清空（与 Web 端行为一致）
+- **筛选复用 `MediaFilterDialog`**，传 `showFavoriteFilter: false` 隐藏收藏夹段（当前收藏夹即固定条件）；筛选按钮上的 attention 小圆点 + 状态条与媒体库页同款
+- 单个 / 批量移除收藏后**重载当前页**（后页媒体顶上来；当前页被移空时自动回退一页），左列 count chip 仍走本地 `Favorite.Medias` 同步
+
 ### 待处理（PendingMediaPage，Phase 1.5）
 
 **结构**（双 Tab + 行卡片）：
@@ -1660,4 +1678,4 @@ public class DesktopPreferences
 - **Phase 3** 桌面端独占体验（系统托盘 / 文件拖拽 / Shell 集成 / 多窗口快捷键）
 - **Phase 1.3 编辑模式** 细化（媒体详情进入可编辑态 + SaveBar）
 
-详见 [`docs/todo/desktop-phase-1.md`](../todo/desktop-phase-1.md) 至 [`desktop-phase-4.md`](../todo/desktop-phase-4.md) 的具体 task + 设计稿。
+上述 Phase 均已完成并发布；原 `docs/todo/` 阶段任务文档已随之移除，历史细节见 git 历史。

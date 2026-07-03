@@ -1,8 +1,12 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Services.Favorites;
+using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Media.QueryParameters;
+using NineKgTools.Core.Services.Tags;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
 using Serilog;
@@ -12,9 +16,24 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 public partial class FavoritesViewModel : PageViewModelBase
 {
     private readonly FavoriteService _favoriteService;
+    private readonly MediaService _mediaService;
+    private readonly TagService _tagService;
     private readonly ImageCacheService _imageCache;
 
     public override string Title => "收藏夹";
+
+    /// <summary>排序选项（首项"最近收藏"为默认——按收藏时间倒序）</summary>
+    public IReadOnlyList<SortChoice> AvailableSorts { get; } = new[]
+    {
+        new SortChoice(MediaSortOption.FavoriteTimeDesc, "最近收藏"),
+        new SortChoice(MediaSortOption.FavoriteTimeAsc, "最早收藏"),
+        new SortChoice(MediaSortOption.TitleAsc, "标题 A→Z"),
+        new SortChoice(MediaSortOption.TitleDesc, "标题 Z→A"),
+        new SortChoice(MediaSortOption.RatingDesc, "评分高→低"),
+        new SortChoice(MediaSortOption.RatingAsc, "评分低→高"),
+        new SortChoice(MediaSortOption.SizeDesc, "文件大→小"),
+        new SortChoice(MediaSortOption.LastOpenDateDesc, "最近打开"),
+    };
 
     [ObservableProperty]
     private ObservableCollection<FavoriteItemViewModel> _favorites = new();
@@ -34,6 +53,50 @@ public partial class FavoritesViewModel : PageViewModelBase
 
     [ObservableProperty]
     private bool _showEmpty = true;
+
+    // ========== 排序 / 分页 ==========
+
+    [ObservableProperty]
+    private SortChoice _selectedSort;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(NextPageCommand))]
+    [NotifyCanExecuteChangedFor(nameof(PrevPageCommand))]
+    private int _pageNumber = 1;
+
+    [ObservableProperty]
+    private int _pageSize = 24; // 与媒体库页一致：6×4 每屏
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SelectedFavoriteCountText))]
+    private int _totalCount;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(NextPageCommand))]
+    [NotifyPropertyChangedFor(nameof(ShowPager))]
+    private int _totalPages;
+
+    /// <summary>分页栏仅在结果超过一页时显示，避免小收藏夹底部多一条空栏</summary>
+    public bool ShowPager => TotalPages > 1;
+
+    // ========== 高级筛选状态（由 MediaFilterDialog 写入，收藏夹条件固定不在其内） ==========
+
+    private bool _filterOnlyTopCategory;
+    private TopCategory? _filterTopCategoryOverride;
+    private List<Category> _filterCategories = new();
+    private string? _filterTagName;
+    private float? _filterMinRating;
+    private DateFilterType? _filterDateType;
+    private DateTime? _filterStartDate;
+    private DateTime? _filterEndDate;
+
+    /// <summary>是否设置了至少一项高级筛选——AXAML 用此控制筛选小圆点 + 状态条可见</summary>
+    [ObservableProperty]
+    private bool _hasActiveFilter;
+
+    /// <summary>当前筛选条件的简短摘要</summary>
+    [ObservableProperty]
+    private string _filterSummary = "";
 
     // ========== 批量选择态 ==========
 
@@ -62,14 +125,21 @@ public partial class FavoritesViewModel : PageViewModelBase
     public string SelectedFavoriteName => SelectedFavorite?.Name ?? "—";
     public string SelectedFavoriteCountText => SelectedFavorite is null
         ? ""
-        : $"({Items.Count} 条媒体)";
+        : $"({TotalCount} 条媒体)";
     public bool CanRenameSelected => SelectedFavorite is { IsDefault: false };
     public bool CanDeleteSelected => SelectedFavorite is { IsDefault: false };
 
-    public FavoritesViewModel(FavoriteService favoriteService, ImageCacheService imageCache)
+    public FavoritesViewModel(
+        FavoriteService favoriteService,
+        MediaService mediaService,
+        TagService tagService,
+        ImageCacheService imageCache)
     {
         _favoriteService = favoriteService;
+        _mediaService = mediaService;
+        _tagService = tagService;
         _imageCache = imageCache;
+        _selectedSort = AvailableSorts[0];
     }
 
     public override async Task OnEnterAsync()
@@ -111,32 +181,188 @@ public partial class FavoritesViewModel : PageViewModelBase
         item.IsSelected = true;
         SelectedFavorite = item;
 
+        // 换收藏夹时清空高级筛选（与 Web 端一致：每个收藏夹从干净状态开始），排序保留
+        ResetFilterState();
+        PageNumber = 1;
+        await LoadMediasAsync();
+    }
+
+    /// <summary>
+    /// 按当前 收藏夹 + 排序 + 筛选 + 分页 加载媒体（走 MediaService.GetPagedMediaList，
+    /// 与 Web 端 MediaShownView 同一条查询路径，收藏时间排序在 Core 层实现）。
+    /// </summary>
+    private async Task LoadMediasAsync()
+    {
+        if (SelectedFavorite is null)
+        {
+            Items = new ObservableCollection<MediaCardViewModel>();
+            TotalCount = 0;
+            TotalPages = 0;
+            ShowEmpty = true;
+            return;
+        }
+
         IsLoading = true;
         try
         {
-            var fav = await _favoriteService.GetMediaFavoritesAsync(item.Id);
-            if (fav?.Medias is null)
+            var effectiveTop = _filterOnlyTopCategory ? _filterTopCategoryOverride : null;
+
+            var parameters = new MediaQueryParameters
             {
-                Items = new ObservableCollection<MediaCardViewModel>();
-            }
-            else
-            {
-                Items = new ObservableCollection<MediaCardViewModel>(
-                    fav.Medias.Select(m => new MediaCardViewModel(m, _imageCache)));
-            }
+                FavoriteNames = new List<string> { SelectedFavorite.Name },
+                TopCategory = effectiveTop,
+                FilterByTopCategoryOnly = _filterOnlyTopCategory || _filterCategories.Count == 0,
+                Categories = _filterCategories.Count > 0 ? _filterCategories : null,
+                TagNames = string.IsNullOrEmpty(_filterTagName) ? null : new List<string> { _filterTagName },
+                MinRating = _filterMinRating,
+                DateType = _filterDateType,
+                StartDate = _filterStartDate,
+                EndDate = _filterEndDate,
+                SortOption = SelectedSort.Option,
+                PageNumber = PageNumber,
+                PageSize = PageSize,
+            };
+
+            // 同步调（DbContext 非线程安全）；分页 24 条 + AsNoTracking + Includes
+            var paged = _mediaService.GetPagedMediaList(parameters);
+            Items = new ObservableCollection<MediaCardViewModel>(
+                paged.Select(m => new MediaCardViewModel(m, _imageCache)));
+            TotalCount = paged.TotalItemCount;
+            TotalPages = paged.PageCount;
             ShowEmpty = Items.Count == 0;
-            OnPropertyChanged(nameof(SelectedFavoriteCountText));
+
+            await Task.CompletedTask;
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "加载收藏夹媒体失败：{Id}", item.Id);
+            Log.Error(ex, "加载收藏夹媒体失败：{Id}", SelectedFavorite?.Id);
             Items = new ObservableCollection<MediaCardViewModel>();
+            TotalCount = 0;
+            TotalPages = 0;
             ShowEmpty = true;
         }
         finally
         {
             IsLoading = false;
         }
+    }
+
+    // 排序切换：回到第 1 页并重新加载
+    partial void OnSelectedSortChanged(SortChoice value)
+    {
+        if (SelectedFavorite is null) return;
+        PageNumber = 1;
+        _ = LoadMediasAsync();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanGoNextPage))]
+    private Task NextPageAsync()
+    {
+        PageNumber++;
+        return LoadMediasAsync();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanGoPrevPage))]
+    private Task PrevPageAsync()
+    {
+        PageNumber--;
+        return LoadMediasAsync();
+    }
+
+    private bool CanGoNextPage() => PageNumber < TotalPages;
+    private bool CanGoPrevPage() => PageNumber > 1;
+
+    /// <summary>
+    /// 弹 MediaFilterDialog 多维筛选（隐藏收藏夹段——当前收藏夹即固定条件）；
+    /// 应用 → 写回私有筛选字段 + 回第 1 页重载，取消则不动。
+    /// </summary>
+    [RelayCommand]
+    private async Task OpenFilterAsync()
+    {
+        if (SelectedFavorite is null) return;
+        try
+        {
+            var allTags = await _tagService.GetAllTagsAsync();
+
+            var result = await MediaFilterDialog.ShowAsync(
+                currentTopCategory: TopCategory.Unknown,
+                allTags: allTags,
+                allFavorites: Array.Empty<Favorite>(),
+                initialOnlyTop: _filterOnlyTopCategory,
+                initialSelectedTopFilter: _filterTopCategoryOverride ?? TopCategory.Unknown,
+                initialSelectedCategories: _filterCategories,
+                initialSelectedTagName: _filterTagName,
+                initialSelectedFavoriteName: null,
+                initialMinRating: _filterMinRating,
+                initialDateFilterType: _filterDateType?.ToString() ?? "ReleaseDate",
+                initialStartDate: _filterStartDate,
+                initialEndDate: _filterEndDate,
+                showFavoriteFilter: false);
+
+            if (result is null) return; // 取消
+
+            _filterOnlyTopCategory = result.OnlyTopCategory;
+            _filterTopCategoryOverride = result.SelectedTopCategoryFilter == TopCategory.Unknown
+                ? null
+                : result.SelectedTopCategoryFilter;
+            _filterCategories = result.SelectedCategories.ToList();
+            _filterTagName = result.SelectedTagName;
+            _filterMinRating = result.MinRating;
+            _filterDateType = Enum.TryParse<DateFilterType>(result.DateFilterType, out var dt) ? dt : null;
+            _filterStartDate = result.StartDate;
+            _filterEndDate = result.EndDate;
+
+            RefreshFilterSummary();
+            PageNumber = 1;
+            await LoadMediasAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "收藏夹页 OpenFilterAsync 失败");
+        }
+    }
+
+    /// <summary>清除全部高级筛选条件（排序不动）。</summary>
+    [RelayCommand]
+    private async Task ClearFilterAsync()
+    {
+        if (!HasActiveFilter) return;
+
+        ResetFilterState();
+        PageNumber = 1;
+        await LoadMediasAsync();
+    }
+
+    private void ResetFilterState()
+    {
+        _filterOnlyTopCategory = false;
+        _filterTopCategoryOverride = null;
+        _filterCategories = new List<Category>();
+        _filterTagName = null;
+        _filterMinRating = null;
+        _filterDateType = null;
+        _filterStartDate = null;
+        _filterEndDate = null;
+        HasActiveFilter = false;
+        FilterSummary = "";
+    }
+
+    private void RefreshFilterSummary()
+    {
+        var pieces = new List<string>();
+        if (_filterOnlyTopCategory && _filterTopCategoryOverride.HasValue)
+            pieces.Add("类型");
+        if (_filterCategories.Count > 0)
+            pieces.Add($"分类×{_filterCategories.Count}");
+        if (!string.IsNullOrEmpty(_filterTagName))
+            pieces.Add("标签");
+        if (_filterMinRating.HasValue)
+            pieces.Add($"≥{_filterMinRating}星");
+        if (_filterStartDate.HasValue || _filterEndDate.HasValue)
+            pieces.Add("日期");
+
+        HasActiveFilter = pieces.Count > 0;
+        FilterSummary = pieces.Count == 0 ? "" : $"已筛选：{string.Join(" · ", pieces)}";
     }
 
     [RelayCommand]
@@ -221,15 +447,15 @@ public partial class FavoritesViewModel : PageViewModelBase
         try
         {
             await _favoriteService.RemoveMediaFromFavoriteAsync(fav.Id, media.Id);
-            // UI 立即移除右侧媒体列表
-            Items.Remove(media);
             // 同步左侧 count chip：从底层 Favorite.Medias 集合移除对应项 + 通知 VM
             var src = fav.Favorite.Medias?.FirstOrDefault(m => m.Id == media.Id);
             if (src is not null) fav.Favorite.Medias!.Remove(src);
             fav.NotifyMediaCountChanged();
-            ShowEmpty = Items.Count == 0;
-            OnPropertyChanged(nameof(SelectedFavoriteCountText));
             Log.Information("已从收藏夹移除媒体：FavoriteId={FavoriteId}, MediaId={MediaId}", fav.Id, media.Id);
+
+            // 重新加载当前页（后页媒体会顶上来；若当前页被移空则回退一页）
+            if (Items.Count == 1 && PageNumber > 1) PageNumber--;
+            await LoadMediasAsync();
         }
         catch (Exception ex)
         {
@@ -329,14 +555,16 @@ public partial class FavoritesViewModel : PageViewModelBase
         if (!confirmed) return;
 
         IsBatchRemoving = true;
+        var wholePageRemoved = selected.Count == Items.Count;
         try
         {
+            var removedCount = 0;
             foreach (var media in selected)
             {
                 try
                 {
                     await _favoriteService.RemoveMediaFromFavoriteAsync(fav.Id, media.Id);
-                    Items.Remove(media);
+                    removedCount++;
                     var src = fav.Favorite.Medias?.FirstOrDefault(m => m.Id == media.Id);
                     if (src is not null) fav.Favorite.Medias!.Remove(src);
                 }
@@ -346,14 +574,16 @@ public partial class FavoritesViewModel : PageViewModelBase
                 }
             }
             fav.NotifyMediaCountChanged();
-            ShowEmpty = Items.Count == 0;
-            OnPropertyChanged(nameof(SelectedFavoriteCountText));
-            Log.Information("批量从收藏夹移除完成：FavoriteId={FavoriteId}, Count={Count}", fav.Id, selected.Count);
+            Log.Information("批量从收藏夹移除完成：FavoriteId={FavoriteId}, Count={Count}", fav.Id, removedCount);
         }
         finally
         {
             IsBatchRemoving = false;
             ExitBatchMode();
         }
+
+        // 重新加载当前页（若当前页全部被移除则回退到上一页）
+        if (PageNumber > 1 && wholePageRemoved) PageNumber--;
+        await LoadMediasAsync();
     }
 }

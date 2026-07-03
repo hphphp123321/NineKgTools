@@ -29,6 +29,23 @@
 
 ---
 
+## [0.2.2] - 2026/7/3
+
+> 本版本主线：**收藏时间**（记录媒体加入收藏夹的时刻并支持按其排序）+ **EF Migrations 体系落地**（数据库结构变更从此自动迁移）。Web 与桌面端同步发布（`web-v0.2.2` / `desktop-v0.2.2`）。
+
+### Added
+
+- **收藏时间**：媒体加入收藏夹时记录收藏时间（`MediaFavorite.CreatedTime`）；Web 端收藏夹页排序下拉新增"收藏时间↓/↑"并默认按收藏时间倒序展示
+- **桌面端收藏夹页排序 / 筛选 / 分页**：新增排序下拉（默认"最近收藏"）、多维筛选（复用媒体库筛选对话框，分类 / 标签 / 评分 / 日期）与分页栏，媒体加载改走与 Web 端相同的分页查询路径
+- **EF Migrations 落地**：首个迁移 `V0_2_2_InitialCreate`（等价既有 schema）+ `V0_2_2_AddMediaFavoriteCreatedTime`（收藏时间列，存量收藏回填为升级时刻）；升级后首次启动自动完成迁移，无需手动操作
+- **使用文档新增《15 升级与数据迁移》**：三种形态（Docker / Windows 便携版 / 桌面端）的升级步骤、自动迁移说明与回退指引
+
+### Changed
+
+- 启动迁移器 baseline 行为修正：旧库（EnsureCreated、无迁移历史）只 baseline 首个 InitialCreate 迁移，后续迁移照常执行——旧库升级后能正常获得新 schema（原全量 stamp 会导致旧库永远拿不到后续变更）
+
+---
+
 ## [0.2.1] - 2026/6/20
 
 > 桌面端专项发布（`desktop-v0.2.1`）；Web/Docker 维持 0.2.0。
@@ -159,7 +176,8 @@
 
 ---
 
-[Unreleased]: https://github.com/hphphp123321/NineKgTools/compare/desktop-v0.2.1...HEAD
+[Unreleased]: https://github.com/hphphp123321/NineKgTools/compare/web-v0.2.2...HEAD
+[0.2.2]: https://github.com/hphphp123321/NineKgTools/compare/desktop-v0.2.1...web-v0.2.2
 [0.2.1]: https://github.com/hphphp123321/NineKgTools/compare/web-v0.2.0...desktop-v0.2.1
 [0.2.0]: https://github.com/hphphp123321/NineKgTools/compare/v0.1.0...web-v0.2.0
 [0.1.0]: https://github.com/hphphp123321/NineKgTools/releases/tag/v0.1.0

@@ -133,7 +133,7 @@
         <Border Grid.Column="1" Background="{DynamicResource ControlStrokeColorDefaultBrush}" />
 
         <!-- ========== 右侧：选中收藏夹的媒体 ========== -->
-        <Grid Grid.Column="2" RowDefinitions="Auto,*">
+        <Grid Grid.Column="2" RowDefinitions="Auto,Auto,Auto,*,Auto">
 
             <!-- 顶部头部 -->
             <Grid Grid.Row="0" Margin="32,24,32,16" ColumnDefinitions="*,Auto">
@@ -202,8 +202,57 @@
                 </StackPanel>
             </Grid>
 
+            <!-- Row 1: 筛选 / 排序工具栏 -->
+            <Grid Grid.Row="1" Margin="32,0,32,12" ColumnDefinitions="Auto,12,*,12,Auto">
+                <!-- 筛选按钮：HasActiveFilter 时右上角出现 attention 小圆点 -->
+                <Button Grid.Column="0"
+                        Command="{Binding OpenFilterCommand}"
+                        ToolTip.Tip="多维筛选（分类 / 标签 / 评分 / 日期）">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <PathIcon Data="{StaticResource IconFilter}" Width="14" Height="14" />
+                        <TextBlock Text="筛选" />
+                        <Border IsVisible="{Binding HasActiveFilter}"
+                                Width="8" Height="8"
+                                CornerRadius="4"
+                                Background="{DynamicResource SystemFillColorAttentionBrush}"
+                                VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+
+                <ComboBox Grid.Column="4"
+                          ItemsSource="{Binding AvailableSorts}"
+                          SelectedItem="{Binding SelectedSort, Mode=TwoWay}"
+                          MinWidth="140"
+                          ToolTip.Tip="排序方式（默认按收藏时间倒序）">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="vm:SortChoice">
+                            <TextBlock Text="{Binding DisplayName}" />
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+            </Grid>
+
+            <!-- Row 2: 已应用筛选状态条（仅 HasActiveFilter 显示） -->
+            <Border Grid.Row="2" Margin="32,0,32,12"
+                    IsVisible="{Binding HasActiveFilter}"
+                    Padding="12,6"
+                    CornerRadius="{DynamicResource ControlCornerRadius}"
+                    Background="{DynamicResource SystemFillColorAttentionBackgroundBrush}">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <TextBlock Grid.Column="0"
+                               Text="{Binding FilterSummary}"
+                               FontSize="12"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" />
+                    <Button Grid.Column="1"
+                            Command="{Binding ClearFilterCommand}"
+                            Padding="10,4"
+                            Content="清除筛选" />
+                </Grid>
+            </Border>
+
             <!-- 主区域：媒体卡片网格 / 空状态 -->
-            <Grid Grid.Row="1" Margin="32,0,32,16">
+            <Grid Grid.Row="3" Margin="32,0,32,16">
 
                 <!-- 空状态 -->
                 <Border IsVisible="{Binding ShowEmpty}"
@@ -397,6 +446,33 @@
                 </ScrollViewer>
 
             </Grid>
+
+            <!-- Row 4: 分页栏（结果超过一页才显示） -->
+            <Border Grid.Row="4" Padding="32,12"
+                    Background="{DynamicResource LayerFillColorAltBrush}"
+                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                    BorderThickness="0,1,0,0"
+                    IsVisible="{Binding ShowPager}">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Grid.Column="0"
+                               VerticalAlignment="Center"
+                               Opacity="0.7">
+                        <Run Text="共" />
+                        <Run Text="{Binding TotalCount}" />
+                        <Run Text="条 ·" />
+                        <Run Text="第" />
+                        <Run Text="{Binding PageNumber}" />
+                        <Run Text="/" />
+                        <Run Text="{Binding TotalPages}" />
+                        <Run Text="页" />
+                    </TextBlock>
+
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                        <Button Command="{Binding PrevPageCommand}" Content="上一页" />
+                        <Button Command="{Binding NextPageCommand}" Content="下一页" />
+                    </StackPanel>
+                </Grid>
+            </Border>
 
         </Grid>
 
