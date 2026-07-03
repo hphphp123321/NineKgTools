@@ -40,6 +40,18 @@ public class LoggerService
 
         if (_config.LogTypes.Contains(LogType.Console))
         {
+            if (OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    Console.OutputEncoding = System.Text.Encoding.UTF8;
+                }
+                catch (Exception)
+                {
+                    // 无控制台（WinExe / 服务进程）时设置失败，无需处理
+                }
+            }
+
             // 容器环境下用 JSON 单行格式，便于 Loki / Promtail / docker logs --format 解析
             // 检测 .NET 官方约定的 DOTNET_RUNNING_IN_CONTAINER（aspnet 镜像默认设为 true）
             var isContainer = string.Equals(
@@ -53,7 +65,13 @@ public class LoggerService
             }
             else
             {
-                loggerConfiguration.WriteTo.Console(outputTemplate: _config.LogTemplate);
+                // 新版 Rider（2024.1+）的运行控制台是重定向管道，Serilog 检测到重定向会自动关掉主题色。
+                // 显式用 ANSI 主题 + applyThemeToRedirectedOutput 恢复着色（Rider / Windows Terminal 都支持 ANSI）。
+                // 容器分支不受影响（JSON 日志本就不该带 ANSI 转义码）。
+                loggerConfiguration.WriteTo.Console(
+                    outputTemplate: _config.LogTemplate,
+                    theme: Serilog.Sinks.SystemConsole.Themes.AnsiConsoleTheme.Code,
+                    applyThemeToRedirectedOutput: true);
             }
         }
 
