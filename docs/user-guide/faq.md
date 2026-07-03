@@ -185,12 +185,9 @@ docker compose pull
 docker compose up -d
 ```
 
-数据保留（在 `./data` volume）。
+数据保留（在 `./data` volume），数据库结构变更由新版本**首次启动时自动迁移**完成，无需手动操作——但升级前请先备份 `./data`。完整步骤（含 Windows 便携版 / 桌面端 / 回退旧版本）见 **[15 升级与数据迁移](15-upgrade.md)**。
 
-主版本升级（v1 → v2）看 [CHANGELOG.md](../../CHANGELOG.md) 的 Breaking Changes 小节，可能要：
-1. 备份 `./data`
-2. 改 `config.yaml` 适配新 schema
-3. 视情况 `NINEKG_RESET_DB=true` 重建
+主版本升级（v1 → v2）额外看 [CHANGELOG.md](../../CHANGELOG.md) 的 Breaking Changes 小节，可能要改 `config.yaml` 适配新配置项。**不要**用 `NINEKG_RESET_DB=true` 来"修升级问题"——它会清空整个数据库。
 
 ---
 

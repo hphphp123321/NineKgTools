@@ -105,7 +105,7 @@ media.example.com {
 
 1. `NINEKG_RESET_DB=true` → 删库后走分支 2
 2. **库不存在** → `EnsureCreatedAsync` 首次建库 + 把全部已知 migrations 标为已应用
-3. **库存在但缺 `__EFMigrationsHistory`**（旧 EnsureCreated 库）→ **盖 baseline**：写满 history、不重跑 SQL
+3. **库存在但缺 `__EFMigrationsHistory`**（旧 EnsureCreated 库）→ **盖 baseline**：只把**首个** `InitialCreate` 迁移写进 history（不重跑其 SQL，旧库 schema 与它等价），其余后续迁移随即按分支 4 正常执行——旧库因此能拿到 InitialCreate 之后的 schema 变更（如 `MediaFavorite.CreatedTime` 收藏时间列）
 4. **库存在且 history 完整** → 应用 pending migrations；无 pending 时 no-op
 
 启动日志关键行（grep `Migration` 或中文关键词）：
@@ -202,6 +202,13 @@ Register-ScheduledTask -TaskName "NineKgTools" -Action $action -Trigger $trigger
 $ts = Get-Date -Format 'yyyyMMdd'
 Compress-Archive -Path D:\NineKgTools\Database -DestinationPath "D:\Backup\ninekg-$ts.zip"
 ```
+
+### 升级
+
+1. 关闭正在运行的 `NineKgTools.Web.exe`
+2. 备份 `Database\` + `Config\`（迁移失败时回滚靠这个）
+3. 下载新版 zip 解压覆盖（或解压到新目录后把旧的 `Database\` + `Config\` 拷进去）
+4. 启动——数据库迁移在首次启动时自动完成（与 Docker 分支逻辑相同，见上文"数据库迁移"）
 
 ---
 

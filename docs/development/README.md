@@ -110,8 +110,10 @@ dotnet run --project NineKgTools.Web
 |---|---|---|
 | `NINEKG_RESET_DB=true` | 删库 → 走"库不存在"分支 | 仅开发期重置 |
 | 库不存在 | `EnsureCreatedAsync` + history 写满全部 migrations | 新部署 / fresh clone |
-| 库存在但缺 `__EFMigrationsHistory` | **盖 baseline**（建 history 表 + 写满 migrations，**不重跑 SQL**） | 现网旧库的平滑迁徙 |
+| 库存在但缺 `__EFMigrationsHistory` | **盖 baseline**（建 history 表 + **只写首个 InitialCreate**，不重跑其 SQL），其余 pending 迁移随即按分支 4 正常执行 | 现网旧库的平滑迁徙 |
 | 库存在且 history 完整 | `MigrateAsync` 应用 pending；无 pending → no-op | 正常运行 / 升级 |
+
+> baseline **不能**把全部 migrations 写满——旧 EnsureCreated 库的 schema 只等价于首个 InitialCreate，全量 stamp 会让它永远拿不到后续 schema 变更（如 `MediaFavorite.CreatedTime` 列）。
 
 **`NINEKG_DB_AUTO_MIGRATE=false`**：仅在分支 4 生效——检测到 pending 时只 Warning 不执行，给生产手动控时机用。
 
@@ -144,7 +146,9 @@ rm -f Database/database.db && dotnet run --project NineKgTools.Web
 
 # 状态 2：旧 EnsureCreated 库（手动删 history 表模拟）
 sqlite3 Database/database.db "DROP TABLE IF EXISTS __EFMigrationsHistory;" && dotnet run --project NineKgTools.Web
-#   预期日志："检测到旧库（EnsureCreated 创建，无 __EFMigrationsHistory），baseline ..."
+#   预期日志："检测到旧库（...），baseline 首个 migration ..." + 后续 pending 迁移照常执行
+#   注意：这个模拟只在"库 schema 恰好等价 InitialCreate"时才严格成立；本地库若已被后续迁移
+#   更新过，删 history 再启会重跑已应用过的迁移（如重复加列）而报错——用真正的旧库文件测试更准
 
 # 状态 3：已 history 库（正常启动）
 dotnet run --project NineKgTools.Web
@@ -153,7 +157,7 @@ dotnet run --project NineKgTools.Web
 
 ### 首次落地 InitialCreate 的特殊校验
 
-仓库当前**还没有任何 migration**。首次 `dotnet ef migrations add InitialCreate` 之后，现网旧库会走分支 3 baseline——**前提是 InitialCreate 生成的 schema 与现有 EnsureCreated 创建出的 schema 等价**。校验方法（任选其一）：
+**已完成**：首个迁移 `V0_2_2_InitialCreate`（等价 EnsureCreated 时代的 schema，生成于任何模型改动之前）+ `V0_2_2_AddMediaFavoriteCreatedTime` 已落地在 `Core/DbContexts/Migrations/`。以下校验方法留档，供怀疑 baseline 漂移时复查——核心前提：**InitialCreate 生成的 schema 必须与旧版 EnsureCreated 创建出的 schema 等价**。校验方法（任选其一）：
 
 **方法 A：对比 schema dump**
 

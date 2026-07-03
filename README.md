@@ -379,7 +379,7 @@ NineKgTools/
 
 | 文档 | 适合谁 | 内容 |
 |---|---|---|
-| 📖 **[docs/user-guide/](docs/user-guide/)** ⭐ | **终端用户** | **按页面 + 工作流的详细使用指南（14 篇）** |
+| 📖 **[docs/user-guide/](docs/user-guide/)** ⭐ | **终端用户** | **按页面 + 工作流的详细使用指南（15 篇，含升级与数据迁移）** |
 | [docs/README.md](docs/README.md) | 所有人 | 项目概览与全部文档入口 |
 | [docs/development/README.md](docs/development/README.md) <sup>v1.0</sup> | 贡献者 | 本地开发环境、迁移、调试技巧 |
 | [docs/operations/deployment.md](docs/operations/deployment.md) <sup>v1.0</sup> | 运维 / 自托管 | Docker / 反代 / 备份 / 升级 |

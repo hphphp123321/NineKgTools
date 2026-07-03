@@ -26,6 +26,7 @@
 12. [09 创作者 & 社团](09-creators-circles.md)
 13. [10 收藏夹](10-favorites.md)
 14. [14 桌面端安装](14-desktop-install.md) — Win/Mac/Linux 原生客户端怎么装（与 Docker 区别 / 自动更新 / 便携版）
+15. [15 升级与数据迁移](15-upgrade.md) — 三种形态怎么升级、自动迁移做了什么、如何回退
 
 ### ❓ 卡住了？
 
