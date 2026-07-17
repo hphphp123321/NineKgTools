@@ -141,7 +141,9 @@ Win / Mac / Linux 原生（Avalonia），**单机自用 + 系统集成**：托�
 
 ## 📸 项目速览
 
-> 截图由 [`scripts/screenshots/`](scripts/screenshots/) 下的 Playwright 脚本自动生成（4K UHD，3840×2160）。
+### 🐳 Web 端（Blazor + MudBlazor）
+
+> Web 端截图由 [`scripts/screenshots/`](scripts/screenshots/) 下的 Playwright 脚本自动生成（4K UHD，3840×2160）。
 
 <!-- SCREENSHOTS_START -->
 <table>
@@ -159,6 +161,23 @@ Win / Mac / Linux 原生（Avalonia），**单机自用 + 系统集成**：托�
 </tr>
 </table>
 <!-- SCREENSHOTS_END -->
+
+### 🖥 桌面端（Avalonia + FluentAvalonia）
+
+> 三平台原生客户端，Win11 Fluent 视觉。与 Web 端共享同一套 Core 与演示数据，功能对齐、体验为桌面重新设计。
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/screenshots/desktop-home.png" alt="桌面端首页 — 收藏总览" /><p align="center"><sub><b>🏠 首页</b> — 收藏总览 + 类型分布 + 热门标签 / 活跃创作者</sub></p></td>
+<td width="50%"><img src="docs/assets/screenshots/desktop-overview.png" alt="桌面端媒体库 — 分类切换 + 卡片网格" /><p align="center"><sub><b>📚 媒体库</b> — 五大分类切换 + 封面卡片网格 + 筛选排序</sub></p></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/assets/screenshots/desktop-pending.png" alt="桌面端待处理 — 待识别 / 待入库双 Tab" /><p align="center"><sub><b>⏳ 待处理</b> — 待识别 / 待入库双 Tab，识别 / 手动添加 / 丢弃一键操作</sub></p></td>
+<td width="50%"><img src="docs/assets/screenshots/desktop-websites.png" alt="桌面端识别网站 — 三大识别源配置" /><p align="center"><sub><b>🌐 识别网站</b> — DLsite / Bangumi / Steam 开关与凭证 + 按类型的优先级配置</sub></p></td>
+</tr>
+</table>
+
+桌面端独有的系统集成（截图之外）：**托盘常驻**、**文件 / 文件夹拖拽识别**、**资源管理器右键"用 NineKgTools 识别"**、**开机自启**、**Velopack 自动更新**。安装方式见 [桌面端安装指引](docs/user-guide/14-desktop-install.md)。
 
 ---
 
