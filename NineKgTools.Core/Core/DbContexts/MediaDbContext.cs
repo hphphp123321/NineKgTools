@@ -49,6 +49,8 @@ public partial class MediaDbContext(DbContextOptions<MediaDbContext> options) : 
             entity.ToTable("Medias");
 
             entity.HasKey(e => e.Id);
+            // EF 10 对这种 TPT 映射不再推断自增。保持 Medias 和五张派生表与已发布的 SQLite 结构一致。
+            entity.Property(e => e.Id).UseAutoincrement();
             entity.HasIndex(e => e.Title).IsUnique();
 
             entity.HasOne(e => e.Circle)
