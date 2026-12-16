@@ -219,11 +219,11 @@ edit = await media.SaveEditAsync(edit);
 
 ```bash
 dotnet test NineKgTools.Tests -c Release
-dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests'
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests|FullyQualifiedName~IdentificationWorkflowTests'
 dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
 ```
 
-桌面端测试通过 Avalonia Headless 创建窗口，使用临时演示库副本和内存任务队列。测试不启动识别工作线程。核心测试中调用外部 OpenAI 的向量匹配用例仍标为跳过，本地向量检索可离线验证。更多检查见[重构验证记录](refactoring-verification.md#阶段-b3-分支验证)。
+桌面端测试通过 Avalonia Headless 创建窗口，使用临时演示库副本和内存任务队列。音频用例预热缓存，直接执行单项识别任务，经过待入库命令后在收藏页验证结果。测试不启动识别工作线程。核心测试中调用外部 OpenAI 的向量匹配用例仍标为跳过，本地向量检索可离线验证。更多检查见[重构验证记录](refactoring-verification.md#阶段-c1-分支验证)。
 
 ## 常见坑
 

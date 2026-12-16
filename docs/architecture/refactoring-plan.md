@@ -1,8 +1,8 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已实现 A0–A3 的首批修复、D1–D3 的调度改动，以及 B1–B3 的数据库启动检查、EF Core 升级和作用域调整。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-b3-分支验证)。下一步是 C1，用音频识别、暂存、确认和收藏验证新的接口。
+**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整，以及 C1 的音频识别、暂存、确认和收藏流程。C2 的丢弃语义、C3 的草稿版本检查已随 C1 实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-c1-分支验证)。
 
-已实现的行为包括缺失报告、同名冲突提示、同来源原位更新、入库事务、识别缓存隔离和重扫保护。两个宿主都支持在预览中改名。不新增数据库迁移。仅缓存策略暂随草稿及待入库 JSON 传递，C 阶段迁入独立的识别结果类型。
+**接下来**　C2 先让两端显示异常来源和批量操作的逐项结果。C3 再迁移来源详情、任务历史重试和手动添加，补齐字段合并与类型转换。沿用现有数据库和待入库 JSON。仅缓存策略随草稿保存，批准时仍然有效。
 
 **发布前**　仍需处理 ImageSharp 的安全公告，并补测真实挂载故障、监控溢出、两端交互和写入时关闭窗口等场景。完成后再按照第 8 节安排发布。
 
@@ -147,7 +147,7 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 - [桌面端](../../NineKgTools.Desktop/Program.cs)按操作解析图片、拖放、识别、搜索和手动入库服务。候选识别与确认写入分开，等用户决定时没有数据库连接需要保留。[导航历史](../../NineKgTools.Desktop/Services/NavigationService.cs)保留脱离跟踪的页面，返回时恢复订阅和定时器。[独立窗口](../../NineKgTools.Desktop/Services/WindowManager.cs)关闭后解除订阅。
 - Web 组件和桌面详情都通过[编辑草稿](../../NineKgTools.Core/Core/Services/Media/MediaService.Editing.cs)读写。保存时在事务内重查原始值和关联 ID，旧草稿遇到冲突时保留输入。独立修改的打开时间、入口路径和双向关联不会被详情保存覆盖。没有修改收藏时沿用库内最新选择。
-- [来源服务](../../NineKgTools.Core/Core/Services/Source/SourceService.cs)取消全量静态缓存。预设类别和默认收藏每次返回独立对象。待入库丢弃、未识别来源删除会重新核对当前状态。Web 丢弃时保留来源，桌面端移除来源，沿用原有交互，统一语义仍属 C2。
+- [来源服务](../../NineKgTools.Core/Core/Services/Source/SourceService.cs)取消全量静态缓存。预设类别和默认收藏每次返回独立对象。待入库丢弃、未识别来源删除会重新核对当前状态。B3 当时保留两端原有交互，C1 已统一丢弃行为。
 - 正常运行关闭 EF 敏感值记录。调试方式和测试命令见[开发说明](../development/README.md#数据库作用域与编辑草稿)。[验证记录](../development/refactoring-verification.md#阶段-b3-分支验证)区分了自动测试、临时宿主演练和仍需补测的平台。
 
 **发布条件**　通过 V07–V09、V15。升级前留存工作版本和数据快照。包升级无数据结构变化时可撤回依赖提交。数据已更改时按第 8 节恢复。回退 B3 时同步恢复两个宿主和共享服务的调用签名。
@@ -156,33 +156,17 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 ### C1　用一个真实流程打通新接口
 
-第一条流程选“后台识别音频 → 暂存 → Web 或桌面端确认 → 查看收藏”。它同时触及缓存、任务、数据库和界面。先用站点适配器支持旧实现，验证通过后再覆盖其余四类。下方给出结果类型示意，省略类型专有字段。
+**已实现**　后台识别音频 → 暂存 → Web 或桌面端确认 → 查看收藏。两个宿主都已迁移待入库的预览、直接批准和丢弃操作。音频走通完整流程，另外四类已覆盖旧草稿读取和入库。详见[识别流程](media-identification-flow.md)和[回归测试](../../NineKgTools.Tests/IntegrationTests/Library/IdentificationWorkflowTests.cs)。
 
-```csharp
-using System.Collections.Immutable;
+| 边界 | 实现与约束 |
+|---|---|
+| [FilesService.IdentifyAsync](../../NineKgTools.Core/Core/Services/Files/FilesService.cs) | 只读媒体库，返回 [IdentificationOutcome](../../NineKgTools.Core/Core/Services/Media/IdentificationOutcome.cs)。区分已入库、匹配、未匹配、缓存未命中和不可用。取消向上传播。 |
+| [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs) | [站点适配器](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs)复制五类作品的专有字段、角色、标签和图片。缓存共享不可变资料，排除来源、本地文件、用户标题和收藏。Steam 键包含地区、语言。 |
+| [MediaDraft](../../NineKgTools.Core/Core/Services/Media/MediaDraft.cs) | 每次识别或打开待入库列表时创建独立草稿。预览组件继续使用脱离跟踪的 `MediaBase`，写入使用独立保存的来源和联网策略。 |
+| [SingleSourceIdentificationTask](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/SingleSourceIdentificationTask.cs) | 后台按结果决定登记来源、暂存或正式入库。手动模式需要确认。已入库来源的后台刷新不覆盖人工编辑。保存成功后才报告已入库或待确认。 |
+| [PendingIdentificationService](../../NineKgTools.Core/Core/Services/Media/PendingIdentificationService.cs) | 事务中比较[来源及草稿版本](../../NineKgTools.Core/Core/Models/Media/Source/SourceRevision.cs)。批准、替换、丢弃、过期清理不能消费后来生成的草稿。损坏记录保留原文，列表跳过并记日志。 |
 
-public sealed record WorkMetadata(
-    string Website, string ExternalId, string Title, ImmutableArray<string> Tags);
-
-public abstract record IdentificationOutcome
-{
-    public sealed record Existing(int MediaId) : IdentificationOutcome;
-    public sealed record Matched(string Path, WorkMetadata Metadata) : IdentificationOutcome;
-    public sealed record NoMatch(string Path) : IdentificationOutcome;
-    public sealed record CacheMiss : IdentificationOutcome;
-    public sealed record Unavailable(string Reason, bool CanRetry) : IdentificationOutcome;
-}
-```
-
-| 边界 | 接收与返回 | 责任 |
-|---|---|---|
-| `IdentifyAsync` | 来源快照、识别选项、进度、取消令牌 → `IdentificationOutcome` | 查询已有记录，按规则选站、读缓存、识别。仅生成结果，不自行宣告入库成功 |
-| `WorkMetadata` | 站点、外部 ID、标题、不可变标签、图片描述及类型专有资料 | 只承载可共享信息。缓存键包含站点、规范化外部 ID 及实际影响结果的语言或类型参数 |
-| `MediaDraft` | 本次来源、可编辑字段、用户选择、已有 ID 与读取时版本 | 仅属于本次操作。保留音频声优、游戏作者、视频演职员等专有字段。禁止复用 EF 导航属性 |
-| `CommitAsync / SavePendingAsync / DiscardAsync` | 草稿或来源 ID、预期版本 → 已保存 ID、冲突或失败原因 | 校验状态、处理并发、维护收藏与来源、一次提交。确认前重新加载记录 |
-| `MediaBase` 及各派生类 | 存储适配层内部使用 | 继续由 EF 管理关系和 [CreatorSyncInterceptor](../../NineKgTools.Core/Core/DbContexts/CreatorSyncInterceptor.cs)。逐步停止通过界面传递被跟踪对象 |
-
-保留 `GetMediaByPath`、`AddMediaToDatabase` 等旧签名作为短期兼容入口，内部复用同一套规则。优先迁入需要区分 `Existing` 的后台单项任务。新旧实现只能有一个写入点。可以比较两份只读结果，禁止同时保存两次或重复请求外站。
+`GetMediaByPath` 和 `AddMediaToDatabase` 为旧入口提供兼容。由识别预览生成的来源带有读取版本。直接构造的手动添加对象仍可能没有版本，迁移时需单独处理。站点内部若把异常转成空结果，外层仍无法区分站点故障与未匹配。
 
 ### C2　固定状态转换，统一两端
 
@@ -200,7 +184,7 @@ public abstract record IdentificationOutcome
 | 缓存未命中、网络异常或用户取消 | 不覆盖现存记录，不清空待入库 | 区分未命中、可重试错误、取消。取消令牌向上传播 |
 | 存在正式关联和待入库并存等矛盾数据 | 暂停该条自动更改，输出待核对清单 | 保留正式记录和原始 JSON，确认后才修复 |
 
-按[用户指南](../user-guide/04-pending.md)收拢 [Web 丢弃逻辑](../../NineKgTools.Web/Pages/Sources/UnknownPage.razor.cs)和[桌面丢弃逻辑](../../NineKgTools.Desktop/ViewModels/Pages/PendingMediaViewModel.cs)。批量操作按来源独立提交，返回逐项原因和计数。`pending_retention_days=0` 继续表示永久保留。
+已按[用户指南](../user-guide/04-pending.md)统一 [Web 丢弃逻辑](../../NineKgTools.Web/Pages/Sources/UnknownPage.razor.cs)和[桌面丢弃逻辑](../../NineKgTools.Desktop/ViewModels/Pages/PendingMediaViewModel.cs)。批量操作按来源独立提交，后续补齐两端逐项原因、计数和异常记录核对入口。`pending_retention_days=0` 继续表示永久保留。
 
 ### C3　写入规则和兼容策略
 
@@ -208,7 +192,7 @@ public abstract record IdentificationOutcome
 2. **并发。** 用规范化来源与现有唯一索引保护首次写入。保存前在事务内比较数据库值与读取快照。发生并发写冲突时重新读库，已完成同一请求返回相同 ID，不同编辑则提示刷新。待入库批准、丢弃、超期清理须比较待入库 ID 及修改标记，旧请求不能消耗新草稿。若需要跨进程的显式版本列，另提迁移。
 3. **事务。** 一个来源一次提交，覆盖媒体、子类型、作者关系、来源标志和待入库清理。耗时下载在事务外完成。提交后按 `MediaId` 失效查询缓存、更新图片引用与 `media_{id}` 向量。派生资源失败时单独重试或重建，不能让已经成功的主库写入再次执行。
 4. **类型转换。** 将变更顶层分类作为单独的保存操作。先审查基表与子表映射，展示将失去的专有字段，明确确认后在单一事务内切换子类型数据并保留基表 ID。重新加载校验派生类型、创作者关系与收藏。验证失败则完整回滚，保留原类型。
-5. **旧草稿。** [MediaBaseJsonSerializer](../../NineKgTools.Core/Core/Services/Media/MediaBaseJsonSerializer.cs) 目前序列化期间会临时清空导航属性。改为独立映射，保留旧 `$type` 和 `MediaTypeName`。第一版继续写旧格式。新格式先部署双读，再决定是否启用新写入。损坏或未知类型保留原文并允许诊断，禁止自动覆盖。
+5. **旧草稿。** [MediaBaseJsonSerializer](../../NineKgTools.Core/Core/Services/Media/MediaBaseJsonSerializer.cs) 使用独立副本，保留旧 `$type` 和 `MediaTypeName`。缺失分类时按子类型补齐“其他”分类，继续写旧格式。新格式先部署双读，再决定是否启用新写入。损坏或未知类型保留原文并允许诊断，禁止自动覆盖。
 6. **入口迁移。** 后台单项 → Web 待处理、来源详情、任务历史重试和手动添加 → 桌面交互识别、待处理和手动添加 → 两端详情编辑与入口文件修改。先迁写入，再抽出读模型。保留现有路由、桌面命令、快捷操作、筛选和编辑后跳转行为。
 
 **发布条件**　通过 V02–V06、V10、V11、V14。先用音频进行小范围验证，再逐类启用。以旧入口调用安全写入实现作为回退方式。旧程序无法读取新草稿前，不打开新格式写入。
