@@ -1,8 +1,8 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整，以及 C1 的音频识别、暂存、确认和收藏流程。C2 的丢弃语义、C3 的草稿版本检查已随 C1 实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-c1-分支验证)。
+**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程和 C2 来源状态核对与双端批量操作。C3 的草稿版本检查已随 C1 实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-c2-分支验证)。
 
-**接下来**　C2 先让两端显示异常来源和批量操作的逐项结果。C3 再迁移来源详情、任务历史重试和手动添加，补齐字段合并与类型转换。沿用现有数据库和待入库 JSON。仅缓存策略随草稿保存，批准时仍然有效。
+**接下来**　C3 先迁移来源详情、任务历史重试和手动添加，消除缺少读取版本的写入入口，再补齐字段合并与类型转换。当前仍沿用现有数据库和待入库 JSON。
 
 **发布前**　仍需处理 ImageSharp 的安全公告，并补测真实挂载故障、监控溢出、两端交互和写入时关闭窗口等场景。完成后再按照第 8 节安排发布。
 
@@ -164,13 +164,13 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 | [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs) | [站点适配器](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs)复制五类作品的专有字段、角色、标签和图片。缓存共享不可变资料，排除来源、本地文件、用户标题和收藏。Steam 键包含地区、语言。 |
 | [MediaDraft](../../NineKgTools.Core/Core/Services/Media/MediaDraft.cs) | 每次识别或打开待入库列表时创建独立草稿。预览组件继续使用脱离跟踪的 `MediaBase`，写入使用独立保存的来源和联网策略。 |
 | [SingleSourceIdentificationTask](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/SingleSourceIdentificationTask.cs) | 后台按结果决定登记来源、暂存或正式入库。手动模式需要确认。已入库来源的后台刷新不覆盖人工编辑。保存成功后才报告已入库或待确认。 |
-| [PendingIdentificationService](../../NineKgTools.Core/Core/Services/Media/PendingIdentificationService.cs) | 事务中比较[来源及草稿版本](../../NineKgTools.Core/Core/Models/Media/Source/SourceRevision.cs)。批准、替换、丢弃、过期清理不能消费后来生成的草稿。损坏记录保留原文，列表跳过并记日志。 |
+| [PendingIdentificationService](../../NineKgTools.Core/Core/Services/Media/PendingIdentificationService.cs) | 事务中比较[来源及草稿版本](../../NineKgTools.Core/Core/Models/Media/Source/SourceRevision.cs)。批准、替换、丢弃、过期清理不能消费后来生成的草稿。损坏记录保留原文，C2 将其列入待核对。 |
 
 `GetMediaByPath` 和 `AddMediaToDatabase` 为旧入口提供兼容。由识别预览生成的来源带有读取版本。直接构造的手动添加对象仍可能没有版本，迁移时需单独处理。站点内部若把异常转成空结果，外层仍无法区分站点故障与未匹配。
 
 ### C2　固定状态转换，统一两端
 
-在 Core 中集中判断 [MediaSource](../../NineKgTools.Core/Core/Models/Media/Source/MediaSource.cs)、正式媒体和 [PendingIdentification](../../NineKgTools.Core/Core/Models/Media/Source/PendingIdentification.cs) 的关系。第一轮保留两个布尔列。下表的顺序为 `Identified / InDatabase`，只约束参与识别的来源，无来源的手工媒体不应被批量改写。
+**已实现**　在 Core 中集中判断 [MediaSource](../../NineKgTools.Core/Core/Models/Media/Source/MediaSource.cs)、正式媒体和 [PendingIdentification](../../NineKgTools.Core/Core/Models/Media/Source/PendingIdentification.cs) 的关系。第一轮保留两个布尔列。下表的顺序为 `Identified / InDatabase`，只约束参与识别的来源，无来源的手工媒体不应被批量改写。
 
 | 当前状态或事件 | 写入后的状态 | 用户可见结果 |
 |---|---|---|
@@ -184,7 +184,9 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 | 缓存未命中、网络异常或用户取消 | 不覆盖现存记录，不清空待入库 | 区分未命中、可重试错误、取消。取消令牌向上传播 |
 | 存在正式关联和待入库并存等矛盾数据 | 暂停该条自动更改，输出待核对清单 | 保留正式记录和原始 JSON，确认后才修复 |
 
-已按[用户指南](../user-guide/04-pending.md)统一 [Web 丢弃逻辑](../../NineKgTools.Web/Pages/Sources/UnknownPage.razor.cs)和[桌面丢弃逻辑](../../NineKgTools.Desktop/ViewModels/Pages/PendingMediaViewModel.cs)。批量操作按来源独立提交，后续补齐两端逐项原因、计数和异常记录核对入口。`pending_retention_days=0` 继续表示永久保留。
+[状态分类](../../NineKgTools.Core/Core/Models/Media/Source/SourceState.cs)和[待处理查询](../../NineKgTools.Core/Core/Services/Media/PendingInbox.cs)已用于两个宿主。首页和列表共用统计口径。两端均提供待核对清单，仅展示编号、路径和原因，不自动修复。`pending_retention_days=0` 继续表示永久保留。
+
+[批量服务](../../NineKgTools.Core/Core/Services/Media/PendingBatchService.cs)已接入 [Web](../../NineKgTools.Web/Pages/Sources/UnknownPage.razor.cs) 和[桌面端](../../NineKgTools.Desktop/ViewModels/Pages/PendingMediaViewModel.cs)。入队、移除、批准和丢弃逐项处理，失败不回滚其他来源，汇总可展开核对。待识别列表的入队操作遵循自动入库设置，并在工作线程开始处理前再次核对来源。详见[用户指南](../user-guide/04-pending.md)。
 
 ### C3　写入规则和兼容策略
 

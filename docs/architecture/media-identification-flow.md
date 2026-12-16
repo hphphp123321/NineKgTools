@@ -104,11 +104,19 @@
 
 ### 待入库和确认
 
-[待入库服务](../../NineKgTools.Core/Core/Services/Media/PendingIdentificationService.cs) 按来源暂存一条记录。两端用 `GetDraftsAsync` 读取并持有对应版本。版本包含待入库 ID、识别时间刻度、类型和 JSON 摘要。版本只保存在内存中，每次读取由现有数据重新计算。
+[待入库服务](../../NineKgTools.Core/Core/Services/Media/PendingIdentificationService.cs) 按来源暂存一条记录。两端用 `LoadInboxAsync` 读取独立的待识别列表、带版本的草稿和只读核对信息。版本包含待入库 ID、识别时间刻度、类型和 JSON 摘要。版本只保存在内存中，每次读取由现有数据重新计算。
 
 - `CommitAsync` 在事务里核对当前来源和版本，写入媒体、来源及关联并清除已批准的待入库记录，返回正式 ID。
 - `DiscardAsync` 要求调用者传入原草稿。它删除该版本并将来源退回待识别，磁盘文件保持不变。过期清理同样在事务内复核版本。
 - 替换识别结果后旧窗口的批准和丢弃都会失败。损坏的草稿保留原文并记录警告。正常过期清理会跳过此类记录。
+
+### 来源核对和批量操作
+
+[SourceStates](../../NineKgTools.Core/Core/Models/Media/Source/SourceState.cs) 对照来源的两个标志、正式媒体和待入库关联。[PendingInbox](../../NineKgTools.Core/Core/Services/Media/PendingInbox.cs) 在同一条来源查询中读取两个可操作列表，另外查找缺少来源的孤立结果。首页使用同一套分类和 JSON 校验，只累计数量。无法读取的资料、标志矛盾和孤立记录只返回编号、路径和原因。
+
+[PendingBatchService](../../NineKgTools.Core/Core/Services/Media/PendingBatchService.cs) 为入队、移除来源、批准和丢弃提供逐项结果。宿主在确认前固定选项，服务在每个来源独立的作用域内操作。用户可以看到冲突原因，底层数据库错误写入日志。批次只汇总已执行的动作，入队成功不代表识别成功。
+
+从待识别列表入队时，服务检查来源 ID、路径和未处理状态。单项任务开始时按同一 ID 再次核对，随后使用识别时的版本完成写入。未匹配结果带有查询时的来源编号，仅初次发现的新文件需要登记。普通重扫及交互式重新识别不受这项入队条件限制。
 
 ### 文件验证逻辑
 
