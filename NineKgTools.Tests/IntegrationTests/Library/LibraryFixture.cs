@@ -1,0 +1,119 @@
+using Hangfire;
+using Hangfire.MemoryStorage;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Hosting;
+using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Favorites;
+using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Models.Media.Audio;
+using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Categories;
+using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Favorites;
+using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Logger;
+using NineKgTools.Core.Services.Tasks.Interfaces;
+using NineKgTools.Core.Services.Websites;
+
+namespace NineKgTools.Tests.IntegrationTests.Library;
+
+// 每个测试独占数据库、文件夹、缓存和站点。不要加载用户 YAML 或启动后台服务器。
+public abstract class LibraryFixture : IAsyncLifetime
+{
+    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("ninekg-test-");
+    protected string Folder => Path.Combine(_root.FullName, "media");
+    private string DatabasePath => Path.Combine(_root.FullName, "library.db");
+    protected TestWebsite Website { get; } = new();
+    protected ServiceProvider Root { get; private set; } = null!;
+
+    public async Task InitializeAsync()
+    {
+        Directory.CreateDirectory(Folder);
+        var config = new Config
+        {
+            App = new() { Proxy = new() }, Database = new() { Path = DatabasePath }, Log = new(),
+            Cache = new() { Path = Path.Combine(_root.FullName, "cache") },
+            Ai = new() { OpenAi = new() }, Source = new() { WatchFolders = [Folder] },
+            Files = new() { MinimumFileSize = 0 }, Tasks = new(), TagMatching = new(),
+            Search = new(), Identification = new(),
+            Website = new()
+            {
+                Priority = new() { Audio = [Website.Name], Unknown = [Website.Name] },
+                DLsite = new(), Bangumi = new()
+            }
+        };
+        var services = new ServiceCollection();
+        services.AddLogging();
+        AppBootstrap.ConfigureCoreServices(services, config, new LoggerService(config));
+        services.RemoveAll<IWebsite>();
+        services.AddSingleton<IWebsite>(Website);
+        var storage = new MemoryStorage();
+        services.AddSingleton<IBackgroundJobClient>(new BackgroundJobClient(storage));
+        services.AddSingleton<IRecurringJobManager>(new RecurringJobManager(storage));
+        Root = services.BuildServiceProvider();
+
+        using var scope = Root.CreateScope();
+        var sp = scope.ServiceProvider;
+        await MediaDbContextMigrator.EnsureSchemaAsync(sp.GetRequiredService<MediaDbContext>());
+        await sp.GetRequiredService<CategoryService>().InitializeCategoriesDb();
+        await sp.GetRequiredService<FavoriteService>().InitializeFavoritesDb();
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (Root != null) await Root.DisposeAsync();
+        using var connection = new SqliteConnection($"Data Source={DatabasePath}");
+        SqliteConnection.ClearPool(connection);
+        _root.Delete(recursive: true);
+    }
+
+    protected MediaSource Source(string name)
+    {
+        var path = Path.Combine(Folder, name);
+        if (!File.Exists(path)) File.WriteAllText(path, "test");
+        return new MediaSource(path);
+    }
+
+    protected AudioMedia Audio(string name, string title, bool favorite = false) => new()
+    {
+        Source = Source(name), Category = StaticCategories.OtherAudio, Title = title,
+        Favorites = favorite ? [StaticFavorites.DefaultFavorite] : []
+    };
+
+    protected async Task SaveAsync(MediaBase media)
+    {
+        using var scope = Root.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<FilesService>().AddMediaToDatabase(media);
+    }
+
+    protected class TestWebsite : IWebsite
+    {
+        private int _calls;
+        public int Calls => _calls;
+        public string Name => "Test";
+        public bool Enable { get; set; } = true;
+        public List<TopCategory> TopCategories => [TopCategory.Audio];
+
+        public MediaBase GetMediaInfo(MediaSource source)
+        {
+            Interlocked.Increment(ref _calls);
+            return new AudioMedia
+            {
+                Source = source, Category = StaticCategories.OtherAudio, Title = "Online",
+                VoiceActors = [new Creator { Name = "Actor", Types = [] }]
+            };
+        }
+
+        public Task<MediaBase?> GetMediaInfoAsync(MediaSource source, IProgressReporter? reporter = null,
+            CancellationToken ct = default) => Task.FromResult<MediaBase?>(GetMediaInfo(source));
+
+        public Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? source, IProgressReporter? reporter = null,
+            CancellationToken ct = default) => GetMediaInfoAsync(source!, reporter, ct);
+
+        public Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource source,
+            CancellationToken ct = default) => throw new InvalidOperationException("测试站点不执行搜索");
+    }
+}

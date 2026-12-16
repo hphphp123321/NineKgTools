@@ -1,7 +1,7 @@
 name: CI
 
 # 在 PR 与 push 到 main 时跑 build + test
-# 排除 NineKgTools.Desktop（MAUI Windows 专属，Linux runner 编不动）
+# Avalonia 桌面端在此验证 Linux 构建，其他 RID 由发布流程验证。
 
 on:
   pull_request:
@@ -32,13 +32,17 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Restore (Web + Tests)
+      - name: Restore (Web + Desktop + Tests)
         run: |
           dotnet restore NineKgTools.Web/NineKgTools.Web.csproj
+          dotnet restore NineKgTools.Desktop/NineKgTools.Desktop.csproj -p:RuntimeIdentifiers=linux-x64
           dotnet restore NineKgTools.Tests/NineKgTools.Tests.csproj
 
       - name: Build Web
         run: dotnet build NineKgTools.Web/NineKgTools.Web.csproj --configuration Release --no-restore
+
+      - name: Build Desktop (Linux)
+        run: dotnet build NineKgTools.Desktop/NineKgTools.Desktop.csproj --configuration Release -p:RuntimeIdentifiers=linux-x64 --no-restore
 
       - name: Build Tests
         run: dotnet build NineKgTools.Tests/NineKgTools.Tests.csproj --configuration Release --no-restore

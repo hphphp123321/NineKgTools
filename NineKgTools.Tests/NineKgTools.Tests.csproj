@@ -22,6 +22,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <None Include="../docs/assets/seed/demo.db" Link="seed/demo.db" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
