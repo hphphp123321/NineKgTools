@@ -19,7 +19,7 @@ public partial class FavoriteItemViewModel : ObservableObject
     public void NotifyMediaCountChanged() => OnPropertyChanged(nameof(MediaCount));
 
     /// <summary>默认收藏夹不可删除 / 不可改名</summary>
-    public bool IsDefault => Favorite.Id == StaticFavorites.DefaultFavorite.Id;
+    public bool IsDefault => Favorite.Id == StaticFavorites.DefaultFavoriteId;
 
     [ObservableProperty]
     private bool _isSelected;

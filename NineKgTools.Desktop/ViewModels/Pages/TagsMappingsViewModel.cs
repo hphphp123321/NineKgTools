@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
@@ -17,8 +18,8 @@ public enum TagMappingFilter { All, Active, Inactive, Unused }
 /// </summary>
 public partial class TagsMappingsViewModel : PageViewModelBase
 {
-    private readonly TagMappingService _mappingService;
-    private readonly TagService _tagService;
+    private readonly ScopedOperation<TagMappingService> _mappingService;
+    private readonly ScopedOperation<TagService> _tagService;
     private readonly NavigationService _navigation;
 
     public override string Title => "标签映射";
@@ -66,7 +67,7 @@ public partial class TagsMappingsViewModel : PageViewModelBase
     public bool IsFilterInactive => SelectedFilter == TagMappingFilter.Inactive;
     public bool IsFilterUnused => SelectedFilter == TagMappingFilter.Unused;
 
-    public TagsMappingsViewModel(TagMappingService mappingService, TagService tagService, NavigationService navigation)
+    public TagsMappingsViewModel(ScopedOperation<TagMappingService> mappingService, ScopedOperation<TagService> tagService, NavigationService navigation)
     {
         _mappingService = mappingService;
         _tagService = tagService;
@@ -90,7 +91,7 @@ public partial class TagsMappingsViewModel : PageViewModelBase
 
         try
         {
-            await _mappingService.AddMappingAsync(result.SourceName, result.TargetTag.Id, result.Description);
+            await _mappingService.RunAsync(service => service.AddMappingAsync(result.SourceName, result.TargetTag.Id, result.Description));
             Log.Information("添加标签映射: {Source} → {Target}", result.SourceName, result.TargetTag.Name);
             await RefreshAsync();
         }
@@ -109,7 +110,7 @@ public partial class TagsMappingsViewModel : PageViewModelBase
 
         try
         {
-            var mappings = await _mappingService.GetAllMappingsAsync(isActive: null, includeTargetTag: true);
+            var mappings = await _mappingService.RunAsync(service => service.GetAllMappingsAsync(isActive: null, includeTargetTag: true));
             _allItems = mappings
                 .OrderBy(m => m.Priority)
                 .ThenBy(m => m.SourceName)
@@ -194,7 +195,7 @@ public partial class TagsMappingsViewModel : PageViewModelBase
                 IsActive = nowActive,
                 Priority = src.Priority,
             };
-            await _mappingService.UpdateMappingAsync(item.Id, updated);
+            await _mappingService.RunAsync(service => service.UpdateMappingAsync(item.Id, updated));
 
             // 同步本地源对象的状态，让全集统计准确
             src.IsActive = nowActive;
@@ -224,7 +225,7 @@ public partial class TagsMappingsViewModel : PageViewModelBase
 
         try
         {
-            await _mappingService.DeleteMappingAsync(item.Id);
+            await _mappingService.RunAsync(service => service.DeleteMappingAsync(item.Id));
             await RefreshAsync();
         }
         catch (Exception ex)
@@ -252,7 +253,7 @@ public partial class TagsMappingsViewModel : PageViewModelBase
         {
             foreach (var item in unused)
             {
-                await _mappingService.DeleteMappingAsync(item.Id);
+                await _mappingService.RunAsync(service => service.DeleteMappingAsync(item.Id));
             }
             Log.Information("批量清理未使用映射: {Count} 条", unused.Count);
             await RefreshAsync();

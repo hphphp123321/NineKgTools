@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using Serilog;
@@ -31,8 +32,8 @@ public static class ManualAddMediaHelper
     public static async Task OpenByPathAsync(
         string path,
         IDialogService dialogService,
-        SourceService sourceService,
-        MediaService mediaService,
+        ScopedOperation<SourceService> sourceService,
+        ScopedOperation<MediaService> mediaService,
         ISnackbar snackbar,
         NavigationManager navigation)
     {
@@ -49,12 +50,12 @@ public static class ManualAddMediaHelper
             var candidate = new MediaSource(path);
 
             // 查数据库里是否已有同路径的 MediaSource 记录
-            var dbSource = await sourceService.FindMediaSourceAsync(candidate);
+            var dbSource = await sourceService.RunAsync(service => service.FindMediaSourceAsync(candidate));
 
             if (dbSource != null && dbSource.InDatabase)
             {
                 // 已入库：尝试找关联的 Media 直接导航过去
-                var existingMediaId = await mediaService.GetMediaIdByFullPathAsync(dbSource.FullPath);
+                var existingMediaId = await mediaService.RunAsync(service => service.GetMediaIdByFullPathAsync(dbSource.FullPath));
                 if (existingMediaId.HasValue)
                 {
                     snackbar.Add("该路径已有媒体，已跳转到详情", Severity.Info);

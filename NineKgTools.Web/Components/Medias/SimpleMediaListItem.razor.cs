@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Utils;
 using Serilog;
@@ -17,7 +18,7 @@ public partial class SimpleMediaListItem : ComponentBase
     public int MediaId { get; set; }
 
     [Inject]
-    private MediaService MediaService { get; set; } = null!;
+    private ScopedOperation<MediaService> MediaService { get; set; } = null!;
 
     [Inject]
     private NavigationManager Navigation { get; set; } = null!;
@@ -43,7 +44,7 @@ public partial class SimpleMediaListItem : ComponentBase
         _isLoading = true;
         try
         {
-            _media = await MediaService.GetSimpleMediaAsync(MediaId);
+            _media = await MediaService.RunAsync(service => service.GetSimpleMediaAsync(MediaId));
         }
         catch (Exception ex)
         {

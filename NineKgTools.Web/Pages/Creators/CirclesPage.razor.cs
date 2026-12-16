@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using Serilog;
 using X.PagedList;
@@ -10,7 +11,7 @@ namespace NineKgTools.Pages.Creators;
 
 public partial class CirclesPage : ComponentBase
 {
-    [Inject] private CreatorService CreatorService { get; set; } = null!;
+    [Inject] private ScopedOperation<CreatorService> CreatorService { get; set; } = null!;
     [Inject] private IDialogService DialogService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
     [Inject] private NavigationManager NavigationManager { get; set; } = null!;
@@ -47,9 +48,9 @@ public partial class CirclesPage : ComponentBase
             _isLoading = true;
             StateHasChanged();
 
-            _totalCircleCount = await CreatorService.GetCircleCountAsync();
-            _pagedCircles = await CreatorService.GetPagedCirclesAsync(
-                _currentPage, _pageSize, _searchTerm);
+            _totalCircleCount = await CreatorService.RunAsync(service => service.GetCircleCountAsync());
+            _pagedCircles = await CreatorService.RunAsync(service => service.GetPagedCirclesAsync(
+                _currentPage, _pageSize, _searchTerm));
             _totalPages = _pagedCircles.PageCount;
         }
         catch (Exception ex)
@@ -106,7 +107,7 @@ public partial class CirclesPage : ComponentBase
 
         try
         {
-            var newCircle = await CreatorService.CreateCircleAsync(_newCircleName);
+            var newCircle = await CreatorService.RunAsync(service => service.CreateCircleAsync(_newCircleName));
             Snackbar.Add($"已创建社团：{newCircle.Name}", Severity.Success);
 
             CloseAddDialog();
@@ -135,7 +136,7 @@ public partial class CirclesPage : ComponentBase
         {
             try
             {
-                await CreatorService.DeleteCircleAsync(circle.Id);
+                await CreatorService.RunAsync(service => service.DeleteCircleAsync(circle.Id));
                 Snackbar.Add($"已删除社团：{circle.Name}", Severity.Success);
                 await LoadCircles();
             }

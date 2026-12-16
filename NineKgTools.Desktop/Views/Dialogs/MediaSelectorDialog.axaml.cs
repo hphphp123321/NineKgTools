@@ -4,6 +4,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using FluentAvalonia.UI.Controls;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Dialogs;
@@ -24,12 +25,12 @@ public partial class MediaSelectorDialog : UserControl
     ///   if (ids is null) return; // 用户取消
     ///   var currentIds = currentMedia.RelatedMedias.Select(m => m.Id).ToHashSet();
     ///   var selectedSet = ids.ToHashSet();
-    ///   foreach (var id in selectedSet.Except(currentIds)) await mediaService.AddRelatedMediaAsync(currentMedia.Id, id);
-    ///   foreach (var id in currentIds.Except(selectedSet)) await mediaService.RemoveRelatedMediaAsync(currentMedia.Id, id);
+    ///   await mediaService.RunAsync(s => s.UpdateRelatedMediasAsync(
+    ///       currentMedia.Id, selectedSet.Except(currentIds), currentIds.Except(selectedSet)));
     /// </code>
     /// </summary>
     public static async Task<System.Collections.Generic.List<int>?> ShowAsync(
-        MediaService mediaService,
+        ScopedOperation<MediaService> mediaService,
         ImageCacheService imageCache,
         int? excludeMediaId,
         System.Collections.Generic.IReadOnlyList<MediaBase> initialSelected)

@@ -3,6 +3,7 @@ using MudBlazor;
 using NineKgTools.Components.Medias;
 using NineKgTools.Components.Tasks;
 using NineKgTools.Core.Models.Tasks;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
@@ -18,8 +19,7 @@ public partial class TaskExecutionHistoryPage : ComponentBase, IDisposable
     [Inject] private IDialogService DialogService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
     [Inject] private Config Config { get; set; } = null!;
-    [Inject] private FilesService FilesService { get; set; } = null!;
-    [Inject] private MediaService MediaService { get; set; } = null!;
+    [Inject] private ScopedOperation<FilesService> FilesService { get; set; } = null!;
 
     private List<TaskExecutionInfo> _allHistory = new();
     private List<TaskExecutionInfo> _filteredHistory = new();
@@ -226,7 +226,7 @@ public partial class TaskExecutionHistoryPage : ComponentBase, IDisposable
         // 3. 调用识别服务
         try
         {
-            var media = await FilesService.GetMediaByPath(info.SourcePath, identificationOptions, progressReporter, cancellationTokenSource.Token);
+            var media = await FilesService.RunAsync(service => service.GetMediaByPath(info.SourcePath, identificationOptions, progressReporter, cancellationTokenSource.Token));
 
             // 关闭加载对话框
             loadingDialogRef.Close();
@@ -239,7 +239,7 @@ public partial class TaskExecutionHistoryPage : ComponentBase, IDisposable
                     { nameof(MediaInfoDialog.Media), media },
                     {
                         nameof(MediaInfoDialog.OnConfirmAsync),
-                        new Func<Core.Models.Media.MediaBase, Task>(async m => await FilesService.AddMediaToDatabase(m))
+                        new Func<Core.Models.Media.MediaBase, Task>(async m => await FilesService.RunAsync(service => service.AddMediaToDatabase(m)))
                     }
                 };
 

@@ -1191,7 +1191,7 @@
                                 <TextBlock Text="路径" FontSize="12" Opacity="0.6" />
                                 <TextBlock Text="{Binding FilePath}"
                                            FontSize="11"
-                                           FontFamily="Consolas, Courier New, monospace"
+                                           FontFamily="Consolas, Courier New, Menlo, DejaVu Sans Mono, monospace"
                                            TextWrapping="Wrap"
                                            Opacity="0.85" />
                             </StackPanel>

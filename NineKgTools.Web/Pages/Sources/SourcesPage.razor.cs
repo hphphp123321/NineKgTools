@@ -3,6 +3,7 @@ using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Medias;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
@@ -27,10 +28,10 @@ public partial class SourcesPage : ComponentBase
 {
     [Inject] private Config Config { get; set; }
     [Inject] private ISnackbar Snackbar { get; set; }
-    [Inject] private FilesService FilesService { get; set; }
+    [Inject] private ScopedOperation<FilesService> FilesService { get; set; }
     [Inject] private MonitorService MonitorService { get; set; }
-    [Inject] private MediaService MediaService { get; set; }
-    [Inject] private SourceService SourceService { get; set; }
+    [Inject] private ScopedOperation<MediaService> MediaService { get; set; }
+    [Inject] private ScopedOperation<SourceService> SourceService { get; set; }
     [Inject] private IDialogService DialogService { get; set; }
     [Inject] private NavigationManager NavigationManager { get; set; }
 
@@ -105,7 +106,7 @@ public partial class SourcesPage : ComponentBase
                 SortOption = MediaSortOption.StoreDateDesc
             };
 
-            var mediaList = MediaService.GetPagedMediaList(parameters);
+            var mediaList = MediaService.Run(service => service.GetPagedMediaList(parameters));
             _recentIdentifiedMedia = mediaList.ToList();
         }
         catch (Exception ex)
@@ -198,7 +199,7 @@ public partial class SourcesPage : ComponentBase
 
         try
         {
-            var media = await FilesService.GetMediaByPath(path, identificationOptions, progressReporter, cancellationTokenSource.Token);
+            var media = await FilesService.RunAsync(service => service.GetMediaByPath(path, identificationOptions, progressReporter, cancellationTokenSource.Token));
             loadingDialogRef.Close();
 
             if (media != null)
@@ -264,7 +265,7 @@ public partial class SourcesPage : ComponentBase
 
         try
         {
-            var taskId = await FilesService.IdentifySingleMedia(path, identificationOptions);
+            var taskId = await FilesService.RunAsync(service => service.IdentifySingleMedia(path, identificationOptions));
             var fileName = Path.GetFileName(path);
             Snackbar.Add($"已将 {fileName} 加入识别队列，任务ID: {taskId}", Severity.Success);
             Log.Information("媒体识别任务已提交: {Path}, TaskId: {TaskId}", path, taskId);
@@ -284,7 +285,7 @@ public partial class SourcesPage : ComponentBase
             { nameof(MediaInfoDialog.Media), media },
             {
                 nameof(MediaInfoDialog.OnConfirmAsync),
-                new Func<MediaBase, Task>(async m => await FilesService.AddMediaToDatabase(m))
+                new Func<MediaBase, Task>(async m => await FilesService.RunAsync(service => service.AddMediaToDatabase(m)))
             }
         };
 
@@ -334,7 +335,7 @@ public partial class SourcesPage : ComponentBase
 
         try
         {
-            var taskId = await FilesService.IdentifyBatchMedia(folder);
+            var taskId = await FilesService.RunAsync(service => service.IdentifyBatchMedia(folder));
             Snackbar.Add($"目录 {Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar))} 已添加至监视列表，批量识别任务已提交", Severity.Success);
         }
         catch (Exception ex)
@@ -485,7 +486,7 @@ public partial class SourcesPage : ComponentBase
 
             // 快照当前目录的第一个路径作为 race condition 检测信号
             var snapshotKey = _currentPathInfo?.FullName;
-            var ids = await SourceService.GetIdsForPathsAsync(allPaths);
+            var ids = await SourceService.RunAsync(service => service.GetIdsForPathsAsync(allPaths));
 
             // 用户在查询期间切换了目录 → 丢弃过期结果
             if (_currentPathInfo?.FullName != snapshotKey)

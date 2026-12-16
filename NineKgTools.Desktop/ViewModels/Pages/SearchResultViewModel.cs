@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Search;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Search;
 using NineKgTools.Desktop.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,7 +17,7 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 /// </summary>
 public partial class SearchResultViewModel : PageViewModelBase
 {
-    private readonly GlobalSearchService _searchService;
+    private readonly ScopedOperation<GlobalSearchService> _searchService;
     private readonly ImageCacheService _imageCache;
     private CancellationTokenSource? _searchCts;
 
@@ -75,7 +76,7 @@ public partial class SearchResultViewModel : PageViewModelBase
             : $"未找到匹配 · {ElapsedMs}ms")
         : "";
 
-    public SearchResultViewModel(GlobalSearchService searchService, ImageCacheService imageCache)
+    public SearchResultViewModel(ScopedOperation<GlobalSearchService> searchService, ImageCacheService imageCache)
     {
         _searchService = searchService;
         _imageCache = imageCache;
@@ -124,7 +125,7 @@ public partial class SearchResultViewModel : PageViewModelBase
                 EnableVectorSearch = EnableVectorSearch,
             };
 
-            var result = await _searchService.SearchAsync(options, token);
+            var result = await _searchService.RunAsync(service => service.SearchAsync(options, token));
 
             ElapsedMs = result.ElapsedMilliseconds;
             ErrorMessage = string.IsNullOrEmpty(result.ErrorMessage) ? null : result.ErrorMessage;

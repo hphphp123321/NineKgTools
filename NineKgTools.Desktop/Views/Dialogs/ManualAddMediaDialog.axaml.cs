@@ -1,3 +1,4 @@
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using Avalonia;
 using Avalonia.Controls;
@@ -36,7 +37,7 @@ public partial class ManualAddMediaDialog : UserControl
     ///
     /// 入库失败时不关闭对话框，把错误显示在 InfoBar 上让用户改后重试。
     /// </summary>
-    public static async Task<Result?> ShowAsync(MediaSource source, FilesService filesService)
+    public static async Task<Result?> ShowAsync(MediaSource source, ScopedOperation<FilesService> filesService)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(filesService);
@@ -83,7 +84,7 @@ public partial class ManualAddMediaDialog : UserControl
             try
             {
                 var media = BuildMedia(ctx);
-                await filesService.AddMediaToDatabase(media);
+                await filesService.RunAsync(service => service.AddMediaToDatabase(media));
 
                 Log.Information(
                     "桌面端手动创建媒体: Id={Id}, Title={Title}, TopCategory={Top}, " +

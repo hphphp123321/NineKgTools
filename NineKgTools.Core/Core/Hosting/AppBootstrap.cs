@@ -75,20 +75,21 @@ public static class AppBootstrap
             Directory.CreateDirectory(dbDir);
         }
 
-        // 工厂同时注册 scoped 的 MediaDbContext，确保两种解析方式使用相同的 SQLite 选项。
+        // 只有配置和工厂在进程内共享。直接注入的上下文仍为 scoped，工厂创建的上下文由调用方释放。
+        var sensitiveLogging = Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT") == "Development"
+            && Environment.GetEnvironmentVariable("NINEKG_EF_SENSITIVE_LOGGING") == "true";
         services.AddDbContextFactory<MediaDbContext>(options =>
             options.UseSqlite(connectionString, sqlite => sqlite
                     .UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery)
                     // EF 10 默认逐项传参。大媒体库的 ID 列表会超过 SQLite 的变量上限。
                     .UseParameterizedCollectionMode(ParameterTranslationMode.Parameter))
-                .EnableSensitiveDataLogging(),
-            lifetime: ServiceLifetime.Scoped);
+                .EnableSensitiveDataLogging(sensitiveLogging));
 
         services.AddNineKgToolsService();
     }
 
     /// <summary>
-    /// 启动期：DB schema 迁移 + Core 业务初始化（标签/分类/收藏夹/媒体源/向量库等）。
+    /// 启动期：DB schema 迁移 + Core 业务初始化（标签/分类/收藏夹/向量库等）。
     /// 调用方应在 ConfigureCoreServices 之后、应用启动监听前调用。
     /// </summary>
     public static async Task RunStartupAsync(IServiceProvider services)

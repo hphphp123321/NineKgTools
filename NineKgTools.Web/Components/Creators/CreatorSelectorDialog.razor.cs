@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using MudBlazor;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using Serilog;
 
@@ -25,7 +26,7 @@ public partial class CreatorSelectorDialog : ComponentBase
     [Parameter] public EventCallback<List<Creator>> OnCreatorsSelected { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }
 
-    [Inject] private CreatorService CreatorService { get; set; } = null!;
+    [Inject] private ScopedOperation<CreatorService> CreatorService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
 
     private bool _isLoading;
@@ -69,8 +70,8 @@ public partial class CreatorSelectorDialog : ComponentBase
             StateHasChanged();
 
             var creators = string.IsNullOrWhiteSpace(_searchTerm)
-                ? await CreatorService.GetAllCreatorsAsync()
-                : await CreatorService.SearchCreatorsByNameAsync(_searchTerm, MaxRenderedCreators);
+                ? await CreatorService.RunAsync(service => service.GetAllCreatorsAsync())
+                : await CreatorService.RunAsync(service => service.SearchCreatorsByNameAsync(_searchTerm, MaxRenderedCreators));
 
             // 按类型筛选（服务端没有组合查询时的客户端兜底）
             if (_selectedType.HasValue)
@@ -180,7 +181,7 @@ public partial class CreatorSelectorDialog : ComponentBase
 
         try
         {
-            var newCreator = await CreatorService.CreateCreatorAsync(name, _newCreatorTypes);
+            var newCreator = await CreatorService.RunAsync(service => service.CreateCreatorAsync(name, _newCreatorTypes));
 
             // 新建后自动加入已选；HashSet.Add 的返回值替代了去重查询
             if (_selectedIds.Add(newCreator.Id))

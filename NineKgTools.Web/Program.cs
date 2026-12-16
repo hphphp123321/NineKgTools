@@ -18,6 +18,11 @@ var logger = AppBootstrap.ConfigureLogger(config);
 
 var builder = WebApplication.CreateBuilder(args);
 builder.Host.UseSerilog();
+builder.Host.UseDefaultServiceProvider(options =>
+{
+    options.ValidateScopes = true;
+    options.ValidateOnBuild = true;
+});
 
 // 配置端口等信息
 builder.WebHost.ConfigureKestrel(serverOptions =>

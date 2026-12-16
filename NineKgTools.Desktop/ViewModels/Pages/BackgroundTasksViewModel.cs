@@ -214,6 +214,8 @@ public partial class BackgroundTasksViewModel : PageViewModelBase
         }
     }
 
+    public override Task OnResumeAsync() => OnEnterAsync();
+
     public override Task OnLeaveAsync()
     {
         _refreshTimer?.Stop();

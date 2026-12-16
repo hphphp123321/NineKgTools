@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
@@ -16,11 +17,11 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 public partial class PendingMediaViewModel : PageViewModelBase
 {
     private readonly IDbContextFactory<MediaDbContext> _dbFactory;
-    private readonly SourceService _sourceService;
-    private readonly PendingIdentificationService _pendingService;
-    private readonly FilesService _filesService;
+    private readonly ScopedOperation<SourceService> _sourceService;
+    private readonly ScopedOperation<PendingIdentificationService> _pendingService;
+    private readonly ScopedOperation<FilesService> _filesService;
     private readonly IdentificationFlowService _identificationFlow;
-    private readonly IServiceProvider _services;
+    private readonly ManualAddMediaHelper _manualAdd;
 
     public override string Title => "待处理";
 
@@ -51,18 +52,18 @@ public partial class PendingMediaViewModel : PageViewModelBase
 
     public PendingMediaViewModel(
         IDbContextFactory<MediaDbContext> dbFactory,
-        SourceService sourceService,
-        PendingIdentificationService pendingService,
-        FilesService filesService,
+        ScopedOperation<SourceService> sourceService,
+        ScopedOperation<PendingIdentificationService> pendingService,
+        ScopedOperation<FilesService> filesService,
         IdentificationFlowService identificationFlow,
-        IServiceProvider services)
+        ManualAddMediaHelper manualAdd)
     {
         _dbFactory = dbFactory;
         _sourceService = sourceService;
         _pendingService = pendingService;
         _filesService = filesService;
         _identificationFlow = identificationFlow;
-        _services = services;
+        _manualAdd = manualAdd;
     }
 
     public override Task OnEnterAsync() => RefreshAsync();
@@ -89,7 +90,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
             ShowIdentifyEmpty = pendingIdentify.Count == 0;
 
             // Tab 2: 待入库 = PendingIdentificationService.GetAllPendingAsync
-            var pendingDatabase = await _pendingService.GetAllPendingAsync();
+            var pendingDatabase = await _pendingService.RunAsync(service => service.GetAllPendingAsync());
             PendingDatabaseItems = new ObservableCollection<PendingMediaItemViewModel>(
                 pendingDatabase.Select(t => new PendingMediaItemViewModel(t.source, t.media)));
             PendingDatabaseCount = pendingDatabase.Count;
@@ -130,7 +131,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
 
         // Helper 内部已处理：路径重复检测 → 对话框 → 入库 → 打开 MediaDetailWindow
         // 失败已经在 Helper 里 Log + InfoBar 提示，这里只关心成功后刷新两个 Tab
-        var newId = await ManualAddMediaHelper.OpenByPathAsync(item.FullPath, _services);
+        var newId = await _manualAdd.OpenByPathAsync(item.FullPath);
         if (newId.HasValue)
         {
             // 入库后该 MediaSource 通常会变 Identified=true && InDatabase=true，
@@ -153,7 +154,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
 
         try
         {
-            await _sourceService.RemoveMediaSourceAsync(item.Source);
+            await _sourceService.RunAsync(service => service.RemoveUnidentifiedAsync(item.SourceId));
             await RefreshAsync();
         }
         catch (Exception ex)
@@ -172,7 +173,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
         {
             // 把识别得到的 MediaBase 正式写入数据库；FilesService.AddMediaToDatabase 内部
             // 会同时维护 Identified/InDatabase 标志 + 清理 PendingIdentification 记录
-            await _filesService.AddMediaToDatabase(item.IdentifiedMedia);
+            await _filesService.RunAsync(service => service.AddMediaToDatabase(item.IdentifiedMedia));
             Log.Information("已入库：{Title}", item.IdentifiedMedia.Title);
             await RefreshAsync();
         }
@@ -214,8 +215,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
 
         try
         {
-            await _pendingService.RemoveBySourceIdAsync(item.SourceId);
-            await _sourceService.RemoveMediaSourceAsync(item.Source);
+            await _pendingService.RunAsync(service => service.DiscardAsync(item.SourceId, removeSource: true));
             await RefreshAsync();
         }
         catch (Exception ex)

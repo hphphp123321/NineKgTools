@@ -5,6 +5,7 @@ using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Categories;
 using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Media;
@@ -19,10 +20,9 @@ namespace NineKgTools.Components.Medias;
 // 不同页面（GamePage/TagPage 等）通过 InitialQueryParameters 传入基础筛选条件
 public partial class MediaShownView : ComponentBase
 {
-    [Inject] private MediaService MediaService { get; set; } = default!;
-    [Inject] private TagService TagService { get; set; } = default!;
-    [Inject] private FavoriteService FavoriteService { get; set; } = default!;
-    [Inject] private CategoryService CategoryService { get; set; } = default!;
+    [Inject] private ScopedOperation<MediaService> MediaService { get; set; } = default!;
+    [Inject] private ScopedOperation<TagService> TagService { get; set; } = default!;
+    [Inject] private ScopedOperation<FavoriteService> FavoriteService { get; set; } = default!;
     [Inject] private IDialogService DialogService { get; set; } = default!;
     [Inject] private ISnackbar Snackbar { get; set; } = default!;
     [Inject] private IJSRuntime JS { get; set; } = default!;
@@ -166,13 +166,13 @@ public partial class MediaShownView : ComponentBase
             // 如果显示标签筛选，加载标签
             if (ShowTagFilter)
             {
-                _allTags = await TagService.GetAllTagsAsync();
+                _allTags = await TagService.RunAsync(service => service.GetAllTagsAsync());
             }
 
             // 如果显示收藏夹筛选，加载收藏夹
             if (ShowFavoriteFilter)
             {
-                _allFavorites = await FavoriteService.GetAllFavoritesAsync();
+                _allFavorites = await FavoriteService.RunAsync(service => service.GetAllFavoritesAsync());
             }
 
             // 如果显示分类筛选，加载分类
@@ -197,7 +197,7 @@ public partial class MediaShownView : ComponentBase
         try
         {
             // 使用服务端分页查询
-            _pagedMedias = MediaService.GetPagedMediaList(_currentQueryParams);
+            _pagedMedias = MediaService.Run(service => service.GetPagedMediaList(_currentQueryParams));
             _totalPages = _pagedMedias.PageCount;
             _totalItemCount = _pagedMedias.TotalItemCount;
             _currentPage = _pagedMedias.PageNumber;

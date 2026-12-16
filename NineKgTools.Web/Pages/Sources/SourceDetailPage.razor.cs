@@ -2,7 +2,8 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.EntityFrameworkCore;
 using MudBlazor;
 using NineKgTools.Components.Medias;
-using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
@@ -19,9 +20,8 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
     [Parameter]
     public int Id { get; set; }
 
-    [Inject] private MediaDbContext DbContext { get; set; } = default!;
-    [Inject] private MediaService MediaService { get; set; } = default!;
-    [Inject] private FilesService FilesService { get; set; } = default!;
+    [Inject] private ScopedOperation<SourceService> SourceService { get; set; } = default!;
+    [Inject] private ScopedOperation<FilesService> FilesService { get; set; } = default!;
     [Inject] private IDialogService DialogService { get; set; } = default!;
     [Inject] private ISnackbar Snackbar { get; set; } = default!;
     [Inject] private IFileExplorerService FileExplorerService { get; set; } = default!;
@@ -65,10 +65,7 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
 
         try
         {
-            _source = await DbContext.MediaSources
-                .Include(s => s.MediaBase)
-                .ThenInclude(m => m!.Poster)
-                .FirstOrDefaultAsync(s => s.Id == Id);
+            _source = await SourceService.RunAsync(service => service.GetDetailsAsync(Id));
 
             if (_source == null)
             {
@@ -136,11 +133,8 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
 
         try
         {
-            // 使用反射设置 protected 属性
-            var prop = typeof(MediaSource).GetProperty("PossibleTopCategory");
-            prop?.SetValue(_source, newCategory);
-
-            await DbContext.SaveChangesAsync();
+            await SourceService.RunAsync(service => service.SetCategoryAsync(_source, newCategory));
+            _source.PossibleTopCategory = newCategory;
 
             // 刷新相关文件列表
             LoadRelevantFiles();
@@ -161,12 +155,11 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
     {
         if (_source == null) return;
 
-        _selectedEntryFile = filePath;
-        _source.EntryFilePath = filePath;
-
         try
         {
-            await DbContext.SaveChangesAsync();
+            await SourceService.RunAsync(service => service.SetEntryFileAsync(_source, filePath));
+            _source.EntryFilePath = filePath;
+            _selectedEntryFile = filePath;
             Snackbar.Add("入口文件已保存", Severity.Success);
         }
         catch (Exception ex)
@@ -313,7 +306,7 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
 
         try
         {
-            var media = await FilesService.GetMediaByPath(_source.FullPath, identificationOptions, progressReporter, cancellationTokenSource.Token);
+            var media = await FilesService.RunAsync(service => service.GetMediaByPath(_source.FullPath, identificationOptions, progressReporter, cancellationTokenSource.Token));
             loadingDialogRef.Close();
 
             if (media != null)
@@ -349,7 +342,7 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
             { nameof(MediaInfoDialog.Media), media },
             {
                 nameof(MediaInfoDialog.OnConfirmAsync),
-                new Func<Core.Models.Media.MediaBase, Task>(async m => await FilesService.AddMediaToDatabase(m))
+                new Func<Core.Models.Media.MediaBase, Task>(async m => await FilesService.RunAsync(service => service.AddMediaToDatabase(m)))
             }
         };
         var options = new DialogOptions

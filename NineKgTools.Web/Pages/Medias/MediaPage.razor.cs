@@ -12,8 +12,8 @@ using NineKgTools.Core.Models.Media.Picture;
 using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.AI;
-using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Files.Interfaces;
 using NineKgTools.Core.Services.Images;
@@ -38,20 +38,17 @@ public partial class MediaPage : ComponentBase
 
     [CascadingParameter] public bool IsDarkMode { get; set; }
 
-    [Inject] private MediaService MediaService { get; set; }
-    [Inject] private ImageService ImageService { get; set; }
+    [Inject] private ScopedOperation<MediaService> MediaService { get; set; }
     [Inject] private IDialogService DialogService { get; set; }
     [Inject] private ISnackbar Snackbar { get; set; }
-    [Inject] private FilesService FileService { get; set; }
-    [Inject] private FavoriteService FavoriteService { get; set; }
     [Inject] private OpenaiService OpenaiService { get; set; }
     [Inject] private NavigationManager NavigationManager { get; set; }
-    [Inject] private TagService TagService { get; set; }
     [Inject] private IFileExplorerService FileExplorerService { get; set; }
 
     [Inject] private IJSRuntime JsRuntime { get; set; }
 
-    private MediaBase? _media;
+    private MediaEdit? _edit;
+    private MediaBase? _media => _edit?.Draft;
     private bool _isLoading = true;
     private bool _isEditMode = false;
     private bool _saveProcessing = false;
@@ -129,23 +126,8 @@ public partial class MediaPage : ComponentBase
     {
         try
         {
-            // 1. 首先获取基本的媒体信息
-            _media = await MediaService.GetMediaAsync(Id);
-            
+            _edit = await MediaService.LoadEditAsync(Id);
             if (_media == null) return;
-            
-            // 2. 然后根据媒体类型获取具体的详细信息
-            _media = _media.Category.TopCategory switch
-            {
-                TopCategory.Video => await LoadVideoMediaDetails(_media as VideoMedia ?? new VideoMedia(_media)),
-                TopCategory.Audio => await LoadAudioMediaDetails(_media as AudioMedia ?? new AudioMedia(_media)),
-                TopCategory.Game => await LoadGameMediaDetails(_media as GameMedia ?? new GameMedia(_media)),
-                TopCategory.Picture =>
-                    await LoadPictureMediaDetails(_media as PictureMedia ?? new PictureMedia(_media)),
-                TopCategory.Text => await LoadTextMediaDetails(_media as TextMedia ?? new TextMedia(_media)),
-                _ => _media
-            };
-
             _rating = (int)_media.Rating;
         }
         catch (Exception ex)
@@ -154,95 +136,21 @@ public partial class MediaPage : ComponentBase
         }
     }
 
-    #region 获取特定媒体类型的详细信息
-
-    private async Task<VideoMedia> LoadVideoMediaDetails(VideoMedia videoMedia)
-    {
-        try
-        {
-            // 从MediaService中请求完整的VideoMedia数据
-            return await Task.FromResult(videoMedia);
-        }
-        catch (Exception)
-        {
-            // 如果出错，我们至少返回已有的基本信息
-            return videoMedia;
-        }
-    }
-
-    private async Task<AudioMedia> LoadAudioMediaDetails(AudioMedia audioMedia)
-    {
-        try
-        {
-            return await Task.FromResult(audioMedia);
-        }
-        catch (Exception)
-        {
-            return audioMedia;
-        }
-    }
-
-    private async Task<GameMedia> LoadGameMediaDetails(GameMedia gameMedia)
-    {
-        try
-        {
-            return await Task.FromResult(gameMedia);
-        }
-        catch (Exception)
-        {
-            return gameMedia;
-        }
-    }
-
-    private async Task<PictureMedia> LoadPictureMediaDetails(PictureMedia pictureMedia)
-    {
-        try
-        {
-            return await Task.FromResult(pictureMedia);
-        }
-        catch (Exception)
-        {
-            return pictureMedia;
-        }
-    }
-
-    private async Task<TextMedia> LoadTextMediaDetails(TextMedia textMedia)
-    {
-        try
-        {
-            return await Task.FromResult(textMedia);
-        }
-        catch (Exception)
-        {
-            return textMedia;
-        }
-    }
-
-    #endregion
-
     private async Task SaveMedia()
     {
-        if (_media == null) return;
+        if (_edit == null || _media == null || _saveProcessing) return;
 
         _saveProcessing = true;
         
         try
         {
-            // 将评分更新回 Media 对象
-            _media.Rating = _rating;
+            // 只修改整数星级发生变动的评分，保留站点导入的小数。
+            if ((int)_media.Rating != _rating) _media.Rating = _rating;
 
-            // 使用UpdateMediaAsync方法，它会处理分类变更情况
-            var updatedMedia = await MediaService.UpdateMediaAsync(_media);
-            
-            if (updatedMedia != null)
-            {
-                _media = updatedMedia;
-                Snackbar.Add("保存成功", Severity.Success);
-            }
-            else
-            {
-                Snackbar.Add("保存失败，服务端未返回更新数据", Severity.Error);
-            }
+            _edit = await MediaService.SaveEditAsync(_edit);
+            _isEditMode = false;
+            _descriptionEditor?.ExitEditMode();
+            Snackbar.Add("保存成功", Severity.Success);
         }
         catch (Exception ex)
         {
@@ -251,10 +159,6 @@ public partial class MediaPage : ComponentBase
         finally
         {
             _saveProcessing = false;
-            // 重新加载媒体信息
-            await LoadMedia();
-            _isEditMode = false;
-            _descriptionEditor?.ExitEditMode();
         }
     }
 
@@ -565,7 +469,7 @@ public partial class MediaPage : ComponentBase
             {
                 try
                 {
-                    await MediaService.RemoveMediaAsync(_media.Source);
+                    await MediaService.RunAsync(service => service.RemoveMediaAsync(_media.Id));
                     Snackbar.Add("媒体已删除", Severity.Success);
                     NavigationManager.NavigateTo("/");
                 }
@@ -816,47 +720,15 @@ public partial class MediaPage : ComponentBase
         await LoadMedia();
     }
 
-    // 刷新媒体数据
-    private async Task RefreshMedia()
+    private void CategoryChanged(Category newCategory)
     {
-        // 当收藏状态改变时刷新媒体数据
-        if (_media != null)
+        if (_media == null) return;
+        if (_media.Category.TopCategory != newCategory.TopCategory)
         {
-            _media = await MediaService.GetMediaAsync(_media.Id);
+            Snackbar.Add("暂不支持跨顶层分类转换。", Severity.Warning);
+            return;
         }
-    }
-
-    // 分类选择相关
-    private async Task CategoryChanged(Category newCategory)
-    {
-        if (_media != null && newCategory != null)
-        {
-            var oldTopCategory = _media.Category.TopCategory;
-            var newTopCategory = newCategory.TopCategory;
-            
-            // 更新分类
-            _media.Category = newCategory;
-            Snackbar.Add($"分类已更改为: {newCategory.Name}", Severity.Info);
-            
-            // 如果媒体类型更改，可能需要重新加载特定类型的详细信息
-            if (oldTopCategory != newTopCategory)
-            {
-                _media = newCategory.TopCategory switch
-                {
-                    TopCategory.Video => _media is VideoMedia vm ? vm : new VideoMedia(_media),
-                    TopCategory.Audio => _media is AudioMedia am ? am : new AudioMedia(_media),
-                    TopCategory.Game => _media is GameMedia gm ? gm : new GameMedia(_media),
-                    TopCategory.Picture => _media is PictureMedia pm ? pm : new PictureMedia(_media),
-                    TopCategory.Text => _media is TextMedia tm ? tm : new TextMedia(_media),
-                    _ => _media
-                };
-                
-                Snackbar.Add($"媒体类型已转换为: {GetMediaTypeName(newTopCategory)}", Severity.Warning);
-                Snackbar.Add("需要保存更改才能完成转换", Severity.Info);
-                
-                StateHasChanged();
-            }
-        }
+        _media.Category = newCategory;
     }
 
     // 打开添加链接对话框
@@ -1010,28 +882,13 @@ public partial class MediaPage : ComponentBase
             var currentIds = _media.RelatedMedias.Select(m => m.Id).ToHashSet();
             var selectedIds = selectedMedias.Select(m => m.Id).ToHashSet();
 
-            var toAdd = selectedMedias.Where(m => !currentIds.Contains(m.Id)).ToList();
-            var toRemove = _media.RelatedMedias.Where(m => !selectedIds.Contains(m.Id)).ToList();
+            var toAdd = selectedIds.Except(currentIds).ToList();
+            var toRemove = currentIds.Except(selectedIds).ToList();
+            if (toAdd.Count == 0 && toRemove.Count == 0) return;
+            _media.RelatedMedias = await MediaService.RunAsync(service =>
+                service.UpdateRelatedMediasAsync(_media.Id, toAdd, toRemove));
 
-            // 添加新的关联（双向）
-            foreach (var media in toAdd)
-            {
-                await MediaService.AddRelatedMediaAsync(_media.Id, media.Id);
-            }
-
-            // 移除取消的关联（双向）
-            foreach (var media in toRemove)
-            {
-                await MediaService.RemoveRelatedMediaAsync(_media.Id, media.Id);
-            }
-
-            // 重新加载媒体数据
-            await LoadMedia();
-
-            if (toAdd.Count > 0 || toRemove.Count > 0)
-            {
-                Snackbar.Add($"相关媒体已更新（添加 {toAdd.Count} 个，移除 {toRemove.Count} 个）", Severity.Success);
-            }
+            Snackbar.Add($"相关媒体已更新（添加 {toAdd.Count} 个，移除 {toRemove.Count} 个）", Severity.Success);
         }
         catch (Exception ex)
         {
@@ -1069,10 +926,8 @@ public partial class MediaPage : ComponentBase
 
         try
         {
-            await MediaService.RemoveRelatedMediaAsync(_media.Id, relatedMedia.Id);
-
-            // 重新加载媒体数据
-            await LoadMedia();
+            _media.RelatedMedias = await MediaService.RunAsync(service =>
+                service.UpdateRelatedMediasAsync(_media.Id, [], [relatedMedia.Id]));
 
             Snackbar.Add($"已移除相关媒体: {relatedMedia.Title}", Severity.Info);
         }

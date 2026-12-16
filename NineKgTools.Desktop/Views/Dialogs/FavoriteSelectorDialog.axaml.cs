@@ -5,6 +5,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using FluentAvalonia.UI.Controls;
 using NineKgTools.Core.Models.Favorites;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Dialogs;
@@ -23,7 +24,7 @@ public partial class FavoriteSelectorDialog : UserControl
     public static async Task<List<Favorite>?> ShowAsync(
         IReadOnlyList<Favorite> initialSelected,
         bool allowMultiSelect,
-        FavoriteService favoriteService)
+        ScopedOperation<FavoriteService> favoriteService)
     {
         ArgumentNullException.ThrowIfNull(favoriteService);
 
@@ -61,7 +62,7 @@ public partial class FavoriteSelectorDialog : UserControl
         {
             try
             {
-                var all = await favoriteService.GetAllFavoritesAsync();
+                var all = await favoriteService.RunAsync(service => service.GetAllFavoritesAsync());
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     ctx.Initialize(all, initialSelected);

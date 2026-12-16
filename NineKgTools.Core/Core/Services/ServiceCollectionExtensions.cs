@@ -38,6 +38,8 @@ public static class ServiceCollectionExtensions
 #nullable disable
         IServiceCollection AddNineKgToolsService(this IServiceCollection services)
     {
+        services.AddSingleton(typeof(ScopedOperation<>));
+
         // 添加统一任务服务
         services.AddSingleton<UnifiedTaskService>();
         services.AddSingleton<TaskMetadataStore>();
@@ -149,7 +151,6 @@ public static class ServiceCollectionExtensions
         await services.GetRequiredService<TagService>().InitializeTagsDbFromYaml();
         await services.GetRequiredService<CategoryService>().InitializeCategoriesDb();
         await services.GetRequiredService<FavoriteService>().InitializeFavoritesDb();
-        await services.GetRequiredService<SourceService>().InitializeMediaSourcesDb();
         
         // 初始化向量数据库（如果启用）
         var config = services.GetRequiredService<Config>();

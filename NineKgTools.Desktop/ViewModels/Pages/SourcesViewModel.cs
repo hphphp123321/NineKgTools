@@ -72,6 +72,8 @@ public partial class SourcesViewModel : PageViewModelBase
         return Task.CompletedTask;
     }
 
+    public override Task OnResumeAsync() => OnEnterAsync();
+
     public override Task OnLeaveAsync()
     {
         _dispatcher.TaskSubmitted -= OnTaskSubmitted;

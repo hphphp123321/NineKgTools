@@ -1,3 +1,4 @@
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using System;
 using System.Linq;
@@ -32,10 +33,10 @@ namespace NineKgTools.Desktop.Services;
 public class IdentificationFlowService
 {
     private readonly Config _config;
-    private readonly FilesService _filesService;
-    private readonly WebsiteService _websiteService;
+    private readonly ScopedOperation<FilesService> _filesService;
+    private readonly ScopedOperation<WebsiteService> _websiteService;
 
-    public IdentificationFlowService(Config config, FilesService filesService, WebsiteService websiteService)
+    public IdentificationFlowService(Config config, ScopedOperation<FilesService> filesService, ScopedOperation<WebsiteService> websiteService)
     {
         _config = config;
         _filesService = filesService;
@@ -63,7 +64,7 @@ public class IdentificationFlowService
             initOpts.SkipCache = true;            // 重识别强制跳缓存（与 Web SourceDetailPage 一致）
         }
 
-        var availableWebsites = _websiteService.WebsiteNameMap.Keys.ToList();
+        var availableWebsites = _websiteService.Run(service => service.WebsiteNameMap.Keys.ToList());
 
         IdentificationOptions? options;
         try
@@ -114,7 +115,7 @@ public class IdentificationFlowService
         {
             try
             {
-                media = await _filesService.GetMediaByPath(path, options, reporter, cts.Token);
+                media = await _filesService.RunAsync(service => service.GetMediaByPath(path, options, reporter, cts.Token));
             }
             catch (OperationCanceledException)
             {
@@ -166,7 +167,7 @@ public class IdentificationFlowService
 
         try
         {
-            await _filesService.AddMediaToDatabase(media);
+            await _filesService.RunAsync(service => service.AddMediaToDatabase(media));
             Log.Information("交互式识别入库成功：{Title} ({Path})", media.Title, path);
             return IdentificationFlowResult.Imported;
         }

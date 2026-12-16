@@ -5,6 +5,7 @@ using NineKgTools.Components.FileExplorer;
 using NineKgTools.Components.Medias;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
 using NineKgTools.Core.Services.Source;
@@ -14,12 +15,12 @@ namespace NineKgTools.Pages.Medias;
 
 public partial class MediaOverviewPage : ComponentBase
 {
-    [Inject] private MediaDbContext DbContext { get; set; } = null!;
+    [Inject] private IDbContextFactory<MediaDbContext> DbContextFactory { get; set; } = null!;
     [Inject] private NavigationManager NavigationManager { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
     [Inject] private IDialogService DialogService { get; set; } = null!;
-    [Inject] private SourceService SourceService { get; set; } = null!;
-    [Inject] private MediaService MediaService { get; set; } = null!;
+    [Inject] private ScopedOperation<SourceService> SourceService { get; set; } = null!;
+    [Inject] private ScopedOperation<MediaService> MediaService { get; set; } = null!;
 
     [Parameter] public string? Category { get; set; }
 
@@ -118,7 +119,8 @@ public partial class MediaOverviewPage : ComponentBase
         try
         {
             // 获取各分类统计
-            var stats = await DbContext.Medias
+            await using var db = await DbContextFactory.CreateDbContextAsync();
+            var stats = await db.Medias
                 .GroupBy(m => m.Category.TopCategory)
                 .Select(g => new { Category = g.Key, Count = g.Count() })
                 .ToListAsync();

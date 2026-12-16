@@ -4,6 +4,7 @@ using NineKgTools.Components.Common;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
@@ -14,8 +15,7 @@ namespace NineKgTools.Pages;
 
 public partial class Home : ComponentBase, IDisposable
 {
-    [Inject] private MediaService MediaService { get; set; } = null!;
-    [Inject] private FavoriteService FavoriteService { get; set; } = null!;
+    [Inject] private ScopedOperation<MediaService> MediaService { get; set; } = null!;
     [Inject] private IDbContextFactory<MediaDbContext> DbContextFactory { get; set; } = null!;
 
     // 统计数据
@@ -139,7 +139,7 @@ public partial class Home : ComponentBase, IDisposable
             SortOption = MediaSortOption.StoreDateDesc
         };
 
-        var pagedResult = MediaService.GetPagedMediaList(parameters);
+        var pagedResult = MediaService.Run(service => service.GetPagedMediaList(parameters));
         _recentMedia = pagedResult.ToList();
         return Task.CompletedTask;
     }

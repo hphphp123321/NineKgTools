@@ -107,19 +107,21 @@ public class PendingIdentificationService
         return MediaBaseJsonSerializer.Deserialize(entry.MediaBaseJson, entry.MediaSource);
     }
 
-    /// <summary>
-    /// 删除指定 MediaSource 的 pending 识别结果。
-    /// </summary>
-    public async Task RemoveBySourceIdAsync(int mediaSourceId, CancellationToken ct = default)
+    /// <summary>同一事务中核对待入库状态、丢弃结果并按用户操作保留或移除来源。</summary>
+    public async Task DiscardAsync(int sourceId, bool removeSource, CancellationToken ct = default)
     {
-        var entry = await _dbContext.PendingIdentifications
-            .FirstOrDefaultAsync(p => p.MediaSourceId == mediaSourceId, ct);
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+        var entry = await _dbContext.PendingIdentifications.Include(p => p.MediaSource)
+            .SingleOrDefaultAsync(p => p.MediaSourceId == sourceId
+                && !p.MediaSource!.InDatabase && p.MediaSource.MediaBase == null, ct);
+        if (entry?.MediaSource == null)
+            throw new MediaConflictException("此识别结果已被处理，请刷新后重试。");
 
-        if (entry != null)
-        {
-            _dbContext.PendingIdentifications.Remove(entry);
-            await _dbContext.SaveChangesAsync(ct);
-        }
+        _dbContext.PendingIdentifications.Remove(entry);
+        if (removeSource) _dbContext.MediaSources.Remove(entry.MediaSource);
+        else entry.MediaSource.Identified = false;
+        await _dbContext.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
     }
 
     /// <summary>

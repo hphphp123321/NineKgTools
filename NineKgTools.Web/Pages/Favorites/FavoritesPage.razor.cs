@@ -3,6 +3,7 @@ using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Medias;
 using NineKgTools.Core.Models.Favorites;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Media.QueryParameters;
 
@@ -10,7 +11,7 @@ namespace NineKgTools.Pages.Favorites;
 
 public partial class FavoritesPage : ComponentBase
 {
-    [Inject] FavoriteService FavoriteService { get; set; } = null!;
+    [Inject] ScopedOperation<FavoriteService> FavoriteService { get; set; } = null!;
     [Inject] IDialogService DialogService { get; set; } = null!;
     [Inject] ISnackbar Snackbar { get; set; } = null!;
 
@@ -53,7 +54,7 @@ public partial class FavoritesPage : ComponentBase
         {
             var name = _newFavoriteName.Trim();
             var newFavorite = new Favorite { Name = name };
-            await FavoriteService.AddFavoriteAsync(newFavorite);
+            await FavoriteService.RunAsync(service => service.AddFavoriteAsync(newFavorite));
             Snackbar.Add($"成功创建收藏夹: {name}", Severity.Success);
             _createPopoverOpen = false;
             _newFavoriteName = "";
@@ -72,7 +73,7 @@ public partial class FavoritesPage : ComponentBase
     // 重命名收藏夹相关方法
     private void ToggleRenameFavoritePopover(Favorite favorite)
     {
-        if (favorite.Id == StaticFavorites.DefaultFavorite.Id)
+        if (favorite.Id == StaticFavorites.DefaultFavoriteId)
         {
             Snackbar.Add("默认收藏夹不能重命名", Severity.Warning);
             return;
@@ -98,7 +99,7 @@ public partial class FavoritesPage : ComponentBase
         try
         {
             favorite.Name = newName.Trim();
-            await FavoriteService.UpdateFavoriteAsync(favorite);
+            await FavoriteService.RunAsync(service => service.UpdateFavoriteAsync(favorite));
             Snackbar.Add("收藏夹重命名成功", Severity.Success);
             _renamePopoverOpen = false;
             _favoriteToRename = null;
@@ -124,7 +125,7 @@ public partial class FavoritesPage : ComponentBase
 
         try
         {
-            _favorites = await FavoriteService.GetAllFavoritesAsync();
+            _favorites = await FavoriteService.RunAsync(service => service.GetAllFavoritesAsync());
 
             // 如果之前有选中的收藏夹，重新选择它
             if (_selectedFavorite != null)
@@ -165,7 +166,7 @@ public partial class FavoritesPage : ComponentBase
     
     private async Task OpenDeleteFavoriteDialog(Favorite favorite)
     {
-        if (favorite.Id == StaticFavorites.DefaultFavorite.Id)
+        if (favorite.Id == StaticFavorites.DefaultFavoriteId)
         {
             Snackbar.Add("默认收藏夹不能删除", Severity.Warning);
             return;
@@ -193,7 +194,7 @@ public partial class FavoritesPage : ComponentBase
         _isSubmitting = true;
         try
         {
-            await FavoriteService.RemoveFavoriteAsync(favorite.Id);
+            await FavoriteService.RunAsync(service => service.RemoveFavoriteAsync(favorite.Id));
             Snackbar.Add("收藏夹删除成功", Severity.Success);
 
             if (_selectedFavorite?.Id == favorite.Id)

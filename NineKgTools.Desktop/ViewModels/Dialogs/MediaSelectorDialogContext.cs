@@ -7,6 +7,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using Serilog;
@@ -25,7 +26,7 @@ namespace NineKgTools.Desktop.ViewModels.Dialogs;
 /// </summary>
 public partial class MediaSelectorDialogContext : ObservableObject
 {
-    private readonly MediaService _mediaService;
+    private readonly ScopedOperation<MediaService> _mediaService;
     private readonly ImageCacheService _imageCache;
 
     /// <summary>caller 传入的"自己"媒体 Id，搜索时强制排除——避免媒体跟自己关联</summary>
@@ -62,7 +63,7 @@ public partial class MediaSelectorDialogContext : ObservableObject
     private CancellationTokenSource? _searchCts;
 
     public MediaSelectorDialogContext(
-        MediaService mediaService,
+        ScopedOperation<MediaService> mediaService,
         ImageCacheService imageCache,
         int? excludeMediaId,
         System.Collections.Generic.IReadOnlyList<MediaBase> initialSelected)
@@ -103,7 +104,7 @@ public partial class MediaSelectorDialogContext : ObservableObject
         IsLoading = true;
         try
         {
-            var list = await _mediaService.SearchMediaByTitleAsync(query, 50, ExcludeMediaId);
+            var list = await _mediaService.RunAsync(service => service.SearchMediaByTitleAsync(query, 50, ExcludeMediaId));
             if (token.IsCancellationRequested) return;
 
             Results.Clear();

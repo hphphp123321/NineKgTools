@@ -175,7 +175,7 @@
                                              Color="Color.Tertiary"
                                              Size="Size.Small"
                                              OnClick="@(() => ToggleRenameFavoritePopover(_selectedFavorite))"
-                                             Disabled="@(_selectedFavorite.Id == StaticFavorites.DefaultFavorite.Id)"/>
+                                             Disabled="@(_selectedFavorite.Id == StaticFavorites.DefaultFavoriteId)"/>
                             </MudTooltip>
                             @if (_renamePopoverOpen)
                             {
@@ -225,7 +225,7 @@
                                          Color="Color.Error"
                                          Size="Size.Small"
                                          OnClick="@(() => OpenDeleteFavoriteDialog(_selectedFavorite))"
-                                         Disabled="@(_selectedFavorite.Id == StaticFavorites.DefaultFavorite.Id)" />
+                                         Disabled="@(_selectedFavorite.Id == StaticFavorites.DefaultFavoriteId)" />
                         </MudTooltip>
                     </TitleActions>
                 </MediaShownView>

@@ -14,24 +14,22 @@ using NineKgTools.Core.Models.Media.Picture;
 using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.AI;
 using NineKgTools.Core.Services.Favorites;
-using NineKgTools.Core.Services.Files;
-using NineKgTools.Core.Services.Images;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
-using Microsoft.EntityFrameworkCore;
-using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Services.Source;
 using Serilog;
 
 namespace NineKgTools.Desktop.ViewModels.Pages;
 
 /// <summary>
 /// 媒体详情 VM。Phase 1.3 起从只读升级为可编辑——IsEditMode 切换主操作按钮组与
-/// 各字段控件（TextBlock vs TextBox / chip vs 选择器入口）。Save 走 MediaService.UpdateMediaAsync，
-/// Delete 走 RemoveMediaAsync(id)，编辑过程中字段值是 ViewModel 的 draft；Cancel 时从 _media 恢复。
+/// 各字段控件（TextBlock vs TextBox / chip vs 选择器入口）。Save 走 MediaService.SaveEditAsync，
+/// Delete 走 RemoveMediaAsync(id)，编辑过程中字段值是 ViewModel 的 draft；取消时重读当前记录。
 ///
 /// **双模式 host**（v2 升级）：
 /// - <see cref="MediaDetailMode.EmbeddedPage"/>：主窗内嵌页（默认，与 Web /media/{id} 体验一致）
@@ -41,20 +39,19 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 /// </summary>
 public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageViewModelBase
 {
-    private readonly MediaService _mediaService;
+    private readonly ScopedOperation<MediaService> _mediaService;
     private readonly ImageCacheService _imageCache;
-    private readonly ImageService _imageService;
-    private readonly FilesService _filesService;
-    private readonly TagService _tagService;
-    private readonly NineKgTools.Core.Services.Media.CreatorService _creatorService;
-    private readonly FavoriteService _favoriteService;
-    private readonly OpenaiService _openaiService;
+    private readonly ScopedOperation<TagService> _tagService;
+    private readonly ScopedOperation<CreatorService> _creatorService;
+    private readonly ScopedOperation<FavoriteService> _favoriteService;
+    private readonly ScopedOperation<OpenaiService> _openaiService;
     private readonly NavigationService _navigationService;
     private readonly IdentificationFlowService _identificationFlow;
-    private readonly IDbContextFactory<MediaDbContext> _dbFactory;
+    private readonly ScopedOperation<SourceService> _sources;
     private readonly WindowManager _windowManager;
     private readonly DesktopPreferences _preferences;
-    private MediaBase? _media;
+    private MediaEdit? _edit;
+    private MediaBase? _media => _edit?.Draft;
 
     // ===== 编辑模式临时状态（draft）—— 进入编辑时初始化、Save/Cancel 时清空 =====
     private List<Tag> _editingTags = new();
@@ -62,8 +59,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     private Category? _editingCategory;
 
     /// <summary>
-    /// 图片 draft 列表——增删图片只动这个，Save 时 diff 旧 _media.Pictures 算出
-    /// 增量（新增→AddOrFindImagesAsync 入库；移除→RemoveImageAsync 删 db + 文件）。
+    /// 编辑中的图片列表。保存时在同一事务内写入新增图片与关联。
     /// 元素来自两类来源：1) EnterEdit 时从 _media.Pictures 拷贝（已入库实体）
     /// 2) AddPicture 命令新建（id=0、带 Content byte[]）。
     /// </summary>
@@ -490,36 +486,30 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     public Geometry? CategoryIcon => TopCategoryStyles.ResolveIconGeometry(TopCategory);
 
     public MediaDetailViewModel(
-        MediaService mediaService,
+        ScopedOperation<MediaService> mediaService,
         ImageCacheService imageCache,
-        ImageService imageService,
-        FilesService filesService,
-        TagService tagService,
-        NineKgTools.Core.Services.Media.CreatorService creatorService,
-        FavoriteService favoriteService,
-        OpenaiService openaiService,
+        ScopedOperation<TagService> tagService,
+        ScopedOperation<CreatorService> creatorService,
+        ScopedOperation<FavoriteService> favoriteService,
+        ScopedOperation<OpenaiService> openaiService,
         NavigationService navigationService,
         IdentificationFlowService identificationFlow,
-        IDbContextFactory<MediaDbContext> dbFactory,
+        ScopedOperation<SourceService> sources,
         WindowManager windowManager,
         DesktopPreferences preferences)
     {
         _mediaService = mediaService;
         _imageCache = imageCache;
-        _imageService = imageService;
-        _filesService = filesService;
         _tagService = tagService;
         _creatorService = creatorService;
         _favoriteService = favoriteService;
         _openaiService = openaiService;
         _navigationService = navigationService;
         _identificationFlow = identificationFlow;
-        _dbFactory = dbFactory;
+        _sources = sources;
         _windowManager = windowManager;
         _preferences = preferences;
-        // 初始同步 + 订阅用户在 Settings 里 toggle 的实时变化
         UseGlassBackground = preferences.UseGlassBackground;
-        preferences.UseGlassBackgroundChanged += OnUseGlassBackgroundChanged;
     }
 
     private async void OnUseGlassBackgroundChanged(object? sender, EventArgs e)
@@ -564,15 +554,23 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     /// 模式一致——避免 sync configureBeforeEnter 内 fire-and-forget 与 OnEnterAsync 的 race。</summary>
     public override async Task OnEnterAsync()
     {
-        // 同步 CanGoBack + 订阅变化（NavigationService 历史栈是单 Singleton 共享状态）
-        CanGoBack = _navigationService.CanGoBack;
-        _navigationService.CanGoBackChanged += OnNavigationCanGoBackChanged;
+        await OnResumeAsync();
 
         if (_pendingMediaId is int id && id > 0)
         {
             _pendingMediaId = null; // 消费一次性参数
             await LoadAsync(id);
         }
+    }
+
+    public override Task OnResumeAsync()
+    {
+        CanGoBack = _navigationService.CanGoBack;
+        _navigationService.CanGoBackChanged += OnNavigationCanGoBackChanged;
+        _preferences.UseGlassBackgroundChanged += OnUseGlassBackgroundChanged;
+        if (UseGlassBackground != _preferences.UseGlassBackground)
+            OnUseGlassBackgroundChanged(this, EventArgs.Empty);
+        return Task.CompletedTask;
     }
 
     public override Task OnLeaveAsync()
@@ -597,13 +595,13 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
         try
         {
-            var media = await _mediaService.GetMediaAsync(mediaId);
+            _edit = await _mediaService.LoadEditAsync(mediaId);
+            var media = _edit?.Draft;
             if (media is null)
             {
                 LoadError = "找不到该媒体。";
                 return;
             }
-            _media = media;
             ApplyToProperties(media);
 
             // 异步加载封面（不阻塞 UI 显示其他字段）
@@ -817,20 +815,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             if (string.IsNullOrEmpty(path))
                 return;
 
-            // 持久化到 DB —— Web 那边是直接改 _source.EntryFilePath + DbContext.SaveChangesAsync，
-            // 桌面端注入了 IDbContextFactory（Scoped DbContext 用完即释放），同样模式
-            var sourceId = _media.Source.Id;
-            await using (var db = await _dbFactory.CreateDbContextAsync())
-            {
-                var tracked = await db.MediaSources.FirstOrDefaultAsync(s => s.Id == sourceId);
-                if (tracked is null)
-                {
-                    Log.Warning("SetEntryFileAsync: MediaSource not found Id={Id}", sourceId);
-                    return;
-                }
-                tracked.EntryFilePath = path;
-                await db.SaveChangesAsync();
-            }
+            await _sources.RunAsync(service => service.SetEntryFileAsync(_media.Source, path));
 
             // 同步内存模型 + UI
             _media.Source.EntryFilePath = path;
@@ -839,6 +824,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         }
         catch (Exception ex)
         {
+            SaveError = ex is MediaConflictException ? ex.Message : "保存入口文件失败。";
             Log.Error(ex, "SetEntryFileAsync 失败 MediaId={MediaId}", _media?.Id);
         }
     }
@@ -890,11 +876,15 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
     // ========== 相关媒体（与 Web MediaPage 即时持久化语义一致） ==========
 
-    /// <summary>编辑模式下点 [+ 添加关联] 触发：弹 MediaSelectorDialog 让用户多选，
-    /// diff 出 toAdd/toRemove 分别调 MediaService.AddRelatedMediaAsync / RemoveRelatedMediaAsync
-    /// （双向关联），完成后 reload 当前媒体让 UI 拿到新 RelatedMedias。
-    /// 与 Web ProcessRelatedMediasSelection 同款，**不走 draft**：双向关联涉及对方媒体的数据，
-    /// 纯前端 draft 无法表达完整语义。用户感知 = "改完关闭就生效"。</summary>
+    private async Task UpdateRelatedMediasAsync(IEnumerable<int> add, IEnumerable<int> remove)
+    {
+        if (_media == null) return;
+        _media.RelatedMedias = await _mediaService.RunAsync(service =>
+            service.UpdateRelatedMediasAsync(_media.Id, add, remove));
+        RelatedMedias = new(_media.RelatedMedias.Select(m => RelatedMediaItemViewModel.From(m, _imageCache)));
+    }
+
+    /// <summary>即时更新双向关联，保留标题等尚未保存的编辑内容。</summary>
     [RelayCommand]
     private async Task AddRelatedMediaAsync()
     {
@@ -916,19 +906,15 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             var toAdd = selectedSet.Except(currentIds).ToList();
             var toRemove = currentIds.Except(selectedSet).ToList();
 
-            foreach (var id in toAdd)
-                await _mediaService.AddRelatedMediaAsync(_media.Id, id);
-            foreach (var id in toRemove)
-                await _mediaService.RemoveRelatedMediaAsync(_media.Id, id);
-
-            if (_media.Id > 0)
-                await LoadAsync(_media.Id);
+            if (toAdd.Count == 0 && toRemove.Count == 0) return;
+            await UpdateRelatedMediasAsync(toAdd, toRemove);
 
             Log.Information("关联媒体已更新 MediaId={Id} 新增={Add} 移除={Remove}",
                 _media.Id, toAdd.Count, toRemove.Count);
         }
         catch (Exception ex)
         {
+            SaveError = ex is MediaConflictException ? ex.Message : "更新关联媒体失败。";
             Log.Error(ex, "更新关联媒体失败 MediaId={Id}", _media?.Id);
         }
     }
@@ -951,15 +937,12 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
         try
         {
-            await _mediaService.RemoveRelatedMediaAsync(_media.Id, item.Id);
-            RelatedMedias.Remove(item);
-            _media.RelatedMedias?.RemoveAll(m => m.Id == item.Id);
-            OnPropertyChanged(nameof(HasRelatedMedias));
-            OnPropertyChanged(nameof(ShowRelatedMediasSection));
+            await UpdateRelatedMediasAsync([], [item.Id]);
             Log.Information("已移除关联媒体 MediaId={Id} RelatedId={Rid}", _media.Id, item.Id);
         }
         catch (Exception ex)
         {
+            SaveError = ex is MediaConflictException ? ex.Message : "移除关联媒体失败。";
             Log.Error(ex, "移除关联媒体失败 MediaId={Id} RelatedId={Rid}", _media.Id, item.Id);
         }
     }
@@ -1053,7 +1036,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     }
 
     [RelayCommand]
-    private void CancelEdit()
+    private async Task CancelEditAsync()
     {
         if (!IsEditMode) return;
         _editingTags = new();
@@ -1073,9 +1056,9 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         EditingReleaseDate = null;
         SaveError = null;
 
-        // 字段从 _media 还原（包括 Pictures、Creators 各职责——ApplyToProperties 内部分发）
-        if (_media is not null) ApplyToProperties(_media);
+        // 社团和封面也可能已改动。丢弃整份草稿，重新读取当前版本。
         IsEditMode = false;
+        if (_media is not null) await LoadAsync(_media.Id);
     }
 
     /// <summary>编辑模式下点击社团 chip / "+ 添加社团"占位 → 弹 CircleSelectorDialog 从已有 Circle 列表挑一个。
@@ -1344,23 +1327,20 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     [RelayCommand]
     private async Task SaveAsync()
     {
-        if (_media is null || !IsEditMode || IsSaving) return;
+        if (_edit is null || _media is null || !IsEditMode || IsSaving) return;
         IsSaving = true;
         SaveError = null;
 
         try
         {
-            // 图片操作也会触发 SaveChanges，在改动跟踪对象前先检查冲突。
-            var title = string.IsNullOrWhiteSpace(Title) ? _media.Title : Title.Trim();
-            await _mediaService.ValidateEditAsync(_media.Id, title, (_editingCategory ?? _media.Category).TopCategory);
-            _media.Title = title;
+            _media.Title = string.IsNullOrWhiteSpace(MediaTitle) ? _media.Title : MediaTitle.Trim();
             _media.Summary = string.IsNullOrWhiteSpace(Summary) ? "暂无简介" : Summary.Trim();
             // _media.Description 不再写——桌面端已取消该字段 UI，避免覆盖识别源 / Web 端编辑结果
             _media.Rating = Math.Clamp(Rating, 0f, 5f);
 
             if (_editingCategory is not null) _media.Category = _editingCategory;
 
-            // 多对多关系用清空+加回保证 EF 正确 detect 变化
+            // 草稿只包含本次选中的关系，保存时再按 ID 解析。
             _media.Tags.Clear();
             foreach (var t in _editingTags) _media.Tags.Add(t);
 
@@ -1381,16 +1361,13 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             // 发售日期：DatePicker 返回 DateTimeOffset?，转 DateTime?
             _media.ReleaseDate = EditingReleaseDate?.DateTime;
 
-            // 图片增删：按 Id 比 _media.Pictures（旧）和 _editingPictures（draft）的差集
-            // - 删除：旧里有、新 list 里没的入库实体 → ImageService.RemoveImageAsync 清 db + 文件
-            // - 新增：_editingPictures 里 Id==0 且带 Content 的 → ImageService.AddOrFindImagesAsync 入库 + 算 hash + 落 cache
-            await ApplyPictureDiffAsync(_media);
-
-            await _mediaService.UpdateMediaAsync(_media);
+            _media.Pictures = _editingPictures.ToList();
+            _edit = await _mediaService.SaveEditAsync(_edit);
             Log.Information("MediaDetail 保存成功：mediaId={Id}, title={Title}", _media.Id, _media.Title);
 
-            // 重载（拿到 db 真实状态——比如 SyncCreators 后的 Creators 字段）
-            await LoadAsync(_media.Id);
+            IsEditMode = false;
+            ApplyToProperties(_edit.Draft);
+            if (_edit.Draft.Poster is { } poster) await LoadCoverAsync(poster.Name);
         }
         catch (Exception ex)
         {
@@ -1419,7 +1396,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
         try
         {
-            await _mediaService.RemoveMediaAsync(_media.Id);
+            await _mediaService.RunAsync(service => service.RemoveMediaAsync(_media.Id));
             Log.Information("MediaDetail 已删除：mediaId={Id}", _media.Id);
             DeleteCompleted?.Invoke(this, EventArgs.Empty);
         }
@@ -1498,17 +1475,17 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     [RelayCommand]
     private async Task EditFavoritesAsync()
     {
-        if (_media is null) return;
+        if (_edit is not { } edit) return;
         try
         {
             var current = IsEditMode
                 ? _editingFavorites
-                : (_media.Favorites?.ToList() ?? new List<Favorite>());
+                : edit.Draft.Favorites.ToList();
             var result = await FavoriteSelectorDialog.ShowAsync(
                 current,
                 allowMultiSelect: true,
                 _favoriteService);
-            if (result is null) return;
+            if (result is null || _edit != edit) return;
 
             if (IsEditMode)
             {
@@ -1519,13 +1496,21 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             }
             else
             {
-                // 非编辑模式：立即写回 _media + UpdateMediaAsync 持久化
-                _media.Favorites.Clear();
-                foreach (var f in result) _media.Favorites.Add(f);
-                await _mediaService.UpdateMediaAsync(_media);
+                // 非编辑模式：立即写回 _media + SaveEditAsync 持久化
+                var original = edit.Draft.Favorites;
+                try
+                {
+                    edit.Draft.Favorites = result;
+                    _edit = await _mediaService.SaveEditAsync(edit);
+                }
+                catch
+                {
+                    edit.Draft.Favorites = original;
+                    throw;
+                }
                 FavoritePills = new ObservableCollection<FavoritePillViewModel>(
                     result.Select(f => new FavoritePillViewModel(f.Name)));
-                Log.Information("收藏夹更新（非编辑模式）：mediaId={Id}, count={N}", _media.Id, result.Count);
+                Log.Information("收藏夹更新（非编辑模式）：mediaId={Id}, count={N}", edit.Draft.Id, result.Count);
             }
         }
         catch (Exception ex)
@@ -1544,7 +1529,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         SaveError = null;
         try
         {
-            var translated = await _openaiService.Translate(Summary, "中文");
+            var translated = await _openaiService.RunAsync(service => service.Translate(Summary, "中文"));
             if (string.IsNullOrEmpty(translated))
             {
                 SaveError = "翻译失败：可能未启用 AI 或返回空。请到设置启用 AI + 配置 OpenAI Key。";
@@ -1598,7 +1583,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
     /// <summary>添加图片：弹文件选择 → 读 byte[] → 新建 Image 实例（带 Content + GUID 临时 Name）→
     /// 同步加进 _editingPictures（draft）和 Pictures（VM 列表，立即在 UI 显示）。
-    /// 实际入库 + cache 文件落地由 SaveAsync 里 ApplyPictureDiffAsync 调 ImageService 处理。</summary>
+    /// 保存时由 MediaService 在同一事务中处理新增图片。</summary>
     [RelayCommand]
     private async Task AddPictureAsync()
     {
@@ -1666,8 +1651,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     }
 
     /// <summary>删除指定图片（缩略图 / 主图右上 × 按钮触发）。弹 NineKgConfirmDialog 确认后从
-    /// _editingPictures + Pictures 同步移除；真正从 db 移除 + 删 cache 文件由 SaveAsync 里
-    /// ApplyPictureDiffAsync 处理（给 Cancel 留撤销机会）。CommandParameter 为目标 VM——null 时
+    /// 同步移除草稿和界面中的图片，保存时解除图片关联。CommandParameter 为目标 VM，null 时
     /// 兜底取 SelectedPicture（主图区 × 按钮可省略 CommandParameter）。</summary>
     [RelayCommand]
     private async Task RemovePictureAsync(MediaPictureItemViewModel? item)
@@ -1732,69 +1716,6 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         OnPropertyChanged(nameof(ShowEmptyPicturesHint));
     }
 
-    /// <summary>SaveAsync 调用：根据 _editingPictures（draft）和 _media.Pictures（旧）计算增删。
-    /// - 删除：旧里有的入库实体（Id>0），不在 draft 里 → 调 ImageService.RemoveImageAsync 清 db + 文件
-    /// - 新增：draft 里 Id==0（带 Content）→ 调 ImageService.AddOrFindImagesAsync 入库 + 算 hash + 落 cache，拿回 db 实体
-    /// - 保留：draft 里 Id>0 的——直接复用引用
-    /// 最后把汇总的 list set 回 _media.Pictures（让 UpdateMediaAsync 持久化关联）。</summary>
-    private async Task ApplyPictureDiffAsync(MediaBase media)
-    {
-        var oldPictures = media.Pictures ?? new List<Core.Models.Media.Image>();
-        var draftIds = new HashSet<int>(_editingPictures.Where(p => p.Id > 0).Select(p => p.Id));
-
-        // 1. 删除：旧里有 db record、不在 draft 里
-        var toRemove = oldPictures.Where(p => p.Id > 0 && !draftIds.Contains(p.Id)).ToList();
-        foreach (var pic in toRemove)
-        {
-            try
-            {
-                await _imageService.RemoveImageAsync(pic);
-                Log.Information("ApplyPictureDiffAsync: 删除图片 id={Id} name={Name}", pic.Id, pic.Name);
-            }
-            catch (Exception ex)
-            {
-                Log.Warning(ex, "ApplyPictureDiffAsync: 删除图片失败 id={Id}", pic.Id);
-            }
-        }
-
-        // 2. 新增：draft 里 Id==0 + 带 Content 的——走 ImageService 入库 + 落 cache
-        var toAdd = _editingPictures.Where(p => p.Id == 0 && p.Content is { Length: > 0 }).ToList();
-        var keepExisting = _editingPictures.Where(p => p.Id > 0).ToList();
-        var addedDbEntities = new List<Core.Models.Media.Image>();
-        if (toAdd.Count > 0)
-        {
-            try
-            {
-                addedDbEntities = await _imageService.AddOrFindImagesAsync(toAdd, media.Title);
-                Log.Information("ApplyPictureDiffAsync: 新增 {N} 张图片入库（mediaId={Id}）", addedDbEntities.Count, media.Id);
-            }
-            catch (Exception ex)
-            {
-                Log.Warning(ex, "ApplyPictureDiffAsync: 新图入库失败 mediaId={Id}", media.Id);
-            }
-        }
-
-        // 3. 汇总：保留旧 + 新增 db 实体——按 draft 里的顺序映射，保证 UI 顺序与编辑顺序一致
-        var finalList = new List<Core.Models.Media.Image>();
-        foreach (var draftPic in _editingPictures)
-        {
-            if (draftPic.Id > 0)
-            {
-                finalList.Add(draftPic);
-            }
-            else
-            {
-                // 用 hash 找回对应 db entity（AddOrFindImagesAsync 已按 hash 去重）
-                var dbEntity = addedDbEntities.FirstOrDefault(e => e.Hash == draftPic.Hash);
-                if (dbEntity is not null) finalList.Add(dbEntity);
-            }
-        }
-        // 注意：用 Clear + Add 维护 EF tracker——直接 set 引用替换在 EF 上 track 行为不稳定
-        media.Pictures ??= new List<Core.Models.Media.Image>();
-        media.Pictures.Clear();
-        foreach (var p in finalList) media.Pictures.Add(p);
-    }
-
     [RelayCommand]
     private async Task ChangePosterAsync()
     {
@@ -1829,27 +1750,8 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             var ext = Path.GetExtension(path);
             var newName = $"poster_{Guid.NewGuid():N}{ext}";
 
-            // 写回 tracked _media.Poster：同实例字段更新 → EF tracker 自动持久化 byte[]
-            // _media.Poster=null 时新建（但不 attach 到 tracker，UpdateMediaAsync 路径下
-            // 可能不会写入 db；识别入库流程一般会建 Poster placeholder，此路径少见）
-            if (_media.Poster is null)
-            {
-                _media.Poster = new Image
-                {
-                    Name = newName,
-                    Content = bytes,
-                };
-                Log.Warning("ChangePosterAsync: _media.Poster 原本为 null，新建 Image 实例（可能需要 ImageService 兜底持久化）");
-            }
-            else
-            {
-                _media.Poster.Name = newName;
-                _media.Poster.Content = bytes;
-                _media.Poster.Hash = null;        // 重新由后端 EnsureMediaImagesAsync 算
-                _media.Poster.File = null;        // 旧 .cache 文件作废
-                _media.Poster.Width = 0;
-                _media.Poster.Height = 0;
-            }
+            // 保存时创建或复用图片记录，不能直接覆盖其他媒体也可能引用的海报。
+            _media.Poster = new Image(bytes, newName);
 
             // 立即更新 UI 预览
             using var ms = new MemoryStream(bytes);

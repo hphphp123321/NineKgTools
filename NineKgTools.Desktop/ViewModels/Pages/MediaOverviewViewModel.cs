@@ -4,6 +4,7 @@ using Avalonia.Platform.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
@@ -16,11 +17,11 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 
 public partial class MediaOverviewViewModel : PageViewModelBase
 {
-    private readonly MediaService _mediaService;
+    private readonly ScopedOperation<MediaService> _mediaService;
     private readonly ImageCacheService _imageCache;
-    private readonly TagService _tagService;
-    private readonly FavoriteService _favoriteService;
-    private readonly IServiceProvider _services;
+    private readonly ScopedOperation<TagService> _tagService;
+    private readonly ScopedOperation<FavoriteService> _favoriteService;
+    private readonly ManualAddMediaHelper _manualAdd;
 
     public override string Title => "媒体库";
 
@@ -165,17 +166,17 @@ public partial class MediaOverviewViewModel : PageViewModelBase
     public bool IsCategoryText => SelectedCategory == TopCategory.Text;
 
     public MediaOverviewViewModel(
-        MediaService mediaService,
+        ScopedOperation<MediaService> mediaService,
         ImageCacheService imageCache,
-        TagService tagService,
-        FavoriteService favoriteService,
-        IServiceProvider services)
+        ScopedOperation<TagService> tagService,
+        ScopedOperation<FavoriteService> favoriteService,
+        ManualAddMediaHelper manualAdd)
     {
         _mediaService = mediaService;
         _imageCache = imageCache;
         _tagService = tagService;
         _favoriteService = favoriteService;
-        _services = services;
+        _manualAdd = manualAdd;
         _selectedSort = AvailableSorts[0];
     }
 
@@ -216,7 +217,7 @@ public partial class MediaOverviewViewModel : PageViewModelBase
             };
 
             // 同步调（DbContext 非线程安全）；分页 24 条 + AsNoTracking + Includes
-            var paged = _mediaService.GetPagedMediaList(parameters);
+            var paged = _mediaService.Run(service => service.GetPagedMediaList(parameters));
             var cards = paged.Select(m => new MediaCardViewModel(m, _imageCache)).ToList();
 
             Items = new ObservableCollection<MediaCardViewModel>(cards);
@@ -284,8 +285,8 @@ public partial class MediaOverviewViewModel : PageViewModelBase
         try
         {
             // 加载下拉用的全集（标签 + 收藏夹）。在同一线程同步——dialog 列表通常很短，无须 Task.Run。
-            var allTags = await _tagService.GetAllTagsAsync();
-            var allFavorites = await _favoriteService.GetAllFavoritesAsync();
+            var allTags = await _tagService.RunAsync(service => service.GetAllTagsAsync());
+            var allFavorites = await _favoriteService.RunAsync(service => service.GetAllFavoritesAsync());
 
             var result = await MediaFilterDialog.ShowAsync(
                 currentTopCategory: SelectedCategory ?? TopCategory.Unknown,
@@ -372,7 +373,7 @@ public partial class MediaOverviewViewModel : PageViewModelBase
             var path = folder?.TryGetLocalPath();
             if (string.IsNullOrEmpty(path)) return;
 
-            var newId = await ManualAddMediaHelper.OpenByPathAsync(path, _services);
+            var newId = await _manualAdd.OpenByPathAsync(path);
             if (newId.HasValue)
             {
                 await LoadAsync();
@@ -406,7 +407,7 @@ public partial class MediaOverviewViewModel : PageViewModelBase
             var path = file?.TryGetLocalPath();
             if (string.IsNullOrEmpty(path)) return;
 
-            var newId = await ManualAddMediaHelper.OpenByPathAsync(path, _services);
+            var newId = await _manualAdd.OpenByPathAsync(path);
             if (newId.HasValue)
             {
                 await LoadAsync();

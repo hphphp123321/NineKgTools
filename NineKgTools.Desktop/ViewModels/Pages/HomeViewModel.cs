@@ -228,9 +228,15 @@ public partial class HomeViewModel : PageViewModelBase
         // Hero 数字 count-up 入场动画（700ms ease-out-quart）。仅 HasMedia 时启动
         if (HasMedia) StartCountUpAnimation();
 
+        await OnResumeAsync();
+    }
+
+    public override Task OnResumeAsync()
+    {
         _refreshTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _refreshTimer.Tick += (_, _) => RefreshDesktopStats();
         _refreshTimer.Start();
+        return Task.CompletedTask;
     }
 
     public override Task OnLeaveAsync()

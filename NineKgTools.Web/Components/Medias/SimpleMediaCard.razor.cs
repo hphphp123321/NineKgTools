@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using Serilog;
 
@@ -25,7 +26,7 @@ public partial class SimpleMediaCard : ComponentBase
     public MediaBase? Media { get; set; }
 
     [Inject]
-    private MediaService MediaService { get; set; } = null!;
+    private ScopedOperation<MediaService> MediaService { get; set; } = null!;
 
     private MediaBase? _media;
     private bool _isLoading = true;
@@ -75,7 +76,7 @@ public partial class SimpleMediaCard : ComponentBase
         _isLoading = true;
         try
         {
-            _media = await MediaService.GetSimpleMediaAsync(MediaId);
+            _media = await MediaService.RunAsync(service => service.GetSimpleMediaAsync(MediaId));
         }
         catch (Exception ex)
         {

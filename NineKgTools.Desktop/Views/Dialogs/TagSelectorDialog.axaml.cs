@@ -4,6 +4,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using FluentAvalonia.UI.Controls;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Dialogs;
@@ -22,7 +23,7 @@ public partial class TagSelectorDialog : UserControl
     public static async Task<List<Tag>?> ShowAsync(
         IReadOnlyList<Tag> initialSelected,
         bool allowMultiSelect,
-        TagService tagService)
+        ScopedOperation<TagService> tagService)
     {
         ArgumentNullException.ThrowIfNull(tagService);
 
@@ -63,7 +64,7 @@ public partial class TagSelectorDialog : UserControl
         {
             try
             {
-                var allTags = await tagService.GetAllTagsAsync();
+                var allTags = await tagService.RunAsync(service => service.GetAllTagsAsync());
                 await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     ctx.Initialize(allTags, initialSelected);

@@ -5,6 +5,7 @@ using Avalonia.Platform.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
@@ -17,7 +18,7 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 /// </summary>
 public partial class CreatorsViewModel : PageViewModelBase
 {
-    private readonly CreatorService _creatorService;
+    private readonly ScopedOperation<CreatorService> _creatorService;
     private readonly ImageCacheService _imageCache;
 
     public override string Title => "创作者";
@@ -124,7 +125,7 @@ public partial class CreatorsViewModel : PageViewModelBase
     public string? DetailDescription => SelectedCreator?.Description;
     public bool HasDescription => !string.IsNullOrWhiteSpace(SelectedCreator?.Description);
 
-    public CreatorsViewModel(CreatorService creatorService, ImageCacheService imageCache)
+    public CreatorsViewModel(ScopedOperation<CreatorService> creatorService, ImageCacheService imageCache)
     {
         _creatorService = creatorService;
         _imageCache = imageCache;
@@ -156,9 +157,9 @@ public partial class CreatorsViewModel : PageViewModelBase
 
         try
         {
-            var paged = await _creatorService.GetPagedCreatorsAsync(
+            var paged = await _creatorService.RunAsync(service => service.GetPagedCreatorsAsync(
                 PageNumber, PageSize,
-                searchTerm: string.IsNullOrWhiteSpace(SearchText) ? null : SearchText.Trim());
+                searchTerm: string.IsNullOrWhiteSpace(SearchText) ? null : SearchText.Trim()));
 
             Items = new ObservableCollection<CreatorItemViewModel>(
                 paged.Select(c => new CreatorItemViewModel(c, _imageCache)));
@@ -190,7 +191,7 @@ public partial class CreatorsViewModel : PageViewModelBase
 
         try
         {
-            var newCreator = await _creatorService.CreateCreatorAsync(result.Name, result.Types.ToList());
+            var newCreator = await _creatorService.RunAsync(service => service.CreateCreatorAsync(result.Name, result.Types.ToList()));
             Log.Information("新建创作者: {Name} (Id={Id})", newCreator.Name, newCreator.Id);
             await LoadAsync();
             await LoadDetailByIdAsync(newCreator.Id);
@@ -256,7 +257,7 @@ public partial class CreatorsViewModel : PageViewModelBase
         DetailLoading = true;
         try
         {
-            var creator = await _creatorService.GetCreatorAsync(id);
+            var creator = await _creatorService.RunAsync(service => service.GetCreatorAsync(id));
             if (creator is null)
             {
                 Log.Warning("找不到 Creator: {Id}", id);
@@ -274,7 +275,7 @@ public partial class CreatorsViewModel : PageViewModelBase
             }
 
             // 关联媒体
-            var medias = await _creatorService.GetCreatorMediasAsync(id);
+            var medias = await _creatorService.RunAsync(service => service.GetCreatorMediasAsync(id));
             CreatorMedias = new ObservableCollection<MediaCardViewModel>(
                 medias.Select(m => new MediaCardViewModel(m, _imageCache)));
             DetailHasMedias = CreatorMedias.Count > 0;
@@ -436,7 +437,7 @@ public partial class CreatorsViewModel : PageViewModelBase
                 updated.Avatar = SelectedCreator.Avatar;
             }
 
-            await _creatorService.FindAndUpdateCreatorAsync(updated);
+            await _creatorService.RunAsync(service => service.FindAndUpdateCreatorAsync(updated));
             Log.Information("CreatorDetail 保存成功：Id={Id}, Name={Name}", updated.Id, updated.Name);
 
             // 重新加载详情拿真实 db 状态
@@ -473,7 +474,7 @@ public partial class CreatorsViewModel : PageViewModelBase
 
         try
         {
-            await _creatorService.DeleteCreatorAsync(creator.Id);
+            await _creatorService.RunAsync(service => service.DeleteCreatorAsync(creator.Id));
             GoBackToList();
             await LoadAsync();
         }
@@ -490,11 +491,11 @@ public partial class CreatorsViewModel : PageViewModelBase
         var source = SelectedCreator;
 
         // 拉全部创作者，附带 Medias 计数
-        var allCreators = await _creatorService.GetAllCreatorsAsync();
+        var allCreators = await _creatorService.RunAsync(service => service.GetAllCreatorsAsync());
         // GetAllCreatorsAsync 不 Include Medias，需要补 medias 数（避免 N+1，这里轻量从 db 读 Medias.Count 用一个 Aggregate 查询代价大；先简化为按需在 dialog 后再查）
         // 简化策略：直接传不含 Medias 的列表，dialog 里只展示名字 + AliasNames；预览的"目标创作者已有 N 件"用 0 占位（或后续优化）
         // 但为了影响预览准确，这里给 source 自己补 mediaCount
-        source.Medias = (await _creatorService.GetCreatorMediasAsync(source.Id))
+        source.Medias = (await _creatorService.RunAsync(service => service.GetCreatorMediasAsync(source.Id)))
             .Cast<MediaBase>().ToList();
 
         var target = await CreatorMergeDialog.ShowAsync(source, allCreators);
@@ -503,16 +504,16 @@ public partial class CreatorsViewModel : PageViewModelBase
         try
         {
             // 获取双方实际媒体 ID
-            var sourceMedias = await _creatorService.GetCreatorMediasAsync(source.Id);
-            var targetMedias = await _creatorService.GetCreatorMediasAsync(target.Id);
+            var sourceMedias = await _creatorService.RunAsync(service => service.GetCreatorMediasAsync(source.Id));
+            var targetMedias = await _creatorService.RunAsync(service => service.GetCreatorMediasAsync(target.Id));
 
             var unionIds = sourceMedias.Select(m => m.Id)
                 .Concat(targetMedias.Select(m => m.Id))
                 .Distinct()
                 .ToList();
 
-            await _creatorService.UpdateCreatorMediasAsync(target.Id, unionIds);
-            await _creatorService.DeleteCreatorAsync(source.Id);
+            await _creatorService.RunAsync(service => service.UpdateCreatorMediasAsync(target.Id, unionIds));
+            await _creatorService.RunAsync(service => service.DeleteCreatorAsync(source.Id));
 
             Log.Information("合并创作者成功: {SourceId}({SourceName}) -> {TargetId}({TargetName}), {Count} 件作品迁移",
                 source.Id, source.Name, target.Id, target.Name, sourceMedias.Count);

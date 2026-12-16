@@ -8,6 +8,7 @@ using NineKgTools.Core.Models.Media.Game;
 using NineKgTools.Core.Models.Media.Picture;
 using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 
@@ -28,6 +29,30 @@ public class MediaWriteTests : LibraryFixture
         media.Title = "Same";
         media.Source = Source(name);
         return media;
+    }
+
+    [Theory]
+    [InlineData(TopCategory.Audio)]
+    [InlineData(TopCategory.Game)]
+    [InlineData(TopCategory.Video)]
+    [InlineData(TopCategory.Picture)]
+    [InlineData(TopCategory.Text)]
+    public async Task DetachedEdit_CanSaveAgainWithoutReloading(TopCategory type)
+    {
+        var original = Draft("A", type);
+        await SaveAsync(original);
+        var service = Root.GetRequiredService<ScopedOperation<MediaService>>();
+        var edit = (await service.LoadEditAsync(original.Id))!;
+        edit.Draft.Title = "First";
+        edit.Draft.ReleaseDate = DateTime.Today;
+        var saved = await service.SaveEditAsync(edit);
+        saved.Draft.Title = "Second";
+        await service.SaveEditAsync(saved);
+        var reloaded = (await service.LoadEditAsync(original.Id))!.Draft;
+        Assert.Equal("Second", reloaded.Title);
+        Assert.Equal(type, reloaded.Category.TopCategory);
+        Assert.Equal(original.Source!.FullPath, reloaded.Source!.FullPath);
+        Assert.Equal(edit.Draft.ReleaseDate, reloaded.ReleaseDate);
     }
 
     [Theory]
@@ -86,13 +111,10 @@ public class MediaWriteTests : LibraryFixture
     {
         var original = Audio("A.mp3", "Song", favorite: true);
         await SaveAsync(original);
-        using (var scope = Root.CreateScope())
-        {
-            var service = scope.ServiceProvider.GetRequiredService<MediaService>();
-            var media = await service.GetMediaAsync(original.Id);
-            media!.Category = StaticCategories.OtherGame;
-            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => service.UpdateMediaAsync(media));
-        }
+        var service = Root.GetRequiredService<ScopedOperation<MediaService>>();
+        var edit = (await service.LoadEditAsync(original.Id))!;
+        edit.Draft.Category = StaticCategories.OtherGame;
+        await Assert.ThrowsAsync<MediaConflictException>(() => service.SaveEditAsync(edit));
         using var verify = Root.CreateScope();
         var db = verify.ServiceProvider.GetRequiredService<MediaDbContext>();
         Assert.Equal(original.Id, (await db.Audios.SingleAsync()).Id);

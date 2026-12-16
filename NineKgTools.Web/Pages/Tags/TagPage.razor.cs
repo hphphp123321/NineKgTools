@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
@@ -12,7 +13,7 @@ public partial class TagPage : ComponentBase
 {
     [Parameter] public int TagId { get; set; }
 
-    [Inject] private TagService TagService { get; set; } = null!;
+    [Inject] private ScopedOperation<TagService> TagService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
     [Inject] private NavigationManager Navigation { get; set; } = null!;
 
@@ -39,7 +40,7 @@ public partial class TagPage : ComponentBase
             StateHasChanged();
 
             // 使用 Task.Run 避免阻塞 UI 线程
-            _tag = await Task.Run(() => TagService.GetTagById(TagId));
+            _tag = await Task.Run(() => TagService.Run(service => service.GetTagById(TagId)));
 
             if (_tag == null)
             {
@@ -86,7 +87,7 @@ public partial class TagPage : ComponentBase
             }
 
             // 更新标签信息
-            await TagService.UpdateTagAsync(_tag);
+            await TagService.RunAsync(service => service.UpdateTagAsync(_tag));
 
             Snackbar.Add("标签保存成功", Severity.Success);
             Log.Information("标签 {TagName} 保存成功", _tag.Name);

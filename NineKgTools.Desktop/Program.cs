@@ -85,8 +85,6 @@ internal static class Program
             StopHostedServices();
 
             AppBootstrap.ShutdownCleanup(Services);
-            mutex.ReleaseMutex();
-            mutex.Dispose();
             return exitCode;
         }
         catch (Exception ex)
@@ -94,6 +92,19 @@ internal static class Program
             try { Log.Fatal(ex, "桌面端启动失败"); } catch { /* logger 可能未初始化 */ }
             Console.Error.WriteLine($"桌面端启动失败：{ex}");
             return 1;
+        }
+        finally
+        {
+            try
+            {
+                if (Services is IAsyncDisposable provider)
+                    provider.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+            finally
+            {
+                mutex.ReleaseMutex();
+                mutex.Dispose();
+            }
         }
     }
 
@@ -193,14 +204,26 @@ internal static class Program
         // 加载桌面端独有的 UI 偏好（关窗行为 / 主题 / 窗口位置等），与 config.yaml 解耦
         var preferences = DesktopPreferences.Load(dataDir);
 
+        Services = BuildServices(config, logger, preferences);
+        await AppBootstrap.RunStartupAsync(Services);
+    }
+
+    internal static ServiceProvider BuildServices(
+        NineKgTools.Core.Services.Configs.Config config,
+        NineKgTools.Core.Services.Logger.LoggerService logger,
+        DesktopPreferences preferences)
+    {
         var services = new ServiceCollection();
+        services.AddLogging();
         AppBootstrap.ConfigureCoreServices(services, config, logger);
         ConfigureHangfire(services, config);
         ConfigureDesktopServices(services, preferences);
 
-        Services = services.BuildServiceProvider();
-
-        await AppBootstrap.RunStartupAsync(Services);
+        return services.BuildServiceProvider(new ServiceProviderOptions
+        {
+            ValidateScopes = true,
+            ValidateOnBuild = true
+        });
     }
 
     /// <summary>
@@ -222,6 +245,7 @@ internal static class Program
         services.AddSingleton<UpdateService>();
         // 共享交互式识别流程（选项 / 进度+诊断 / 预览三步链；MediaDetailVM、PendingMediaVM 都会用）
         services.AddSingleton<IdentificationFlowService>();
+        services.AddSingleton<ManualAddMediaHelper>();
 
         // Window-level VM
         services.AddTransient<MainWindowViewModel>();

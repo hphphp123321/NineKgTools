@@ -4,6 +4,7 @@ using NineKgTools.Components.Medias;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Search;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Categories;
 using NineKgTools.Core.Services.Tags;
 using Serilog;
@@ -12,8 +13,7 @@ namespace NineKgTools.Components.Search;
 
 public partial class SearchFilterDialog : ComponentBase
 {
-    [Inject] protected CategoryService CategoryService { get; set; } = null!;
-    [Inject] protected TagService TagService { get; set; } = null!;
+    [Inject] protected ScopedOperation<TagService> TagService { get; set; } = null!;
     [Inject] protected IDialogService DialogService { get; set; } = null!;
     [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = null!;
 
@@ -393,17 +393,7 @@ public partial class SearchFilterDialog : ComponentBase
         {
             try
             {
-                var tags = new List<Tag>();
-                foreach (var tagId in CurrentOptions.TagFilter.TagIds)
-                {
-                    var tag = await TagService._context.Tags.FindAsync(tagId);
-                    if (tag != null)
-                    {
-                        tags.Add(tag);
-                    }
-                }
-
-                _selectedTags = tags;
+                _selectedTags = await TagService.RunAsync(service => service.GetByIdsAsync(CurrentOptions.TagFilter.TagIds));
                 _tagFilterMode = CurrentOptions.TagFilter.Mode;
             }
             catch (Exception ex)

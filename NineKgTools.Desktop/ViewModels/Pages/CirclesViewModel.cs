@@ -5,6 +5,7 @@ using Avalonia.Platform.Storage;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
@@ -18,7 +19,7 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 /// </summary>
 public partial class CirclesViewModel : PageViewModelBase
 {
-    private readonly CreatorService _creatorService; // CreatorService 兼任 CircleService 角色
+    private readonly ScopedOperation<CreatorService> _creatorService; // CreatorService 兼任 CircleService 角色
     private readonly ImageCacheService _imageCache;
 
     public override string Title => "社团";
@@ -115,7 +116,7 @@ public partial class CirclesViewModel : PageViewModelBase
     public string? DetailDescription => SelectedCircle?.Description;
     public bool HasDescription => !string.IsNullOrWhiteSpace(SelectedCircle?.Description);
 
-    public CirclesViewModel(CreatorService creatorService, ImageCacheService imageCache)
+    public CirclesViewModel(ScopedOperation<CreatorService> creatorService, ImageCacheService imageCache)
     {
         _creatorService = creatorService;
         _imageCache = imageCache;
@@ -144,9 +145,9 @@ public partial class CirclesViewModel : PageViewModelBase
 
         try
         {
-            var paged = await _creatorService.GetPagedCirclesAsync(
+            var paged = await _creatorService.RunAsync(service => service.GetPagedCirclesAsync(
                 PageNumber, PageSize,
-                searchTerm: string.IsNullOrWhiteSpace(SearchText) ? null : SearchText.Trim());
+                searchTerm: string.IsNullOrWhiteSpace(SearchText) ? null : SearchText.Trim()));
 
             Items = new ObservableCollection<CircleItemViewModel>(
                 paged.Select(c => new CircleItemViewModel(c, _imageCache)));
@@ -178,7 +179,7 @@ public partial class CirclesViewModel : PageViewModelBase
 
         try
         {
-            var newCircle = await _creatorService.CreateCircleAsync(name);
+            var newCircle = await _creatorService.RunAsync(service => service.CreateCircleAsync(name));
             Log.Information("新建社团: {Name} (Id={Id})", newCircle.Name, newCircle.Id);
             await LoadAsync();
             await LoadDetailByIdAsync(newCircle.Id);
@@ -251,7 +252,7 @@ public partial class CirclesViewModel : PageViewModelBase
         DetailLoading = true;
         try
         {
-            var circle = await _creatorService.GetCircleAsync(id);
+            var circle = await _creatorService.RunAsync(service => service.GetCircleAsync(id));
             if (circle is null)
             {
                 Log.Warning("找不到 Circle: {Id}", id);
@@ -267,7 +268,7 @@ public partial class CirclesViewModel : PageViewModelBase
                 catch (Exception ex) { Log.Warning(ex, "加载社团头像失败: {Id}", id); }
             }
 
-            var medias = await _creatorService.GetCircleMediasAsync(id);
+            var medias = await _creatorService.RunAsync(service => service.GetCircleMediasAsync(id));
             CircleMedias = new ObservableCollection<MediaCardViewModel>(
                 medias.Select(m => new MediaCardViewModel(m, _imageCache)));
             DetailHasMedias = CircleMedias.Count > 0;
@@ -406,12 +407,12 @@ public partial class CirclesViewModel : PageViewModelBase
                 updated.Avatar = SelectedCircle.Avatar;
             }
 
-            await _creatorService.FindAndUpdateCircleAsync(updated);
+            await _creatorService.RunAsync(service => service.FindAndUpdateCircleAsync(updated));
             Log.Information("CircleDetail 保存成功：Id={Id}, Name={Name}", updated.Id, updated.Name);
 
             // 重新加载详情拿真实 db 状态——复用 OpenCircleDetailAsync 但需要 CircleItemViewModel
             // 这里直接 GetCircleAsync + 重设字段（避免重新构造列表 VM）
-            var refreshed = await _creatorService.GetCircleAsync(SelectedCircle.Id);
+            var refreshed = await _creatorService.RunAsync(service => service.GetCircleAsync(SelectedCircle.Id));
             if (refreshed is not null)
             {
                 SelectedCircle = refreshed;
@@ -454,7 +455,7 @@ public partial class CirclesViewModel : PageViewModelBase
 
         try
         {
-            await _creatorService.DeleteCircleAsync(circle.Id);
+            await _creatorService.RunAsync(service => service.DeleteCircleAsync(circle.Id));
             GoBackToList();
             await LoadAsync();
         }

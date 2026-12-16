@@ -3,6 +3,7 @@ using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Tags;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tags;
 using Serilog;
@@ -21,8 +22,8 @@ public enum TagSortMode
 
 public partial class TagsPage : ComponentBase
 {
-    [Inject] private TagService TagService { get; set; } = null!;
-    [Inject] private MediaService MediaService { get; set; } = null!;
+    [Inject] private ScopedOperation<TagService> TagService { get; set; } = null!;
+    [Inject] private ScopedOperation<MediaService> MediaService { get; set; } = null!;
 
     private List<TopTag> _shownTopTags = [];
     private HashSet<int> _loadingTagIds = new();
@@ -70,7 +71,7 @@ public partial class TagsPage : ComponentBase
             StateHasChanged();
 
             // 加载数据库中的所有顶层标签
-            _shownTopTags = await TagService.GetCopiedTopTagsAsync();
+            _shownTopTags = await TagService.RunAsync(service => service.GetCopiedTopTagsAsync());
             
             // 确保每个顶层标签的标签集合被初始化为空
             foreach (var topTag in _shownTopTags)
@@ -153,7 +154,7 @@ public partial class TagsPage : ComponentBase
                 return;
             }
 
-            var tags = await TagService.GetTagsByTopTagIdAsync(topTagId);
+            var tags = await TagService.RunAsync(service => service.GetTagsByTopTagIdAsync(topTagId));
 
             // 如果有过滤条件，进行过滤
             if (!string.IsNullOrEmpty(filter))
@@ -200,7 +201,7 @@ public partial class TagsPage : ComponentBase
         if (result is not { Canceled: false, Data: TopTag topTag })
             return;
 
-        await TagService.AddTopTagAsync(topTag);
+        await TagService.RunAsync(service => service.AddTopTagAsync(topTag));
         SnackBar.Add("添加成功", Severity.Success);
         await LoadTopTags();
     }
@@ -219,7 +220,7 @@ public partial class TagsPage : ComponentBase
 
         if (!confirmed) return;
 
-        await TagService.RemoveTopTagAsync(topTag);
+        await TagService.RunAsync(service => service.RemoveTopTagAsync(topTag));
         SnackBar.Add($"删除顶层标签{topTag.Name}成功", Severity.Success);
         await LoadTopTags();
     }
@@ -236,7 +237,7 @@ public partial class TagsPage : ComponentBase
 
         if (result is null or { Canceled: true }) return;
 
-        await TagService.UpdateTopTagAsync(topTag);
+        await TagService.RunAsync(service => service.UpdateTopTagAsync(topTag));
         SnackBar.Add("编辑成功", Severity.Success);
         await LoadTopTags();
     }
@@ -255,7 +256,7 @@ public partial class TagsPage : ComponentBase
         if (result is not { Canceled: false, Data: Tag tag })
             return;
 
-        await TagService.AddTagAsync(tag);
+        await TagService.RunAsync(service => service.AddTagAsync(tag));
         SnackBar.Add("添加成功", Severity.Success);
         await LoadTopTags();
     }
@@ -278,7 +279,7 @@ public partial class TagsPage : ComponentBase
 
             if (!confirmed) return;
 
-            await TagService.RemoveTagAsync(tag);
+            await TagService.RunAsync(service => service.RemoveTagAsync(tag));
             SnackBar.Add("删除成功", Severity.Success);
             await LoadAllTags(_tagNameFilter);
         }
@@ -301,7 +302,7 @@ public partial class TagsPage : ComponentBase
             _loadingTagIds.Add(tag.Id);
             StateHasChanged();
 
-            var mediaTasks = tag.Medias.Select((m, i) => new { Index = i, Task = MediaService.GetMediaAsync(m.Id) }).ToList();
+            var mediaTasks = tag.Medias.Select((m, i) => new { Index = i, Task = MediaService.RunAsync(service => service.GetMediaAsync(m.Id)) }).ToList();
             await Task.WhenAll(mediaTasks.Select(t => t.Task));
             foreach (var mt in mediaTasks)
             {
@@ -319,7 +320,7 @@ public partial class TagsPage : ComponentBase
             if (result is not { Canceled: false, Data: Tag editedTag })
                 return;
 
-            await TagService.UpdateTagAsync(editedTag);
+            await TagService.RunAsync(service => service.UpdateTagAsync(editedTag));
             SnackBar.Add("编辑成功", Severity.Success);
             await LoadAllTags(_tagNameFilter);
         }

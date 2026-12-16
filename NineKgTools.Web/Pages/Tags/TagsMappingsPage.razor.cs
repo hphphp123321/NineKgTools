@@ -3,6 +3,7 @@ using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Tags;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Tags;
 using Serilog;
 
@@ -11,7 +12,7 @@ namespace NineKgTools.Pages.Tags;
 public partial class TagsMappingsPage : ComponentBase
 {
     [Inject]
-    private TagMappingService TagMappingService { get; set; } = null!;
+    private ScopedOperation<TagMappingService> TagMappingService { get; set; } = null!;
 
     [Inject]
     private IDialogService DialogService { get; set; } = null!;
@@ -58,8 +59,8 @@ public partial class TagsMappingsPage : ComponentBase
             StateHasChanged();
 
             // 并行加载映射列表和统计信息
-            var mappingsTask = TagMappingService.GetAllMappingsAsync();
-            var statisticsTask = TagMappingService.GetStatisticsAsync();
+            var mappingsTask = TagMappingService.RunAsync(service => service.GetAllMappingsAsync());
+            var statisticsTask = TagMappingService.RunAsync(service => service.GetStatisticsAsync());
 
             await Task.WhenAll(mappingsTask, statisticsTask);
 
@@ -144,10 +145,10 @@ public partial class TagsMappingsPage : ComponentBase
         {
             try
             {
-                await TagMappingService.AddMappingAsync(
+                await TagMappingService.RunAsync(service => service.AddMappingAsync(
                     mapping.SourceName,
                     mapping.TargetTagId!.Value,
-                    mapping.Description);
+                    mapping.Description));
 
                 Snackbar.Add("添加映射成功", Severity.Success);
                 await LoadDataAsync();
@@ -179,7 +180,7 @@ public partial class TagsMappingsPage : ComponentBase
         {
             try
             {
-                await TagMappingService.UpdateMappingAsync(mapping.Id, updatedMapping);
+                await TagMappingService.RunAsync(service => service.UpdateMappingAsync(mapping.Id, updatedMapping));
                 Snackbar.Add("更新映射成功", Severity.Success);
                 await LoadDataAsync();
             }
@@ -209,7 +210,7 @@ public partial class TagsMappingsPage : ComponentBase
         {
             try
             {
-                await TagMappingService.DeleteMappingAsync(mapping.Id);
+                await TagMappingService.RunAsync(service => service.DeleteMappingAsync(mapping.Id));
                 Snackbar.Add("删除映射成功", Severity.Success);
                 await LoadDataAsync();
             }
@@ -228,7 +229,7 @@ public partial class TagsMappingsPage : ComponentBase
     {
         try
         {
-            await TagMappingService.ToggleMappingStatusAsync(mapping.Id);
+            await TagMappingService.RunAsync(service => service.ToggleMappingStatusAsync(mapping.Id));
             var statusText = mapping.IsActive ? "禁用" : "启用";
             Snackbar.Add($"已{statusText}映射", Severity.Success);
             await LoadDataAsync();
@@ -250,7 +251,7 @@ public partial class TagsMappingsPage : ComponentBase
         try
         {
             var targets = _selectedItems.Where(m => !m.IsActive).ToList();
-            await Task.WhenAll(targets.Select(m => TagMappingService.ToggleMappingStatusAsync(m.Id)));
+            await Task.WhenAll(targets.Select(m => TagMappingService.RunAsync(service => service.ToggleMappingStatusAsync(m.Id))));
 
             Snackbar.Add($"已启用 {targets.Count} 个映射", Severity.Success);
             _selectedItems.Clear();
@@ -273,7 +274,7 @@ public partial class TagsMappingsPage : ComponentBase
         try
         {
             var targets = _selectedItems.Where(m => m.IsActive).ToList();
-            await Task.WhenAll(targets.Select(m => TagMappingService.ToggleMappingStatusAsync(m.Id)));
+            await Task.WhenAll(targets.Select(m => TagMappingService.RunAsync(service => service.ToggleMappingStatusAsync(m.Id))));
 
             Snackbar.Add($"已禁用 {targets.Count} 个映射", Severity.Success);
             _selectedItems.Clear();
@@ -306,7 +307,7 @@ public partial class TagsMappingsPage : ComponentBase
             try
             {
                 var targets = _selectedItems.ToList();
-                await Task.WhenAll(targets.Select(m => TagMappingService.DeleteMappingAsync(m.Id)));
+                await Task.WhenAll(targets.Select(m => TagMappingService.RunAsync(service => service.DeleteMappingAsync(m.Id))));
 
                 Snackbar.Add($"已删除 {targets.Count} 个映射", Severity.Success);
                 _selectedItems.Clear();
@@ -338,7 +339,7 @@ public partial class TagsMappingsPage : ComponentBase
         {
             try
             {
-                var count = await TagMappingService.CleanupUnusedMappingsAsync();
+                var count = await TagMappingService.RunAsync(service => service.CleanupUnusedMappingsAsync());
                 Snackbar.Add($"已清理 {count} 个未使用的映射", Severity.Success);
                 await LoadDataAsync();
             }

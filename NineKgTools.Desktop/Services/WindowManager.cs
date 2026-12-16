@@ -1,4 +1,3 @@
-using Avalonia.Controls;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Desktop.ViewModels.Pages;
 using NineKgTools.Desktop.Views.Windows;
@@ -13,7 +12,7 @@ namespace NineKgTools.Desktop.Services;
 public sealed class WindowManager
 {
     private readonly IServiceProvider _services;
-    private readonly Dictionary<string, Window> _openWindows = new();
+    private readonly Dictionary<string, MediaDetailWindow> _openWindows = new();
 
     public WindowManager(IServiceProvider services)
     {
@@ -21,20 +20,20 @@ public sealed class WindowManager
     }
 
     /// <summary>打开媒体详情独立窗口；同一 mediaId 二次调用则把现有窗口拉到前台</summary>
-    public void OpenMediaDetail(int mediaId)
+    public MediaDetailWindow OpenMediaDetail(int mediaId)
     {
         var key = $"media:{mediaId}";
         if (_openWindows.TryGetValue(key, out var existing) && existing.IsVisible)
         {
             existing.Activate();
-            return;
+            return existing;
         }
 
         var vm = _services.GetRequiredService<MediaDetailViewModel>();
         var window = new MediaDetailWindow { DataContext = vm };
 
-        // 异步加载媒体数据（窗口已显示则不阻塞）
-        _ = vm.LoadAsync(mediaId);
+        vm.RequestOpenDetail(mediaId);
+        _ = vm.OnEnterAsync();
 
         window.Closed += (_, _) =>
         {
@@ -43,7 +42,17 @@ public sealed class WindowManager
         };
 
         _openWindows[key] = window;
-        window.Show();
+        try
+        {
+            window.Show();
+            return window;
+        }
+        catch
+        {
+            _openWindows.Remove(key);
+            _ = vm.OnLeaveAsync();
+            throw;
+        }
     }
 
     /// <summary>主窗关闭时调用，清理所有子窗</summary>

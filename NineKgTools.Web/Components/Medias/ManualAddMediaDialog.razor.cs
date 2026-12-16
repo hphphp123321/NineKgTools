@@ -1,3 +1,4 @@
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
@@ -38,7 +39,7 @@ public partial class ManualAddMediaDialog : ComponentBase
     /// <summary>要关联的媒体源。对话框内只读展示，入库时会直接挂到新建的 MediaBase 上。</summary>
     [Parameter, EditorRequired] public MediaSource Source { get; set; } = null!;
 
-    [Inject] private FilesService FilesService { get; set; } = null!;
+    [Inject] private ScopedOperation<FilesService> FilesService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
     [Inject] private IJSRuntime JsRuntime { get; set; } = null!;
 
@@ -235,7 +236,7 @@ public partial class ManualAddMediaDialog : ComponentBase
                 _ => throw new InvalidOperationException($"不支持的顶层分类: {top}")
             };
 
-            await FilesService.AddMediaToDatabase(media);
+            await FilesService.RunAsync(service => service.AddMediaToDatabase(media));
 
             Log.Information(
                 "手动创建媒体成功: Id={Id}, Title={Title}, TopCategory={Top}, Category={Category}, " +

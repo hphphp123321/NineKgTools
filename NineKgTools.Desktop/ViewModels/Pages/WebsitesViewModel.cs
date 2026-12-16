@@ -6,6 +6,7 @@ using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Websites;
 using Serilog;
@@ -19,7 +20,7 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 public partial class WebsitesViewModel : PageViewModelBase
 {
     private readonly Config _config;
-    private readonly WebsiteService _websiteService;
+    private readonly ScopedOperation<WebsiteService> _websiteService;
     private bool _suppressSave;
     private CancellationTokenSource? _saveDebounceCts;
 
@@ -87,7 +88,7 @@ public partial class WebsitesViewModel : PageViewModelBase
     /// <summary>6 行分类（视频/音频/游戏/图片/文字/未知）。每行独立持 Chips 集合，CollectionChanged 自动回写 Config + 防抖保存。</summary>
     public IReadOnlyList<PriorityRowViewModel> PriorityRows { get; }
 
-    public WebsitesViewModel(Config config, WebsiteService websiteService)
+    public WebsitesViewModel(Config config, ScopedOperation<WebsiteService> websiteService)
     {
         _config = config;
         _websiteService = websiteService;
@@ -129,7 +130,8 @@ public partial class WebsitesViewModel : PageViewModelBase
     private IReadOnlyList<PriorityRowViewModel> BuildPriorityRows()
     {
         var priority = _config.Website?.Priority;
-        var map = _websiteService.WebsiteNameMap;
+        var map = _websiteService.Run(service => service.WebsiteNameMap
+            .ToDictionary(pair => pair.Key, pair => pair.Value.TopCategories.ToArray()));
 
         // 顺序按 Web 端 CategoryZones 一致：视频/音频/图片/文字/游戏/未知
         return new[]
@@ -145,7 +147,7 @@ public partial class WebsitesViewModel : PageViewModelBase
 
     private PriorityRowViewModel CreateRow(
         string key, string displayName, string iconKey, string accentKey, string fillKey,
-        TopCategory category, List<string>? configList, IDictionary<string, IWebsite> map)
+        TopCategory category, List<string>? configList, IReadOnlyDictionary<string, TopCategory[]> map)
     {
         configList ??= new List<string>();
         return new PriorityRowViewModel(key, displayName, iconKey, accentKey, fillKey, category, configList, map, OnPriorityDirty);
@@ -263,7 +265,7 @@ public partial class WebsitesViewModel : PageViewModelBase
 public partial class PriorityRowViewModel : ObservableObject
 {
     private readonly List<string> _configList;
-    private readonly IDictionary<string, IWebsite> _websiteMap;
+    private readonly IReadOnlyDictionary<string, TopCategory[]> _websiteMap;
     private readonly Action _onDirty;
     private bool _suppressWriteback;
 
@@ -319,7 +321,7 @@ public partial class PriorityRowViewModel : ObservableObject
 
     public PriorityRowViewModel(
         string key, string displayName, string iconKey, string accentKey, string fillKey,
-        TopCategory category, List<string> configList, IDictionary<string, IWebsite> websiteMap,
+        TopCategory category, List<string> configList, IReadOnlyDictionary<string, TopCategory[]> websiteMap,
         Action onDirty)
     {
         Key = key;
@@ -370,13 +372,13 @@ public partial class PriorityRowViewModel : ObservableObject
         foreach (var pair in _websiteMap)
         {
             var name = pair.Key;
-            var site = pair.Value;
+            var categories = pair.Value;
             var alreadyAdded = Chips.Any(c => string.Equals(c.SiteName, name, StringComparison.Ordinal));
-            var compatible = Category == TopCategory.Unknown || site.TopCategories.Contains(Category);
+            var compatible = Category == TopCategory.Unknown || categories.Contains(Category);
             if (!alreadyAdded && compatible)
             {
                 // 可添加项：副标用"支持：xxx"指明此站点擅长哪些分类
-                var supports = string.Join("/", site.TopCategories.Select(TopCategoryDisplayName));
+                var supports = string.Join("/", categories.Select(TopCategoryDisplayName));
                 var subtitle = string.IsNullOrEmpty(supports) ? "通用识别源" : $"支持：{supports}";
                 AddableSites.Add(new AddableSiteOption(name, true, subtitle));
             }
@@ -386,7 +388,7 @@ public partial class PriorityRowViewModel : ObservableObject
                 if (alreadyAdded) reason = "已添加";
                 else
                 {
-                    var supports = string.Join("/", site.TopCategories.Select(TopCategoryDisplayName));
+                    var supports = string.Join("/", categories.Select(TopCategoryDisplayName));
                     reason = string.IsNullOrEmpty(supports) ? "不支持此分类" : $"仅支持：{supports}";
                 }
                 OtherSites.Add(new AddableSiteOption(name, false, reason));

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Tags;
 
 namespace NineKgTools.Components.Tags;
@@ -23,7 +24,7 @@ public partial class TagMappingEditorDialog : ComponentBase
     public List<string> ExistingSourceNames { get; set; } = new();
 
     [Inject]
-    private TagService TagService { get; set; } = null!;
+    private ScopedOperation<TagService> TagService { get; set; } = null!;
 
     // 表单字段
     private string _sourceName = "";

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
 using MudBlazor;
 using NineKgTools.Core.Models.Search;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Search;
 using Serilog;
 
@@ -10,7 +11,7 @@ namespace NineKgTools.Components.Search;
 
 public partial class GlobalSearchBox : ComponentBase, IDisposable
 {
-    [Inject] protected GlobalSearchService GlobalSearchService { get; set; } = null!;
+    [Inject] protected ScopedOperation<GlobalSearchService> GlobalSearchService { get; set; } = null!;
     [Inject] protected IJSRuntime JSRuntime { get; set; } = null!;
     [Inject] protected IDialogService DialogService { get; set; } = null!;
     [Inject] protected NavigationManager NavigationManager { get; set; } = null!;
@@ -77,7 +78,7 @@ public partial class GlobalSearchBox : ComponentBase, IDisposable
             // 执行搜索
             _searchOptions.Query = value;
             _lastSearchQuery = value; // 记录最后的搜索查询
-            _currentSearchResult = await GlobalSearchService.SearchAsync(_searchOptions);
+            _currentSearchResult = await GlobalSearchService.RunAsync(service => service.SearchAsync(_searchOptions));
 
             // 返回一个项目以触发ItemTemplate显示搜索结果
             if (_currentSearchResult?.TotalCount > 0)

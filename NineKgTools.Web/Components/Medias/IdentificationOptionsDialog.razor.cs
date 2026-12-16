@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Websites;
 using NineKgTools.Core.Models.Categories;
@@ -11,7 +12,7 @@ namespace NineKgTools.Components.Medias;
 public partial class IdentificationOptionsDialog
 {
     [Inject] private Config Config { get; set; } = null!;
-    [Inject] private WebsiteService WebsiteService { get; set; } = null!;
+    [Inject] private ScopedOperation<WebsiteService> WebsiteService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
 
     [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = null!;
@@ -53,7 +54,7 @@ public partial class IdentificationOptionsDialog
             _currentOptions.SourcePath = SourcePath;
 
             // 4. 获取可用网站列表
-            _availableWebsites = WebsiteService.WebsiteNameMap.Keys.ToList();
+            _availableWebsites = WebsiteService.Run(service => service.WebsiteNameMap.Keys.ToList());
 
             // 5. 从CurrentOptions恢复UI状态
             RestoreUIFromOptions();

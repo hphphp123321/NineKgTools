@@ -5,6 +5,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using FluentAvalonia.UI.Controls;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Desktop.Services;
 
@@ -99,7 +100,7 @@ public partial class TagMappingEditorDialog : UserControl
     }
 
     /// <summary>TagService 注入——OnSelectTargetTag 弹 TagSelectorDialog 需要。</summary>
-    private TagService? _tagService;
+    private ScopedOperation<TagService>? _tagService;
 
     public TagMappingEditorDialog() => InitializeComponent();
 
@@ -144,7 +145,7 @@ public partial class TagMappingEditorDialog : UserControl
     /// <paramref name="existingSourceNames"/> 用于实时重名校验（编辑时排除自身名）。
     /// </summary>
     public static async Task<Result?> ShowAsync(
-        TagService tagService,
+        ScopedOperation<TagService> tagService,
         IReadOnlyList<string> existingSourceNames,
         string? initialSourceName = null,
         Tag? initialTargetTag = null,

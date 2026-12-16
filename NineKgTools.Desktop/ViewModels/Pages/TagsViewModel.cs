@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
 using NineKgTools.Core.Services.Tags;
@@ -17,8 +18,8 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 /// </summary>
 public partial class TagsViewModel : PageViewModelBase
 {
-    private readonly TagService _tagService;
-    private readonly MediaService _mediaService;
+    private readonly ScopedOperation<TagService> _tagService;
+    private readonly ScopedOperation<MediaService> _mediaService;
     private readonly ImageCacheService _imageCache;
     private readonly NavigationService _navigation;
 
@@ -114,7 +115,7 @@ public partial class TagsViewModel : PageViewModelBase
     /// <summary>顶级列表态全局搜索源——LoadTopTagsAsync 同步加载全部子标签到此处。</summary>
     private List<TagItemViewModel> _allTags = new();
 
-    public TagsViewModel(TagService tagService, MediaService mediaService, ImageCacheService imageCache,
+    public TagsViewModel(ScopedOperation<TagService> tagService, ScopedOperation<MediaService> mediaService, ImageCacheService imageCache,
         NavigationService navigation)
     {
         _tagService = tagService;
@@ -152,8 +153,8 @@ public partial class TagsViewModel : PageViewModelBase
 
         try
         {
-            var topTags = await _tagService.GetCopiedTopTagsAsync();
-            var allTags = await _tagService.GetAllTagsAsync();
+            var topTags = await _tagService.RunAsync(service => service.GetCopiedTopTagsAsync());
+            var allTags = await _tagService.RunAsync(service => service.GetAllTagsAsync());
             var countByTopId = allTags
                 .Where(t => t.TopTag != null)
                 .GroupBy(t => t.TopTag.Id)
@@ -197,7 +198,7 @@ public partial class TagsViewModel : PageViewModelBase
         IsLoading = true;
         try
         {
-            var children = await _tagService.GetTagsByTopTagIdAsync(item.Id);
+            var children = await _tagService.RunAsync(service => service.GetTagsByTopTagIdAsync(item.Id));
             _allTagsForSelectedTop = children
                 .OrderByDescending(t => t.Medias?.Count ?? 0)
                 .ThenBy(t => t.Name)
@@ -248,7 +249,7 @@ public partial class TagsViewModel : PageViewModelBase
     {
         try
         {
-            var allTags = await _tagService.GetAllTagsAsync();
+            var allTags = await _tagService.RunAsync(service => service.GetAllTagsAsync());
             var tag = allTags.FirstOrDefault(t => t.Id == tagId);
             if (tag is null)
             {
@@ -293,7 +294,7 @@ public partial class TagsViewModel : PageViewModelBase
                 PageNumber = 1,
                 PageSize = MaxMediasOnTagDetail,
             };
-            var paged = _mediaService.GetPagedMediaList(parameters);
+            var paged = _mediaService.Run(service => service.GetPagedMediaList(parameters));
 
             TagMedias = new ObservableCollection<MediaCardViewModel>(
                 paged.Select(m => new MediaCardViewModel(m, _imageCache)));
@@ -367,7 +368,7 @@ public partial class TagsViewModel : PageViewModelBase
 
         try
         {
-            await _tagService.AddTopTagAsync(new TopTag { Name = name });
+            await _tagService.RunAsync(service => service.AddTopTagAsync(new TopTag { Name = name }));
             await LoadTopTagsAsync();
         }
         catch (Exception ex)
@@ -389,7 +390,7 @@ public partial class TagsViewModel : PageViewModelBase
 
         try
         {
-            await _tagService.UpdateTopTagAsync(new TopTag { Id = item.Id, Name = newName });
+            await _tagService.RunAsync(service => service.UpdateTopTagAsync(new TopTag { Id = item.Id, Name = newName }));
             await LoadTopTagsAsync();
         }
         catch (Exception ex)
@@ -413,7 +414,7 @@ public partial class TagsViewModel : PageViewModelBase
 
         try
         {
-            await _tagService.RemoveTopTagAsync(new TopTag { Id = item.Id, Name = item.Name });
+            await _tagService.RunAsync(service => service.RemoveTopTagAsync(new TopTag { Id = item.Id, Name = item.Name }));
             await LoadTopTagsAsync();
         }
         catch (Exception ex)
@@ -427,7 +428,7 @@ public partial class TagsViewModel : PageViewModelBase
     [RelayCommand]
     private async Task AddTagAsync()
     {
-        var topTags = await _tagService.GetCopiedTopTagsAsync();
+        var topTags = await _tagService.RunAsync(service => service.GetCopiedTopTagsAsync());
         if (topTags.Count == 0)
         {
             Log.Warning("无可用顶级分组，无法新建子标签");
@@ -447,12 +448,12 @@ public partial class TagsViewModel : PageViewModelBase
 
         try
         {
-            await _tagService.AddTagAsync(new Tag
+            await _tagService.RunAsync(service => service.AddTagAsync(new Tag
             {
                 Name = result.Name,
                 Description = result.Description,
                 TopTag = result.TopTag,
-            });
+            }));
 
             // 视情况刷新
             if (SelectedTopTag is not null)
@@ -471,7 +472,7 @@ public partial class TagsViewModel : PageViewModelBase
     {
         if (item is null) return;
 
-        var topTags = await _tagService.GetCopiedTopTagsAsync();
+        var topTags = await _tagService.RunAsync(service => service.GetCopiedTopTagsAsync());
         var result = await TagEditorDialog.ShowAsync(
             title: "编辑标签",
             availableTopTags: topTags,
@@ -483,13 +484,13 @@ public partial class TagsViewModel : PageViewModelBase
 
         try
         {
-            await _tagService.UpdateTagAsync(new Tag
+            await _tagService.RunAsync(service => service.UpdateTagAsync(new Tag
             {
                 Id = item.Id,
                 Name = result.Name,
                 Description = result.Description,
                 TopTag = result.TopTag,
-            });
+            }));
 
             // 重命名 / 改顶级后都重新拉当前列表（顶级如果改了，当前列表也可能少一项）
             if (SelectedTopTag is not null)
@@ -516,7 +517,7 @@ public partial class TagsViewModel : PageViewModelBase
 
         try
         {
-            await _tagService.RemoveTagAsync(new Tag { Id = item.Id, Name = item.Name });
+            await _tagService.RunAsync(service => service.RemoveTagAsync(new Tag { Id = item.Id, Name = item.Name }));
             if (SelectedTopTag is not null)
                 await SelectTopTagAsync(SelectedTopTag);
         }

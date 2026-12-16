@@ -1,9 +1,8 @@
 ﻿using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Services.Media;
-using NineKgTools.Core.Services.Websites;
 using Microsoft.EntityFrameworkCore;
-using Serilog;
 
 namespace NineKgTools.Core.Services.Source;
 
@@ -12,12 +11,10 @@ namespace NineKgTools.Core.Services.Source;
 /// </summary>
 public class SourceService
 {
-    private readonly WebsiteService _websiteService;
     private readonly MediaDbContext _dbContext;
 
-    public SourceService(WebsiteService websiteService, MediaDbContext dbContext)
+    public SourceService(MediaDbContext dbContext)
     {
-        _websiteService = websiteService;
         _dbContext = dbContext;
     }
 
@@ -63,6 +60,40 @@ public class SourceService
         return found.ToDictionary(x => x.FullPath, x => x.Id);
     }
     
+    public Task<MediaSource?> GetDetailsAsync(int id) =>
+        _dbContext.MediaSources.AsNoTracking().Include(s => s.MediaBase).ThenInclude(m => m!.Poster)
+            .SingleOrDefaultAsync(s => s.Id == id);
+
+    public Task<List<MediaSource>> GetUnidentifiedAsync() =>
+        _dbContext.MediaSources.AsNoTracking().Where(s => !s.Identified)
+            .OrderByDescending(s => s.FullPath).ToListAsync();
+
+    public async Task SetCategoryAsync(MediaSource snapshot, TopCategory category)
+    {
+        var changed = await _dbContext.MediaSources
+            .Where(s => s.Id == snapshot.Id && s.PossibleTopCategory == snapshot.PossibleTopCategory)
+            .ExecuteUpdateAsync(set => set.SetProperty(s => s.PossibleTopCategory, category));
+        if (changed != 1) throw new MediaConflictException("来源分类已变更，请刷新后重试。");
+    }
+
+    public async Task SetEntryFileAsync(MediaSource snapshot, string path)
+    {
+        var changed = await _dbContext.MediaSources
+            .Where(s => s.Id == snapshot.Id && s.EntryFilePath == snapshot.EntryFilePath)
+            .ExecuteUpdateAsync(set => set.SetProperty(s => s.EntryFilePath, path));
+        if (changed != 1) throw new MediaConflictException("来源入口已变更，请刷新后重试。");
+    }
+
+    // 界面列表可能早于另一个窗口的确认操作，不能直接删除从列表传来的实体。
+    public async Task RemoveUnidentifiedAsync(int id)
+    {
+        var removed = await _dbContext.MediaSources
+            .Where(s => s.Id == id && !s.InDatabase && !s.Identified && s.MediaBase == null
+                && !_dbContext.PendingIdentifications.Any(p => p.MediaSourceId == s.Id))
+            .ExecuteDeleteAsync();
+        if (removed != 1) throw new MediaConflictException("来源已被处理或移除，请刷新后重试。");
+    }
+
     public async Task RemoveMediaSourceAsync(MediaSource mediaSource)
     {
         _dbContext.MediaSources.Remove(mediaSource);
@@ -75,13 +106,5 @@ public class SourceService
         await _dbContext.SaveChangesAsync();
         
         return mediaSource;
-    }
-
-    public async Task InitializeMediaSourcesDb()
-    {
-        Log.Information("正在初始化媒体源数据库...");
-
-        StaticSources.MediaSources = await _dbContext.MediaSources.ToListAsync();
-        Log.Information("媒体源数据库初始化完毕");
     }
 }

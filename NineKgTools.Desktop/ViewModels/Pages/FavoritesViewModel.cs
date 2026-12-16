@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Favorites;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
@@ -15,9 +16,9 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 
 public partial class FavoritesViewModel : PageViewModelBase
 {
-    private readonly FavoriteService _favoriteService;
-    private readonly MediaService _mediaService;
-    private readonly TagService _tagService;
+    private readonly ScopedOperation<FavoriteService> _favoriteService;
+    private readonly ScopedOperation<MediaService> _mediaService;
+    private readonly ScopedOperation<TagService> _tagService;
     private readonly ImageCacheService _imageCache;
 
     public override string Title => "收藏夹";
@@ -130,9 +131,9 @@ public partial class FavoritesViewModel : PageViewModelBase
     public bool CanDeleteSelected => SelectedFavorite is { IsDefault: false };
 
     public FavoritesViewModel(
-        FavoriteService favoriteService,
-        MediaService mediaService,
-        TagService tagService,
+        ScopedOperation<FavoriteService> favoriteService,
+        ScopedOperation<MediaService> mediaService,
+        ScopedOperation<TagService> tagService,
         ImageCacheService imageCache)
     {
         _favoriteService = favoriteService;
@@ -158,7 +159,7 @@ public partial class FavoritesViewModel : PageViewModelBase
     {
         try
         {
-            var list = await _favoriteService.GetAllFavoritesAsync();
+            var list = await _favoriteService.RunAsync(service => service.GetAllFavoritesAsync());
             Favorites = new ObservableCollection<FavoriteItemViewModel>(
                 list.Select(f => new FavoriteItemViewModel(f)));
         }
@@ -224,7 +225,7 @@ public partial class FavoritesViewModel : PageViewModelBase
             };
 
             // 同步调（DbContext 非线程安全）；分页 24 条 + AsNoTracking + Includes
-            var paged = _mediaService.GetPagedMediaList(parameters);
+            var paged = _mediaService.Run(service => service.GetPagedMediaList(parameters));
             Items = new ObservableCollection<MediaCardViewModel>(
                 paged.Select(m => new MediaCardViewModel(m, _imageCache)));
             TotalCount = paged.TotalItemCount;
@@ -282,7 +283,7 @@ public partial class FavoritesViewModel : PageViewModelBase
         if (SelectedFavorite is null) return;
         try
         {
-            var allTags = await _tagService.GetAllTagsAsync();
+            var allTags = await _tagService.RunAsync(service => service.GetAllTagsAsync());
 
             var result = await MediaFilterDialog.ShowAsync(
                 currentTopCategory: TopCategory.Unknown,
@@ -381,7 +382,7 @@ public partial class FavoritesViewModel : PageViewModelBase
 
         try
         {
-            await _favoriteService.AddFavoriteAsync(new Favorite { Name = name });
+            await _favoriteService.RunAsync(service => service.AddFavoriteAsync(new Favorite { Name = name }));
             await ReloadFavoritesAsync();
             // 选中新建的收藏夹（按名字找，避免依赖 Last 顺序）
             var newOne = Favorites.FirstOrDefault(f => f.Name == name);
@@ -416,7 +417,7 @@ public partial class FavoritesViewModel : PageViewModelBase
         try
         {
             // FavoriteService.UpdateFavoriteAsync 接收 Favorite 实例（id + 新 name）
-            await _favoriteService.UpdateFavoriteAsync(new Favorite { Id = item.Id, Name = newName });
+            await _favoriteService.RunAsync(service => service.UpdateFavoriteAsync(new Favorite { Id = item.Id, Name = newName }));
             await ReloadFavoritesAsync();
             // 重命名后选中态可能丢（实例换了）—— 按 Id 找回
             var refreshed = Favorites.FirstOrDefault(f => f.Id == item.Id);
@@ -446,7 +447,7 @@ public partial class FavoritesViewModel : PageViewModelBase
 
         try
         {
-            await _favoriteService.RemoveMediaFromFavoriteAsync(fav.Id, media.Id);
+            await _favoriteService.RunAsync(service => service.RemoveMediaFromFavoriteAsync(fav.Id, media.Id));
             // 同步左侧 count chip：从底层 Favorite.Medias 集合移除对应项 + 通知 VM
             var src = fav.Favorite.Medias?.FirstOrDefault(m => m.Id == media.Id);
             if (src is not null) fav.Favorite.Medias!.Remove(src);
@@ -479,7 +480,7 @@ public partial class FavoritesViewModel : PageViewModelBase
 
         try
         {
-            await _favoriteService.RemoveFavoriteAsync(item.Id);
+            await _favoriteService.RunAsync(service => service.RemoveFavoriteAsync(item.Id));
             await ReloadFavoritesAsync();
 
             // 删完后切回默认收藏夹
@@ -563,7 +564,7 @@ public partial class FavoritesViewModel : PageViewModelBase
             {
                 try
                 {
-                    await _favoriteService.RemoveMediaFromFavoriteAsync(fav.Id, media.Id);
+                    await _favoriteService.RunAsync(service => service.RemoveMediaFromFavoriteAsync(fav.Id, media.Id));
                     removedCount++;
                     var src = fav.Favorite.Medias?.FirstOrDefault(m => m.Id == media.Id);
                     if (src is not null) fav.Favorite.Medias!.Remove(src);

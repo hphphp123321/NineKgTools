@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.WebUtilities;
 using MudBlazor;
 using NineKgTools.Components.Search;
 using NineKgTools.Core.Models.Search;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Search;
 using Serilog;
 
@@ -13,7 +14,7 @@ namespace NineKgTools.Pages.Search;
 
 public partial class SearchResult : ComponentBase, IDisposable
 {
-    [Inject] protected GlobalSearchService GlobalSearchService { get; set; } = null!;
+    [Inject] protected ScopedOperation<GlobalSearchService> GlobalSearchService { get; set; } = null!;
     [Inject] protected NavigationManager NavigationManager { get; set; } = null!;
     [Inject] protected IDialogService DialogService { get; set; } = null!;
     [Inject] protected ISnackbar Snackbar { get; set; } = null!;
@@ -234,7 +235,7 @@ public partial class SearchResult : ComponentBase, IDisposable
             _searchOptions.CancellationToken = _searchCancellationTokenSource.Token;
             
             // 执行搜索
-            _searchResult = await GlobalSearchService.SearchAsync(_searchOptions);
+            _searchResult = await GlobalSearchService.RunAsync(service => service.SearchAsync(_searchOptions));
             
             if (_searchResult.TotalCount == 0)
             {

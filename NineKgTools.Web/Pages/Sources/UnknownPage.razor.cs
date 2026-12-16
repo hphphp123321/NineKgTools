@@ -3,7 +3,8 @@ using Microsoft.EntityFrameworkCore;
 using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Medias;
-using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
@@ -23,10 +24,9 @@ public record PendingEntry(MediaSource Source, MediaBase Media);
 
 public partial class UnknownPage : ComponentBase
 {
-    [Inject] private MediaDbContext DbContext { get; set; } = default!;
-    [Inject] private MediaService MediaService { get; set; } = default!;
-    [Inject] private FilesService FilesService { get; set; } = default!;
-    [Inject] private PendingIdentificationService PendingIdentificationService { get; set; } = default!;
+    [Inject] private ScopedOperation<SourceService> SourceService { get; set; } = default!;
+    [Inject] private ScopedOperation<FilesService> FilesService { get; set; } = default!;
+    [Inject] private ScopedOperation<PendingIdentificationService> PendingIdentificationService { get; set; } = default!;
     [Inject] private IDialogService DialogService { get; set; } = default!;
     [Inject] private ISnackbar Snackbar { get; set; } = default!;
     [Inject] private Config Config { get; set; } = default!;
@@ -129,12 +129,9 @@ public partial class UnknownPage : ComponentBase
 
         try
         {
-            _allUnprocessedSources = await DbContext.MediaSources
-                .Where(m => !m.Identified)
-                .OrderByDescending(m => m.FullPath)
-                .ToListAsync();
+            _allUnprocessedSources = await SourceService.RunAsync(service => service.GetUnidentifiedAsync());
 
-            var raw = await PendingIdentificationService.GetAllPendingAsync();
+            var raw = await PendingIdentificationService.RunAsync(service => service.GetAllPendingAsync());
             _allPendingSources = raw.Select(t => new PendingEntry(t.source, t.media)).ToList();
 
             UpdateStatistics();
@@ -325,8 +322,8 @@ public partial class UnknownPage : ComponentBase
 
         try
         {
-            var media = await FilesService.GetMediaByPath(source.FullPath, identificationOptions, progressReporter,
-                cancellationTokenSource.Token);
+            var media = await FilesService.RunAsync(service => service.GetMediaByPath(source.FullPath, identificationOptions, progressReporter,
+                cancellationTokenSource.Token));
             loadingDialogRef.Close();
 
             if (media != null)
@@ -397,7 +394,7 @@ public partial class UnknownPage : ComponentBase
             var identificationOptions = Config.Identification.ToIdentificationOptions();
             identificationOptions.AutoAddToDatabase = true;
 
-            var taskId = await FilesService.IdentifySingleMedia(source.FullPath, identificationOptions);
+            var taskId = await FilesService.RunAsync(service => service.IdentifySingleMedia(source.FullPath, identificationOptions));
             var fileName = Path.GetFileName(source.FullPath);
             Snackbar.Add($"已将 {fileName} 加入识别队列，任务ID: {taskId}", Severity.Success);
 
@@ -433,7 +430,7 @@ public partial class UnknownPage : ComponentBase
 
         try
         {
-            await FilesService.AddMediaToDatabase(media);
+            await FilesService.RunAsync(service => service.AddMediaToDatabase(media));
             Snackbar.Add($"已入库: {media.Title}", Severity.Success);
             await LoadAllAsync();
         }
@@ -483,7 +480,7 @@ public partial class UnknownPage : ComponentBase
 
             try
             {
-                await FilesService.AddMediaToDatabase(entry.Media);
+                await FilesService.RunAsync(service => service.AddMediaToDatabase(entry.Media));
                 successCount++;
             }
             catch (Exception ex)
@@ -537,15 +534,7 @@ public partial class UnknownPage : ComponentBase
         {
             try
             {
-                await PendingIdentificationService.RemoveBySourceIdAsync(entry.Source.Id);
-
-                var tracked = await DbContext.MediaSources.FirstOrDefaultAsync(m => m.Id == entry.Source.Id);
-                if (tracked != null)
-                {
-                    tracked.Identified = false;
-                    tracked.InDatabase = false;
-                }
-
+                await PendingIdentificationService.RunAsync(service => service.DiscardAsync(entry.Source.Id, removeSource: false));
                 successCount++;
             }
             catch (Exception ex)
@@ -555,7 +544,6 @@ public partial class UnknownPage : ComponentBase
             }
         }
 
-        await DbContext.SaveChangesAsync();
         _selectedPendingItems.Clear();
         _isBatchProcessing = false;
 
@@ -585,16 +573,7 @@ public partial class UnknownPage : ComponentBase
 
         try
         {
-            await PendingIdentificationService.RemoveBySourceIdAsync(source.Id);
-
-            var tracked = await DbContext.MediaSources.FirstOrDefaultAsync(m => m.Id == source.Id);
-            if (tracked != null)
-            {
-                tracked.Identified = false;
-                tracked.InDatabase = false;
-                await DbContext.SaveChangesAsync();
-            }
-
+            await PendingIdentificationService.RunAsync(service => service.DiscardAsync(source.Id, removeSource: false));
             Snackbar.Add("已丢弃识别结果", Severity.Info);
             await LoadAllAsync();
         }
@@ -616,7 +595,7 @@ public partial class UnknownPage : ComponentBase
             { nameof(MediaInfoDialog.Media), media },
             {
                 nameof(MediaInfoDialog.OnConfirmAsync),
-                new Func<MediaBase, Task>(async m => await FilesService.AddMediaToDatabase(m))
+                new Func<MediaBase, Task>(async m => await FilesService.RunAsync(service => service.AddMediaToDatabase(m)))
             }
         };
         var options = new DialogOptions
@@ -657,15 +636,7 @@ public partial class UnknownPage : ComponentBase
 
         try
         {
-            if (source.MediaBase != null)
-            {
-                await MediaService.RemoveMediaAsync(source.MediaBase.Source!);
-            }
-            else
-            {
-                DbContext.MediaSources.Remove(source);
-                await DbContext.SaveChangesAsync();
-            }
+            await SourceService.RunAsync(service => service.RemoveUnidentifiedAsync(source.Id));
 
             Snackbar.Add("删除成功", Severity.Success);
             await LoadUnprocessedSourcesAsync();
@@ -736,14 +707,7 @@ public partial class UnknownPage : ComponentBase
         {
             try
             {
-                if (source.MediaBase != null)
-                {
-                    await MediaService.RemoveMediaAsync(source.MediaBase.Source!);
-                }
-                else
-                {
-                    DbContext.MediaSources.Remove(source);
-                }
+                await SourceService.RunAsync(service => service.RemoveUnidentifiedAsync(source.Id));
 
                 successCount++;
             }
@@ -754,7 +718,6 @@ public partial class UnknownPage : ComponentBase
             }
         }
 
-        await DbContext.SaveChangesAsync();
         _selectedItems.Clear();
         _isBatchProcessing = false;
 
@@ -797,7 +760,7 @@ public partial class UnknownPage : ComponentBase
                 var identificationOptions = Config.Identification.ToIdentificationOptions();
                 identificationOptions.AutoAddToDatabase = true;
 
-                await FilesService.IdentifySingleMedia(source.FullPath, identificationOptions);
+                await FilesService.RunAsync(service => service.IdentifySingleMedia(source.FullPath, identificationOptions));
                 successCount++;
             }
             catch (Exception ex)

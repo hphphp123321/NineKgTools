@@ -5,6 +5,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using FluentAvalonia.UI.Controls;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Dialogs;
@@ -30,7 +31,7 @@ public partial class CreatorSelectorDialog : UserControl
         IReadOnlyList<Creator> initialSelected,
         bool allowMultiSelect,
         CreatorType? initialFilterType,
-        CreatorService creatorService)
+        ScopedOperation<CreatorService> creatorService)
     {
         ArgumentNullException.ThrowIfNull(creatorService);
 
@@ -99,7 +100,7 @@ public partial class CreatorSelectorDialog : UserControl
         return ctx.CollectSelected();
     }
 
-    private static async Task LoadAsync(CreatorSelectorDialogContext ctx, CreatorService creatorService)
+    private static async Task LoadAsync(CreatorSelectorDialogContext ctx, ScopedOperation<CreatorService> creatorService)
     {
         var trimmed = ctx.SearchText?.Trim() ?? "";
         // 少于 MinSearchLength 字符 + 非空时跳过——避免 IME 组字阶段的查询风暴
@@ -109,8 +110,8 @@ public partial class CreatorSelectorDialog : UserControl
         try
         {
             var results = trimmed.Length == 0
-                ? await creatorService.GetAllCreatorsAsync()
-                : await creatorService.SearchCreatorsByNameAsync(trimmed, MaxRenderedCreators);
+                ? await creatorService.RunAsync(service => service.GetAllCreatorsAsync())
+                : await creatorService.RunAsync(service => service.SearchCreatorsByNameAsync(trimmed, MaxRenderedCreators));
 
             // 类型筛选——服务端无组合查询，客户端兜底
             var filterType = ctx.SelectedType?.Value;

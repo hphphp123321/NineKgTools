@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
 using MudBlazor;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Images;
 using Serilog;
 
@@ -16,7 +17,7 @@ public partial class ImageUploadDialog : ComponentBase
     [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = null!;
     [Parameter] public string ParentDirName { get; set; } = "UserUploads";
 
-    [Inject] private ImageService ImageService { get; set; } = null!;
+    [Inject] private ScopedOperation<ImageService> ImageService { get; set; } = null!;
 
     private string? _imagePreviewUrl;
     private string? _errorMessage;
@@ -93,7 +94,7 @@ public partial class ImageUploadDialog : ComponentBase
             }
 
             var image = new Image(buffer, _selectedFile.Name);
-            var dbImage = await ImageService.AddOrFindImageAsync(image, ParentDirName);
+            var dbImage = await ImageService.RunAsync(service => service.AddOrFindImageAsync(image, ParentDirName));
 
             MudDialog.Close(DialogResult.Ok(dbImage));
         }

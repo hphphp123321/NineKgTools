@@ -5,6 +5,7 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Desktop.Services;
@@ -24,7 +25,7 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 public partial class WatchFoldersViewModel : PageViewModelBase
 {
     private readonly Config _config;
-    private readonly FilesService _filesService;
+    private readonly ScopedOperation<FilesService> _filesService;
     private readonly MonitorService _monitorService;
     private readonly NavigationService _navigation;
     private DispatcherTimer? _refreshTimer;
@@ -43,7 +44,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
     [ObservableProperty]
     private string? _statusMessage;
 
-    public WatchFoldersViewModel(Config config, FilesService filesService,
+    public WatchFoldersViewModel(Config config, ScopedOperation<FilesService> filesService,
         MonitorService monitorService, NavigationService navigation)
     {
         _config = config;
@@ -61,6 +62,8 @@ public partial class WatchFoldersViewModel : PageViewModelBase
         _refreshTimer.Start();
         return Task.CompletedTask;
     }
+
+    public override Task OnResumeAsync() => OnEnterAsync();
 
     public override Task OnLeaveAsync()
     {
@@ -161,7 +164,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
             _config.Source.WatchFolders.Add(path);
             await _config.SaveConfig();
 
-            var taskId = await _filesService.IdentifyBatchMedia(path, startMonitoringAfterCompletion: true);
+            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path, startMonitoringAfterCompletion: true));
             StatusMessage = $"已加入监视：{System.IO.Path.GetFileName(path.TrimEnd(System.IO.Path.DirectorySeparatorChar))}（任务 {taskId}）";
             Log.Information("WatchFoldersViewModel 加入监视：{Path}, TaskId={TaskId}", path, taskId);
 
@@ -218,7 +221,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
         {
             var options = _config.Identification?.ToIdentificationOptions() ?? new IdentificationOptions();
             options.SkipCache = true;
-            var taskId = await _filesService.IdentifyBatchMedia(item.Path, options, startMonitoringAfterCompletion: false);
+            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(item.Path, options, startMonitoringAfterCompletion: false));
             StatusMessage = $"已开始重新扫描：{item.FolderName}（任务 {taskId}，强制刷新）";
             Log.Information("Rescan (SkipCache=true)：{Path}, TaskId={TaskId}", item.Path, taskId);
         }

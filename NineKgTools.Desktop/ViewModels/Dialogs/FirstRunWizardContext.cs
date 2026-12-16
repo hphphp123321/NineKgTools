@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using Serilog;
@@ -20,7 +21,7 @@ namespace NineKgTools.Desktop.ViewModels.Dialogs;
 public partial class FirstRunWizardContext : ObservableObject
 {
     private readonly Config _config;
-    private readonly FilesService _filesService;
+    private readonly ScopedOperation<FilesService> _filesService;
 
     /// <summary>数据目录路径（Step1 展示 + 打开）。</summary>
     public string DataDirectory { get; }
@@ -28,7 +29,7 @@ public partial class FirstRunWizardContext : ObservableObject
     /// <summary>完成 / 跳过时触发，让 code-behind 关闭 FAContentDialog。</summary>
     public event Action? RequestClose;
 
-    public FirstRunWizardContext(Config config, FilesService filesService, string dataDir)
+    public FirstRunWizardContext(Config config, ScopedOperation<FilesService> filesService, string dataDir)
     {
         _config = config;
         _filesService = filesService;
@@ -137,7 +138,7 @@ public partial class FirstRunWizardContext : ObservableObject
         {
             await _config.SaveConfig();
             // 与 WatchFoldersViewModel 一致：加入即扫已有 + 挂 FileSystemWatcher
-            await _filesService.IdentifyBatchMedia(path);
+            await _filesService.RunAsync(service => service.IdentifyBatchMedia(path));
         }
         catch (Exception ex)
         {

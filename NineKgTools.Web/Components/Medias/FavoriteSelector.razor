@@ -1,8 +1,9 @@
+@using NineKgTools.Core.Services
 @using MudBlazor
 @using NineKgTools.Core.Models.Favorites
 @using NineKgTools.Core.Services.Favorites
 @using Serilog
-@inject FavoriteService FavoriteService
+@inject ScopedOperation<FavoriteService> FavoriteService
 
 <div class="favorite-selector">
     <MudPopover Open="@IsOpen" Fixed="true" TransformOrigin="Origin.BottomCenter" AnchorOrigin="Origin.TopCenter" Class="rounded-lg">
@@ -126,7 +127,7 @@
             // GetAllFavoritesAsync 已经 .Include(f => f.Medias)，关联数据在首次查询时就已加载。
             // 之前的 foreach+GetMediaFavoritesAsync 循环是典型 N+1，N 个收藏夹触发 N+1 次数据库往返；
             // 改为内存里过滤 already-loaded 的 Medias，整个 LoadData 降为单次查询。
-            _allFavorites = await FavoriteService.GetAllFavoritesAsync();
+            _allFavorites = await FavoriteService.RunAsync(service => service.GetAllFavoritesAsync());
 
             _selectedFavoriteIds = _allFavorites
                 .Where(f => f.Medias.Any(m => m.Id == MediaId))
@@ -147,12 +148,12 @@
     {
         if (isChecked)
         {
-            await FavoriteService.AddMediaToFavoriteAsync(favorite.Id, MediaId);
+            await FavoriteService.RunAsync(service => service.AddMediaToFavoriteAsync(favorite.Id, MediaId));
             _selectedFavoriteIds.Add(favorite.Id);
         }
         else
         {
-            await FavoriteService.RemoveMediaFromFavoriteAsync(favorite.Id, MediaId);
+            await FavoriteService.RunAsync(service => service.RemoveMediaFromFavoriteAsync(favorite.Id, MediaId));
             _selectedFavoriteIds.Remove(favorite.Id);
         }
         
@@ -174,7 +175,7 @@
             return;
             
         var newFavorite = new Favorite { Name = _newFavoriteName };
-        await FavoriteService.AddFavoriteAsync(newFavorite);
+        await FavoriteService.RunAsync(service => service.AddFavoriteAsync(newFavorite));
         
         _newFavoriteName = "";
         await LoadData();

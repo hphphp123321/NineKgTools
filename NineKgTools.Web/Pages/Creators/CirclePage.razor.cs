@@ -3,6 +3,7 @@ using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Medias;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Images;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
@@ -14,8 +15,7 @@ public partial class CirclePage : ComponentBase
 {
     [Parameter] public int Id { get; set; }
 
-    [Inject] CreatorService CreatorService { get; set; }
-    [Inject] ImageService ImageService { get; set; }
+    [Inject] ScopedOperation<CreatorService> CreatorService { get; set; }
 
     private string _name;
     private List<string> _aliasNames = new();
@@ -39,7 +39,7 @@ public partial class CirclePage : ComponentBase
 
     private async Task GetCircle()
     {
-        var circle = await CreatorService.GetCircleAsync(Id);
+        var circle = await CreatorService.RunAsync(service => service.GetCircleAsync(Id));
         if (circle == null)
         {
             return;
@@ -52,7 +52,7 @@ public partial class CirclePage : ComponentBase
         _avatar = circle.Avatar;
 
         // 加载关联媒体作品
-        _associatedMedias = await CreatorService.GetCircleMediasAsync(Id);
+        _associatedMedias = await CreatorService.RunAsync(service => service.GetCircleMediasAsync(Id));
 
         // 设置初始查询参数：筛选该社团的媒体
         _initialParams = new MediaQueryParameters
@@ -154,7 +154,7 @@ public partial class CirclePage : ComponentBase
             Avatar = _avatar
         };
 
-        await CreatorService.FindAndUpdateCircleAsync(circle);
+        await CreatorService.RunAsync(service => service.FindAndUpdateCircleAsync(circle));
         await Task.Delay(500);
 
         // 刷新数据
@@ -184,7 +184,7 @@ public partial class CirclePage : ComponentBase
         if (!result.Canceled && result.Data is List<MediaBase> selectedMedias)
         {
             _associatedMedias = selectedMedias;
-            await CreatorService.UpdateCircleMediasAsync(Id, _associatedMedias.Select(m => m.Id).ToList());
+            await CreatorService.RunAsync(service => service.UpdateCircleMediasAsync(Id, _associatedMedias.Select(m => m.Id).ToList()));
             Snackbar.Add("关联作品已更新", Severity.Success);
             if (_mediaShownView != null)
                 await _mediaShownView.Refresh();

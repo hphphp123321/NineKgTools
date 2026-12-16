@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Tags;
 using Serilog;
 
@@ -15,7 +16,7 @@ public partial class TagSelector : ComponentBase
     [Parameter] public EventCallback<List<Tag>> SelectedTagsChanged { get; set; }
     [Parameter] public bool IsEditable { get; set; } = true;
 
-    [Inject] private TagService TagService { get; set; } = null!;
+    [Inject] private ScopedOperation<TagService> TagService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
     [Inject] private NavigationManager Navigation { get; set; } = null!;
 
@@ -46,7 +47,7 @@ public partial class TagSelector : ComponentBase
             _isLoading = true;
             StateHasChanged();
 
-            var tags = await TagService.GetAllTagsAsync(searchTerm);
+            var tags = await TagService.RunAsync(service => service.GetAllTagsAsync(searchTerm));
             _availableTags = tags.Count > MaxRenderedTags
                 ? tags.Take(MaxRenderedTags).ToList()
                 : tags;

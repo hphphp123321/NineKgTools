@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Search;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Search;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Pages;
@@ -21,7 +22,7 @@ namespace NineKgTools.Desktop.ViewModels;
 /// </summary>
 public partial class GlobalSearchFlyoutViewModel : ObservableObject
 {
-    private readonly GlobalSearchService _searchService;
+    private readonly ScopedOperation<GlobalSearchService> _searchService;
     private readonly NavigationService _nav;
     private readonly DesktopPreferences _preferences;
     private CancellationTokenSource? _searchCts;
@@ -109,7 +110,7 @@ public partial class GlobalSearchFlyoutViewModel : ObservableObject
         ? "🔍 开始探索——输入关键词搜索媒体、标签、创作者、社团"
         : $"未找到「{Query}」相关内容 · 试试更简短的关键词";
 
-    public GlobalSearchFlyoutViewModel(GlobalSearchService searchService, NavigationService nav, DesktopPreferences preferences)
+    public GlobalSearchFlyoutViewModel(ScopedOperation<GlobalSearchService> searchService, NavigationService nav, DesktopPreferences preferences)
     {
         _searchService = searchService;
         _nav = nav;
@@ -175,7 +176,7 @@ public partial class GlobalSearchFlyoutViewModel : ObservableObject
                 EntityTypes = SearchEntityTypes.All,
                 EnableVectorSearch = EnableVectorSearch,
             };
-            var result = await _searchService.SearchAsync(options, token);
+            var result = await _searchService.RunAsync(service => service.SearchAsync(options, token));
             if (token.IsCancellationRequested) return;
 
             ElapsedMs = result.ElapsedMilliseconds;

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Components.Web;
 using MudBlazor;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using Serilog;
 
@@ -22,7 +23,7 @@ public partial class MediaSelectorDialog : ComponentBase
 
     [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = null!;
 
-    [Inject] private MediaService MediaService { get; set; } = null!;
+    [Inject] private ScopedOperation<MediaService> MediaService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
 
     private bool _isLoading;
@@ -102,10 +103,10 @@ public partial class MediaSelectorDialog : ComponentBase
             StateHasChanged();
 
             // 使用简单的标题搜索
-            _searchResults = await MediaService.SearchMediaByTitleAsync(
+            _searchResults = await MediaService.RunAsync(service => service.SearchMediaByTitleAsync(
                 _searchTerm,
                 maxResults: 50, // 增加搜索结果数量以支持分类筛选
-                excludeMediaId: ExcludeMediaId);
+                excludeMediaId: ExcludeMediaId));
         }
         catch (Exception ex)
         {

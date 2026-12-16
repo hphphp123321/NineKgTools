@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Components.Common;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.AI;
 using NineKgTools.Core.Services.Auth;
 using NineKgTools.Core.Services.Configs;
@@ -13,7 +14,7 @@ public partial class Settings : ComponentBase
 {
     [Inject] private Config Config { get; set; }
     [Inject] private OpenaiService OpenaiService { get; set; }
-    [Inject] private AuthService AuthService { get; set; } = null!;
+    [Inject] private ScopedOperation<AuthService> AuthService { get; set; } = null!;
     [Inject] private NavigationManager NavigationManager { get; set; } = null!;
     [Inject] private UnifiedTaskService UnifiedTaskService { get; set; } = null!;
 
@@ -783,7 +784,7 @@ public partial class Settings : ComponentBase
     {
         try
         {
-            var user = await AuthService.GetCurrentUserAsync();
+            var user = await AuthService.RunAsync(service => service.GetCurrentUserAsync());
             if (user != null)
             {
                 _currentUsername = string.IsNullOrWhiteSpace(user.Username) ? "未知" : user.Username;

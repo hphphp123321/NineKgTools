@@ -1,5 +1,5 @@
-using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
@@ -22,27 +22,25 @@ namespace NineKgTools.Desktop.Services;
 /// - <c>SourcesViewModel</c>（如新增"手动添加"按钮，§5.1 P3）
 /// - <c>MediaOverviewViewModel</c>（PageHeader 新建媒体入口，§1.2 P0，需先选 path）
 /// </summary>
-public static class ManualAddMediaHelper
+public sealed class ManualAddMediaHelper(
+    ScopedOperation<SourceService> sourceService,
+    ScopedOperation<MediaService> mediaService,
+    ScopedOperation<FilesService> filesService,
+    NavigationService navigationService)
 {
     /// <summary>
     /// 以一个文件 / 文件夹路径为起点发起手动添加流程。
     /// 失败仅 Log + 返回 null；调用方可视情况展示 Toast / Snackbar。
     /// </summary>
     /// <param name="path">要关联的文件或文件夹绝对路径</param>
-    /// <param name="services">DI 容器，需提供 SourceService / MediaService / FilesService / WindowManager</param>
     /// <returns>成功创建的新媒体 Id；用户取消 / 已存在直接跳转 / 失败 → null</returns>
-    public static async Task<int?> OpenByPathAsync(string path, IServiceProvider services)
+    public async Task<int?> OpenByPathAsync(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
             Log.Warning("ManualAddMediaHelper: 路径为空，跳过");
             return null;
         }
-
-        var sourceService = services.GetRequiredService<SourceService>();
-        var mediaService = services.GetRequiredService<MediaService>();
-        var filesService = services.GetRequiredService<FilesService>();
-        var navigationService = services.GetRequiredService<NavigationService>();
 
         MediaSource sourceForDialog;
         try
@@ -51,12 +49,12 @@ public static class ManualAddMediaHelper
             var candidate = new MediaSource(path);
 
             // 数据库重复检测
-            var dbSource = await sourceService.FindMediaSourceAsync(candidate);
+            var dbSource = await sourceService.RunAsync(service => service.FindMediaSourceAsync(candidate));
 
             if (dbSource is { InDatabase: true })
             {
                 // 已入库：找关联 Media 直接打开详情，避免重复创建
-                var existingId = await mediaService.GetMediaIdByFullPathAsync(dbSource.FullPath);
+                var existingId = await mediaService.RunAsync(service => service.GetMediaIdByFullPathAsync(dbSource.FullPath));
                 if (existingId.HasValue)
                 {
                     Log.Information("ManualAddMediaHelper: 路径已入库，跳转到现有媒体 Id={Id}, Path={Path}",

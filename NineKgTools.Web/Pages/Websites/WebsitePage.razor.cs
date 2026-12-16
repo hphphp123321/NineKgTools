@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using MudBlazor.Utilities;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Websites;
 using Serilog;
@@ -11,8 +12,9 @@ namespace NineKgTools.Pages.Websites;
 public partial class WebsitePage : ComponentBase
 {
     [Inject] private Config Config { get; set; }
-    [Inject] private WebsiteService WebsiteService { get; set; }
+    [Inject] private ScopedOperation<WebsiteService> WebsiteService { get; set; }
 
+    private IReadOnlyDictionary<string, TopCategory[]> _supportedCategories = null!;
     private WebsiteConfig _websiteConfig = new();
 
     #region 拖拽标识符常量
@@ -86,6 +88,8 @@ public partial class WebsitePage : ComponentBase
     {
         base.OnInitialized();
         _websiteConfig = Config.Website.Copy();
+        _supportedCategories = WebsiteService.Run(service => service.WebsiteNameMap
+            .ToDictionary(pair => pair.Key, pair => pair.Value.TopCategories.ToArray()));
         InitSitesItems();
     }
 
@@ -228,9 +232,9 @@ public partial class WebsitePage : ComponentBase
         if (category == TopCategory.Unknown)
             return true;
 
-        if (!WebsiteService.WebsiteNameMap.TryGetValue(siteItem.Name, out var site))
+        if (!_supportedCategories.TryGetValue(siteItem.Name, out var categories))
             return false;
 
-        return site.TopCategories.Contains(category);
+        return categories.Contains(category);
     }
 }

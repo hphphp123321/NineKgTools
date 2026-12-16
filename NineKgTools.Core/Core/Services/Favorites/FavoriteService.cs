@@ -16,37 +16,9 @@ public class FavoriteService(MediaDbContext dbContext)
     /// 将媒体添加到默认收藏夹
     /// </summary>
     /// <param name="mediaId">媒体ID</param>
-    public async Task AddMediaToDefaultFavoriteAsync(int mediaId)
-    {
-        try
-        {
-            var media = await dbContext.Medias.FindAsync(mediaId);
-            if (media == null)
-            {
-                Log.Warning("媒体 {MediaId} 不存在，无法添加到默认收藏夹", mediaId);
-                return;
-            }
+    public Task AddMediaToDefaultFavoriteAsync(int mediaId) =>
+        AddMediaToFavoriteAsync(StaticFavorites.DefaultFavoriteId, mediaId);
 
-            // 检查媒体是否已在默认收藏夹中
-            if (!media.Favorites.Any(f => f.Id == StaticFavorites.DefaultFavorite.Id))
-            {
-                media.Favorites.Add(StaticFavorites.DefaultFavorite);
-                await dbContext.SaveChangesAsync();
-                
-                Log.Information("成功添加媒体 {MediaTitle}({MediaId}) 到默认收藏夹", media.Title, mediaId);
-            }
-            else
-            {
-                Log.Warning("媒体 {MediaTitle}({MediaId}) 已在默认收藏夹中", media.Title, mediaId);
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "添加媒体 {MediaId} 到默认收藏夹时发生错误", mediaId);
-            throw;
-        }
-    }
-    
     /// <summary>
     /// 移除媒体的所有收藏夹关联
     /// </summary>
@@ -55,7 +27,7 @@ public class FavoriteService(MediaDbContext dbContext)
     {
         try
         {
-            var media = await dbContext.Medias.FindAsync(mediaId);
+            var media = await dbContext.Medias.Include(m => m.Favorites).SingleOrDefaultAsync(m => m.Id == mediaId);
             if (media == null)
             {
                 Log.Warning("媒体 {MediaId} 不存在，无法移除收藏夹关联", mediaId);
@@ -174,7 +146,7 @@ public class FavoriteService(MediaDbContext dbContext)
             }
 
             // 检查是否为默认收藏夹
-            if (favoriteId == StaticFavorites.DefaultFavorite.Id)
+            if (favoriteId == StaticFavorites.DefaultFavoriteId)
             {
                 Log.Warning("尝试删除默认收藏夹，操作被拒绝");
                 throw new InvalidOperationException("不能删除默认收藏夹");
@@ -238,7 +210,7 @@ public class FavoriteService(MediaDbContext dbContext)
             }
 
             // 检查是否为默认收藏夹
-            if (favorite.Id == StaticFavorites.DefaultFavorite.Id)
+            if (favorite.Id == StaticFavorites.DefaultFavoriteId)
             {
                 Log.Warning("尝试更新默认收藏夹，操作被拒绝");
                 throw new InvalidOperationException("不能修改默认收藏夹");
@@ -358,7 +330,7 @@ public class FavoriteService(MediaDbContext dbContext)
             Log.Debug("开始初始化收藏夹数据库");
             
             var dbFavorite = await dbContext.Favorites.AsNoTracking()
-                .FirstOrDefaultAsync(f => f.Id == StaticFavorites.DefaultFavorite.Id);
+                .FirstOrDefaultAsync(f => f.Id == StaticFavorites.DefaultFavoriteId);
                 
             if (dbFavorite == null)
             {

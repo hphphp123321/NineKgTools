@@ -12,7 +12,7 @@ namespace NineKgTools.Core.Services.Tags;
 
 public class TagService
 {
-    public readonly MediaDbContext _context;
+    private readonly MediaDbContext _context;
     private readonly TagMatchingService? _matchingService;
     private readonly VectorService? _vectorDb;
     private readonly VectorEmbeddingService? _embeddingService;
@@ -29,6 +29,14 @@ public class TagService
         _config = config;
     }
     
+    public async Task<List<Tag>> GetByIdsAsync(IEnumerable<int> ids)
+    {
+        var keys = ids.ToArray();
+        var tags = await _context.Tags.AsNoTracking().Where(t => keys.Contains(t.Id))
+            .ToDictionaryAsync(t => t.Id);
+        return keys.Where(tags.ContainsKey).Select(id => tags[id]).ToList();
+    }
+
     public Tag? GetTagById(int id)
     {
         return _context.Tags
@@ -249,9 +257,11 @@ public class TagService
             return;
         }
 
+        var parent = await _context.TopTags.FindAsync(tag.TopTag.Id)
+            ?? throw new InvalidOperationException("顶层标签已被删除，请刷新后重试。");
         dbTag.Name = tag.Name;
         dbTag.Description = tag.Description;
-        dbTag.TopTag = tag.TopTag;
+        dbTag.TopTag = parent;
 
         await _context.SaveChangesAsync();
 

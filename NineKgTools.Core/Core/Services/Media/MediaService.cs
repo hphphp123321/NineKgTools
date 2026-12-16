@@ -30,7 +30,7 @@ using X.PagedList.Extensions;
 
 namespace NineKgTools.Core.Services.Media;
 
-public class MediaService
+public partial class MediaService
 {
     private readonly Config _config;
     private readonly MediaDbContext _dbContext;
@@ -83,7 +83,8 @@ public class MediaService
             .Include(m => m.Source)
             .Include(m => m.Poster)
             .Include(m => m.Pictures)
-            .Include(m => m.RelatedMedias)
+            .Include(m => m.RelatedMedias).ThenInclude(r => r.Poster)
+            .Include(m => m.RelatedMedias).ThenInclude(r => r.Category)
             .Include(m => m.Creators)
             .FirstOrDefaultAsync(m => m.Id == id);
 
@@ -534,41 +535,6 @@ public class MediaService
             throw new MediaConflictException($"标题“{title}”已被其他媒体使用，请修改标题后重试。");
     }
 
-    public async Task ValidateEditAsync(int id, string title, TopCategory category)
-    {
-        var original = await _dbContext.Medias.AsNoTracking().Where(m => m.Id == id)
-            .Select(m => (TopCategory?)m.Category.TopCategory).SingleOrDefaultAsync();
-        if (original == null)
-            throw new MediaConflictException("媒体记录已不存在，请刷新后重试。");
-        if (original != category)
-            throw new MediaConflictException("暂不支持跨顶层分类转换，已保留原记录。");
-        await CheckTitleAsync(title, id);
-    }
-
-    public async Task<MediaBase?> UpdateMediaAsync(MediaBase media)
-    {
-        try
-        {
-            await ValidateEditAsync(media.Id, media.Title, media.Category.TopCategory);
-            // 更新媒体
-            await _dbContext.SaveChangesAsync();
-            
-            // 更新向量数据库
-            await StoreOrUpdateMediaVectorAsync(media);
-            
-            Log.Information("媒体{MediaTitle}更新完成", media.Title);
-            return media;
-        }
-        catch (Exception ex)
-        {
-            // 防止同一页面下次保存时意外提交被拒绝的编辑。
-            _dbContext.ChangeTracker.Clear();
-            Log.Error(ex, "更新媒体失败: {MediaTitle}", media.Title);
-            throw;
-        }
-
-    }
-
     #region 相关媒体管理
 
     /// <summary>
@@ -605,77 +571,42 @@ public class MediaService
             .ToListAsync();
     }
 
-    /// <summary>
-    /// 添加双向相关媒体关联
-    /// </summary>
-    /// <param name="mediaId">当前媒体ID</param>
-    /// <param name="relatedMediaId">要关联的媒体ID</param>
-    public async Task AddRelatedMediaAsync(int mediaId, int relatedMediaId)
+    /// <summary>一次提交选择器的增删差集，保持双向关联，并保留其他窗口新增的关联。</summary>
+    public async Task<List<MediaBase>> UpdateRelatedMediasAsync(
+        int mediaId, IEnumerable<int> add, IEnumerable<int> remove)
     {
-        if (mediaId == relatedMediaId)
-        {
-            Log.Warning("不能将媒体与自己关联");
-            return;
-        }
+        var additions = add.ToHashSet();
+        var removals = remove.ToHashSet();
+        if (additions.Contains(mediaId) || removals.Contains(mediaId) || additions.Overlaps(removals))
+            throw new ArgumentException("无效的相关媒体选择。");
 
-        var media = await _dbContext.Medias
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync();
+        var ids = additions.Concat(removals).Append(mediaId).ToArray();
+        var items = await _dbContext.Medias.Where(m => ids.Contains(m.Id))
             .Include(m => m.RelatedMedias)
-            .FirstOrDefaultAsync(m => m.Id == mediaId);
-        var relatedMedia = await _dbContext.Medias
-            .Include(m => m.RelatedMedias)
-            .FirstOrDefaultAsync(m => m.Id == relatedMediaId);
+            .ToDictionaryAsync(m => m.Id);
+        if (items.Count != ids.Length)
+            throw new MediaConflictException("媒体已被移除，请刷新后重试。");
 
-        if (media == null || relatedMedia == null)
+        var media = items[mediaId];
+        foreach (var id in additions)
         {
-            Log.Warning("添加相关媒体失败：媒体不存在 (mediaId: {MediaId}, relatedMediaId: {RelatedMediaId})",
-                mediaId, relatedMediaId);
-            return;
+            var related = items[id];
+            if (!media.RelatedMedias.Contains(related)) media.RelatedMedias.Add(related);
+            if (!related.RelatedMedias.Contains(media)) related.RelatedMedias.Add(media);
         }
-
-        // 双向添加
-        if (!media.RelatedMedias.Any(m => m.Id == relatedMediaId))
-            media.RelatedMedias.Add(relatedMedia);
-        if (!relatedMedia.RelatedMedias.Any(m => m.Id == mediaId))
-            relatedMedia.RelatedMedias.Add(media);
+        foreach (var id in removals)
+        {
+            media.RelatedMedias.Remove(items[id]);
+            items[id].RelatedMedias.Remove(media);
+        }
 
         await _dbContext.SaveChangesAsync();
-        Log.Information("已添加双向相关媒体关联: {MediaTitle} <-> {RelatedMediaTitle}",
-            media.Title, relatedMedia.Title);
-    }
-
-    /// <summary>
-    /// 移除双向相关媒体关联
-    /// </summary>
-    /// <param name="mediaId">当前媒体ID</param>
-    /// <param name="relatedMediaId">要移除关联的媒体ID</param>
-    public async Task RemoveRelatedMediaAsync(int mediaId, int relatedMediaId)
-    {
-        var media = await _dbContext.Medias
-            .Include(m => m.RelatedMedias)
-            .FirstOrDefaultAsync(m => m.Id == mediaId);
-        var relatedMedia = await _dbContext.Medias
-            .Include(m => m.RelatedMedias)
-            .FirstOrDefaultAsync(m => m.Id == relatedMediaId);
-
-        if (media == null || relatedMedia == null)
-        {
-            Log.Warning("移除相关媒体失败：媒体不存在 (mediaId: {MediaId}, relatedMediaId: {RelatedMediaId})",
-                mediaId, relatedMediaId);
-            return;
-        }
-
-        // 双向移除
-        var mediaToRemove = media.RelatedMedias.FirstOrDefault(m => m.Id == relatedMediaId);
-        if (mediaToRemove != null)
-            media.RelatedMedias.Remove(mediaToRemove);
-
-        var relatedToRemove = relatedMedia.RelatedMedias.FirstOrDefault(m => m.Id == mediaId);
-        if (relatedToRemove != null)
-            relatedMedia.RelatedMedias.Remove(relatedToRemove);
-
-        await _dbContext.SaveChangesAsync();
-        Log.Information("已移除双向相关媒体关联: {MediaTitle} <-> {RelatedMediaTitle}",
-            media.Title, relatedMedia.Title);
+        var result = await _dbContext.Medias.AsNoTracking()
+            .Where(m => m.Id == mediaId).SelectMany(m => m.RelatedMedias)
+            .Include(r => r.Category).Include(r => r.Poster).OrderBy(r => r.Id).ToListAsync();
+        await transaction.CommitAsync();
+        return result;
     }
 
     #endregion

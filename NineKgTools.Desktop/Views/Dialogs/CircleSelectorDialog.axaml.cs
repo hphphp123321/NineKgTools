@@ -5,6 +5,7 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using FluentAvalonia.UI.Controls;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Dialogs;
@@ -26,7 +27,7 @@ public partial class CircleSelectorDialog : UserControl
     /// </summary>
     public static async Task<Circle?> ShowAsync(
         Circle? initialSelected,
-        CreatorService creatorService)
+        ScopedOperation<CreatorService> creatorService)
     {
         ArgumentNullException.ThrowIfNull(creatorService);
 
@@ -80,7 +81,7 @@ public partial class CircleSelectorDialog : UserControl
         return ctx.CollectSelected();
     }
 
-    private static async Task LoadAsync(CircleSelectorDialogContext ctx, CreatorService creatorService)
+    private static async Task LoadAsync(CircleSelectorDialogContext ctx, ScopedOperation<CreatorService> creatorService)
     {
         var trimmed = ctx.SearchText?.Trim() ?? "";
         if (trimmed.Length > 0 && trimmed.Length < MinSearchLength) return;
@@ -89,8 +90,8 @@ public partial class CircleSelectorDialog : UserControl
         try
         {
             var results = trimmed.Length == 0
-                ? await creatorService.GetAllCirclesAsync()
-                : await creatorService.SearchCirclesByNameAsync(trimmed, MaxRenderedCircles);
+                ? await creatorService.RunAsync(service => service.GetAllCirclesAsync())
+                : await creatorService.RunAsync(service => service.SearchCirclesByNameAsync(trimmed, MaxRenderedCircles));
 
             var truncated = results.Count > MaxRenderedCircles;
             var view = truncated ? results.Take(MaxRenderedCircles).ToList() : results;

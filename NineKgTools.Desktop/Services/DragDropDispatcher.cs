@@ -3,6 +3,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
 using Avalonia.Platform.Storage;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Desktop.Views.Dialogs;
@@ -21,7 +22,7 @@ namespace NineKgTools.Desktop.Services;
 public class DragDropDispatcher
 {
     private readonly Config _config;
-    private readonly FilesService _filesService;
+    private readonly ScopedOperation<FilesService> _filesService;
 
     /// <summary>
     /// 任何路径成功提交识别任务后 fire（IdentifySingleMedia / IdentifyBatchMedia 返回非空 taskId 即触发）。
@@ -30,7 +31,7 @@ public class DragDropDispatcher
     /// </summary>
     public event EventHandler<DropSubmittedEventArgs>? TaskSubmitted;
 
-    public DragDropDispatcher(Config config, FilesService filesService)
+    public DragDropDispatcher(Config config, ScopedOperation<FilesService> filesService)
     {
         _config = config;
         _filesService = filesService;
@@ -125,7 +126,7 @@ public class DragDropDispatcher
         // 单文件：直接进识别队列。
         try
         {
-            var taskId = await _filesService.IdentifySingleMedia(path);
+            var taskId = await _filesService.RunAsync(service => service.IdentifySingleMedia(path));
             if (!string.IsNullOrEmpty(taskId))
                 RaiseTaskSubmitted(taskId, path, DropTaskKind.SingleFile);
             Log.Information("拖入单文件已加入识别队列：{Path}", path);
@@ -160,13 +161,13 @@ public class DragDropDispatcher
             {
                 if (Directory.Exists(p))
                 {
-                    var taskId = await _filesService.IdentifyBatchMedia(p, startMonitoringAfterCompletion: false);
+                    var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(p, startMonitoringAfterCompletion: false));
                     if (!string.IsNullOrEmpty(taskId))
                         RaiseTaskSubmitted(taskId, p, DropTaskKind.BatchFolder);
                 }
                 else
                 {
-                    var taskId = await _filesService.IdentifySingleMedia(p);
+                    var taskId = await _filesService.RunAsync(service => service.IdentifySingleMedia(p));
                     if (!string.IsNullOrEmpty(taskId))
                         RaiseTaskSubmitted(taskId, p, DropTaskKind.SingleFile);
                 }
@@ -188,7 +189,7 @@ public class DragDropDispatcher
             _config.Source.WatchFolders.Add(path);
             await _config.SaveConfig();
         }
-        var taskId = await _filesService.IdentifyBatchMedia(path, startMonitoringAfterCompletion: true);
+        var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path, startMonitoringAfterCompletion: true));
         if (!string.IsNullOrEmpty(taskId))
             RaiseTaskSubmitted(taskId, path, DropTaskKind.WatchFolder);
         Log.Information("拖入文件夹已加入监视：{Path}", path);
@@ -196,7 +197,7 @@ public class DragDropDispatcher
 
     private async Task IdentifyOnceAsync(string path)
     {
-        var taskId = await _filesService.IdentifyBatchMedia(path, startMonitoringAfterCompletion: false);
+        var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path, startMonitoringAfterCompletion: false));
         if (!string.IsNullOrEmpty(taskId))
             RaiseTaskSubmitted(taskId, path, DropTaskKind.BatchFolder);
         Log.Information("拖入文件夹已一次性识别（不加监视）：{Path}", path);
@@ -219,7 +220,7 @@ public class DragDropDispatcher
         {
             var options = _config.Identification?.ToIdentificationOptions() ?? new IdentificationOptions();
             options.SkipCache = true;
-            var taskId = await _filesService.IdentifyBatchMedia(folderPath, options, startMonitoringAfterCompletion: false);
+            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(folderPath, options, startMonitoringAfterCompletion: false));
             Log.Information("RescanFolderAsync 已提交（SkipCache=true）：{Path}, TaskId={TaskId}", folderPath, taskId);
             return taskId;
         }

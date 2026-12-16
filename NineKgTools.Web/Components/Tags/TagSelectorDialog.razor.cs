@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Tags;
 
 namespace NineKgTools.Components.Tags;
@@ -18,7 +19,7 @@ public partial class TagSelectorDialog : ComponentBase
     [Parameter] public EventCallback<List<Tag>> OnTagsSelected { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }
 
-    [Inject] protected TagService TagService { get; set; } = null!;
+    [Inject] protected ScopedOperation<TagService> TagService { get; set; } = null!;
     [Inject] protected ISnackbar Snackbar { get; set; } = null!;
 
     protected bool _isLoading = false;
@@ -45,11 +46,11 @@ public partial class TagSelectorDialog : ComponentBase
             // 根据搜索条件获取标签
             if (string.IsNullOrWhiteSpace(_searchTerm))
             {
-                _filteredTags = await TagService.GetAllTagsAsync();
+                _filteredTags = await TagService.RunAsync(service => service.GetAllTagsAsync());
             }
             else
             {
-                _filteredTags = await TagService.GetAllTagsAsync(_searchTerm);
+                _filteredTags = await TagService.RunAsync(service => service.GetAllTagsAsync(_searchTerm));
             }
         }
         catch (Exception ex)

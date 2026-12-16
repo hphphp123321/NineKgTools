@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using Serilog;
 using X.PagedList;
@@ -10,7 +11,7 @@ namespace NineKgTools.Pages.Creators;
 
 public partial class CreatorsPage : ComponentBase
 {
-    [Inject] private CreatorService CreatorService { get; set; } = null!;
+    [Inject] private ScopedOperation<CreatorService> CreatorService { get; set; } = null!;
     [Inject] private IDialogService DialogService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
     [Inject] private NavigationManager NavigationManager { get; set; } = null!;
@@ -49,9 +50,9 @@ public partial class CreatorsPage : ComponentBase
             _isLoading = true;
             StateHasChanged();
 
-            _totalCreatorCount = await CreatorService.GetCreatorCountAsync();
-            _pagedCreators = await CreatorService.GetPagedCreatorsAsync(
-                _currentPage, _pageSize, _searchTerm, _selectedType);
+            _totalCreatorCount = await CreatorService.RunAsync(service => service.GetCreatorCountAsync());
+            _pagedCreators = await CreatorService.RunAsync(service => service.GetPagedCreatorsAsync(
+                _currentPage, _pageSize, _searchTerm, _selectedType));
             _totalPages = _pagedCreators.PageCount;
         }
         catch (Exception ex)
@@ -141,7 +142,7 @@ public partial class CreatorsPage : ComponentBase
 
         try
         {
-            var newCreator = await CreatorService.CreateCreatorAsync(_newCreatorName, _newCreatorTypes);
+            var newCreator = await CreatorService.RunAsync(service => service.CreateCreatorAsync(_newCreatorName, _newCreatorTypes));
             Snackbar.Add($"已创建创作者: {newCreator.Name}", Severity.Success);
 
             CloseAddDialog();
@@ -174,7 +175,7 @@ public partial class CreatorsPage : ComponentBase
         {
             try
             {
-                await CreatorService.DeleteCreatorAsync(creator.Id);
+                await CreatorService.RunAsync(service => service.DeleteCreatorAsync(creator.Id));
                 Snackbar.Add($"已删除创作者: {creator.Name}", Severity.Success);
                 await LoadCreators();
             }

@@ -3,6 +3,7 @@ using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Medias;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.AI;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Images;
@@ -16,8 +17,7 @@ public partial class CreatorPage : ComponentBase
 {
     [Parameter] public int Id { get; set; }
 
-    [Inject] CreatorService CreatorService { get; set; }
-    [Inject] ImageService ImageService { get; set; }
+    [Inject] ScopedOperation<CreatorService> CreatorService { get; set; }
     [Inject] ISnackbar Snackbar { get; set; }
     [Inject] IDialogService DialogService { get; set; }
     [Inject] OpenaiService OpenaiService { get; set; }
@@ -57,7 +57,7 @@ public partial class CreatorPage : ComponentBase
     /// </summary>
     private async Task GetCreator()
     {
-        var creator = await CreatorService.GetCreatorAsync(Id);
+        var creator = await CreatorService.RunAsync(service => service.GetCreatorAsync(Id));
         if (creator == null)
         {
             return;
@@ -71,7 +71,7 @@ public partial class CreatorPage : ComponentBase
         _avatar = creator.Avatar;
 
         // 加载关联媒体作品
-        _associatedMedias = await CreatorService.GetCreatorMediasAsync(Id);
+        _associatedMedias = await CreatorService.RunAsync(service => service.GetCreatorMediasAsync(Id));
 
         // 设置初始查询参数：筛选该创作者的媒体
         // 注意：这需要MediaFilterSpecification中有正确的CreatorId筛选逻辑
@@ -180,7 +180,7 @@ public partial class CreatorPage : ComponentBase
             Avatar = _avatar
         };
 
-        await CreatorService.FindAndUpdateCreatorAsync(creator);
+        await CreatorService.RunAsync(service => service.FindAndUpdateCreatorAsync(creator));
         await Task.Delay(500);
 
         // 刷新数据
@@ -213,7 +213,7 @@ public partial class CreatorPage : ComponentBase
         if (!result.Canceled && result.Data is List<MediaBase> selectedMedias)
         {
             _associatedMedias = selectedMedias;
-            await CreatorService.UpdateCreatorMediasAsync(Id, _associatedMedias.Select(m => m.Id).ToList());
+            await CreatorService.RunAsync(service => service.UpdateCreatorMediasAsync(Id, _associatedMedias.Select(m => m.Id).ToList()));
             Snackbar.Add("关联作品已更新", Severity.Success);
             if (_mediaShownView != null)
                 await _mediaShownView.Refresh();

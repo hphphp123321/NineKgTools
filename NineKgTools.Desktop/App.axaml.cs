@@ -107,7 +107,7 @@ public partial class App : Application
                             try
                             {
                                 var cfg = Program.Services.GetRequiredService<NineKgTools.Core.Services.Configs.Config>();
-                                var files = Program.Services.GetRequiredService<NineKgTools.Core.Services.Files.FilesService>();
+                                var files = Program.Services.GetRequiredService<NineKgTools.Core.Services.ScopedOperation<NineKgTools.Core.Services.Files.FilesService>>();
                                 await FirstRunWizardDialog.ShowAsync(cfg, files, Environment.CurrentDirectory);
                                 prefs.FirstRunCompleted = true;
                                 await prefs.SaveAsync();

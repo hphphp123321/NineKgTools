@@ -121,7 +121,7 @@ var favPicks = new Favorite { Name = "个人精选" };
 await db.Favorites.AddRangeAsync(favPlaying, favWaiting, favPicks);
 await db.SaveChangesAsync();
 
-var defaultFav = await db.Favorites.FirstAsync(f => f.Id == StaticFavorites.DefaultFavorite.Id);
+var defaultFav = await db.Favorites.FirstAsync(f => f.Id == StaticFavorites.DefaultFavoriteId);
 Console.WriteLine($">> 社团 / 创作者 / 收藏夹 写入完毕（{circles.Count} circles, {creators.Length} creators, 4 favorites）");
 
 // ───────── 6. Posters（按类别分配主题色，ImageSharp 现场画）─────────

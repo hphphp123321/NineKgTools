@@ -68,7 +68,7 @@ public abstract class LibraryFixture : IAsyncLifetime
         services.AddSingleton<IWebsite>(Website);
         services.AddSingleton<IBackgroundJobClient>(new BackgroundJobClient(Storage));
         services.AddSingleton<IRecurringJobManager>(new RecurringJobManager(Storage));
-        Root = services.BuildServiceProvider();
+        Root = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
 
         using var scope = Root.CreateScope();
         var sp = scope.ServiceProvider;
