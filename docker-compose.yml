@@ -10,7 +10,7 @@
 # Bangumi key、监视文件夹等需要在 Web UI 或 config/config.yaml 里配置后重启生效。
 #
 # 持久化目录（建议 host 端备份）：
-#   ./data    -> /app/Database     SQLite 主库 + 向量库 + Hangfire 库
+#   ./data    -> /app/Database     SQLite 主库和向量库
 #   ./logs    -> /app/Logs         Serilog 日志文件
 #   ./config  -> /app/Config       config.yaml + tags.yaml
 #   ./media   -> /app/media        监视文件夹（可在 config.yaml 改名/加挂载）
@@ -34,10 +34,8 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       # 想清空数据库重建：临时设为 true 后启动一次，再改回 false
       NINEKG_RESET_DB: "false"
-      # 启动时自动应用 EF Core Migrations：默认 true。
-      # 想要"停服 → 备份 → 手动决定升级时机"的运维节奏，临时设 "false"——
-      # 启动只记 Warning 不执行迁移；备份后再改回 "true" 重启。
-      NINEKG_DB_AUTO_MIGRATE: "true"
+      # 设为 false 时，已有库需要迁移会停止启动。首次建库仍可进行。
+      NINEKG_DB_AUTO_MIGRATE: "${NINEKG_DB_AUTO_MIGRATE:-true}"
     volumes:
       - ./data:/app/Database
       - ./logs:/app/Logs

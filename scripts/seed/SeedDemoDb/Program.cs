@@ -6,9 +6,9 @@
 //   dotnet run --project scripts/seed/SeedDemoDb -- --output some/other/path.db
 //
 // 设计原则：
-//   - 复用 NineKgTools.Core 的 EnsureCreated + InitializeXxxDb 服务，schema 始终跟主项目同步
+//   - 复用 NineKgTools.Core 的迁移入口和初始化服务，schema 始终跟主项目同步
 //   - 业务数据（25 条媒体、5 个社团、10 个创作者、3 个收藏夹、8 条媒体源、4 条 PendingIdentification、5 条标签映射）
-//     全部用 `new Random(42)` 确定性生成，重复跑产出逐字节相同的 demo.db
+//     使用固定随机种子，时间字段随生成时间变化
 //   - 海报图用 ImageSharp 现场画纯色 JPEG（按媒体类别分配主题色），不依赖外网
 
 using Microsoft.EntityFrameworkCore;
@@ -50,7 +50,7 @@ for (var i = 0; i < args.Length; i++)
 // 让 Config.FindConfigFile("tags.yaml") 找到 Config/tags.yaml
 var assemblyDir = Path.GetDirectoryName(typeof(Program).Assembly.Location)!;
 var repoRoot = FindRepoRoot(assemblyDir)
-    ?? throw new InvalidOperationException("找不到仓库根（沿父目录找 NineKgTools.sln 失败）");
+    ?? throw new InvalidOperationException("找不到含有 NineKgTools.Core 和 Config/tags.yaml 的仓库根目录");
 Directory.SetCurrentDirectory(repoRoot);
 
 var outputAbs = Path.IsPathRooted(outputArg) ? outputArg : Path.Combine(repoRoot, outputArg);
@@ -71,11 +71,11 @@ foreach (var ext in new[] { string.Empty, "-wal", "-shm" })
 
 // ───────── 4. 建库 + 跑 InitializeXxxDb ─────────
 var options = new DbContextOptionsBuilder<MediaDbContext>()
-    .UseSqlite($"Data Source={outputAbs}")
+    .UseSqlite(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = outputAbs, Pooling = false }.ToString())
     .Options;
 
 await using var db = new MediaDbContext(options);
-await db.Database.EnsureCreatedAsync();
+await MediaDbContextMigrator.EnsureSchemaAsync(db);
 
 await new TagService(db).InitializeTagsDbFromYaml();
 await new CategoryService(db).InitializeCategoriesDb();
@@ -367,7 +367,8 @@ static string? FindRepoRoot(string startDir)
     var d = new DirectoryInfo(startDir);
     while (d != null)
     {
-        if (File.Exists(Path.Combine(d.FullName, "NineKgTools.sln")))
+        if (File.Exists(Path.Combine(d.FullName, "NineKgTools.Core", "NineKgTools.Core.csproj")) &&
+            File.Exists(Path.Combine(d.FullName, "Config", "tags.yaml")))
         {
             return d.FullName;
         }
