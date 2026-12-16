@@ -817,7 +817,7 @@ scheduled_tasks:
 | type | 说明 |
 |------|------|
 | `CacheCleanup` | 缓存清理任务 |
-| `MediaCleanup` | 媒体清理任务 |
+| `MediaCleanup` | 检查疑似缺失的媒体，仅报告并保留记录 |
 | `TagVectorSync` | 标签向量同步任务 |
 | `MediaVectorSync` | 媒体向量同步任务 |
 
@@ -1391,7 +1391,7 @@ tasks:
       type: MediaCleanup
       cron: 0 0 4 * *
       enabled: true
-      description: 清理无效的媒体记录
+      description: 检查疑似缺失的媒体，仅报告并保留记录
       parameters:
         clean_duplicates: false
     - name: TagVectorSync

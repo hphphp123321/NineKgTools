@@ -10,7 +10,7 @@
 - [共享属性](../../Directory.Build.props) 固定 C# 13。[Core](../../NineKgTools.Core/NineKgTools.Core.csproj) 使用 EF Core 9.0.7、Hangfire.Core 1.8.20、Hangfire.MemoryStorage 1.8.1.2。[桌面端](../../NineKgTools.Desktop/NineKgTools.Desktop.csproj) 使用 Avalonia 12.0.2、CommunityToolkit.Mvvm 与 Velopack。部分说明仍写 MAUI、.NET 9、EF Core 10 或队列持久化，实施前以实际注册和构建结果为准。
 - 原版 Web 与 Linux 桌面端 Release 编译成功，有编译警告。xUnit 155 通过、0 失败、1 跳过，跳过的是向量匹配测试。原测试主要覆盖文件名分词、关键词、相关度、标签和向量。Web 在独立目录首次启动及重启后，`/healthz` 与 `/login` 均返回 200。
 - 另一个隔离副本试验了精简接口、按任务类型选队列、给三个桌面服务创建操作作用域。能够构建且现有测试仍通过，但页面作用域与任务最终状态仍有问题。实验改动未合入仓库。
-- 真实站点、外部 AI、实际 NAS 故障、桌面图形操作、Windows、macOS 和完整发布镜像未实测。以下临时验证程序只为调研编写，尚未纳入 xUnit 或 CI。运行现有测试不会自动执行后面的验收矩阵。
+- 真实站点、外部 AI、实际 NAS 故障、桌面图形操作、Windows、macOS 和完整发布镜像未实测。调研时使用的临时验证程序未纳入 CI。首批已转成 xUnit 的场景列在下方分支验证记录中。
 
 可在装有兼容 SDK 的干净副本中，从仓库根目录运行基线命令。Linux 上用单个 RID 限制桌面还原范围。本次使用本地 NuGet 包缓存，未做在线依赖审计。按下面的命令在干净副本复跑，Web 构建连同 Core 有 221 条警告，随后桌面端构建有 20 条警告，两次均为 0 个错误。警告数受还原方式和增量构建影响。
 
@@ -19,6 +19,26 @@ dotnet build NineKgTools.Web/NineKgTools.Web.csproj -c Release
 dotnet build NineKgTools.Desktop/NineKgTools.Desktop.csproj -c Release -p:RuntimeIdentifiers=linux-x64
 dotnet test NineKgTools.Tests/NineKgTools.Tests.csproj -c Release --logger "trx;LogFileName=baseline.trx" --results-directory ./TestResults
 ```
+
+### 阶段 A 分支验证
+
+基于 `refactor/media-library-safety` 的实现提交 `bd71dc4`。Linux x64 下 Web 和桌面端 Release 构建均为 0 错误，仍有编译警告。全量测试 **182 通过、0 失败、1 跳过**。跳过的是原有的 `TestVectorMatching_ShouldFindSimilarTags`。CI 已增加 Linux 桌面端构建，并沿用全量测试步骤运行新增用例。
+
+从仓库根目录单独运行新增的 27 个测试用例。夹具为每个用例创建独立的 SQLite 文件、目录、模拟网站和内存队列。缺图测试在本机回环地址上临时监听，统计确认时发出的图片请求。
+
+```bash
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~IntegrationTests.Library'
+```
+
+| 对应目标 | 已自动验证的部分 | 仍需补测 |
+|---|---|---|
+| A0 [库初始化](../../NineKgTools.Tests/IntegrationTests/Library/LibraryBaselineTests.cs) | 新库重复初始化、演示旧库迁移两次、收藏时间和旧草稿读取 | 异常结构或权限受限的旧库归入 B1 |
+| V01 [来源保护](../../NineKgTools.Tests/IntegrationTests/Library/SourceSafetyTests.cs) | 根目录改名、单个文件临时移走及恢复、实际删除事件、主动移除 | 真实 NAS、空挂载、权限变化、重复事件及监控缓冲溢出 |
+| V02 [来源与标题冲突](../../NineKgTools.Tests/IntegrationTests/Library/MediaWriteTests.cs) | 五类同名、跨类型同名、原位更新、入口文件和收藏时间、拒绝跨顶层分类 | 复杂标签、关联媒体和角色，两个宿主的手工编辑 |
+| V03 [事务与重复提交](../../NineKgTools.Tests/IntegrationTests/Library/MediaTransactionTests.cs) | 写入前和清除草稿前分别中断并重试、无残留图片、并发批准、过时确认 | 带旧图的更新失败、磁盘满和窗口关闭时取消 |
+| V04–V06 [识别与重扫](../../NineKgTools.Tests/IntegrationTests/Library/IdentificationTests.cs) | 独立路径和嵌套数据、五类快照、强制刷新、仅缓存缺键、直接和暂存后确认的图片请求均为零、两种自动入库设置、迟到候选、后台同名改名后入库 | 并发冷缓存、外部 AI 调用计数、待入库重扫取消和两端交互 |
+
+另用两份演示库副本验证宿主启动，均使用临时数据目录、空的监控目录、禁用 AI 和定时任务。Web 连续启动两次，`/healthz` 和 `/login` 均返回 200。桌面端通过临时程序两次调用 Release 程序集的 `BootstrapAsync`，成功解析 `IdentificationFlowService`、`PendingMediaViewModel` 和 `MediaDetailViewModel`，未启动图形界面。两份库与演示库按原有列逐行对比，25 条媒体、8 条来源、18 条收藏关联和 4 条待入库记录均一致。`PRAGMA integrity_check` 返回 `ok`，`PRAGMA foreign_key_check` 均无结果。这组宿主检查未纳入 CI。
 
 ### 改动会触及哪些入口
 

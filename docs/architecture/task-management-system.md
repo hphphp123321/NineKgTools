@@ -252,7 +252,7 @@ public interface IScheduledTask : ITask
 | 任务类 | 功能 | 默认Cron |
 |--------|------|----------|
 | CacheCleanupTask | 清理过期缓存 | 每天凌晨2点 |
-| MediaCleanupTask | 清理无效媒体记录 | 每天凌晨3点 |
+| MediaCleanupTask | 报告疑似缺失的媒体，保留记录 | 默认每月 4 日 0 点 |
 | TagVectorSyncTask | 同步标签向量索引 | 每天凌晨3点 |
 | MediaVectorSyncTask | 同步媒体向量索引 | 每天凌晨4点 |
 

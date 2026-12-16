@@ -157,7 +157,7 @@ dotnet test
 - **远程访问检测**：自动检测是否为远程访问，远程时隐藏"打开文件位置"按钮
 - **`IdentificationOptionsDialog` 瘦身**：删除了"自动添加到数据库"开关（该开关在手动识别流程中从未生效），对应面板标题改为"网站优先级"
 - **入库入口集中**：四个手动识别页面（UnknownPage、SourcesPage、SourceDetailPage、TaskExecutionHistoryPage）已把 `MediaService.AddOrUpdateMediaAsync` 改为调用 `FilesService.AddMediaToDatabase`，确保 `Identified` 与 `InDatabase` 两个标志的维护有单一 source of truth，并自动清理可能存在的 Pending 记录
-- **重新识别语义**（`AddOrUpdateMediaAsync`）：当 `media.Source.InDatabase == true` 且该 Source 已有关联 Media 时，**先删除旧 Media 再插入新结果**（"用新识别结果替换旧记录"的预期）。删除范围仅限旧 Media 及其图片/向量，MediaSource 本身保留并复用于新 Media。历史上该守卫是"跳过重复添加"，导致 SourcesPage 重新识别后看不到更新
+- **重新识别语义**　同来源、同类型的候选确认后，按原 ID 更新标题并补充缺失资料。跨类型变更和其他来源的同名标题会返回冲突。自动入库遇到同名时保留待处理候选，两个宿主都支持在预览中改名后确认。
 - **MediaInfoDialog 入库反馈**：`MediaInfoDialog` 新增 `OnConfirmAsync` 回调参数，点"添加到数据库"时按钮自身切换为加载态（spinner + "添加中..."）并禁用取消按钮；失败则在对话框顶部显示 `MudAlert` 错误信息并允许重试，成功则关闭对话框并由调用方显示成功 Snackbar。同时支持 `ConfirmText`（自定义按钮文案）和 `HideConfirmButton`（纯预览模式）参数
 - **深链查询参数**：页面支持 `?tab=unidentified` / `?tab=pending` 查询参数直接落到指定 Tab，缺省或无效值时维持默认（待识别）。主页"待处理"卡片即通过该参数直达对应 Tab
 
