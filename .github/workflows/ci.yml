@@ -34,6 +34,7 @@ jobs:
 
       - name: Restore (Web + Desktop + Tests)
         run: |
+          dotnet tool restore
           dotnet restore NineKgTools.Web/NineKgTools.Web.csproj
           dotnet restore NineKgTools.Desktop/NineKgTools.Desktop.csproj -p:RuntimeIdentifiers=linux-x64
           dotnet restore NineKgTools.Tests/NineKgTools.Tests.csproj
@@ -47,7 +48,14 @@ jobs:
       - name: Build Tests
         run: dotnet build NineKgTools.Tests/NineKgTools.Tests.csproj --configuration Release --no-restore
 
+      - name: Verify EF design-time model and migrations
+        run: |
+          dotnet ef migrations has-pending-model-changes --project NineKgTools.Core --configuration Release --no-build
+          dotnet ef database update --project NineKgTools.Core --configuration Release --no-build --connection "Data Source=$RUNNER_TEMP/migrations.db"
+
       - name: Run Tests
+        env:
+          TZ: UTC
         run: >-
           dotnet test NineKgTools.Tests/NineKgTools.Tests.csproj
           --configuration Release
@@ -55,6 +63,13 @@ jobs:
           --logger "trx;LogFileName=test-results.trx"
           --logger "console;verbosity=normal"
           --results-directory ./TestResults
+
+      - name: Check SQLite timestamps outside UTC
+        run: |
+          for zone in Asia/Shanghai America/Los_Angeles; do
+            TZ="$zone" dotnet test NineKgTools.Tests -c Release --no-build \
+              --filter 'FullyQualifiedName~LegacyTimestamps|FullyQualifiedName~PendingCleanup_UsesUtc'
+          done
 
       - name: Upload test results
         if: always()
