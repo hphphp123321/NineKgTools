@@ -188,6 +188,13 @@ public class SingleSourceIdentificationTask : IIdentificationTask
         // 直接传递progressReporter和cancellationToken给FilesService
         var media = await filesService.GetMediaByPath(_filePath, _options, progressReporter, cancellationToken);
 
+        // 命中正式库只读返回。自动入库开关只决定新识别结果的去向。
+        if (media is { Id: > 0, Source.InDatabase: true })
+        {
+            await progressReporter.SuccessAsync("已入库，跳过重复保存", null, _filePath);
+            return media;
+        }
+
         if (media != null)
         {
             if (_options?.AutoAddToDatabase == true)
@@ -212,8 +219,8 @@ public class SingleSourceIdentificationTask : IIdentificationTask
                 // 识别成功但不自动入库：落 Pending，等待人工在"待处理"页面确认入库
                 await progressReporter.PhaseAsync("正在暂存识别结果", 90);
                 await filesService.SaveIdentifiedButPendingAsync(media, cancellationToken);
-                await progressReporter.SuccessAsync("已保存为待入库", null, _filePath);
-                Log.Information("媒体已暂存为待入库: {Title} ({FilePath})", media.Title, _filePath);
+                var message = media.Source?.InDatabase == true ? "来源已入库，保留原记录" : "已保存为待入库";
+                await progressReporter.SuccessAsync(message, null, _filePath);
             }
         }
 

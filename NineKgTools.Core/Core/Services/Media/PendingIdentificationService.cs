@@ -20,6 +20,39 @@ public class PendingIdentificationService
     }
 
     /// <summary>
+    /// 在写事务中重新检查来源，避免后台识别期间用户已完成批准，又把正式记录降为待入库。
+    /// </summary>
+    internal async Task<MediaSource> SaveCandidateAsync(MediaSource candidate, MediaBase media, CancellationToken ct)
+    {
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+        var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
+            .SingleOrDefaultAsync(s => s.FullPath == candidate.FullPath, ct);
+        if (source is { InDatabase: true } || source?.MediaBase != null)
+            return source.Copy();
+
+        if (source == null)
+        {
+            source = candidate.Copy();
+            source.Id = 0;
+            source.Identified = true;
+            source.InDatabase = false;
+            _dbContext.MediaSources.Add(source);
+            await _dbContext.SaveChangesAsync(ct);
+        }
+        else
+        {
+            source.Identified = true;
+            source.PossibleTopCategory = candidate.PossibleTopCategory;
+            source.IsFolder = candidate.IsFolder;
+            source.EntryFilePath ??= candidate.EntryFilePath;
+        }
+
+        await SaveAsync(source, media, ct);
+        await transaction.CommitAsync(ct);
+        return source.Copy();
+    }
+
+    /// <summary>
     /// 把识别结果暂存到 PendingIdentification 表。
     /// 如果该 MediaSource 已经有一条 pending 记录，则覆盖。
     /// </summary>

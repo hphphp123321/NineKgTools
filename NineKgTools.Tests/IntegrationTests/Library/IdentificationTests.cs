@@ -107,6 +107,50 @@ public class IdentificationTests : LibraryFixture
         Assert.False(await scope.ServiceProvider.GetRequiredService<MediaDbContext>().MediaSources.AnyAsync());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Rescan_ExistingMediaNeverBecomesPending(bool autoAdd)
+    {
+        var original = Audio("A.mp3", "Song", favorite: true);
+        await SaveAsync(original);
+        var tasks = Root.GetRequiredService<UnifiedTaskService>();
+        for (var i = 0; i < 2; i++)
+        {
+            var task = new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(),
+                original.Source!.FullPath, new IdentificationOptions { AutoAddToDatabase = autoAdd });
+            var result = await tasks.ExecuteTaskImmediatelyAsync(task);
+            Assert.True(result.Success, result.ErrorMessage);
+        }
+
+        using var scope = Root.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MediaDbContext>();
+        Assert.False(await db.PendingIdentifications.AnyAsync());
+        Assert.True((await db.MediaSources.SingleAsync()).InDatabase);
+        Assert.Equal(original.Id, (await db.MediaFavorites.SingleAsync()).MediaBaseId);
+        Assert.Equal(0, Website.Calls);
+    }
+
+    [Fact]
+    public async Task LateDraftCannotDemoteAnAlreadyApprovedSource()
+    {
+        var late = Audio("A.mp3", "Older result");
+        var approved = Audio("A.mp3", "Approved", favorite: true);
+        using var scope = Root.CreateScope();
+        var files = scope.ServiceProvider.GetRequiredService<FilesService>();
+        await files.SaveIdentifiedButPendingAsync(late);
+        await SaveAsync(approved);
+        await files.SaveIdentifiedButPendingAsync(late);
+        var refreshed = await files.GetMediaByPath(approved.Source!.FullPath, new IdentificationOptions());
+        Assert.Equal(approved.Id, refreshed!.Id);
+        Assert.Equal("Approved", refreshed.Title);
+        Assert.Equal(0, Website.Calls);
+        using var verify = Root.CreateScope();
+        var db = verify.ServiceProvider.GetRequiredService<MediaDbContext>();
+        Assert.False(await db.PendingIdentifications.AnyAsync());
+        Assert.True((await db.MediaSources.SingleAsync()).InDatabase);
+    }
+
     [Fact]
     public async Task BackgroundTitleConflict_KeepsNewCandidatePending()
     {

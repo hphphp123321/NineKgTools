@@ -29,16 +29,13 @@ public class FilesService
     private readonly SourceService _sourceService;
     private readonly WebsiteService _websiteService;
     private readonly MediaService _mediaService;
-    private readonly PendingIdentificationService _pendingIdentificationService;
     private readonly IServiceScopeFactory _serviceScopeFactory;
-    private readonly ImageService _imageService;
 
     private readonly UnifiedTaskService _taskService;
 
     public FilesService(Config config, SourceService sourceService,
         WebsiteService websiteService, MediaService mediaService,
-        PendingIdentificationService pendingIdentificationService,
-        ImageService imageService, UnifiedTaskService taskService,
+        UnifiedTaskService taskService,
         TaskProgressService taskProgressService, IServiceScopeFactory serviceScopeFactory,
         MonitorService monitorService)
     {
@@ -46,8 +43,6 @@ public class FilesService
         _sourceService = sourceService;
         _websiteService = websiteService;
         _mediaService = mediaService;
-        _pendingIdentificationService = pendingIdentificationService;
-        _imageService = imageService;
         _config = config;
         _serviceScopeFactory = serviceScopeFactory;
         _monitorService = monitorService;
@@ -188,7 +183,7 @@ public class FilesService
             AttachOptionsToMediaSource(mediaSource, options);
         }
 
-        var mediaDbSource = await _sourceService.FindMediaSourceAsync(mediaSource);
+        var mediaDbSource = await _sourceService.GetSourceSnapshotAsync(mediaSource.FullPath, cancellationToken);
         if (mediaDbSource != null)
         {
             // 根据识别策略决定是否使用缓存
@@ -202,13 +197,15 @@ public class FilesService
             }
             else if (mediaDbSource is { InDatabase: true, MediaBase: not null })
             {
-                var dbMedia = await _mediaService.GetMediaAsync(mediaDbSource.MediaBase.Id);
+                using var readScope = _serviceScopeFactory.CreateScope();
+                var services = readScope.ServiceProvider;
+                var dbMedia = await services.GetRequiredService<MediaService>().GetMediaAsync(mediaDbSource.MediaBase.Id);
                 // .cache 漂移修复：用户关进程重启 / 清缓存 / 复制数据目录漏文件后，
                 // 数据库 Image 记录还在但 cache 文件丢失。短路返回前按需重建。
                 if (dbMedia == null) return null;
                 if (options?.Strategy != IdentificationStrategy.CacheOnly)
                 {
-                    await _imageService.EnsureMediaImagesAsync(dbMedia);
+                    await services.GetRequiredService<ImageService>().EnsureMediaImagesAsync(dbMedia);
                 }
                 if (progressReporter != null)
                 {
@@ -307,31 +304,9 @@ public class FilesService
         if (media.Source == null)
             throw new InvalidOperationException("SaveIdentifiedButPendingAsync: media.Source 不能为 null");
 
-        // 找到或写入对应 MediaSource 数据库记录。
-        // 与 AddMediaToDatabase 一致：若已存在跟踪实例就复用，避免陈旧引用冲突。
-        var dbSource = await _sourceService.FindMediaSourceAsync(media.Source);
-        if (dbSource == null)
-        {
-            // 重置 Id 避免缓存里的陈旧 Id 影响插入
-            media.Source.Id = 0;
-            media.Source.Identified = true;
-            media.Source.InDatabase = false;
-            dbSource = await _sourceService.AddMediaSourceAsync(media.Source);
-        }
-        else
-        {
-            dbSource.IsFolder = media.Source.IsFolder;
-            dbSource.PossibleTopCategory = media.Source.PossibleTopCategory;
-            dbSource.EntryFilePath = media.Source.EntryFilePath;
-            dbSource.Identified = true;
-            dbSource.InDatabase = false;
-        }
-
-        // 重绑 media.Source 到跟踪实例，与 AddMediaToDatabase 保持一致
-        media.Source = dbSource;
-
-        await _pendingIdentificationService.SaveAsync(dbSource, media, cancellationToken);
-        Log.Information("媒体已暂存为待入库: {Title} ({FilePath})", media.Title, dbSource.FullPath);
+        await using var scope = _serviceScopeFactory.CreateAsyncScope();
+        var pending = scope.ServiceProvider.GetRequiredService<PendingIdentificationService>();
+        media.Source = await pending.SaveCandidateAsync(media.Source, media, cancellationToken);
     }
     
     /// <summary>

@@ -31,6 +31,11 @@ public class SourceService
             .SingleOrDefaultAsync(m => m.FullPath == mediaSource.FullPath);
     }
 
+    // 界面操作可能跨多个作用域。识别前以数据库中的正式关联为准。
+    internal Task<MediaSource?> GetSourceSnapshotAsync(string path, CancellationToken ct) =>
+        _dbContext.MediaSources.AsNoTracking().Include(s => s.MediaBase)
+            .SingleOrDefaultAsync(s => s.FullPath == path, ct);
+
     /// <summary>
     /// 批量查询给定路径列表中已存在 MediaSource 记录的 path→Id 映射。
     /// 用于 SourcesPage 等场景判断哪些路径已经被识别过，决定是否显示"查看详情"按钮。
