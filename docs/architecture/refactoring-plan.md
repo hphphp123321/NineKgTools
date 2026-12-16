@@ -1,10 +1,10 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已实现 A0–A3 的首批修复、D1–D3 的调度改动和 B1 的数据库启动检查。原始调研基于 `work` 分支 `678bb89`。风险和工时以该基线为准。实际覆盖范围见[阶段 A](../development/refactoring-verification.md#阶段-a-分支验证)、[阶段 D](../development/refactoring-verification.md#阶段-d-分支验证)和[阶段 B1](../development/refactoring-verification.md#阶段-b1-分支验证)的分支验证记录。下一步是 B2，独立验证 EF Core 升级。
+**状态**　`refactor/media-library-safety` 已实现 A0–A3 的首批修复、D1–D3 的调度改动、B1 的数据库启动检查和 B2 的 EF Core 升级。原始调研基于 `work` 分支 `678bb89`。风险和工时以该基线为准。实际覆盖范围见[阶段 A](../development/refactoring-verification.md#阶段-a-分支验证)、[阶段 D](../development/refactoring-verification.md#阶段-d-分支验证)、[阶段 B1](../development/refactoring-verification.md#阶段-b1-分支验证)和[阶段 B2](../development/refactoring-verification.md#阶段-b2-分支验证)的分支验证记录。下一步是 B3，先处理桌面单例持有数据库上下文的问题。
 
 已实现的行为包括缺失报告、同名冲突提示、同来源原位更新、入库事务、识别缓存隔离和重扫保护。两个宿主都支持在预览中改名。不新增数据库迁移。仅缓存策略暂随草稿及待入库 JSON 传递，C 阶段迁入独立的识别结果类型。
 
-**发布前**　仍需补测真实挂载故障、监控溢出、两端交互和写入时关闭窗口等场景。完成后再按照第 8 节安排发布。
+**发布前**　仍需处理 ImageSharp 的安全公告，并补测真实挂载故障、监控溢出、两端交互和写入时关闭窗口等场景。完成后再按照第 8 节安排发布。
 
 [实施顺序](#1-先做什么) · [接口取舍](#2-范围与架构决定) · [数据保护](#3-a-第一版先保护数据) · [数据库](#4-b-数据库作用域与依赖升级) · [识别与保存](#5-c-让识别确认和保存有明确的契约) · [批量任务](#6-d-让批量任务在任意有效并发配置下结束) · [扩展与部署](#7-e-降低下一次功能变更的成本) · [上线与回滚](#8-上线观测和回滚)
 
@@ -133,7 +133,11 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 ### B2　把 EF Core 升级作为独立交付
 
-当前项目为 .NET 10、C# 13，EF Core 为 9.0.7。微软公布的 EF Core 9 支持截止日为 2026-11-10，EF Core 10 为 2028-11-10。建议选择实施时受支持的 10.0 补丁版本。统一 Core、Sqlite、Design、Tests 的 InMemory 和开发工具版本，检查 Semantic Kernel、SqliteVec 及本机 SQLite 传递依赖。其余包先冻结。
+**分支进展**　`341dc8b` 修复同值分页，`4e0b966` 升级到 EF Core 10.0.16 并保留 SQLite 的单个集合参数，`e48f7e0` 明确媒体主键的自增策略，`d5d821b` 加入设计期和跨时区 CI 检查。已验证模型快照和两条原有迁移，数据库无需新增迁移。详见[升级验证](../development/refactoring-verification.md#阶段-b2-分支验证)。
+
+**独立的发布前事项**　`e531c09` 处理了 Semantic Kernel Core 和 Newtonsoft.Json 的已知公告。ImageSharp 3.1.11 仍有高危和中危公告，3.2.x 编译需要许可证。发布前需解决构建授权或另行替换图片库，并对照[验证记录](../development/refactoring-verification.md#阶段-b2-分支验证)复测图片处理与打包。
+
+调研时项目为 .NET 10、C# 13，EF Core 为 9.0.7。微软公布的 EF Core 9 支持截止日为 2026-11-10，EF Core 10 为 2028-11-10。建议选择实施时受支持的 10.0 补丁版本。统一 Core、Sqlite、Design、Tests 的 InMemory 和开发工具版本，检查 Semantic Kernel、SqliteVec 及本机 SQLite 传递依赖。其余包先冻结。
 
 审查模型快照差异，验证迁移设计工厂、已有迁移和发布包。在不同时区验证带偏移时间、已有本地收藏时间、UTC 待入库过期时间。对大列表的 `Contains` 筛选、分页排序和多表查询比较生成 SQL 与结果。若出现意外结构差异，单独定位，不把自动生成的迁移夹在依赖升级里。本步骤不同时升级 UI 框架或语言版本。
 

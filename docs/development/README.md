@@ -17,7 +17,7 @@ dotnet run --project NineKgTools.Web                   # 浏览器开 http://loc
 
 | 必需 | 版本 | 用途 |
 |---|---|---|
-| **.NET 9 SDK** | 9.0.100 起 | 由 `global.json` 钉，setup-dotnet 会自动读 |
+| **.NET 10 SDK** | 10.0.100 起 | [global.json](../../global.json) 使用 `latestMinor`，CI 读取同一文件 |
 | **Git** | 任意现代版本 | 克隆与提交 |
 | **Chrome / Chromium** | 任意 | 仅 `dlsite.use_selenium_for_rating: true` 时需要 |
 
@@ -37,8 +37,8 @@ NineKgTools/
 │   ├── Pages/                #   20+ 路由（@page）
 │   ├── Components/           #   可复用组件
 │   └── wwwroot/              #   静态资源 + 模块化 CSS
-├── NineKgTools.Desktop/      # MAUI Blazor Hybrid 桌面端（v1.0 暂不发布）
-├── NineKgTools.Tests/        # xUnit + InMemory EFCore + FluentAssertions
+├── NineKgTools.Desktop/      # Avalonia 桌面端
+├── NineKgTools.Tests/        # xUnit、SQLite 集成测试和 EF Core InMemory 单元测试
 ├── Config/                   # config.example.yaml / tags.yaml
 ├── scripts/
 │   ├── publish/              #   build-windows.ps1 / .sh —— 便携版打包
@@ -46,7 +46,7 @@ NineKgTools/
 └── docs/                     # 你正在看的文件
 ```
 
-更详细约定见 [`CLAUDE.md`](../../CLAUDE.md)（项目工程约定）和 [前端设计指南](frontend-design.md)。
+界面约定见 [Web 设计指南](frontend-design.md)和[桌面设计指南](desktop-design.md)。架构演进见[重构计划](../architecture/refactoring-plan.md)。
 
 ## 首次启动详解
 
@@ -120,11 +120,14 @@ SQLite 写事务覆盖结构核对、历史补登、EF 迁移、版本复核及�
 
 `NINEKG_DB_AUTO_MIGRATE=false` 时，已有库仍需执行迁移会抛出异常并停止启动。该开关允许首次建库，也允许给已符合当前版本的旧库补齐历史。详见[部署指南](../operations/deployment.md#数据库迁移)。
 
-### 加 migration 流程（开发期）
+### 添加迁移
+
+[Directory.Build.props](../../Directory.Build.props) 统一设置 EF Core、Microsoft.Data.Sqlite 和测试用 InMemory 的版本。同步更新 [dotnet-tools.json](../../dotnet-tools.json) 中的 `dotnet-ef`，从仓库根目录运行命令。
 
 ```bash
-# 一次性安装 EF Core 工具
-dotnet tool install --global dotnet-ef
+# 首次开发或拉取工具清单变更后执行
+dotnet tool restore
+dotnet ef dbcontext info --project NineKgTools.Core
 
 # 加迁移（command 在仓库根目录运行；输出到 NineKgTools.Core/Core/DbContexts/Migrations/）
 dotnet ef migrations add V0_2_0_AddXxx \
@@ -138,14 +141,21 @@ dotnet ef migrations add V0_2_0_AddXxx \
 - **命名约定**：`V<Major>_<Minor>_<Patch>_<动词大写>` 形如 `V0_2_0_AddPendingIdentificationRetention`
 - `Migrations/` 必须 commit（`.gitignore` 已放开）
 
-### 加 migration 后的本地验证
+### 迁移的本地验证
 
 保留已发布迁移及其 ID，通过追加迁移演进模型。提交前核对新增 SQL、模型快照、历史表和升级前后的业务数据。新迁移如改变了业务结构，应补充相应版本的测试和回滚说明。
 
 ```bash
-dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~DatabaseMigrationTests|FullyQualifiedName~LibraryBaselineTests'
-dotnet ef migrations script --project NineKgTools.Core --startup-project NineKgTools.Core --output /tmp/ninekg-migrations.sql
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~DatabaseMigrationTests|FullyQualifiedName~DatabaseCompatibilityTests|FullyQualifiedName~LibraryBaselineTests'
+dotnet ef migrations has-pending-model-changes --project NineKgTools.Core --configuration Release --no-build
+
+# Bash 下新建临时库验证完整迁移链。仅导出上次发布之后的增量 SQL 供审查。
+workdir=$(mktemp -d)
+dotnet ef database update --project NineKgTools.Core --configuration Release --no-build --connection "Data Source=$workdir/check.db"
+dotnet ef migrations script 20260703150808_V0_2_2_AddMediaFavoriteCreatedTime --project NineKgTools.Core --configuration Release --no-build --output "$workdir/changes.sql"
 ```
+
+目前没有后续迁移，`changes.sql` 为空。下一次发版后将起点换成最近已发布的迁移 ID。**不要直接执行从零导出的整份 SQL。** 第二条已发布迁移中的收藏时间回填语句末尾缺少分号，导出时与下一条历史记录插入语句相连。EF 逐条执行迁移时不受影响。旧媒体库应由应用启动流程检查并升级，`database update` 只在临时开发库验证。
 
 [迁移测试](../../NineKgTools.Tests/IntegrationTests/Library/DatabaseMigrationTests.cs) 在临时目录内创建新库、旧库和异常结构。仓库的 `docs/assets/seed/demo.db` 是无历史、无收藏时间列的旧版样本。使用新版脚本更新截图数据后，测试会将临时副本还原为首版结构。不要在日常使用的库里删除历史表来模拟旧版本。
 
@@ -267,4 +277,4 @@ npm run capture
 
 参见 [`CONTRIBUTING.md`](../../CONTRIBUTING.md)：分支命名、commit 规范、PR 模板都在那里。
 
-工程约定（命名、文件分离、CSS 位置等）见 [`CLAUDE.md`](../../CLAUDE.md)（虽然标题是 AI 助手上下文，但里面的规则人也该遵守）。
+代码格式见 [.editorconfig](../../.editorconfig)。提交前可对照[回归清单](refactoring-verification.md)选择测试。

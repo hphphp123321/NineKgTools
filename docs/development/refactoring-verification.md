@@ -83,6 +83,46 @@ EF Core 在检测到调用方创建事务时会提示其内部迁移锁未启用
 
 **其他核对**　用新版 `SeedDemoDb` 在临时路径生成新的演示库，以该文件替换临时测试输出中的样本后，上述 31 项测试均通过。仓库中的旧样本保持不变。通过 `docker compose config` 核对未设置、`true` 和 `false` 三种取值，重置开关仍固定关闭。宿主及 Compose 检查未纳入 CI。尚未验证真实磁盘写满、断电、网络挂载、Windows、macOS 或容器内实际升级。
 
+### 阶段 B2 分支验证
+
+`341dc8b`、`4e0b966`、`e48f7e0`、`d5d821b`。Linux x64，.NET SDK 10.0.405，C# 13。EF Core、Design、SQLite 提供程序、Microsoft.Data.Sqlite、测试用 InMemory 和仓库本地 `dotnet-ef` 统一到 **10.0.16**。SQLitePCLRaw 由 2.1.10 升至 2.1.14。运行时查询 `sqlite_version()`，结果由 3.46.1 变为 3.54.0。未更换 UI 框架。
+
+**回归结果**　Release 全量测试 **235 通过、0 失败、1 跳过**。沿用需要 OpenAI API 的 `TestVectorMatching_ShouldFindSimilarTags` 跳过标记。[离线向量测试](../../NineKgTools.Tests/IntegrationTests/Vector/SimpleVectorDbTest.cs) 直接用固定的 1,536 维向量验证本地写入、最近邻检索、更新和删除。SqliteVec 仍为 1.53.0-preview，sqlite-vec 为 0.1.7-alpha.2.1。
+
+| V08 对照项 | 观察及处理 |
+|---|---|
+| 拆分查询分页 | 在 EF 9 的样本副本上把收藏时间设为相同值，多选两个收藏夹、每页 4 条。第 4 条媒体原本关联 1 个收藏夹、3 个标签，拆分查询却返回两个空集合。[排序规范](../../NineKgTools.Core/Core/Services/Media/QueryParameters/MediaSortSpecification.cs) 对非唯一排序值追加 ID 升序。修复后两版均正确返回关联项，15 条多选收藏和 25 条按评分排序的媒体跨页顺序一致。另测未选中的收藏夹时间更新时不影响选中集合的最新收藏时间。 |
+| `Contains` 与图片清理 | EF 9 的 `json_each` 为每个集合绑定 1 个参数。EF 10 默认对 3、4,096、40,000 个 ID 分别生成 3、4,200、40,000 个参数，最后一组在本机触发 `too many SQL variables`。[共享注册](../../NineKgTools.Core/Core/Hosting/AppBootstrap.cs) 对作用域上下文和工厂统一使用 `ParameterTranslationMode.Parameter`。三组结果均与 EF 9 一致。用真实清理服务保留 40,000 张有引用的图片，仅删除 1 条孤立记录。 |
+| 跨时区时间 | 在 UTC、Asia/Shanghai 和 America/Los_Angeles 三个进程环境验证。带 `+08:00` 的 `2024-08-18 12:10:11` 在 EF 9 按主机本地时间读取，EF 10 统一读成 `04:10:11Z`，代表相同瞬间。界面直接格式化带偏移的历史值时，显示时间可能变化。没有偏移的本地收藏时间保留原值和 7 位小数。UTC 过期边界前后各 1 小时的两条待入库记录中，仅前者被清理，对应来源变回未识别。保留天数为 0 时不清理。 |
+| 模型与历史 | 两条已发布迁移及其 Designer 文件未修改。EF 10 默认直接建库会省略 `Medias` 和五张派生表的 `AUTOINCREMENT`，首次全量回归中旧版 `EnsureCreated` 用例捕获差异。为 `MediaBase.Id` 显式设置 `UseAutoincrement()`，只同步[快照](../../NineKgTools.Core/Core/DbContexts/Migrations/MediaDbContextModelSnapshot.cs)。两版 `dotnet ef dbcontext script` 输出逐字一致，设计期报告无待迁移的模型变化，两版生成的演示库中 84 个非 `sqlite_*` 对象的 SQL 一致。 |
+
+**替换演示库复测**　将新版 `SeedDemoDb` 生成的文件放到临时测试输出的 `seed/demo.db`，迁移、库初始化和兼容性测试共 38 项全部通过。仓库旧样本未修改。
+
+**设计期验证**　用 [设计工厂](../../NineKgTools.Core/Core/DbContexts/MediaDbContextDesignFactory.cs) 在临时路径执行 `database update`，两条迁移均成功。与应用生成的库对照，仅额外存在 EF 的 `__EFMigrationsLock` 表。完整导出脚本除事务边界和历史版本字符串外一致。两版从零导出的 SQL 在回填收藏时间的 `UPDATE` 后均缺少分号，直接执行会在下一条 `INSERT` 失败。只在临时 SQL 副本中补分号后可通过完整性和外键检查。保留历史迁移原文，完整建库使用迁移命令，审查增量使用[开发说明](README.md#迁移的本地验证)中的命令。
+
+**宿主验证**　Web 与桌面端均通过 Linux x64 Release 构建和自包含发布，仍有编译警告。Web 检查 `/healthz`、`/login` 和启动后的扫描，桌面端在无图形界面的驱动中调用发布程序集的启动、后台服务及停止流程。使用临时目录，关闭外部识别站点和 AI。未验证桌面窗口交互、Windows 或 macOS 发布包。
+
+- 旧样本副本有 41 张表、788 行。关闭自动迁移会拒绝启动且文件名及字节保持不变。允许升级后重新关闭自动迁移再次启动，两次均保留旧列内容和 18 条收藏关联，回填时间保持不变。
+- EF 9 已迁移样本有 42 张表、790 行。两次均关闭自动迁移，均返回 `AlreadyUpToDate`，保留旧历史的 `ProductVersion`。两类样本仅增加监控来源和 Web 初始用户。每轮 `integrity_check` 正常、`foreign_key_check` 无返回行。
+
+**独立的依赖审计**　`e531c09` 移除没有调用点的 Semantic Kernel 主包及其 OpenAI 连接器。实际 [OpenAI 服务](../../NineKgTools.Core/Core/Services/AI/OpenaiService.cs) 使用 Betalgo，SQLite 向量连接器可单独引用。显式引用 Newtonsoft.Json 13.0.4，覆盖 Hangfire 与 jieba.NET 使两端解析到的 11.0.1。两个 Linux 发布目录均包含 `libe_sqlite3.so` 和 `vec0.so`。四个项目复查不再报告 [Semantic Kernel Core](https://github.com/advisories/GHSA-2ww3-72rp-wpp4) 和 [Newtonsoft.Json](https://github.com/advisories/GHSA-5crp-9r3c-p9vr) 的公告。
+
+**发布前风险**　NuGet 仍报告 SixLabors.ImageSharp 3.1.11 有 4 条高危、2 条中危公告。临时项目分别试编 3.2.0 和 3.2.1，均要求 [Six Labors 许可证](https://sixlabors.com/pricing/)，本环境没有可用许可证。保留告警。发布前应在具备许可的开发环境和 CI 中升级并复查，或单独评估替代库。验证应包括远程图片解码、尺寸识别、桌面封面缩放与模糊以及演示库 JPEG 生成。
+
+复核时在仓库根目录执行以下命令。[CI](../../.github/workflows/ci.yml) 在 UTC 跑全量测试并在另外两个时区复跑时间用例。
+
+```bash
+dotnet tool restore
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~DatabaseCompatibilityTests|FullyQualifiedName~SimpleVectorDbTest'
+for zone in UTC Asia/Shanghai America/Los_Angeles; do
+  TZ="$zone" dotnet test NineKgTools.Tests -c Release --no-build \
+    --filter 'FullyQualifiedName~LegacyTimestamps|FullyQualifiedName~PendingCleanup_UsesUtc'
+done
+for project in NineKgTools.Core NineKgTools.Web NineKgTools.Desktop NineKgTools.Tests; do
+  dotnet list "$project" package --vulnerable --include-transitive
+done
+```
+
 ### 改动会触及哪些入口
 
 | 场景 | 应一起检查的现有文件 |
