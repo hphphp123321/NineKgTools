@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services.Progress;
-using NineKgTools.Core.Services.Tasks;
+using NineKgTools.Core.Services.Source;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Files;
@@ -73,16 +73,28 @@ public class MonitorService
             // 创建FolderMonitor实例
             var monitor = new FolderMonitor(
                 (sender, args) => OnFileCreated(args.FullPath, context),
-                (sender, args) => OnFileDeleted(args.FullPath, context)
+                (sender, args) => OnFileDeleted(args.FullPath, context),
+                (sender, args) =>
+                {
+                    Log.Warning(args.GetException(), "文件监控异常，重新核对目录");
+                    _ = ReconcileAsync(folderPath);
+                }
             );
 
             context.Monitor = monitor;
 
-            // 启动监控（非阻塞）
-            Task.Run(() => monitor.MonitorFolder(folderPath));
-
-            // 添加到活动监控字典
-            _activeMonitors[folderPath] = context;
+            // 在返回成功之前完成事件订阅，避免漏掉紧接着的创建或删除事件。
+            if (!_activeMonitors.TryAdd(folderPath, context)) return false;
+            try
+            {
+                monitor.MonitorFolder(folderPath);
+                if (context.Cts.IsCancellationRequested) monitor.StopMonitorFolder(folderPath);
+            }
+            catch
+            {
+                _activeMonitors.TryRemove(new KeyValuePair<string, MonitorTaskContext>(folderPath, context));
+                throw;
+            }
 
             Log.Information("文件夹监控已启动: {FolderPath}, TaskId: {TaskId}", folderPath, taskId);
             return true;
@@ -292,26 +304,46 @@ public class MonitorService
         }
     }
 
-    /// <summary>
-    /// 文件删除事件处理
-    /// </summary>
+    // 仅补交没有来源记录的新文件。沿用创建事件的稳定性检测，避免和正常回调重复提交。
+    public async Task ReconcileAsync(string folderPath)
+    {
+        if (!_activeMonitors.TryGetValue(Path.GetFullPath(folderPath), out var context)) return;
+        try
+        {
+            using var scope = _serviceScopeFactory.CreateScope();
+            var sources = scope.ServiceProvider.GetRequiredService<SourceService>();
+            foreach (var paths in Directory.EnumerateFileSystemEntries(context.FolderPath).Chunk(256))
+            {
+                context.Cts.Token.ThrowIfCancellationRequested();
+                var existing = await sources.GetIdsForPathsAsync(paths);
+                foreach (var path in paths)
+                    if (!existing.ContainsKey(path)) OnFileCreated(path, context);
+            }
+        }
+        catch (OperationCanceledException) when (context.Cts.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "监控目录补扫失败，保留现有记录");
+        }
+    }
+
     private async void OnFileDeleted(string filePath, MonitorTaskContext context)
     {
         try
         {
-            Log.Information("文件夹监控检测到文件删除: {FilePath}", filePath);
+            // 原子替换、重命名和挂载点断开都可能先触发 Deleted。
+            await Task.Delay(300, context.Cts.Token);
+            if (File.Exists(filePath) || Directory.Exists(filePath)) return;
 
-            using var scope = _serviceScopeFactory.CreateScope();
-            var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
-
-            // 从数据库移除媒体
-            await filesService.RemoveMediaByPath(filePath, default);
-
-            Log.Debug("媒体已从数据库移除: {FilePath}", filePath);
+            context.LastActivityTime = DateTime.UtcNow;
+            var reporter = _progressService.CreateProgressReporter(context.TaskId, context.TaskId,
+                taskType: TaskType.FolderMonitor);
+            await reporter.WarningAsync("媒体源暂不可用，已保留库记录", currentItem: filePath);
         }
+        catch (OperationCanceledException) when (context.Cts.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            Log.Error(ex, "处理文件删除时发生错误: {FilePath}", filePath);
+            Log.Error(ex, "记录媒体源缺失事件失败");
         }
     }
 }

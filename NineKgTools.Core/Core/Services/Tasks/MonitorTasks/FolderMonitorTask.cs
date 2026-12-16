@@ -19,6 +19,7 @@ public class FolderMonitorTask : IBackgroundTask
 {
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly string _folderPath;
+    private readonly bool _reconcileOnStart;
     private readonly IdentificationOptions? _options;
 
     public string TaskId { get; }
@@ -39,10 +40,12 @@ public class FolderMonitorTask : IBackgroundTask
         IServiceScopeFactory serviceScopeFactory,
         string folderPath,
         IdentificationOptions? options = null,
-        TaskPriority priority = TaskPriority.Low)
+        TaskPriority priority = TaskPriority.Low,
+        bool reconcileOnStart = false)
     {
         _serviceScopeFactory = serviceScopeFactory;
         _folderPath = folderPath;
+        _reconcileOnStart = reconcileOnStart;
         _options = options;
         Priority = priority;
         TaskId = Guid.NewGuid().ToString();
@@ -90,6 +93,8 @@ public class FolderMonitorTask : IBackgroundTask
 
             if (success)
             {
+                if (_reconcileOnStart) await monitorService.ReconcileAsync(_folderPath);
+
                 // 标记任务为运行中
                 IsRunning = true;
                 StartedAt = DateTime.UtcNow;

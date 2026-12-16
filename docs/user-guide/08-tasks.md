@@ -99,7 +99,7 @@
 | 名称 | 默认 Cron | 干啥 |
 |---|---|---|
 | CacheCleanup | `0 0 * * *`（每日 0 点） | 清未使用的图片缓存 |
-| MediaCleanup | `0 0 4 * *`（每月 4 号 0 点） | 清无效媒体记录 |
+| MediaCleanup | `0 0 4 * *`（每月 4 号 0 点） | 检查疑似缺失的媒体，仅报告并保留记录 |
 | TagVectorSync | `0 0 */6 * *`（每 6 小时） | 标签向量同步 |
 | MediaVectorSync | `0 6 */6 * *`（每 6 小时偏 6 分钟） | 媒体向量同步 |
 | PendingIdentificationCleanup | `0 3 * * *`（每日 3 点） | 清过期 Pending 识别结果（30 天） |

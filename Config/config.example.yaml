@@ -203,7 +203,7 @@ tasks:
     # 是否启用
     enabled: true
     # 任务描述
-    description: 清理无效的媒体记录
+    description: 检查疑似缺失的媒体，仅报告并保留记录
     # 任务参数
     parameters:
       clean_duplicates: false

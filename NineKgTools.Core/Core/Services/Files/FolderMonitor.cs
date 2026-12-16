@@ -2,7 +2,7 @@
 
 namespace NineKgTools.Core.Services.Files;
 
-public class FolderMonitor(FileSystemEventHandler onCreated, FileSystemEventHandler onDeleted)
+public class FolderMonitor(FileSystemEventHandler onCreated, FileSystemEventHandler onDeleted, ErrorEventHandler? onError = null)
 {
     private readonly ConcurrentDictionary<string, FileSystemWatcher> _fileSystemWatchers = new();
 
@@ -21,9 +21,24 @@ public class FolderMonitor(FileSystemEventHandler onCreated, FileSystemEventHand
         fileSystemWatcher.Created += onCreated;  // 当文件或文件夹创建时触发
         fileSystemWatcher.Deleted += onDeleted;  // 当文件或文件夹删除时触发
         
+        fileSystemWatcher.Renamed += (sender, args) =>
+        {
+            onDeleted(sender, new FileSystemEventArgs(WatcherChangeTypes.Deleted, folderPath, args.OldName));
+            onCreated(sender, args);
+        };
+        if (onError != null) fileSystemWatcher.Error += onError;
+
         // 启动监控
-        fileSystemWatcher.EnableRaisingEvents = true;
-        _fileSystemWatchers[folderPath] = fileSystemWatcher;
+        try
+        {
+            fileSystemWatcher.EnableRaisingEvents = true;
+            _fileSystemWatchers[folderPath] = fileSystemWatcher;
+        }
+        catch
+        {
+            fileSystemWatcher.Dispose();
+            throw;
+        }
 
         // 移除阻塞循环 - FileSystemWatcher在后台线程池中处理事件
         // MonitorFolder方法现在立即返回，监控在后台持续运行

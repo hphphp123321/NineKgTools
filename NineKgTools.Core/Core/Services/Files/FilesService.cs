@@ -65,6 +65,8 @@ public class FilesService
     {
         Log.Information("开始解析文件夹: {DirectoryPath}", directoryPath);
 
+        if (maxDepth != 0) Log.Warning("当前仅扫描第一层目录，忽略 maxDepth={MaxDepth}", maxDepth);
+
         // 检查重复监控
         if (startMonitoringAfterCompletion && _monitorService.IsMonitoring(directoryPath))
         {
@@ -364,7 +366,7 @@ public class FilesService
     }
     
     /// <summary>
-    /// 通过路径删除媒体
+    /// 用户明确要求按路径移除库记录时调用。监控事件不能证明用户要删除记录。
     /// </summary>
     /// <param name="path"> 文件路径 </param>
     /// <param name="cancellationToken"> 取消令牌 </param>
@@ -654,41 +656,6 @@ public class FilesService
         
         // 没有通配符，精确匹配
         return fileName == pattern;
-    }
-
-    // 当文件或文件夹创建时触发的事件
-    private async void OnFileCreated(object sender, FileSystemEventArgs e)
-    {
-        var path = e.FullPath;
-
-        // 使用统一的文件筛选逻辑
-        if (!IsValidMediaSource(path))
-        {
-            Log.Debug("文件不合法，跳过创建任务: {Path}", path);
-            return;
-        }
-
-        Log.Information("检测到新媒体源: {FullPath}", path);
-
-        // 创建文件识别任务
-        var task = new SingleSourceIdentificationTask(
-            _serviceScopeFactory, // 使用ServiceScopeFactory
-            path,
-            _config.Identification.ToIdentificationOptions(), // 使用配置的默认识别选项
-            TaskPriority.Normal
-        );
-
-        // 提交任务到队列
-        await _taskService.SubmitTaskAsync(task);
-    }
-
-    // 当文件或文件夹删除时触发的事件
-    private async void OnFileDeleted(object sender, FileSystemEventArgs e)
-    {
-        Log.Information("检测到删除文件夹: {FullPath}", e.FullPath);
-
-        // 直接异步处理删除操作
-        await Task.Run(() => RemoveMediaByPath(e.FullPath, CancellationToken.None));
     }
 
     #endregion

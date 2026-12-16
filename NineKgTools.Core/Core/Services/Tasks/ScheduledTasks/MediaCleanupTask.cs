@@ -7,168 +7,91 @@ using Serilog;
 namespace NineKgTools.Core.Services.Tasks.ScheduledTasks;
 
 /// <summary>
-/// 媒体清理任务
+/// 沿用已有的定时任务键。文件系统探测只能给出候选，移除媒体必须由用户确认。
 /// </summary>
 [ScheduledTask("MediaCleanup", "媒体清理", TaskType.MediaCleanup)]
-public class MediaCleanupTask : ScheduledTaskBase
+public class MediaCleanupTask(MediaService mediaService, Config config) : ScheduledTaskBase
 {
-    private readonly MediaService _mediaService;
-    private readonly Config _config;
-    
     public override TaskType TaskType => TaskType.MediaCleanup;
     public override string TaskName => "媒体清理任务";
-    public override string? TaskDescription => "清理无效的媒体记录和孤立文件";
-    
-    public MediaCleanupTask(MediaService mediaService, Config config)
-    {
-        _mediaService = mediaService;
-        _config = config;
-    }
-    
-    public override async Task<TaskResult> ExecuteAsync(Dictionary<string, object>? parameters = null, CancellationToken cancellationToken = default)
+    public override string TaskDescription => "检查疑似缺失、孤立和重复的媒体，保留库记录";
+
+    public override async Task<TaskResult> ExecuteAsync(Dictionary<string, object>? parameters = null,
+        CancellationToken cancellationToken = default)
     {
         try
         {
-            var orphanedRecords = 0;
-            var missingFiles = 0;
+            cancellationToken.ThrowIfCancellationRequested();
+            var media = await mediaService.GetAllMedia();
+            var roots = config.Source.WatchFolders.Where(p => !string.IsNullOrWhiteSpace(p))
+                .Select(Path.GetFullPath)
+                .OrderByDescending(p => p.Length)
+                .Select(path => (Path: path, Available: CanInspect(path)))
+                .ToArray();
+            var missing = 0;
+            var skipped = 0;
+            var orphaned = 0;
             var duplicates = 0;
+            var checkDuplicates = parameters?.GetValueOrDefault("clean_duplicates") is true;
+            var seen = new HashSet<(string, DateTime?)>();
 
-            Log.Information("开始媒体清理任务");
-
-            // 清理缺失文件的媒体记录
-            missingFiles = await CleanupMissingFiles(cancellationToken);
-
-            // 清理孤立的媒体记录（没有关联源的）
-            orphanedRecords = await CleanupOrphanedRecords(cancellationToken);
-
-            // 清理重复的媒体记录
-            if (ShouldCleanDuplicates(parameters))
+            foreach (var item in media)
             {
-                duplicates = await CleanupDuplicates(cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (checkDuplicates && !seen.Add((item.Title, item.ReleaseDate?.Date)))
+                    duplicates++;
+
+                if (string.IsNullOrWhiteSpace(item.Source?.FullPath))
+                {
+                    orphaned++;
+                    continue;
+                }
+
+                var path = item.Source.FullPath;
+                var root = roots.FirstOrDefault(r => IsInside(r.Path, path));
+                if (!root.Available)
+                {
+                    skipped++;
+                    continue;
+                }
+
+                if (File.Exists(path) || Directory.Exists(path)) continue;
+                missing++;
+                Log.Warning("媒体源疑似缺失，保留库记录，媒体 ID {MediaId}", item.Id);
             }
 
-            var totalCleaned = orphanedRecords + missingFiles + duplicates;
-            var message = $"媒体清理完成: 清理 {missingFiles} 个缺失文件记录, {orphanedRecords} 个孤立记录";
-
-            if (duplicates > 0)
-            {
-                message += $", {duplicates} 个重复记录";
-            }
-
-            Log.Information(message);
-            return TaskResult.CreateSuccess(TaskId, TaskName, message, totalCleaned);
+            var message = $"检查 {media.Count} 条媒体，疑似缺失 {missing}，跳过 {skipped}，孤立 {orphaned}，重复 {duplicates}，删除 0";
+            Log.Information("{Summary}", message);
+            return TaskResult.CreateSuccess(TaskId, TaskName, message, media.Count);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Log.Error(ex, "媒体清理任务执行失败");
-            return TaskResult.CreateFailure(TaskId, TaskName, $"任务执行失败: {ex.Message}", ex);
+            Log.Error(ex, "媒体检查任务执行失败");
+            return TaskResult.CreateFailure(TaskId, TaskName, $"媒体检查失败: {ex.Message}", ex);
         }
     }
-    
-    public override bool ValidateParameters(Dictionary<string, object>? parameters)
+
+    private static bool IsInside(string root, string path)
     {
-        return true; // 所有参数都是可选的
+        var relative = Path.GetRelativePath(root, path);
+        return !Path.IsPathRooted(relative) && relative != ".." &&
+               !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
     }
-    
-    private bool ShouldCleanDuplicates(Dictionary<string, object>? parameters)
+
+    private static bool CanInspect(string root)
     {
-        if (parameters?.TryGetValue("clean_duplicates", out var value) == true)
-        {
-            return value is bool boolValue && boolValue;
-        }
-        return false; // 默认不清理重复项
-    }
-    
-    private async Task<int> CleanupMissingFiles(CancellationToken cancellationToken)
-    {
-        int cleaned = 0;
-        
         try
         {
-            // 获取所有媒体记录
-            var allMedia = await _mediaService.GetAllMedia();
-            
-            foreach (var media in allMedia)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                    break;
-                
-                // 检查媒体源文件是否存在
-                if (media.Source == null || string.IsNullOrEmpty(media.Source.FullPath)) continue;
-                var fullPath = media.Source.FullPath;
-                if (File.Exists(fullPath) || Directory.Exists(fullPath)) continue;
-                Log.Information("删除缺失文件的媒体记录: {Title} - {Path}", 
-                    media.Title, fullPath);
-                        
-                await _mediaService.RemoveMediaAsync(media.Id);
-                cleaned++;
-            }
+            // NAS 断开时挂载点本身可能仍存在，但呈现为空目录。
+            if (Directory.EnumerateFileSystemEntries(root).Any()) return true;
+            Log.Warning("监控目录为空，跳过缺失检查");
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Log.Warning(ex, "清理缺失文件记录时出错");
+            Log.Warning("监控目录不可访问，跳过缺失检查 ({Reason})", ex.GetType().Name);
         }
-        
-        return cleaned;
+        return false;
     }
-    
-    private async Task<int> CleanupOrphanedRecords(CancellationToken cancellationToken)
-    {
-        int cleaned = 0;
-        
-        try
-        {
-            // 获取没有关联源的媒体记录
-            var allMedia = await _mediaService.GetAllMedia();
-            
-            foreach (var media in allMedia)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                    break;
 
-                if (media.Source != null) continue;
-                Log.Information("发现孤立媒体记录: {Title} (ID: {Id})", 
-                    media.Title, media.Id);
-                // 这里可以根据配置决定是否删除
-                cleaned++;
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "清理孤立记录时出错");
-        }
-        
-        return cleaned;
-    }
-    
-    private async Task<int> CleanupDuplicates(CancellationToken cancellationToken)
-    {
-        int cleaned = 0;
-        
-        try
-        {
-            var allMedia = await _mediaService.GetAllMedia();
-            var seen = new HashSet<string>();
-            
-            foreach (var media in allMedia)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                    break;
-                
-                // 使用标题和发布日期作为唯一标识
-                var key = $"{media.Title}_{media.ReleaseDate?.ToString("yyyy-MM-dd")}";
-
-                if (seen.Add(key)) continue;
-                Log.Information("发现重复媒体: {Title}", media.Title);
-                // 这里可以根据策略决定保留哪个版本
-                cleaned++;
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "清理重复记录时出错");
-        }
-        
-        return cleaned;
-    }
+    public override bool ValidateParameters(Dictionary<string, object>? parameters) => true;
 }

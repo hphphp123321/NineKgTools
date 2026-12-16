@@ -246,7 +246,8 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
                         _serviceScopeFactory,
                         _folderPath,
                         _monitorOptions ?? _options,
-                        TaskPriority.Low  // 监控任务优先级较低
+                        TaskPriority.Low,
+                        reconcileOnStart: true
                     );
 
                     await taskService.SubmitTaskAsync(monitorTask);

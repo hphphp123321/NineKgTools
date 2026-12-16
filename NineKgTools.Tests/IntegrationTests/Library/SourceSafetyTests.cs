@@ -1,0 +1,77 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Progress;
+using NineKgTools.Core.Services.Tasks.ScheduledTasks;
+
+namespace NineKgTools.Tests.IntegrationTests.Library;
+
+public class SourceSafetyTests : LibraryFixture
+{
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cleanup_PreservesLibraryAndFavoritesUntilExplicitRemoval(bool offline)
+    {
+        await SaveAsync(Audio("A.mp3", "Song", favorite: true));
+        using (var scope = Root.CreateScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<FilesService>()
+                .SaveIdentifiedButPendingAsync(Audio("B.mp3", "Other"));
+        }
+
+        var path = offline ? Folder : Path.Combine(Folder, "A.mp3");
+        var missing = path + "-offline";
+        if (offline) Directory.Move(path, missing);
+        else File.Move(path, missing);
+        using (var scope = Root.CreateScope())
+        {
+            var cleanup = scope.ServiceProvider.GetRequiredService<MediaCleanupTask>();
+            var result = await cleanup.ExecuteAsync(parameters: null);
+            Assert.True(result.Success);
+            Assert.Contains(offline ? "跳过 1" : "疑似缺失 1", result.Message);
+        }
+        if (offline) Directory.Move(missing, path);
+        else File.Move(missing, path);
+        using var verify = Root.CreateScope();
+        var db = verify.ServiceProvider.GetRequiredService<MediaDbContext>();
+        Assert.Single(await db.Medias.ToListAsync());
+        Assert.Single(await db.MediaFavorites.ToListAsync());
+        Assert.Single(await db.PendingIdentifications.ToListAsync());
+        var recovered = await verify.ServiceProvider.GetRequiredService<MediaCleanupTask>().ExecuteAsync(parameters: null);
+        Assert.Contains("疑似缺失 0", recovered.Message);
+
+        await verify.ServiceProvider.GetRequiredService<FilesService>().RemoveMediaByPath(Path.Combine(Folder, "A.mp3"));
+        Assert.False(await db.Medias.AnyAsync());
+        Assert.Single(await db.PendingIdentifications.ToListAsync());
+        Assert.True(File.Exists(Path.Combine(Folder, "A.mp3")));
+    }
+
+    [Fact]
+    public async Task Watcher_DeleteEventOnlyReportsMissingFile()
+    {
+        var media = Audio("A.mp3", "Song", favorite: true);
+        await SaveAsync(media);
+        var monitor = Root.GetRequiredService<MonitorService>();
+        var progress = Root.GetRequiredService<TaskProgressService>();
+        const string taskId = "watch";
+        Assert.True(monitor.StartMonitoring(Folder, taskId, null));
+        try
+        {
+            File.Delete(media.Source!.FullPath);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (progress.GetProgress(taskId)?.CurrentMessage?.Contains("保留") != true)
+                await Task.Delay(20, timeout.Token);
+
+            using var scope = Root.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<MediaDbContext>();
+            Assert.Equal(media.Id, (await db.MediaFavorites.SingleAsync()).MediaBaseId);
+            Assert.Single(await db.MediaSources.ToListAsync());
+        }
+        finally
+        {
+            await monitor.StopMonitoring(Folder);
+        }
+    }
+}
