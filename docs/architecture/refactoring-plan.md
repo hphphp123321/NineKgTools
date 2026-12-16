@@ -1,6 +1,6 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已实现 A0–A3 的首批修复和 D1–D3 的调度改动。原始调研基于 `work` 分支 `678bb89`。风险和工时以该基线为准。实际覆盖范围见[阶段 A](../development/refactoring-verification.md#阶段-a-分支验证)和[阶段 D](../development/refactoring-verification.md#阶段-d-分支验证)的分支验证记录。下一步是 B1，统一建库、旧库预检和迁移入口。
+**状态**　`refactor/media-library-safety` 已实现 A0–A3 的首批修复、D1–D3 的调度改动和 B1 的数据库启动检查。原始调研基于 `work` 分支 `678bb89`。风险和工时以该基线为准。实际覆盖范围见[阶段 A](../development/refactoring-verification.md#阶段-a-分支验证)、[阶段 D](../development/refactoring-verification.md#阶段-d-分支验证)和[阶段 B1](../development/refactoring-verification.md#阶段-b1-分支验证)的分支验证记录。下一步是 B2，独立验证 EF Core 升级。
 
 已实现的行为包括缺失报告、同名冲突提示、同来源原位更新、入库事务、识别缓存隔离和重扫保护。两个宿主都支持在预览中改名。不新增数据库迁移。仅缓存策略暂随草稿及待入库 JSON 传递，C 阶段迁入独立的识别结果类型。
 
@@ -117,9 +117,11 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 ### B1　统一建库和迁移入口
 
-当前 [MediaDbContextMigrator](../../NineKgTools.Core/Core/DbContexts/MediaDbContextMigrator.cs) 对新库执行 `EnsureCreatedAsync` 后登记全部迁移，旧库缺历史表时直接登记首个迁移。[AppBootstrap](../../NineKgTools.Core/Core/Hosting/AppBootstrap.cs) 未根据 `Skipped` 判断业务能否启动。建议先在现有 EF 版本上独立修复，再升级包。
+**分支进展**　`c6dd65a` 和 `0003107` 已实现下表各项。[结构预检](../../NineKgTools.Core/Core/DbContexts/MediaDatabaseSchema.cs) 从迁移链构造参照库，[迁移器](../../NineKgTools.Core/Core/DbContexts/MediaDbContextMigrator.cs) 在一次事务中补登历史、升级、复核。保留现有两条迁移和 EF Core 9.0.7。没有新增迁移或重建原有业务表。
 
-| 输入 | 建议处理 | 验收 |
+[AppBootstrap](../../NineKgTools.Core/Core/Hosting/AppBootstrap.cs) 在媒体库未就绪时终止启动。已有库需要升级但 `NINEKG_DB_AUTO_MIGRATE=false` 时，迁移器将抛出异常，原先的 `Skipped` 返回值已移除。该开关仍允许新建空库和补登已符合当前版本的旧库历史。详见[升级指南](../user-guide/15-upgrade.md)和[分支验证记录](../development/refactoring-verification.md#阶段-b1-分支验证)。
+
+| 输入 | 处理方式 | 验收 |
 |---|---|---|
 | 路径不存在、可创建，或已确认空库 | 用现有迁移链创建新库。保留旧的首次初始化约定，明确提示自动迁移开关的适用范围 | 与全量迁移库比较列、默认值、唯一索引、外键和迁移 ID |
 | 有业务表，无历史表 | 只读比对已知版本结构。匹配首版时登记首个迁移，再按顺序执行。已有收藏时间列的已知版本单独识别 | 旧收藏时间不被覆盖，启动两次不重复执行 |

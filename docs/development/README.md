@@ -87,8 +87,8 @@ dotnet run --project NineKgTools.Web
 
 首次会：
 
-1. 创建 `Database/database.db`、`Database/vectors.db`、`Database/hangfire.db`
-2. 数据库不存在 → `EnsureCreatedAsync` 建表；已存在 → `MigrateAsync`（无迁移时 no-op）
+1. 读取媒体库路径并准备目录。向量库按配置初始化，Hangfire 使用内存队列
+2. 校验媒体库结构和历史，根据需要建库或迁移。此步骤失败会阻止后续业务初始化
 3. 从 `Config/tags.yaml` 灌入 375 个标签到 DB
 4. 创建默认用户 `admin / admin`
 5. 启动 Kestrel 监听 `23333`
@@ -100,22 +100,25 @@ dotnet run --project NineKgTools.Web
 
 浏览器开 `http://localhost:23333` → admin / admin → 进首页。
 
-> **改默认账号**：在 Web UI 的 Settings 页改密码，或设环境变量 `NT_USER` / `NT_PASSWORD` 后清库重建（`NINEKG_RESET_DB=true`）。
+> 可在首次建库前通过环境变量 `NT_USER` 和 `NT_PASSWORD` 设置初始账号。已有账号请在 Web UI 的 Settings 页修改密码。
 
 ## 数据库迁移
 
-启动 schema 协调由 `Core/DbContexts/MediaDbContextMigrator.cs` 的 **`EnsureSchemaAsync`** 统一负责（`Program.cs` 调一行）。**4 路分支**：
+Web 和桌面端都从 [AppBootstrap.RunStartupAsync](../../NineKgTools.Core/Core/Hosting/AppBootstrap.cs) 进入 [MediaDbContextMigrator.EnsureSchemaAsync](../../NineKgTools.Core/Core/DbContexts/MediaDbContextMigrator.cs)。脚本 `scripts/seed/SeedDemoDb` 建库时也使用此入口。只有媒体库就绪后，才会初始化标签、分类、收藏、来源等业务数据。运行前先停止所有会写入该库的实例，并保留完整备份。
 
-| 触发条件 | 行为 | 适用场景 |
-|---|---|---|
-| `NINEKG_RESET_DB=true` | 删库 → 走"库不存在"分支 | 仅开发期重置 |
-| 库不存在 | `EnsureCreatedAsync` + history 写满全部 migrations | 新部署 / fresh clone |
-| 库存在但缺 `__EFMigrationsHistory` | **盖 baseline**（建 history 表 + **只写首个 InitialCreate**，不重跑其 SQL），其余 pending 迁移随即按分支 4 正常执行 | 现网旧库的平滑迁徙 |
-| 库存在且 history 完整 | `MigrateAsync` 应用 pending；无 pending → no-op | 正常运行 / 升级 |
+| 数据库状态 | 启动行为 |
+|---|---|
+| 可创建的新文件、已确认的空库 | 用 EF 迁移链建库，返回 `DatabaseCreated` |
+| 无历史，结构匹配首个迁移 | 登记首个迁移，应用后续变更，返回 `Migrated` |
+| 无历史，已有结构正确的收藏时间列 | 补登对应的两个版本。当前返回 `Baselined`，保留已有时间 |
+| 历史是连续前缀，结构匹配 | 只补缺少的版本。没有待执行迁移时返回 `AlreadyUpToDate` |
+| 未知结构、历史冲突、超前版本、未释放的迁移锁、文件不可用 | 停止启动，核对程序版本、路径、其他写入进程和备份 |
 
-> baseline **不能**把全部 migrations 写满——旧 EnsureCreated 库的 schema 只等价于首个 InitialCreate，全量 stamp 会让它永远拿不到后续 schema 变更（如 `MediaFavorite.CreatedTime` 列）。
+[MediaDatabaseSchema](../../NineKgTools.Core/Core/DbContexts/MediaDatabaseSchema.cs) 在独立的内存 SQLite 库逐个运行程序集中的迁移，缓存各版结构。预检核对表、列类型与可空性、默认值、复合主键、外键及索引。兼容旧版 `EnsureCreated` 缺少 `MediaFavorite.CreatedTime` 的 SQL 默认值这一差异。无历史库的推断范围限定为两个已知版本，后续新增迁移即使只修改数据，也不得凭结构自动登记。
 
-**`NINEKG_DB_AUTO_MIGRATE=false`**：仅在分支 4 生效——检测到 pending 时只 Warning 不执行，给生产手动控时机用。
+SQLite 写事务覆盖结构核对、历史补登、EF 迁移、版本复核及变更后的 `integrity_check` 和 `foreign_key_check`。迁移中断时回滚。需要在事务之外执行的后续迁移必须单独设计和验证。开发重置 `NINEKG_RESET_DB=true` 会先删除已识别的媒体库文件，无法随迁移事务撤销。
+
+`NINEKG_DB_AUTO_MIGRATE=false` 时，已有库仍需执行迁移会抛出异常并停止启动。该开关允许首次建库，也允许给已符合当前版本的旧库补齐历史。详见[部署指南](../operations/deployment.md#数据库迁移)。
 
 ### 加 migration 流程（开发期）
 
@@ -137,54 +140,14 @@ dotnet ef migrations add V0_2_0_AddXxx \
 
 ### 加 migration 后的本地验证
 
-每次加完 migration 至少跑下面 3 种数据库状态确认逻辑都正确：
+保留已发布迁移及其 ID，通过追加迁移演进模型。提交前核对新增 SQL、模型快照、历史表和升级前后的业务数据。新迁移如改变了业务结构，应补充相应版本的测试和回滚说明。
 
 ```bash
-# 状态 1：fresh 库（删了再启）
-rm -f Database/database.db && dotnet run --project NineKgTools.Web
-#   预期日志："数据库不存在，执行 EnsureCreatedAsync 首次建库" + "已写入 N 个 migration 标记到 __EFMigrationsHistory"
-
-# 状态 2：旧 EnsureCreated 库（手动删 history 表模拟）
-sqlite3 Database/database.db "DROP TABLE IF EXISTS __EFMigrationsHistory;" && dotnet run --project NineKgTools.Web
-#   预期日志："检测到旧库（...），baseline 首个 migration ..." + 后续 pending 迁移照常执行
-#   注意：这个模拟只在"库 schema 恰好等价 InitialCreate"时才严格成立；本地库若已被后续迁移
-#   更新过，删 history 再启会重跑已应用过的迁移（如重复加列）而报错——用真正的旧库文件测试更准
-
-# 状态 3：已 history 库（正常启动）
-dotnet run --project NineKgTools.Web
-#   预期日志："数据库已是最新，无待执行迁移"（或"应用 N 个待执行迁移"如果你刚加了新 migration）
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~DatabaseMigrationTests|FullyQualifiedName~LibraryBaselineTests'
+dotnet ef migrations script --project NineKgTools.Core --startup-project NineKgTools.Core --output /tmp/ninekg-migrations.sql
 ```
 
-### 首次落地 InitialCreate 的特殊校验
-
-**已完成**：首个迁移 `V0_2_2_InitialCreate`（等价 EnsureCreated 时代的 schema，生成于任何模型改动之前）+ `V0_2_2_AddMediaFavoriteCreatedTime` 已落地在 `Core/DbContexts/Migrations/`。以下校验方法留档，供怀疑 baseline 漂移时复查——核心前提：**InitialCreate 生成的 schema 必须与旧版 EnsureCreated 创建出的 schema 等价**。校验方法（任选其一）：
-
-**方法 A：对比 schema dump**
-
-```bash
-# 1) stash Migrations/，让 EnsureCreated 路径跑一次，dump schema
-mv NineKgTools.Core/Core/DbContexts/Migrations /tmp/migrations-stash
-NINEKG_RESET_DB=true dotnet run --project NineKgTools.Web
-# 等启动完毕（日志"应用已启动"），Ctrl-C
-sqlite3 Database/database.db ".schema" | grep -v __EFMigrationsHistory > /tmp/schema-ensurecreated.sql
-
-# 2) 恢复 Migrations/ 让 Migrate 路径跑一次，dump schema
-mv /tmp/migrations-stash NineKgTools.Core/Core/DbContexts/Migrations
-NINEKG_RESET_DB=true dotnet run --project NineKgTools.Web
-# 等启动完毕，Ctrl-C
-sqlite3 Database/database.db ".schema" | grep -v __EFMigrationsHistory > /tmp/schema-migrated.sql
-
-diff /tmp/schema-ensurecreated.sql /tmp/schema-migrated.sql
-```
-
-**方法 B：用 `dotnet ef migrations script` 直接看生成的 SQL**
-
-```bash
-dotnet ef migrations script --project NineKgTools.Core --startup-project NineKgTools.Core --output /tmp/initial.sql
-# 人工 review，与 docs/architecture/ 里的现行 schema 对照
-```
-
-如果 diff 出非平凡差异（最常见：默认值、索引名、外键 `ON DELETE` 子句、列顺序、`AUTOINCREMENT` 语义），需手工调整 InitialCreate 的 `Up` 方法对齐——否则现网旧库 baseline 后会有**隐形 schema 漂移**，将来某次 EF 优化器看 model snapshot 与实际表不一致时会跑出诡异错误。
+[迁移测试](../../NineKgTools.Tests/IntegrationTests/Library/DatabaseMigrationTests.cs) 在临时目录内创建新库、旧库和异常结构。仓库的 `docs/assets/seed/demo.db` 是无历史、无收藏时间列的旧版样本。使用新版脚本更新截图数据后，测试会将临时副本还原为首版结构。不要在日常使用的库里删除历史表来模拟旧版本。
 
 ## Hangfire Dashboard
 
@@ -285,7 +248,7 @@ website:
 
 ### 坑 5：清库重建无效
 
-设了 `NINEKG_RESET_DB=true` 但库没清——多半是开了多个 dotnet 实例，前一个把 SQLite 锁住了。`taskkill /F /IM dotnet.exe` 后再试。
+检查数据目录、程序版本和启动日志。开发重置会拒绝未知结构。先正常退出访问同一数据库的实例，排查升级问题时请保留原始文件和备份。
 
 ## 截图自动化
 

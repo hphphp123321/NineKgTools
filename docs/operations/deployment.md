@@ -95,75 +95,36 @@ media.example.com {
 | `NT_USER` | `admin` | 首次启动创建的管理员用户名 |
 | `NT_PASSWORD` | `admin` | 首次启动创建的管理员密码 |
 | `NINEKG_RESET_DB` | `false` | 设 `true` 启动一次会**清库重建**——慎用 |
-| `NINEKG_DB_AUTO_MIGRATE` | `true` | 设 `false` 时启动只记 pending 迁移的 Warning 不执行（生产手动控时机用）。详见下方"数据库迁移" |
+| `NINEKG_DB_AUTO_MIGRATE` | `true` | 设为 `false` 后，已有库需要迁移时停止启动。允许首次建库和补登已符合当前版本的旧库历史 |
 | `TZ` | `Asia/Shanghai` | 影响日志时间戳与 Hangfire cron 解析 |
 | `DOTNET_RUNNING_IN_CONTAINER` | `true`（aspnet 镜像默认） | 触发 Serilog JSON 格式输出 |
 
 ### 数据库迁移
 
-启动时由 `MediaDbContextMigrator.EnsureSchemaAsync` 协调，**4 路分支**：
+Web 和桌面端共用迁移入口。升级前先关闭其他会写入该文件的程序，确认挂载目录正确、可写，并备份整个数据库目录和配置。全新路径和确认过的空库会按迁移顺序建表。路径指向错误的空目录也可能创建新库，请先核对数据卷。
 
-1. `NINEKG_RESET_DB=true` → 删库后走分支 2
-2. **库不存在** → `EnsureCreatedAsync` 首次建库 + 把全部已知 migrations 标为已应用
-3. **库存在但缺 `__EFMigrationsHistory`**（旧 EnsureCreated 库）→ **盖 baseline**：只把**首个** `InitialCreate` 迁移写进 history（不重跑其 SQL，旧库 schema 与它等价），其余后续迁移随即按分支 4 正常执行——旧库因此能拿到 InitialCreate 之后的 schema 变更（如 `MediaFavorite.CreatedTime` 收藏时间列）
-4. **库存在且 history 完整** → 应用 pending migrations；无 pending 时 no-op
-
-启动日志关键行（grep `Migration` 或中文关键词）：
-
-```
-[INF] 数据库已是最新，无待执行迁移                       # 平稳升级
-[INF] 应用 N 个待执行迁移：V0_2_0_AddXxx, V0_3_0_DropYyy  # 拉到了带 schema 变更的版本
-[WRN] 检测到旧库（EnsureCreated 创建...）, baseline ...   # 第一次升到引入 Migrations 的版本
-[WRN] 检测到 N 个待执行迁移但 NINEKG_DB_AUTO_MIGRATE=false # 你设了手动控时机
-```
+- 已有库必须与程序支持的版本匹配。无迁移历史的旧库只有在结构符合已知版本时才会补登历史。已有收藏时间会保留，缺少此列时，旧收藏使用升级时的本地时间。
+- `NINEKG_DB_AUTO_MIGRATE=false` 会阻止已有库执行待处理的迁移。此时进程退出，日志给出当前版本和缺少的迁移，Web 不会监听端口，后台服务也不会启动。使用自动重启策略时请停止反复重启的容器。该开关仍允许首次建库和补齐已符合当前版本的旧库历史。
+- 启动日志出现“媒体库迁移检查完成”后，`DatabaseCreated` 表示建库，`Migrated` 表示变更已提交，`Baselined` 表示仅补登历史，`AlreadyUpToDate` 表示结构和版本已匹配。
+- 遇到未知结构、超前版本、未释放的迁移锁或外键错误时，先核对路径、程序版本、备份及其他写入者。保留现场，不要手工清除历史、迁移锁或 SQLite 日志文件。`NINEKG_RESET_DB=true` 会删除已识别的数据库，不能用于故障恢复。
 
 ### 升级到新版本
 
-**普通升级（推荐）**——容器重启即自动迁移：
+在 Compose 项目目录中执行。自定义了宿主机目录时，请同步调整备份路径。
 
 ```bash
-# 1. 备份（必做，迁移失败时回滚靠这个）
-ts=$(date +%Y%m%d-%H%M)
-tar -czf /var/backup/ninekg/preupgrade-$ts.tgz data config
-
-# 2. 拉镜像 + 重启
+docker compose down
+ts=$(date +%Y%m%d-%H%M%S)
+tar -czf "preupgrade-$ts.tgz" data config
+tar -tzf "preupgrade-$ts.tgz"
 docker compose pull
 docker compose up -d
-
-# 3. 检查日志确认迁移结果
-docker compose logs --since=2m web | grep -E "Migration|baseline|迁移"
+docker compose logs --since=2m web | grep -E "媒体库|迁移"
 ```
 
-**手动控时机升级（保守路径）**——适合大版本或不放心自动迁移时：
+需要自行选择迁移时机时，可先在 `.env` 设置 `NINEKG_DB_AUTO_MIGRATE=false`。若日志提示缺少迁移，请在维护窗口停服，核对升级前的备份，改为 `true` 并重新创建容器。确认“媒体库迁移检查完成”和“应用已启动”后再恢复访问。此开关不能用作只读检查模式。
 
-```bash
-# 1. 编辑 .env / docker-compose.yml 设 NINEKG_DB_AUTO_MIGRATE: "false"
-docker compose up -d
-docker compose logs web | grep "待执行迁移"   # 看日志确认有什么 pending
-
-# 2. 停服 + 备份
-docker compose down
-tar -czf /var/backup/ninekg/preupgrade-$(date +%Y%m%d-%H%M).tgz data config
-
-# 3. 改回 NINEKG_DB_AUTO_MIGRATE: "true"，启动并核对日志
-docker compose up -d
-docker compose logs --since=2m web | grep -E "Migration|迁移"
-```
-
-**回滚**——迁移后发现 schema 不兼容老镜像：
-
-```bash
-docker compose down
-rm -rf data && tar -xzf /var/backup/ninekg/preupgrade-XXX.tgz
-docker compose up -d  # 用回滚后的镜像 tag 重启
-```
-
-**主版本升级**（v1 → v2）：除上述流程外，看 [CHANGELOG.md](../../CHANGELOG.md) 的 Breaking Changes 小节，可能还要：
-
-1. 改 `config.yaml` 适配新配置项
-2. 极端情况下设 `NINEKG_RESET_DB=true` 整库重建（**所有数据丢失**，确保已备份且可接受导出/导入）
-
----
+**回滚时**停止容器并保留失败现场，在另一目录解开备份，核对 `data` 和 `config` 后使用升级前匹配的镜像和文件一起恢复。主版本升级前另查 [CHANGELOG.md](../../CHANGELOG.md) 中的兼容性说明。
 
 ## 方式 B：Windows 便携版
 
