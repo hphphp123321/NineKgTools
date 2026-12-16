@@ -56,7 +56,6 @@ public class SimpleVectorDbTest
         // 创建 TagVector 对象
         var tagVector = new TagVector
         {
-            Id = null, // 让服务自动生成ID
             TagId = 1,
             TagName = "测试标签",
             Description = "这是一个测试标签",
@@ -74,9 +73,9 @@ public class SimpleVectorDbTest
         Assert.True(exists, "记录应该存在");
         _output.WriteLine("记录存在性检查成功");
 
-        // 搜索向量（降低阈值以确保能找到结果）
-        // 暂时跳过搜索测试，因为可能需要额外的配置
-        _output.WriteLine("跳过向量搜索测试（需要进一步调试）");
+        // 用固定的本地向量执行 sqlite-vec 搜索，无需外部嵌入服务。
+        var match = Assert.Single(await vectorDb.SearchTagsAsync(embedding, topK: 1, threshold: 0));
+        Assert.Equal(id, match.Record!.Id);
 
         // 更新向量
         tagVector.Id = id;

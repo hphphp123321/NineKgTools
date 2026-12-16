@@ -2,6 +2,8 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Images;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
 
@@ -17,6 +19,74 @@ public class DatabaseCompatibilityTests : LibraryFixture
         db.Database.SetConnectionString(new SqliteConnectionStringBuilder { DataSource = copy, Pooling = false }.ToString());
         await MediaDbContextMigrator.EnsureSchemaAsync(db);
         return db;
+    }
+
+    [Fact]
+    public async Task LargeIdLists_FilterAndCleanUpImagesWithoutExceedingSqliteLimits()
+    {
+        await SaveAsync(Audio("large.mp3", "图片清理"));
+        using var scope = Root.CreateScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<MediaDbContext>();
+        var mediaId = await db.Medias.Select(m => m.Id).SingleAsync();
+        // 让真实清理流程构造超过 SQLite 默认变量上限的 HashSet，另加一条孤立记录。
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM ids WHERE i < 40000)
+            INSERT INTO Images (Name, MediaId) SELECT 'image-' || i, {mediaId} FROM ids;
+            INSERT INTO Images (Name) VALUES ('unused');
+            """);
+        await services.GetRequiredService<ImageService>().RemoveUnusedImgCache();
+
+        var factory = services.GetRequiredService<IDbContextFactory<MediaDbContext>>();
+        await using var read = await factory.CreateDbContextAsync();
+        Assert.NotSame(db, read);
+        Assert.Equal(40_000, await read.Images.CountAsync());
+        Assert.False(await read.Images.AnyAsync(i => i.Name == "unused"));
+        var ids = Enumerable.Range(mediaId, 40_000).ToList();
+        var filtered = read.Medias.Where(m => ids.Contains(m.Id)).Select(m => m.Id);
+        Assert.Contains("json_each", filtered.ToQueryString());
+        Assert.Equal(mediaId, await filtered.SingleAsync());
+    }
+
+    [Fact]
+    public async Task LegacyTimestamps_PreserveLocalFavoriteAndReadExplicitOffsetAsUtc()
+    {
+        using var scope = Root.CreateScope();
+        var db = await OpenDemoAsync(scope.ServiceProvider);
+        await db.Database.ExecuteSqlRawAsync("""
+            UPDATE MediaFavorite SET CreatedTime = '2024-08-18 12:10:11.1234567';
+            UPDATE Medias SET StoreDate = '2024-08-18 12:10:11+08:00';
+            """);
+        var favorite = await db.MediaFavorites.Select(f => f.CreatedTime).Distinct().SingleAsync();
+        Assert.Equal(DateTimeKind.Unspecified, favorite.Kind);
+        Assert.Equal(new DateTime(2024, 8, 18, 12, 10, 11).AddTicks(1234567), favorite);
+        var stored = await db.Medias.Select(m => m.StoreDate).Distinct().SingleAsync();
+        Assert.Equal(DateTimeKind.Utc, stored?.Kind);
+        Assert.Equal(new DateTime(2024, 8, 18, 4, 10, 11, DateTimeKind.Utc), stored);
+    }
+
+    [Fact]
+    public async Task PendingCleanup_UsesUtcForTheRetentionBoundary()
+    {
+        using var scope = Root.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MediaDbContext>();
+        var service = scope.ServiceProvider.GetRequiredService<PendingIdentificationService>();
+        var cutoff = DateTime.UtcNow.AddDays(-30);
+        var expired = Source("expired.mp3");
+        var recent = Source("recent.mp3");
+        expired.Identified = recent.Identified = true;
+        db.PendingIdentifications.AddRange(
+            new PendingIdentification { MediaSource = expired, IdentifiedAt = cutoff.AddHours(-1) },
+            new PendingIdentification { MediaSource = recent, IdentifiedAt = cutoff.AddHours(1) });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        Assert.Equal(0, await service.CleanupExpiredAsync(0));
+        Assert.Equal(1, await service.CleanupExpiredAsync(30));
+        db.ChangeTracker.Clear();
+        Assert.Equal(recent.Id, await db.PendingIdentifications.Select(p => p.MediaSourceId).SingleAsync());
+        Assert.Equal(recent.Id, await db.MediaSources.Where(s => s.Identified).Select(s => s.Id).SingleAsync());
+        Assert.True(await db.MediaSources.AnyAsync(s => s.Id == expired.Id && !s.Identified));
     }
 
     [Fact]

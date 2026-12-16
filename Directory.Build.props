@@ -16,6 +16,11 @@
     <InformationalVersion>$(Version)</InformationalVersion>
   </PropertyGroup>
 
+  <PropertyGroup Label="Dependencies">
+    <!-- 更新时同步根目录 dotnet-tools.json 中的 dotnet-ef。 -->
+    <EntityFrameworkCoreVersion>10.0.16</EntityFrameworkCoreVersion>
+  </PropertyGroup>
+
   <PropertyGroup Label="Compile">
     <!-- 语言版本 -->
     <LangVersion>13</LangVersion>

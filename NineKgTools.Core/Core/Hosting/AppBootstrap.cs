@@ -75,17 +75,14 @@ public static class AppBootstrap
             Directory.CreateDirectory(dbDir);
         }
 
-        services.AddDbContext<MediaDbContext>(options =>
-                options.UseSqlite(connectionString,
-                        o => o.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery))
-                    .EnableSensitiveDataLogging()
-            , contextLifetime: ServiceLifetime.Scoped);
-
+        // 工厂同时注册 scoped 的 MediaDbContext，确保两种解析方式使用相同的 SQLite 选项。
         services.AddDbContextFactory<MediaDbContext>(options =>
-                options.UseSqlite(connectionString,
-                        o => o.UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery))
-                    .EnableSensitiveDataLogging()
-            , lifetime: ServiceLifetime.Scoped);
+            options.UseSqlite(connectionString, sqlite => sqlite
+                    .UseQuerySplittingBehavior(QuerySplittingBehavior.SplitQuery)
+                    // EF 10 默认逐项传参。大媒体库的 ID 列表会超过 SQLite 的变量上限。
+                    .UseParameterizedCollectionMode(ParameterTranslationMode.Parameter))
+                .EnableSensitiveDataLogging(),
+            lifetime: ServiceLifetime.Scoped);
 
         services.AddNineKgToolsService();
     }

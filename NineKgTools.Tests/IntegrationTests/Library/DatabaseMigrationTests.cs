@@ -187,22 +187,25 @@ public sealed class DatabaseMigrationTests : IDisposable
         Assert.Equal(before, File.ReadAllBytes(PathToDb));
     }
 
+    // SQLite 不能将约束定义绑定为参数，测试用的建表语句在编译期拼好。
+    private const string JoinTable = """
+        CREATE TABLE MediaFavorite (
+            MediaBaseId INTEGER NOT NULL,
+            FavoriteId INTEGER NOT NULL,
+            FOREIGN KEY (MediaBaseId) REFERENCES Medias(Id) ON DELETE CASCADE,
+        """;
+
     [Theory]
-    [InlineData("PRIMARY KEY (FavoriteId, MediaBaseId), FOREIGN KEY (FavoriteId) REFERENCES Favorites(Id) ON DELETE CASCADE")]
-    [InlineData("PRIMARY KEY (MediaBaseId, FavoriteId), FOREIGN KEY (FavoriteId) REFERENCES Favorites(Id) ON DELETE RESTRICT")]
-    [InlineData("PRIMARY KEY (MediaBaseId, FavoriteId)")]
-    public async Task OldJoinTable_MustKeepCompositeKeyAndCascadeRules(string constraints)
+    [InlineData(JoinTable + "PRIMARY KEY (FavoriteId, MediaBaseId), FOREIGN KEY (FavoriteId) REFERENCES Favorites(Id) ON DELETE CASCADE);")]
+    [InlineData(JoinTable + "PRIMARY KEY (MediaBaseId, FavoriteId), FOREIGN KEY (FavoriteId) REFERENCES Favorites(Id) ON DELETE RESTRICT);")]
+    [InlineData(JoinTable + "PRIMARY KEY (MediaBaseId, FavoriteId));")]
+    public async Task OldJoinTable_MustKeepCompositeKeyAndCascadeRules(string createTable)
     {
         await LibraryFixture.CopyLegacyDemoAsync(PathToDb);
         await using var db = Context();
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE MediaFavorite RENAME TO previous;");
+        await db.Database.ExecuteSqlRawAsync(createTable);
         await db.Database.ExecuteSqlRawAsync("""
-            ALTER TABLE MediaFavorite RENAME TO previous;
-            CREATE TABLE MediaFavorite (
-                MediaBaseId INTEGER NOT NULL,
-                FavoriteId INTEGER NOT NULL,
-                FOREIGN KEY (MediaBaseId) REFERENCES Medias(Id) ON DELETE CASCADE,
-            """ + constraints + """
-            );
             INSERT INTO MediaFavorite SELECT * FROM previous;
             DROP TABLE previous;
             CREATE INDEX IX_MediaFavorite_FavoriteId ON MediaFavorite(FavoriteId);
