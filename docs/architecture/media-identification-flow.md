@@ -28,6 +28,8 @@
 ┌─────────────────────────────────────────────────────────────────┐
 │                       服务层 (FilesService)                      │
 │  对外接口（前端调用）：                                          │
+│  ├─ IdentifyForPreviewAsync() → 交互预览，保留可提交草稿         │
+│  ├─ BeginManualAddAsync() → 打开手动添加表单，固定来源版本        │
 │  ├─ IdentifyBatchMedia()   → 批量识别，返回 TaskId              │
 │  └─ IdentifySingleMedia()  → 单个识别，返回 TaskId              │
 │  对内接口（任务层调用）：                                        │
@@ -67,7 +69,7 @@
 
 ### 1. 尝试识别 (`HandleIdentifyMedia`)
 
-选择识别选项后，页面等待 `GetMediaByPath` 返回。等待期间可以取消。成功后用户在预览中核对标题和路径，再决定是否入库。
+[Web 识别对话框服务](../../NineKgTools.Web/Components/Medias/IdentificationDialogService.cs)统一处理来源浏览、来源详情、待处理和任务历史重试。用户选择选项后可以取消等待。桌面端保留独立的进度和诊断窗口。两端均通过 `IdentifyForPreviewAsync` 区分已入库的只读结果、可提交草稿和未能匹配的原因。
 
 ### 2. 加入识别队列 (`HandleAddToIdentificationQueue`)
 
@@ -86,7 +88,9 @@
 - `IdentifyBatchMedia` 提交父任务，默认扫描第一层，可在完成后启动目录监控。
 - `IdentifySingleMedia` 校验文件过滤规则，提交单个高优先级识别任务。
 - 以上两种调用返回应用层 `TaskId`，用于进度和取消。Hangfire 作业 ID 可能随重试改变。
-- `GetMediaByPath` 供尚未迁移的交互页面使用。调用 `IdentifyAsync` 后把已有媒体或新预览返回给界面。非手动模式明确未匹配时登记新来源，失败原因交给进度报告器。
+- `IdentifyForPreviewAsync` 返回 `IdentificationPreview`。只有非手动模式的明确未匹配才登记新来源。取消、站点错误和缓存未命中不会触发该登记。
+- `BeginManualAddAsync` 返回 [ManualAddTarget](../../NineKgTools.Core/Core/Services/Media/ManualAddTarget.cs)。已有正式媒体时可直接打开详情，否则由 `CreateDraft` 校验类型、子分类、标题与评分。
+- `GetMediaByPath` 和 `AddMediaToDatabase` 供旧调用方使用。无版本对象可以创建新媒体，不能修改正式资料或替换待入库结果。
 
 ### 对内接口（任务层调用）
 
@@ -109,6 +113,14 @@
 - `CommitAsync` 在事务里核对当前来源和版本，写入媒体、来源及关联并清除已批准的待入库记录，返回正式 ID。
 - `DiscardAsync` 要求调用者传入原草稿。它删除该版本并将来源退回待识别，磁盘文件保持不变。过期清理同样在事务内复核版本。
 - 替换识别结果后旧窗口的批准和丢弃都会失败。损坏的草稿保留原文并记录警告。正常过期清理会跳过此类记录。
+
+### 交互确认与字段合并
+
+1. 从待处理列表或来源详情发起识别时，先核对来源 ID、状态和列表携带的待入库版本。用户在配置选项时若另一端已替换候选，本次操作在站点访问前停止。手动添加在窗口打开前读取来源，只在确认时建库记录。路径已有候选时，表单会提示确认创建将消耗该候选。
+2. 重新识别默认沿用已有标题，显示站点建议，也可以主动选择建议或输入新标题。手动识别已填写的自定义标题优先。提交绑定读取时的来源和联网策略，不能通过修改预览对象换路径。已入库媒体若顶层类型不同，保存会被拒绝。
+3. [MediaRefresh](../../NineKgTools.Core/Core/Models/Media/RefreshFields.cs)记录查询时已有内容的字段。候选中有值、读取和写入时均为空的字段才参与补齐。包括发行日期、简介、描述及译文、文件大小、评分、链接、别名、其他信息、封面和附图。空白文字、默认的“暂无简介”和“暂无描述”、零评分、零大小及空集合按缺失处理。预览期间另一个窗口补写或清空的资料均保留。
+4. 正式媒体 ID、来源路径和入口、收藏时间、标签、创作者、关联作品及专有字段不由站点刷新改写。附图是带有 `MediaId` 的一对多记录，匹配到属于其他媒体的附图时为当前媒体新建图片行，避免移走原关联。
+5. `CommitAsync` 使用单独的作用域和事务。重复提交已确认的同一草稿返回原 ID。其他窗口变更标题、删除来源或替换待入库结果后，旧请求须重新核对。手工表单出现冲突时保留输入。两端的旧入口兼容不改变 SQLite 模型和旧草稿 JSON。
 
 ### 来源核对和批量操作
 
@@ -287,7 +299,7 @@ int canceledCount = taskService.CancelTaskTree(parentTaskId);
 
 | 入口 | 方法 | 特点 | 返回值 |
 |------|------|------|--------|
-| 尝试识别 | `HandleIdentifyMedia` | 同步等待，显示结果 | MediaBase |
+| 尝试识别 | `HandleIdentifyMedia` | 等待识别并预览 | IdentificationPreview |
 | 加入队列 | `HandleAddToIdentificationQueue` | 异步提交，立即返回 | TaskId |
 | 批量识别 | `_addSourceFolder` | 创建父任务，并发执行 | TaskId |
 
@@ -295,6 +307,8 @@ int canceledCount = taskService.CancelTaskTree(parentTaskId);
 |----------|------|--------|------|
 | 对外 | `IdentifyBatchMedia` | 前端 | 批量识别，返回TaskId |
 | 对外 | `IdentifySingleMedia` | 前端 | 单个识别，返回TaskId |
-| 兼容 | `GetMediaByPath` | 交互预览 | 返回已有媒体或独立预览 |
+| 交互 | `IdentifyForPreviewAsync` | 两端识别选项 | 返回已有媒体、草稿或失败原因 |
+| 手动 | `BeginManualAddAsync` | 两端手动添加 | 固定来源版本或打开已有记录 |
+| 兼容 | `GetMediaByPath` | 旧调用方 | 返回已有媒体或独立预览 |
 | 识别 | `IdentifyAsync` | 单项任务 | 返回 `IdentificationOutcome` |
 | 写入 | `SavePendingAsync`、`CommitAsync` | 后台与双端 | 返回来源 ID 或正式媒体 ID |

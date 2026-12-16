@@ -219,7 +219,7 @@ edit = await media.SaveEditAsync(edit);
 
 ```bash
 dotnet test NineKgTools.Tests -c Release
-dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests'
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests|FullyQualifiedName~ManualAddTests'
 dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
 ```
 

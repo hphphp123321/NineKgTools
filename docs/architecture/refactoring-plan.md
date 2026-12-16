@@ -1,8 +1,8 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程和 C2 来源状态核对与双端批量操作。C3 的草稿版本检查已随 C1 实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-c2-分支验证)。
+**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 第一批交互入口迁移和字段合并。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-c3-第一批分支验证)。
 
-**接下来**　C3 先迁移来源详情、任务历史重试和手动添加，消除缺少读取版本的写入入口，再补齐字段合并与类型转换。当前仍沿用现有数据库和待入库 JSON。
+**接下来**　C3 第二批根据[五类媒体转换调研](#五类媒体转换调研)实现独立的损失预览、确认和事务内回读验证。当前普通编辑和重新识别仍拒绝跨类型覆盖。沿用现有数据库和待入库 JSON。
 
 **发布前**　仍需处理 ImageSharp 的安全公告，并补测真实挂载故障、监控溢出、两端交互和写入时关闭窗口等场景。完成后再按照第 8 节安排发布。
 
@@ -166,7 +166,7 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 | [SingleSourceIdentificationTask](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/SingleSourceIdentificationTask.cs) | 后台按结果决定登记来源、暂存或正式入库。手动模式需要确认。已入库来源的后台刷新不覆盖人工编辑。保存成功后才报告已入库或待确认。 |
 | [PendingIdentificationService](../../NineKgTools.Core/Core/Services/Media/PendingIdentificationService.cs) | 事务中比较[来源及草稿版本](../../NineKgTools.Core/Core/Models/Media/Source/SourceRevision.cs)。批准、替换、丢弃、过期清理不能消费后来生成的草稿。损坏记录保留原文，C2 将其列入待核对。 |
 
-`GetMediaByPath` 和 `AddMediaToDatabase` 为旧入口提供兼容。由识别预览生成的来源带有读取版本。直接构造的手动添加对象仍可能没有版本，迁移时需单独处理。站点内部若把异常转成空结果，外层仍无法区分站点故障与未匹配。
+`GetMediaByPath` 和 `AddMediaToDatabase` 为旧入口提供兼容。由识别预览生成的来源带有读取版本。两个宿主的手动添加在打开表单时取得版本。旧调用方缺少版本时不能覆盖已有条目或待入库结果。站点内部若把异常转成空结果，外层仍无法区分站点故障与未匹配。
 
 ### C2　固定状态转换，统一两端
 
@@ -190,6 +190,12 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 ### C3　写入规则和兼容策略
 
+**第一批已实施**　[Web 识别对话框服务](../../NineKgTools.Web/Components/Medias/IdentificationDialogService.cs)和[桌面交互服务](../../NineKgTools.Desktop/Services/IdentificationFlowService.cs)都使用 `IdentifyForPreviewAsync`。普通命中只读，确认时提交原草稿。[手动添加](../../NineKgTools.Core/Core/Services/Media/ManualAddTarget.cs)在打开表单时固定来源，支持五种类型。两端已无直接调用 `GetMediaByPath` 和 `AddMediaToDatabase` 的页面。
+
+[字段合并规则](../../NineKgTools.Core/Core/Models/Media/RefreshFields.cs)同时用于提示和保存。除明确确认的标题外，只有打开预览时为空、保存时仍为空且站点有内容的字段才会写入。附图已有其他归属时另建图片行。来源分类和入口以事务中读取的记录为准。详见[识别流程](media-identification-flow.md#交互确认与字段合并)。
+
+**尚未完成**　下列第 4 项的独立类型转换、派生资源失败后的专项恢复演练，以及五类媒体在两个宿主里的完整端到端验证。
+
 1. **字段归属。** 来源路径、入口文件、收藏及收藏时间、用户关联和人工修改默认保留。站点信息只填空白或覆盖本次明确选择的字段。没有历史字段来源时不得猜测哪些字段由用户编辑。无法安全合并时展示差异，后台不静默覆盖。
 2. **并发。** 用规范化来源与现有唯一索引保护首次写入。保存前在事务内比较数据库值与读取快照。发生并发写冲突时重新读库，已完成同一请求返回相同 ID，不同编辑则提示刷新。待入库批准、丢弃、超期清理须比较待入库 ID 及修改标记，旧请求不能消耗新草稿。若需要跨进程的显式版本列，另提迁移。
 3. **事务。** 一个来源一次提交，覆盖媒体、子类型、作者关系、来源标志和待入库清理。耗时下载在事务外完成。提交后按 `MediaId` 失效查询缓存、更新图片引用与 `media_{id}` 向量。派生资源失败时单独重试或重建，不能让已经成功的主库写入再次执行。
@@ -198,6 +204,22 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 6. **入口迁移。** 后台单项 → Web 待处理、来源详情、任务历史重试和手动添加 → 桌面交互识别、待处理和手动添加 → 两端详情编辑与入口文件修改。先迁写入，再抽出读模型。保留现有路由、桌面命令、快捷操作、筛选和编辑后跳转行为。
 
 **发布条件**　通过 V02–V06、V10、V11、V14。先用音频进行小范围验证，再逐类启用。以旧入口调用安全写入实现作为回退方式。旧程序无法读取新草稿前，不打开新格式写入。
+
+#### 五类媒体转换调研
+
+已核对 [EF 模型快照](../../NineKgTools.Core/Core/DbContexts/Migrations/MediaDbContextModelSnapshot.cs)及迁移后 SQLite 的外键。五个子表以 `Id` 引用 `Medias`，删除基表记录会级联影响来源、收藏、附图、标签、关联作品和子表。因此转换需要保持 `Medias.Id`，只更新 `CategoryId` 和对应子表。子表删除也会级联删除角色关联，必须先读取原关系。
+
+| 子表 | 专有数据 | 可按同名职责匹配的关系 |
+|---|---|---|
+| `Audios` | 只有共享主键 | 作者、插画、音乐、编剧、配音 |
+| `Games` | `Platforms` 为序列化的平台列表 | 作者、插画、音乐、编剧、配音 |
+| `Videos` | `Episodes` 和制作社团 `VideoMaker` | 演员、导演、插画、音乐、编剧 |
+| `Pictures` | `PageNum` | 演员、作者、插画 |
+| `Texts` | `BookNum`、`WordCount`、单值 `AuthorId` | 作者、插画 |
+
+下一批实现时，先把目标类型无法承载的已填字段、各角色姓名和制作社团列给用户。多作者转文本需要明确选出一名作者，不能根据集合顺序挑选。演员和配音分开处理。保留同名角色后，按 [SyncCreators](../../NineKgTools.Core/Core/Models/Media/MediaBase.cs) 的语义核对 `MediaCreator`，制作社团不计入创作者。角色表的列顺序和命名并不统一，例如 `TextIllustrators.IllustratorsId` 与 `AudioIllustrator.IllustratorId`。转换实现应使用 EF 映射或明确列名。
+
+[内存库演练](../development/refactoring-verification.md#阶段-c3-第一批分支验证)已检查 20 种方向的 SQLite 约束和故障回滚。正式开放前，还要在原事务中清空 EF 跟踪状态、重新加载实际派生类型并比较保留的关联。需要覆盖多作者、并发编辑、用户取消及窗口关闭场景。
 
 ## 6. D 让批量任务在任意有效并发配置下结束
 
