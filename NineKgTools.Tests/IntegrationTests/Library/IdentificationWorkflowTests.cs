@@ -353,6 +353,7 @@ public class IdentificationWorkflowTests : LibraryFixture
     [InlineData("{\"$type\":\"future\"}")]
     [InlineData("{\"$type\":\"video\",\"Title\":\"Wrong type\"}")]
     [InlineData("{\"$type\":\"audio\",\"Title\":null}")]
+    [InlineData("{\"$type\":\"audio\",\"Title\":\"Mismatch\",\"Category\":{\"TopCategory\":2}}")]
     public async Task CorruptPending_CannotBeOverwrittenConsumedOrExpired(string raw)
     {
         var path = Source("broken.mp3").FullPath;
@@ -360,7 +361,13 @@ public class IdentificationWorkflowTests : LibraryFixture
         await Database.RunAsync(db => db.PendingIdentifications.ExecuteUpdateAsync(set =>
             set.SetProperty(p => p.MediaBaseJson, raw).SetProperty(p => p.IdentifiedAt, DateTime.UtcNow.AddYears(-1))));
         await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.CommitAsync(stale)));
-        await Assert.ThrowsAsync<MediaConflictException>(() => StageAsync(path));
+        var before = Website.Calls;
+        var unavailable = Assert.IsType<IdentificationOutcome.Unavailable>(
+            await Files.RunAsync(s => s.IdentifyAsync(path, ById(IdentificationStrategy.ForceRefresh))));
+        Assert.False(unavailable.CanRetry);
+        Assert.Equal(before, Website.Calls);
+        await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.SavePendingAsync(stale)));
+        await Assert.ThrowsAsync<MediaConflictException>(() => SaveAsync(Audio("broken.mp3", "Replacement")));
         Assert.Equal(0, await Pending.RunAsync(s => s.CleanupExpiredAsync(1)));
         Assert.Equal(raw, await Database.RunAsync(db => db.PendingIdentifications.Select(p => p.MediaBaseJson).SingleAsync()));
     }

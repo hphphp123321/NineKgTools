@@ -37,6 +37,7 @@ public class SourceService
                 Source = s, Media = s.MediaBase,
                 Pending = _dbContext.PendingIdentifications.FirstOrDefault(p => p.MediaSourceId == s.Id)
             }).SingleOrDefaultAsync(ct);
+        if (row?.Pending != null) PendingIdentificationService.EnsureReadable(row.Pending);
         var source = row?.Source ?? candidate;
         source.MediaBase = row?.Media;
         source.Revision = SourceRevision.Read(source, row?.Pending);
@@ -94,9 +95,16 @@ public class SourceService
         _dbContext.MediaSources.AsNoTracking().Include(s => s.MediaBase).ThenInclude(m => m!.Poster)
             .SingleOrDefaultAsync(s => s.Id == id);
 
+    // 查询和条件删除共用完全相同的条件。即使标志被旧版本写错也不能级联删除关联。
+    internal static IQueryable<MediaSource> Unidentified(MediaDbContext db) =>
+        db.MediaSources.Where(s => !s.Identified && !s.InDatabase && s.MediaBase == null &&
+            !db.PendingIdentifications.Any(p => p.MediaSourceId == s.Id));
+
+    internal Task<bool> IsUnidentifiedAsync(MediaSource source, CancellationToken ct) =>
+        Unidentified(_dbContext).AnyAsync(s => s.Id == source.Id && s.FullPath == source.FullPath, ct);
+
     public Task<List<MediaSource>> GetUnidentifiedAsync() =>
-        _dbContext.MediaSources.AsNoTracking().Where(s => !s.Identified)
-            .OrderByDescending(s => s.FullPath).ToListAsync();
+        Unidentified(_dbContext).AsNoTracking().OrderByDescending(s => s.FullPath).ToListAsync();
 
     public async Task SetCategoryAsync(MediaSource snapshot, TopCategory category)
     {
@@ -115,12 +123,9 @@ public class SourceService
     }
 
     // 界面列表可能早于另一个窗口的确认操作，不能直接删除从列表传来的实体。
-    public async Task RemoveUnidentifiedAsync(int id)
+    public async Task RemoveUnidentifiedAsync(int id, CancellationToken ct = default)
     {
-        var removed = await _dbContext.MediaSources
-            .Where(s => s.Id == id && !s.InDatabase && !s.Identified && s.MediaBase == null
-                && !_dbContext.PendingIdentifications.Any(p => p.MediaSourceId == s.Id))
-            .ExecuteDeleteAsync();
+        var removed = await Unidentified(_dbContext).Where(s => s.Id == id).ExecuteDeleteAsync(ct);
         if (removed != 1) throw new MediaConflictException("来源已被处理或移除，请刷新后重试。");
     }
 

@@ -96,7 +96,18 @@ public class FilesService
     /// <param name="path">文件或文件夹路径</param>
     /// <param name="options">识别选项</param>
     /// <returns>任务ID，可用于查询进度或取消任务</returns>
-    public async Task<string> IdentifySingleMedia(string path, IdentificationOptions? options = null)
+    public Task<string> IdentifySingleMedia(string path, IdentificationOptions? options = null) =>
+        SubmitSingleAsync(path, options, null);
+
+    internal async Task<string> QueueUnidentifiedAsync(MediaSource source, CancellationToken ct)
+    {
+        if (!await _sourceService.IsUnidentifiedAsync(source, ct))
+            throw new MediaConflictException("来源已变更，请刷新后核对。");
+        ct.ThrowIfCancellationRequested();
+        return await SubmitSingleAsync(source.FullPath, null, source.Id);
+    }
+
+    private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId)
     {
         if (!IsValidMediaSource(path))
         {
@@ -111,7 +122,7 @@ public class FilesService
             path,
             options ?? _config.Identification.ToIdentificationOptions(),
             TaskPriority.High  // 用户手动触发的任务优先级更高
-        );
+        ) { ExpectedUnidentifiedId = expectedUnidentifiedId };
 
         // SubmitTaskAsync 返回 Hangfire JobId（仅 Hangfire 内部用），调用方需要的是
         // 能查 TaskProgressService 的 TaskId——直接用 task.TaskId。
@@ -123,16 +134,32 @@ public class FilesService
     }
 
     /// <summary>只识别，不写媒体库。后台和交互预览共用同一次站点查询。</summary>
-    public async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options = null,
-        IProgressReporter? reporter = null, CancellationToken cancellationToken = default)
+    public Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options = null,
+        IProgressReporter? reporter = null, CancellationToken cancellationToken = default) =>
+        IdentifyAsync(path, options, reporter, cancellationToken, null);
+
+    internal async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options,
+        IProgressReporter? reporter, CancellationToken cancellationToken, int? expectedUnidentifiedId)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path) || options?.Strategy != IdentificationStrategy.Manual && !IsValidMediaSource(path))
             return new IdentificationOutcome.Unavailable("文件名不合法或已被过滤。", false);
 
-        var source = await _sourceService.ReadForIdentificationAsync(MediaSourceFactory.Create(path), cancellationToken);
+        MediaSource source;
+        try
+        {
+            source = await _sourceService.ReadForIdentificationAsync(MediaSourceFactory.Create(path), cancellationToken);
+        }
+        catch (MediaConflictException ex)
+        {
+            return new IdentificationOutcome.Unavailable(ex.Message, false);
+        }
+
         if (source.Revision?.IsConsistent(source) != true)
             return new IdentificationOutcome.Unavailable("来源和正式记录状态不一致，请核对。", false);
+        // 仅从待识别列表排队的任务有这个前置条件。读取后到写入前的变化由同一快照保护。
+        if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
+            return new IdentificationOutcome.Unavailable("排队期间来源已移除或已处理，请刷新后核对。", false);
 
         var refresh = options?.SkipCache == true ||
             options?.Strategy is IdentificationStrategy.ForceRefresh or IdentificationStrategy.Manual;
@@ -157,7 +184,7 @@ public class FilesService
     }
 
     internal Task RememberUnmatchedAsync(IdentificationOutcome.NoMatch miss, CancellationToken ct) =>
-        _sourceService.RememberUnmatchedAsync(miss.Path, ct);
+        miss.SourceId == 0 ? _sourceService.RememberUnmatchedAsync(miss.Path, ct) : Task.CompletedTask;
 
     /// <summary>供现有交互预览使用。兼容入口仅在明确未匹配时登记新来源。</summary>
     public async Task<MediaBase?> GetMediaByPath(string path, IdentificationOptions? options,

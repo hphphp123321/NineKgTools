@@ -39,6 +39,7 @@ public class SingleSourceIdentificationTask : IIdentificationTask
     public List<string> ChildTaskIds { get; } = new();
     public string? HangfireBatchId { get; set; }
 
+    internal int? ExpectedUnidentifiedId { get; init; }
     public string TargetPath => _filePath;
     public IdentificationOptions? Options => _options;
     public bool IsBatch => false;
@@ -211,7 +212,7 @@ public class SingleSourceIdentificationTask : IIdentificationTask
     private async Task<IdentificationOutcome> ProcessAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)
     {
         await reporter.StartAsync($"识别媒体: {Path.GetFileName(_filePath)}", 1);
-        var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct);
+        var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId);
         ct.ThrowIfCancellationRequested();
         if (outcome is IdentificationOutcome.NoMatch miss && _options?.Strategy != IdentificationStrategy.Manual)
             await files.RememberUnmatchedAsync(miss, ct);

@@ -7,9 +7,7 @@ namespace NineKgTools.Core.Models.Media.Source;
 internal sealed record SourceRevision(int SourceId, int? MediaId, string? Title, string? MediaType, PendingRevision? Pending)
 {
     public bool IsConsistent(MediaSource source) =>
-        source.InDatabase == (MediaId != null) &&
-        source.Identified == (source.InDatabase || Pending != null) &&
-        !(source.InDatabase && Pending != null);
+        source.Classify(MediaId != null, Pending != null) != SourceState.NeedsReview;
 
     public static SourceRevision Read(MediaSource? source, PendingIdentification? pending) =>
         new(source?.Id ?? 0, source?.MediaBase?.Id, source?.MediaBase?.Title,

@@ -271,7 +271,7 @@ public partial class MediaService
             current.Poster ??= await _imageService.AddOrFindImageAsync(media.Poster, current.Title);
             if (current.Pictures.Count == 0)
                 current.Pictures = await _imageService.AddOrFindImagesAsync(media.Pictures, current.Title);
-            dbSource!.Identified = dbSource.InDatabase = true;
+            dbSource!.MarkImported();
             await _dbContext.SaveChangesAsync();
             return current;
         }
@@ -281,7 +281,7 @@ public partial class MediaService
 
         media.Source = dbSource ?? source.Copy();
         if (dbSource == null) media.Source.Id = 0;
-        media.Source.Identified = media.Source.InDatabase = true;
+        media.Source.MarkImported();
         await UpdateMediaBaseInfoAsync(media);
 
         return media.Category.TopCategory switch

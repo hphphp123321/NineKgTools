@@ -9,7 +9,7 @@ using Serilog;
 namespace NineKgTools.Core.Services.Media;
 
 /// <summary>单个来源只保留一份待确认结果。读取版本必须和批准、丢弃时的版本一致。</summary>
-public class PendingIdentificationService(MediaDbContext db)
+public partial class PendingIdentificationService(MediaDbContext db)
 {
     internal async Task<MediaSource> SaveCandidateAsync(MediaSource candidate, MediaBase media, CancellationToken ct)
     {
@@ -20,7 +20,7 @@ public class PendingIdentificationService(MediaDbContext db)
             .SingleOrDefaultAsync(p => p.MediaSourceId == source.Id, ct);
 
         // 网络请求期间可能已有另一窗口批准。绝不能把正式记录降回待入库。
-        if (source is { InDatabase: true, Identified: true, MediaBase: not null } && pending == null)
+        if (source != null && source.Classify(source.MediaBase != null, pending != null) == SourceState.Imported)
         {
             var existing = source.Copy();
             existing.Revision = SourceRevision.Read(source, null);
@@ -33,10 +33,9 @@ public class PendingIdentificationService(MediaDbContext db)
         {
             source = candidate.Copy();
             source.Id = 0;
-            source.InDatabase = false;
             db.MediaSources.Add(source);
         }
-        source.Identified = true;
+        source.MarkPending();
         source.PossibleTopCategory = candidate.PossibleTopCategory;
         source.IsFolder = candidate.IsFolder;
         source.EntryFilePath ??= candidate.EntryFilePath;
@@ -58,7 +57,7 @@ public class PendingIdentificationService(MediaDbContext db)
         return saved;
     }
 
-    internal static MediaBase EnsureReadable(PendingIdentification entry)
+    internal static MediaBase EnsureReadable(PendingIdentification entry, bool logFailure = true)
     {
         try
         {
@@ -69,7 +68,7 @@ public class PendingIdentificationService(MediaDbContext db)
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException)
         {
-            Log.Warning(ex, "待入库资料解析失败，保留原文 PendingId={Id}", entry.Id);
+            if (logFailure) Log.Warning(ex, "待入库资料解析失败，保留原文 PendingId={Id}", entry.Id);
         }
         throw new MediaConflictException($"待入库记录 {entry.Id} 无法读取，已保留原始资料，请检查记录。");
     }
@@ -77,9 +76,13 @@ public class PendingIdentificationService(MediaDbContext db)
     private static MediaDraft ReadDraft(PendingIdentification entry)
     {
         var source = entry.MediaSource ?? throw new MediaConflictException("待入库来源不存在。");
-        if (source.InDatabase || !source.Identified || source.MediaBase != null)
+        if (source.Classify(source.MediaBase != null, true) != SourceState.Pending)
             throw new MediaConflictException($"待入库记录 {entry.Id} 的来源状态异常，请核对。");
-        var media = EnsureReadable(entry);
+        return BindDraft(source, entry, EnsureReadable(entry));
+    }
+
+    private static MediaDraft BindDraft(MediaSource source, PendingIdentification entry, MediaBase media)
+    {
         media.Source = source.Copy();
         media.Source.Revision = SourceRevision.Read(source, entry);
         return new MediaDraft(media);
@@ -99,17 +102,8 @@ public class PendingIdentificationService(MediaDbContext db)
 
     public async Task<List<MediaDraft>> GetDraftsAsync(CancellationToken ct = default)
     {
-        var entries = await ReadEntries().OrderByDescending(p => p.IdentifiedAt).ToListAsync(ct);
-        var result = new List<MediaDraft>(entries.Count);
-        foreach (var entry in entries)
-        {
-            ct.ThrowIfCancellationRequested();
-            try { result.Add(ReadDraft(entry)); }
-            catch (MediaConflictException ex)
-            {
-                Log.Warning(ex, "跳过异常待入库记录 PendingId={Id} SourceId={SourceId}", entry.Id, entry.MediaSourceId);
-            }
-        }
+        var result = new List<MediaDraft>();
+        await ReadInboxAsync(null, result, null, ct);
         return result;
     }
 
@@ -140,7 +134,7 @@ public class PendingIdentificationService(MediaDbContext db)
             throw new MediaConflictException("来源状态已变更，请刷新后重试。");
     }
 
-    public Task<int> CountAsync(CancellationToken ct = default) => db.PendingIdentifications.CountAsync(ct);
+    public async Task<int> CountAsync(CancellationToken ct = default) => (await GetInboxCountsAsync(ct)).Pending;
 
     public async Task<int> CleanupExpiredAsync(int retentionDays, CancellationToken ct = default)
     {

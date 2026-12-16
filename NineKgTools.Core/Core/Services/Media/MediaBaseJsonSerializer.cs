@@ -50,16 +50,19 @@ public static class MediaBaseJsonSerializer
         if (result == null) return null;
         result.Source = source;
         // 旧演示库只有 $type 和标题。用明确的子类型选择对应的“其他”分类。
+        var fallback = result switch
+        {
+            AudioMedia => StaticCategories.OtherAudio,
+            GameMedia => StaticCategories.OtherGame,
+            VideoMedia => StaticCategories.OtherVideo,
+            TextMedia => StaticCategories.OtherText,
+            PictureMedia => StaticCategories.OtherPicture,
+            _ => StaticCategories.Unknown
+        };
         if (result.Category is null or { TopCategory: TopCategory.Unknown })
-            result.Category = result switch
-            {
-                AudioMedia => StaticCategories.OtherAudio,
-                GameMedia => StaticCategories.OtherGame,
-                VideoMedia => StaticCategories.OtherVideo,
-                TextMedia => StaticCategories.OtherText,
-                PictureMedia => StaticCategories.OtherPicture,
-                _ => StaticCategories.Unknown
-            };
+            result.Category = fallback;
+        else if (result.Category.TopCategory != fallback.TopCategory)
+            throw new JsonException("待入库媒体类型与分类不一致。");
         return result;
     }
 }

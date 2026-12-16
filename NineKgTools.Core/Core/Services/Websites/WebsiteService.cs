@@ -232,7 +232,7 @@ public class WebsiteService
         if (failure != null) return failure;
         if (!attempted && (preferred != null || options?.WebsitePriorityOverride != null))
             return new IdentificationOutcome.Unavailable("没有可用的指定网站。", false);
-        return new IdentificationOutcome.NoMatch(source.FullPath);
+        return new IdentificationOutcome.NoMatch(source.FullPath, source.Id);
     }
 
     private async Task<IdentificationOutcome> QueryAsync(IWebsite site, string? id, MediaSource source,
@@ -265,7 +265,7 @@ public class WebsiteService
             return new IdentificationOutcome.Unavailable($"{site.Name} 识别异常: {ex.Message}", true);
         }
 
-        if (media == null) return new IdentificationOutcome.NoMatch(source.FullPath);
+        if (media == null) return new IdentificationOutcome.NoMatch(source.FullPath, source.Id);
         var work = WebsiteMetadata.Capture(site.Name, id ?? attempt?.ResultId, media);
         if (id != null)
             _cacheService.Store(work, options?.Strategy == IdentificationStrategy.Manual ? CacheSource.Manual : CacheSource.Automatic);

@@ -103,6 +103,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<TextMediaService>();
         services.AddScoped<MediaService>();
         services.AddScoped<PendingIdentificationService>();
+        services.AddSingleton<PendingBatchService>();
         services.AddScoped<MediaNameSplitterService>();
         
         // 添加网站服务
