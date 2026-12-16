@@ -1,4 +1,4 @@
-using System.Data;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -6,184 +6,120 @@ using Serilog;
 
 namespace NineKgTools.Core.DbContexts;
 
-/// <summary>
-/// 启动期数据库 schema 协调器。统一处理"已有 EnsureCreated 旧库"与"基于 EF Migrations 的版本演进"。
-///
-/// <para>四路分支（按优先级）：</para>
-/// <list type="number">
-/// <item><b>NINEKG_RESET_DB=true</b>：先 EnsureDeletedAsync 删库，再走"库不存在"分支。仅开发期使用。</item>
-/// <item><b>库不存在</b>（CanConnectAsync=false）：EnsureCreatedAsync 首次建库 +
-/// 把全部已知 migrations 标记为已应用（避免下次启动以为有 pending）。</item>
-/// <item><b>库存在但无 __EFMigrationsHistory 表</b>：判定为旧版 EnsureCreated 创建的库。
-/// 其 schema 等价于<b>首个</b> InitialCreate migration 的运行结果（EnsureCreated 时代的库都诞生于引入
-/// Migrations 之前）——因此只把首个 migration 盖 baseline 进 history（不重跑其 SQL），
-/// 之后的 pending migrations 落到分支 4 照常执行，旧库才能拿到后续 schema 变更（如 MediaFavorite.CreatedTime 列）。</item>
-/// <item><b>库存在且 history 完整</b>：MigrateAsync 应用 pending migrations。</item>
-/// </list>
-///
-/// <para><b>NINEKG_DB_AUTO_MIGRATE=false</b>：在第 4 路上禁用自动 Migrate（仅记日志，方便生产手动选时机升级）。
-/// 第 1/2/3 路不受此变量影响——首次建库与 baseline 是必须做的。</para>
-///
-/// <para><b>baseline 的前提</b>：首个 InitialCreate migration 生成的 schema 与旧版 EnsureCreated 的运行结果一致
-/// （两者都由同一份 model 生成，正常情况下天然成立）。具体校验方法见 docs/operations/deployment.md "数据库迁移" 章节。</para>
-/// </summary>
+/// <summary>启动成功的前提是业务表与最新迁移一致。任何预检或迁移失败都必须阻止业务初始化。</summary>
 public static class MediaDbContextMigrator
 {
     public enum MigrationOutcome
     {
-        /// <summary>库被删除并重建（NINEKG_RESET_DB=true）</summary>
         DatabaseReset,
-
-        /// <summary>库原本不存在，刚 EnsureCreated 完毕</summary>
         DatabaseCreated,
-
-        /// <summary>库已存在但缺 history，已盖 baseline</summary>
         Baselined,
-
-        /// <summary>跑了 pending 迁移</summary>
         Migrated,
-
-        /// <summary>库已是最新，无操作</summary>
-        AlreadyUpToDate,
-
-        /// <summary>跳过（NINEKG_DB_AUTO_MIGRATE=false 且无需建库/baseline）</summary>
-        Skipped,
+        AlreadyUpToDate
     }
 
     public static async Task<MigrationOutcome> EnsureSchemaAsync(MediaDbContext db, CancellationToken ct = default)
     {
-        var resetDb = string.Equals(
-            Environment.GetEnvironmentVariable("NINEKG_RESET_DB"),
-            "true",
+        var reset = string.Equals(Environment.GetEnvironmentVariable("NINEKG_RESET_DB"), "true",
             StringComparison.OrdinalIgnoreCase);
-        var autoMigrate = !string.Equals(
-            Environment.GetEnvironmentVariable("NINEKG_DB_AUTO_MIGRATE"),
-            "false",
+        var autoMigrate = !string.Equals(Environment.GetEnvironmentVariable("NINEKG_DB_AUTO_MIGRATE"), "false",
             StringComparison.OrdinalIgnoreCase);
+        var migrations = db.Database.GetMigrations().ToArray();
+        if (migrations.Length == 0)
+            throw new InvalidOperationException("程序中未找到媒体库迁移，已停止启动。");
 
-        var wasReset = false;
-        if (resetDb)
-        {
-            Log.Warning("检测到环境变量 NINEKG_RESET_DB=true，删除并重建数据库（清空全部数据）");
-            await db.Database.EnsureDeletedAsync(ct);
-            wasReset = true;
-        }
-
-        // 分支 1+2：库不存在 → EnsureCreated + 把全部已知 migrations 标为已应用
-        if (!await db.Database.CanConnectAsync(ct))
-        {
-            Log.Information("数据库不存在，执行 EnsureCreatedAsync 首次建库");
-            await db.Database.EnsureCreatedAsync(ct);
-            await StampHistoryWithAllMigrationsAsync(db, ct);
-            return wasReset ? MigrationOutcome.DatabaseReset : MigrationOutcome.DatabaseCreated;
-        }
-
-        var historyExists = await HistoryTableExistsAsync(db, ct);
-        var allMigrations = db.Database.GetMigrations().ToList();
-
-        // 分支 3：库存在但缺 history → baseline（只 stamp 首个 InitialCreate）
-        var wasBaselined = false;
-        if (!historyExists)
-        {
-            if (allMigrations.Count == 0)
-            {
-                Log.Debug("库存在、无 Migrations、无 history，跳过（项目尚未引入 EF Migrations）");
-                return MigrationOutcome.Skipped;
-            }
-
-            // EnsureCreated 时代的旧库 schema 等价于首个 InitialCreate migration；
-            // 只把它 stamp 进 history，后续 migrations 留给下方分支 4 照常执行——
-            // 若把全部 migrations 都 stamp，旧库将永远拿不到 InitialCreate 之后的 schema 变更。
-            Log.Warning(
-                "检测到旧库（EnsureCreated 创建，无 __EFMigrationsHistory），baseline 首个 migration {Migration}；" +
-                "其余 {Count} 个后续迁移将照常执行。前提：现有 schema 与该 InitialCreate migration 一致，不一致请清库重建。",
-                allMigrations[0], allMigrations.Count - 1);
-            await StampHistoryAsync(db, new[] { allMigrations[0] }, ct);
-            wasBaselined = true;
-        }
-
-        // 分支 4：库存在且 history 完整（或刚 baseline 完首个迁移）
-        var pending = (await db.Database.GetPendingMigrationsAsync(ct)).ToList();
-        if (pending.Count == 0)
-        {
-            if (wasBaselined) return MigrationOutcome.Baselined;
-            Log.Debug("数据库已是最新，无待执行迁移");
-            return MigrationOutcome.AlreadyUpToDate;
-        }
-
-        if (!autoMigrate)
-        {
-            Log.Warning(
-                "检测到 {Count} 个待执行迁移但 NINEKG_DB_AUTO_MIGRATE=false，已跳过：{Migrations}",
-                pending.Count, string.Join(", ", pending));
-            return MigrationOutcome.Skipped;
-        }
-
-        Log.Information("应用 {Count} 个待执行迁移：{Migrations}",
-            pending.Count, string.Join(", ", pending));
-        await db.Database.MigrateAsync(ct);
-        return MigrationOutcome.Migrated;
-    }
-
-    /// <summary>查 sqlite_master 看 __EFMigrationsHistory 是否存在。</summary>
-    private static async Task<bool> HistoryTableExistsAsync(MediaDbContext db, CancellationToken ct)
-    {
-        var conn = db.Database.GetDbConnection();
-        var shouldClose = false;
-        if (conn.State != ConnectionState.Open)
-        {
-            await conn.OpenAsync(ct);
-            shouldClose = true;
-        }
         try
         {
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='__EFMigrationsHistory'";
-            var result = await cmd.ExecuteScalarAsync(ct);
-            return Convert.ToInt32(result) > 0;
-        }
-        finally
-        {
-            if (shouldClose)
+            if (reset)
             {
-                await conn.CloseAsync();
+                // 即使显式请求开发重置，也不能误删指向其他应用的数据库。
+                await MediaDatabaseSchema.InspectAsync(db, migrations, ct);
+                Log.Warning("NINEKG_RESET_DB=true，删除并重建媒体库，所有原有数据将被清空");
+                await db.Database.EnsureDeletedAsync(ct);
+            }
+
+            // 直接打开连接，保留无法访问、无权限或文件损坏等原始错误。
+            await db.Database.OpenConnectionAsync(ct);
+            try
+            {
+                var outcome = await UpgradeAsync(db, migrations, autoMigrate, ct);
+                Log.Information("媒体库迁移检查完成，版本 {Version}，结果 {Outcome}", migrations[^1], outcome);
+                return reset ? MigrationOutcome.DatabaseReset : outcome;
+            }
+            finally
+            {
+                await db.Database.CloseConnectionAsync();
             }
         }
+        catch (Exception ex)
+        {
+            // 启动中止时池化连接仍可能持有 WAL 文件。让 SQLite 自行收尾，不能手动删除日志文件。
+            var connection = (SqliteConnection)db.Database.GetDbConnection();
+            SqliteConnection.ClearPool(connection);
+            if (ex is not SqliteException) throw;
+            throw new InvalidOperationException(
+                $"无法打开或升级媒体库 {connection.DataSource}。请检查文件权限、其他写入进程和备份。{ex.Message}", ex);
+        }
     }
 
-    /// <summary>
-    /// 创建 __EFMigrationsHistory（如不存在）+ 把全部已知 migrations 写入。
-    /// 用于分支 1/2（EnsureCreated 刚按最新 model 建完库，所有 migrations 视为已应用）。
-    /// </summary>
-    private static async Task StampHistoryWithAllMigrationsAsync(MediaDbContext db, CancellationToken ct)
+    private static async Task<MigrationOutcome> UpgradeAsync(
+        MediaDbContext db, string[] migrations, bool autoMigrate, CancellationToken ct)
     {
-        var migrations = db.Database.GetMigrations().ToList();
-        if (migrations.Count == 0)
+        // 仅对空库启用 EF SQLite 首次建库使用的 WAL。日志模式需在事务外设置。
+        if (await MediaDatabaseSchema.IsEmptyAsync(db, ct))
+            await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode = WAL", ct);
+
+        // SQLite 默认 BEGIN IMMEDIATE。先排除其他写入者，随后在同一事务内预检、补登、迁移、复核。
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var current = await MediaDatabaseSchema.InspectAsync(db, migrations, ct);
+        var isNew = current.LastMigration == null;
+        var pending = migrations.Skip(Array.IndexOf(migrations, current.LastMigration) + 1).ToArray();
+        if (!isNew && pending.Length > 0 && !autoMigrate)
+            throw new InvalidOperationException(
+                $"媒体库版本 {current.LastMigration}，待执行迁移 [{string.Join(", ", pending)}]。" +
+                "NINEKG_DB_AUTO_MIGRATE=false，已停止启动。请停止其他实例、备份数据库并使用匹配的版本，" +
+                "或在升级时设置 NINEKG_DB_AUTO_MIGRATE=true 后重启。");
+
+        if (current.NeedsBaseline)
         {
-            Log.Debug("Assembly 中无 migrations，跳过 history 标记");
-            return;
+            var history = db.GetService<IHistoryRepository>();
+            await db.Database.ExecuteSqlRawAsync(history.GetCreateScript(), ct);
+            foreach (var id in migrations.Take(migrations.Length - pending.Length))
+            {
+                var row = new HistoryRow(id, ProductInfo.GetVersion());
+                await db.Database.ExecuteSqlRawAsync(history.GetInsertScript(row), ct);
+            }
         }
 
-        await StampHistoryAsync(db, migrations, ct);
+        if (pending.Length > 0)
+        {
+            Log.Information("应用媒体库迁移 {Pending}", string.Join(", ", pending));
+            await db.Database.MigrateAsync(ct);
+        }
+
+        if (pending.Length > 0 || current.NeedsBaseline)
+        {
+            var updated = await MediaDatabaseSchema.InspectAsync(db, migrations, ct);
+            if (updated.NeedsBaseline || updated.LastMigration != migrations[^1])
+                throw new InvalidOperationException("迁移后数据库版本不符合预期，已停止启动。");
+            await VerifyIntegrityAsync(db, ct);
+        }
+
+        await transaction.CommitAsync(ct);
+        if (isNew) return MigrationOutcome.DatabaseCreated;
+        if (pending.Length > 0) return MigrationOutcome.Migrated;
+        return current.NeedsBaseline ? MigrationOutcome.Baselined : MigrationOutcome.AlreadyUpToDate;
     }
 
-    /// <summary>
-    /// 创建 __EFMigrationsHistory（如不存在）+ 把指定 migrations 写入（不执行其 SQL）。
-    /// 用 EF 内部 IHistoryRepository 拼 SQL，比手写更稳——schema 和插入语义跟 EF 同步。
-    /// </summary>
-    private static async Task StampHistoryAsync(
-        MediaDbContext db, IReadOnlyList<string> migrations, CancellationToken ct)
+    private static async Task VerifyIntegrityAsync(MediaDbContext db, CancellationToken ct)
     {
-        var historyRepo = db.Database.GetService<IHistoryRepository>();
-        await db.Database.ExecuteSqlRawAsync(historyRepo.GetCreateIfNotExistsScript(), ct);
+        var integrity = await db.Database.SqlQueryRaw<string>("PRAGMA integrity_check").ToListAsync(ct);
+        if (integrity is not ["ok"])
+            throw new InvalidOperationException($"媒体库完整性检查失败，迁移无法提交。{integrity.FirstOrDefault()}");
 
-        var productVersion = typeof(DbContext).Assembly.GetName().Version?.ToString() ?? "9.0.0";
-        foreach (var migrationId in migrations)
-        {
-            await db.Database.ExecuteSqlRawAsync(
-                historyRepo.GetInsertScript(new HistoryRow(migrationId, productVersion)),
-                ct);
-        }
-        Log.Information("已写入 {Count} 个 migration 标记到 __EFMigrationsHistory", migrations.Count);
+        var broken = await db.Database.SqlQueryRaw<string>(
+            """SELECT "table" AS Value FROM pragma_foreign_key_check LIMIT 1""").ToListAsync(ct);
+        if (broken.Count != 0)
+            throw new InvalidOperationException($"媒体库外键检查失败，迁移无法提交。请核对 {broken[0]} 表和备份。");
     }
 }

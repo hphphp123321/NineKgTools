@@ -29,7 +29,7 @@ public class LibraryBaselineTests : LibraryFixture
         using var scope = Root.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<MediaDbContext>();
         var copy = Path.Combine(Folder, "legacy.db");
-        File.Copy(Path.Combine(AppContext.BaseDirectory, "seed", "demo.db"), copy);
+        await CopyLegacyDemoAsync(copy);
         db.Database.SetConnectionString($"Data Source={copy};Pooling=False");
         Assert.Equal(MediaDbContextMigrator.MigrationOutcome.Migrated,
             await MediaDbContextMigrator.EnsureSchemaAsync(db));

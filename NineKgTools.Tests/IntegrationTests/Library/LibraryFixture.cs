@@ -1,6 +1,9 @@
 using Hangfire;
 using Hangfire.MemoryStorage;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using NineKgTools.Core.DbContexts;
@@ -23,6 +26,18 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 // 每个测试独占数据库、文件夹、缓存和站点。不加载用户 YAML，仅调度测试按需启动内存队列的工作线程。
 public abstract class LibraryFixture : IAsyncLifetime
 {
+    // 仓库旧样本直接复制。若用新版生成器刷新了截图数据，仅将临时副本还原到首版结构。
+    internal static async Task CopyLegacyDemoAsync(string target)
+    {
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "seed", "demo.db"), target);
+        var connection = new SqliteConnectionStringBuilder { DataSource = target, Pooling = false };
+        await using var copy = new MediaDbContext(new DbContextOptionsBuilder<MediaDbContext>()
+            .UseSqlite(connection.ToString()).Options);
+        if (!(await copy.Database.GetAppliedMigrationsAsync()).Any()) return;
+        await copy.GetService<IMigrator>().MigrateAsync(copy.Database.GetMigrations().First());
+        await copy.Database.ExecuteSqlRawAsync("DROP TABLE __EFMigrationsHistory; DROP TABLE IF EXISTS __EFMigrationsLock");
+    }
+
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("ninekg-test-");
     protected string Folder => Path.Combine(_root.FullName, "media");
     private string DatabasePath => Path.Combine(_root.FullName, "library.db");

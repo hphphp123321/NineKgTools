@@ -28,7 +28,7 @@ public sealed class AppBootstrapOptions
 /// 2. Serilog 初始化
 /// 3. MediaDbContext + DbContextFactory 注册
 /// 4. <see cref="ServiceCollectionExtensions.AddNineKgToolsService"/> 业务服务注册
-/// 5. 数据库 schema 迁移（baseline / migrate / EnsureCreated 三分支由 MediaDbContextMigrator 处理）
+/// 5. 预检媒体库并按迁移链建库或升级，未就绪时停止启动
 /// 6. <see cref="ServiceCollectionExtensions.InitNineKgToolsService"/> Core 初始化
 /// 7. <see cref="ServiceCollectionExtensions.AfterAppStartup"/> 文件夹监控 / 定时任务启动
 /// 8. 关闭清理（停止文件夹监控 + 刷日志）
@@ -100,7 +100,15 @@ public static class AppBootstrap
         var sp = scope.ServiceProvider;
 
         var dbContext = sp.GetRequiredService<MediaDbContext>();
-        await MediaDbContextMigrator.EnsureSchemaAsync(dbContext);
+        try
+        {
+            await MediaDbContextMigrator.EnsureSchemaAsync(dbContext);
+        }
+        catch (Exception ex)
+        {
+            Log.Fatal(ex, "媒体库未就绪，已停止业务初始化。{Reason}", ex.Message);
+            throw;
+        }
 
         await sp.InitNineKgToolsService();
     }
