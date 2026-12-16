@@ -1,0 +1,127 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Favorites;
+using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Models.Media.Audio;
+using NineKgTools.Core.Models.Media.Game;
+using NineKgTools.Core.Models.Media.Picture;
+using NineKgTools.Core.Models.Media.Text;
+using NineKgTools.Core.Models.Media.Video;
+using NineKgTools.Core.Services.Cache;
+using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Tasks;
+using NineKgTools.Core.Services.Tasks.IdentificationTasks;
+using NineKgTools.Core.Services.Websites;
+
+namespace NineKgTools.Tests.IntegrationTests.Library;
+
+public class IdentificationTests : LibraryFixture
+{
+    private IdentificationOptions ById(IdentificationStrategy strategy = IdentificationStrategy.Auto) => new()
+    {
+        PreferredWebsite = Website.Name, WebsiteSpecificId = "123", Strategy = strategy
+    };
+
+    private async Task<MediaBase?> IdentifyAsync(string file, IdentificationOptions options)
+    {
+        using var scope = Root.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<FilesService>()
+            .GetMediaByPath(Source(file).FullPath, options);
+    }
+
+    [Fact]
+    public async Task CacheHit_BindsCurrentSourceAndIsolatesEditsAcrossScopes()
+    {
+        var first = Assert.IsType<AudioMedia>(await IdentifyAsync("A.mp3", ById()));
+        first.Title = "Local edit";
+        first.VoiceActors![0].Name = "Edited";
+        var path = Source("B.mp3").FullPath;
+        File.AppendAllText(path, "more");
+        var second = Assert.IsType<AudioMedia>(await IdentifyAsync("B.mp3", ById()));
+        Assert.NotSame(first, second);
+        Assert.Equal(path, second.Source!.FullPath);
+        Assert.Equal(new FileInfo(path).Length, second.Size);
+        Assert.Equal("Online", second.Title);
+        Assert.Equal("Actor", second.VoiceActors![0].Name);
+        second.VoiceActors.Clear();
+        var third = Assert.IsType<AudioMedia>(await IdentifyAsync("C.mp3", ById(IdentificationStrategy.CacheOnly)));
+        Assert.Single(third.VoiceActors!);
+        Assert.Equal(1, Website.Calls);
+        await IdentifyAsync("D.mp3", ById(IdentificationStrategy.ForceRefresh));
+        Assert.Equal(2, Website.Calls);
+        Root.GetRequiredService<IdentificationCacheService>().Clear();
+        Assert.Null(await IdentifyAsync("E.mp3", ById(IdentificationStrategy.CacheOnly)));
+        Assert.Equal(2, Website.Calls);
+    }
+
+    [Fact]
+    public async Task Snapshot_PreservesSubtypeFieldsWithoutLocalState()
+    {
+        var cache = Root.GetRequiredService<IdentificationCacheService>();
+        MediaBase[] originals =
+        [
+            new VideoMedia { Episodes = 11 }, new TextMedia { WordCount = 23 },
+            new PictureMedia { PageNum = 7 }, new GameMedia { Authors = [new Creator { Name = "A", Types = [] }] }
+        ];
+        foreach (var original in originals)
+        {
+            original.Id = 55;
+            original.Source = Source("local");
+            original.Favorites = [StaticFavorites.DefaultFavorite];
+            original.Poster = new Image([1, 2]) { Media = original };
+            var id = original.GetType().Name;
+            await cache.SetAsync("Test", id, original);
+            original.Poster.Content![0] = 9;
+            var copy = await cache.GetAsync("Test", id);
+            Assert.NotNull(copy);
+            Assert.Equal(0, copy.Id);
+            Assert.Null(copy.Source);
+            Assert.Empty(copy.Favorites);
+            Assert.Null(copy.Poster!.Media);
+            Assert.Equal(1, copy.Poster.Content![0]);
+            Assert.True(copy is VideoMedia { Episodes: 11 } or TextMedia { WordCount: 23 }
+                or PictureMedia { PageNum: 7 } or GameMedia { Authors: [{ Name: "A" }] });
+        }
+    }
+
+    [Fact]
+    public async Task CacheOnly_MissesNeverCallSiteOrWriteUnknownSource()
+    {
+        var options = ById(IdentificationStrategy.CacheOnly);
+        Assert.Null(await IdentifyAsync("unseen.mp3", options));
+        options.WebsiteSpecificId = null;
+        Assert.Null(await IdentifyAsync("unseen.mp3", options));
+        options.PreferredWebsite = null;
+        Assert.Null(await IdentifyAsync("unseen.mp3", options));
+        options.SkipCache = true;
+        Assert.Null(await IdentifyAsync("unseen.mp3", options));
+
+        using var scope = Root.CreateScope();
+        var websites = scope.ServiceProvider.GetRequiredService<WebsiteService>();
+        Assert.Null(await websites.IdentifyBySpecificWebsiteAsync("Test", "123", Source("unseen.mp3"), options));
+        Website.Enable = false;
+        Assert.Null(await IdentifyAsync("unseen.mp3", ById(IdentificationStrategy.CacheOnly)));
+        Assert.Equal(0, Website.Calls);
+        Assert.False(await scope.ServiceProvider.GetRequiredService<MediaDbContext>().MediaSources.AnyAsync());
+    }
+
+    [Fact]
+    public async Task BackgroundTitleConflict_KeepsNewCandidatePending()
+    {
+        await SaveAsync(Audio("A.mp3", "Online", favorite: true));
+        var task = new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(),
+            Source("B.mp3").FullPath, new IdentificationOptions { AutoAddToDatabase = true });
+        var result = await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(task);
+        Assert.False(result.Success);
+        Assert.Contains("标题", result.ErrorMessage);
+        using var scope = Root.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MediaDbContext>();
+        Assert.Single(await db.Medias.ToListAsync());
+        Assert.Single(await db.MediaFavorites.ToListAsync());
+        var pending = await db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync();
+        Assert.EndsWith("B.mp3", pending.MediaSource!.FullPath);
+        Assert.False(pending.MediaSource.InDatabase);
+    }
+}

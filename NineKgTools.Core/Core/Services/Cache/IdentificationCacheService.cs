@@ -5,6 +5,7 @@ using NineKgTools.Core.Models.Cache;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Media;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Cache;
@@ -15,9 +16,8 @@ namespace NineKgTools.Core.Services.Cache;
 public class IdentificationCacheService
 {
     private readonly IMemoryCache _memoryCache;
-    private readonly Config _config;
     private readonly TimeSpan _defaultExpiration;
-    private readonly object _lockObject = new();
+    private long _generation;
     
     // 统计信息
     private long _totalHits = 0;
@@ -27,7 +27,6 @@ public class IdentificationCacheService
     public IdentificationCacheService(IMemoryCache memoryCache, Config config)
     {
         _memoryCache = memoryCache;
-        _config = config;
         
         // 默认缓存30分钟，可以从配置中读取
         _defaultExpiration = TimeSpan.FromMinutes(
@@ -55,11 +54,11 @@ public class IdentificationCacheService
     /// <param name="websiteName">网站名称</param>
     /// <param name="websiteId">网站特定ID</param>
     /// <returns>缓存的媒体信息，如果不存在返回null</returns>
-    public async Task<MediaBase?> GetAsync(string websiteName, string websiteId)
+    public Task<MediaBase?> GetAsync(string websiteName, string websiteId)
     {
         var key = GenerateCacheKey(websiteName, websiteId);
         
-        if (_memoryCache.TryGetValue<IdentificationCacheEntry>(key, out var entry))
+        if (_memoryCache.TryGetValue<IdentificationCacheEntry>(key, out var entry) && entry != null)
         {
             Interlocked.Increment(ref _totalHits);
             entry.RecordAccess();
@@ -67,13 +66,14 @@ public class IdentificationCacheService
             Log.Debug("缓存命中: 网站={Website}, ID={Id}, 命中次数={HitCount}", 
                 websiteName, websiteId, entry.HitCount);
             
-            return entry.Media;
+            // 不把缓存中的可变集合交给预览、编辑或 EF 跟踪。
+            return Task.FromResult<MediaBase?>(MediaDraft.Metadata(entry.Media, includeFiles: false));
         }
         
         Interlocked.Increment(ref _totalMisses);
         Log.Debug("缓存未命中: 网站={Website}, ID={Id}", websiteName, websiteId);
         
-        return null;
+        return Task.FromResult<MediaBase?>(null);
     }
     
     /// <summary>
@@ -114,7 +114,7 @@ public class IdentificationCacheService
         var key = GenerateCacheKey(websiteName, websiteId);
         var entry = new IdentificationCacheEntry
         {
-            Media = media,
+            Media = MediaDraft.Metadata(media, includeFiles: false),
             WebsiteName = websiteName,
             WebsiteId = websiteId,
             CacheKey = key,
@@ -159,18 +159,14 @@ public class IdentificationCacheService
     }
     
     /// <summary>
-    /// 清除所有缓存（通过创建新的缓存实例实现）
+    /// 仅使识别缓存失效，保留同一 IMemoryCache 中的任务元数据。
     /// </summary>
     public void Clear()
     {
-        // 注意：IMemoryCache 不直接支持清除所有缓存
-        // 这里可以通过维护键列表或使用其他策略
-        Log.Warning("清除所有识别缓存（需要实现键追踪机制）");
-        
-        // 重置统计
-        _totalHits = 0;
-        _totalMisses = 0;
-        _totalEvictions = 0;
+        Interlocked.Increment(ref _generation);
+        Interlocked.Exchange(ref _totalHits, 0);
+        Interlocked.Exchange(ref _totalMisses, 0);
+        Interlocked.Exchange(ref _totalEvictions, 0);
     }
     
     /// <summary>
@@ -178,7 +174,7 @@ public class IdentificationCacheService
     /// </summary>
     private string GenerateCacheKey(string websiteName, string websiteId)
     {
-        return $"identification:{websiteName}:{websiteId}".ToLowerInvariant();
+        return $"identification:{Interlocked.Read(ref _generation)}:{websiteName}:{websiteId}".ToLowerInvariant();
     }
     
     /// <summary>
@@ -193,7 +189,7 @@ public class IdentificationCacheService
         }
         
         var keyBuilder = new StringBuilder();
-        keyBuilder.Append($"identification:{websiteName}:{websiteId}");
+        keyBuilder.Append(GenerateCacheKey(websiteName, websiteId));
         
         // 添加影响结果的选项到键中
         if (!string.IsNullOrEmpty(options.CustomIdentificationName))

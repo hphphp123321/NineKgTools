@@ -197,7 +197,10 @@ public class MediaService
     /// </summary>
     /// <param name="media"></param>
     /// <returns></returns>
-    public async Task<MediaBase?> AddOrUpdateMediaAsync(MediaBase media, CancellationToken cancellationToken = default)
+    public Task<MediaBase?> AddOrUpdateMediaAsync(MediaBase media) =>
+        ImportAsync(media, allowNetwork: true, CancellationToken.None);
+
+    internal async Task<MediaBase?> ImportAsync(MediaBase media, bool allowNetwork, CancellationToken cancellationToken)
     {
         MediaBase saved;
         // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
@@ -225,8 +228,8 @@ public class MediaService
         }
 
         // 派生资源失败不能重试已经提交的入库操作。
-        await _imageService.StoreDeferredImagesAsync();
-        await StoreOrUpdateMediaVectorAsync(saved);
+        await _imageService.StoreDeferredImagesAsync(allowNetwork);
+        if (allowNetwork) await StoreOrUpdateMediaVectorAsync(saved);
         return saved;
     }
 

@@ -205,7 +205,8 @@ public class FilesService
                 var dbMedia = await _mediaService.GetMediaAsync(mediaDbSource.MediaBase.Id);
                 // .cache 漂移修复：用户关进程重启 / 清缓存 / 复制数据目录漏文件后，
                 // 数据库 Image 记录还在但 cache 文件丢失。短路返回前按需重建。
-                if (dbMedia is not null)
+                if (dbMedia == null) return null;
+                if (options?.Strategy != IdentificationStrategy.CacheOnly)
                 {
                     await _imageService.EnsureMediaImagesAsync(dbMedia);
                 }
@@ -244,7 +245,7 @@ public class FilesService
         }
 
         // 识别失败时，将媒体源保存到数据库（标记为未识别、未入库），以便在待处理页面中显示
-        if (media == null && mediaDbSource == null)
+        if (media == null && mediaDbSource == null && options?.Strategy != IdentificationStrategy.CacheOnly)
         {
             mediaSource.Identified = false;
             mediaSource.InDatabase = false;
@@ -273,7 +274,10 @@ public class FilesService
     /// </summary>
     /// <param name="media"> 媒体信息 </param>
     /// <param name="cancellationToken"> 取消令牌 </param>
-    public async Task AddMediaToDatabase(MediaBase media, CancellationToken cancellationToken = default)
+    public Task AddMediaToDatabase(MediaBase media, CancellationToken cancellationToken = default) =>
+        AddMediaToDatabase(media, allowNetwork: true, cancellationToken);
+
+    internal async Task AddMediaToDatabase(MediaBase media, bool allowNetwork, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -285,7 +289,7 @@ public class FilesService
         // 独立于页面和识别作用域，避免提交其他预览的未保存编辑。
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<MediaService>();
-        var saved = await writer.AddOrUpdateMediaAsync(MediaDraft.ForImport(media), cancellationToken);
+        var saved = await writer.ImportAsync(MediaDraft.ForImport(media), allowNetwork, cancellationToken);
         if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
         media.Id = saved.Id;
         media.Source = saved.Source.Copy();

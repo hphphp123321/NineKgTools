@@ -17,10 +17,11 @@ public class ImageService(MediaDbContext dbContext, Config config, HttpService h
 
     internal void DiscardDeferredImages() => _deferredImages.Clear();
 
-    internal async Task StoreDeferredImagesAsync()
+    internal async Task StoreDeferredImagesAsync(bool allowNetwork)
     {
         foreach (var (image, directory) in _deferredImages)
         {
+            if (!allowNetwork && image.Content == null) continue;
             await EnsureImageCacheFileAsync(image, directory);
         }
         _deferredImages.Clear();
@@ -90,7 +91,7 @@ public class ImageService(MediaDbContext dbContext, Config config, HttpService h
 
         // 数据库事务内不下载图片、不写磁盘。远程图片在提交后从缓存文件补算哈希。
         var defer = dbContext.Database.CurrentTransaction != null;
-        if (!defer || image.Content != null || image.File != null)
+        if (!defer || image.Content is { Length: > 0 } || image.File?.Exists == true)
             await EnsureImageHashAsync(image);
 
         parentDirName = parentDirName.ReplaceInvalidChars();

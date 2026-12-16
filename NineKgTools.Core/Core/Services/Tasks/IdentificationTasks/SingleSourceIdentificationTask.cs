@@ -195,7 +195,8 @@ public class SingleSourceIdentificationTask : IIdentificationTask
                 await progressReporter.PhaseAsync("正在保存到数据库", 90);
                 try
                 {
-                    await filesService.AddMediaToDatabase(media, cancellationToken);
+                    await filesService.AddMediaToDatabase(media,
+                        allowNetwork: _options.Strategy != IdentificationStrategy.CacheOnly, cancellationToken);
                 }
                 catch (MediaConflictException) when (media.Source is { InDatabase: false })
                 {

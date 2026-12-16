@@ -46,6 +46,7 @@ public class WebsiteService
             if (!WebsiteNameMap.TryGetValue(websiteString, out var website))
             {
                 Log.Warning("未找到网站：{WebsiteString}", websiteString);
+                continue;
             }
 
             Websites[TopCategory.Unknown].Add(website);
@@ -56,6 +57,7 @@ public class WebsiteService
             if (!WebsiteNameMap.TryGetValue(websiteString, out var website))
             {
                 Log.Warning("未找到网站：{WebsiteString}", websiteString);
+                continue;
             }
 
             if (!website.TopCategories.Contains(TopCategory.Audio))
@@ -71,6 +73,7 @@ public class WebsiteService
             if (!WebsiteNameMap.TryGetValue(websiteString, out var website))
             {
                 Log.Warning("未找到网站：{WebsiteString}", websiteString);
+                continue;
             }
 
             if (!website.TopCategories.Contains(TopCategory.Video))
@@ -86,6 +89,7 @@ public class WebsiteService
             if (!WebsiteNameMap.TryGetValue(websiteString, out var website))
             {
                 Log.Warning("未找到网站：{WebsiteString}", websiteString);
+                continue;
             }
 
             if (!website.TopCategories.Contains(TopCategory.Game))
@@ -101,6 +105,7 @@ public class WebsiteService
             if (!WebsiteNameMap.TryGetValue(websiteString, out var website))
             {
                 Log.Warning("未找到网站：{WebsiteString}", websiteString);
+                continue;
             }
 
             if (!website.TopCategories.Contains(TopCategory.Text))
@@ -116,6 +121,7 @@ public class WebsiteService
             if (!WebsiteNameMap.TryGetValue(websiteString, out var website))
             {
                 Log.Warning("未找到网站：{WebsiteString}", websiteString);
+                continue;
             }
 
             if (!website.TopCategories.Contains(TopCategory.Picture))
@@ -161,6 +167,27 @@ public class WebsiteService
         // 检查是否已取消
         cancellationToken.ThrowIfCancellationRequested();
 
+        // 在任何搜索或回退之前处理仅缓存策略，包括未指定站点、没有 ID 和禁用站点。
+        if (options?.Strategy == IdentificationStrategy.CacheOnly)
+        {
+            IEnumerable<string> names = options.PreferredWebsite != null
+                ? [options.PreferredWebsite]
+                : options.WebsiteIds?.Keys.AsEnumerable() ?? [];
+            foreach (var name in names)
+            {
+                var id = options.GetWebsiteId(name);
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                var hit = await ReadCachedAsync(name, id, mediaSource, options);
+                if (hit != null) return hit;
+            }
+
+            const string reason = "仅缓存模式下未找到可用的缓存";
+            if (progressReporter != null) await progressReporter.WarningAsync(reason);
+            if (IdentificationDiagnosticsContext.Current is { } diagnostics)
+                diagnostics.OverallFailureReason = reason;
+            return null;
+        }
+
         // 如果有识别选项并且指定了网站，仅使用该网站进行识别
         if (options?.PreferredWebsite != null)
         {
@@ -176,36 +203,15 @@ public class WebsiteService
                 var websiteId = options.GetWebsiteId(options.PreferredWebsite);
                 if (!string.IsNullOrEmpty(websiteId))
                 {
-                    // 检查缓存（如果不是跳过缓存或强制刷新）
-                    if (options?.Strategy != IdentificationStrategy.ForceRefresh &&
-                        !options?.SkipCache == true)
+                    if (options.Strategy != IdentificationStrategy.ForceRefresh)
                     {
-                        var cached = await _cacheService.GetAsync(options.PreferredWebsite, websiteId, options);
+                        var cached = await ReadCachedAsync(options.PreferredWebsite, websiteId, mediaSource, options);
                         if (cached != null)
                         {
-                            Log.Information("从缓存获取媒体信息：{MediaTitle}", cached.Title);
                             if (progressReporter != null)
-                            {
                                 await progressReporter.ReportAsync($"从缓存获取: {cached.Title}");
-                            }
-                            IdentificationDiagnosticsContext.RecordCacheHit(options.PreferredWebsite, websiteId, cached);
                             return cached;
                         }
-                    }
-
-                    // 如果是仅缓存模式且没有缓存，返回null
-                    if (options?.Strategy == IdentificationStrategy.CacheOnly)
-                    {
-                        Log.Warning("仅缓存模式下未找到缓存: {Website} - {Id}", options.PreferredWebsite, websiteId);
-                        if (progressReporter != null)
-                        {
-                            await progressReporter.WarningAsync($"仅缓存模式下未找到缓存: {options.PreferredWebsite} - {websiteId}");
-                        }
-                        if (IdentificationDiagnosticsContext.Current is { } ctxCacheOnly)
-                        {
-                            ctxCacheOnly.OverallFailureReason = $"仅缓存模式下未找到缓存: {options.PreferredWebsite} - {websiteId}";
-                        }
-                        return null;
                     }
 
                     Log.Debug("尝试使用网站特定ID: {Id}", websiteId);
@@ -430,6 +436,9 @@ public class WebsiteService
         // 检查是否已取消
         cancellationToken.ThrowIfCancellationRequested();
 
+        if (options?.Strategy == IdentificationStrategy.CacheOnly)
+            return await ReadCachedAsync(websiteName, websiteId, mediaSource, options);
+
         if (!WebsiteNameMap.TryGetValue(websiteName, out var website))
         {
             Log.Warning("未找到指定网站: {Website}", websiteName);
@@ -596,5 +605,18 @@ public class WebsiteService
             IdentificationDiagnosticsContext.EndAttempt(attempt, null, ex);
             return null;
         }
+    }
+
+    private async Task<MediaBase?> ReadCachedAsync(string name, string id, MediaSource? source,
+        IdentificationOptions options)
+    {
+        if (!WebsiteNameMap.TryGetValue(name, out var site) || !site.Enable) return null;
+        var cached = await _cacheService.GetAsync(name, id, options);
+        if (cached == null) return null;
+        cached.Source = source?.Copy();
+        cached.Size = source?.GetSize() ?? 0;
+        cached.StoreDate = DateTime.Now;
+        IdentificationDiagnosticsContext.RecordCacheHit(name, id, cached);
+        return cached;
     }
 }
