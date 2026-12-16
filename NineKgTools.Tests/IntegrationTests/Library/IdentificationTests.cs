@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
@@ -106,6 +108,63 @@ public class IdentificationTests : LibraryFixture
         Assert.Null(await IdentifyAsync("unseen.mp3", ById(IdentificationStrategy.CacheOnly)));
         Assert.Equal(0, Website.Calls);
         Assert.False(await scope.ServiceProvider.GetRequiredService<MediaDbContext>().MediaSources.AnyAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CacheOnly_ApprovalDoesNotDownloadMissingPoster(bool stageFirst)
+    {
+        // 只监听本机的临时端口。若保存误发请求，立即响应并报告调用次数。
+        using var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        using var stop = new CancellationTokenSource();
+        var calls = 0;
+        async Task CountDownloadsAsync()
+        {
+            try
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    using var client = await server.AcceptTcpClientAsync(stop.Token);
+                    Interlocked.Increment(ref calls);
+                    var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, leaveOpen: true);
+                    while (await reader.ReadLineAsync(stop.Token) is { Length: > 0 }) { }
+                    await stream.WriteAsync("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc"u8.ToArray(), stop.Token);
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+
+        var monitor = CountDownloadsAsync();
+        try
+        {
+            var original = Audio("old.mp3", "Song");
+            original.Poster = new Image(new Uri($"http://{server.LocalEndpoint}/poster.jpg"));
+            await Root.GetRequiredService<IdentificationCacheService>().SetAsync(Website.Name, "123", original);
+            var preview = await IdentifyAsync("new.mp3", ById(IdentificationStrategy.CacheOnly));
+            Assert.NotNull(preview);
+            if (stageFirst)
+            {
+                using var scope = Root.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<FilesService>().SaveIdentifiedButPendingAsync(preview);
+                preview = await scope.ServiceProvider.GetRequiredService<PendingIdentificationService>()
+                    .LoadAsync(preview.Source!.Id);
+                Assert.NotNull(preview);
+            }
+            await SaveAsync(preview);
+            using var verify = Root.CreateScope();
+            var db = verify.ServiceProvider.GetRequiredService<MediaDbContext>();
+            Assert.Equal(original.Poster.Url, (await db.Images.SingleAsync()).Url);
+            Assert.Equal(0, Website.Calls);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await monitor;
+        }
+        Assert.Equal(0, calls);
     }
 
     [Theory]

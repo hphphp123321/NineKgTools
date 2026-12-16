@@ -23,7 +23,7 @@
                     <!-- 标题图片区域 -->
                     <MudItem xs="12" Class="pa-0">
                         <div style="position: relative; height: 200px; overflow: hidden; background: linear-gradient(135deg, #1e88e5, #9c27b0);">
-                            @if (Media.Poster != null)
+                            @if (Media.Poster != null && CanPreview(Media.Poster))
                             {
                                 <MudImage Src="@Media.Poster.GetImageUrl()" 
                                          ObjectFit="ObjectFit.Cover" 
@@ -40,7 +40,7 @@
                     <MudItem xs="12" Class="px-3 pt-2">
                         <MudGrid Spacing="1">
                             <!-- 图片画廊 -->
-                            @if (Media.Pictures != null && Media.Pictures.Count > 0)
+                            @if (Media.Pictures != null && Media.Pictures.Any(CanPreview))
                             {
                                 <MudItem xs="12" md="8" Class="pb-1">
                                     <MudPaper Elevation="2" Class="pa-2 rounded-lg">
@@ -53,7 +53,7 @@
                                                      BulletsColor="Color.Secondary">
                                             @foreach (var picture in Media.Pictures)
                                             {
-                                                @if (picture.Url != null)
+                                                @if (CanPreview(picture))
                                                 {
                                                     <MudCarouselItem Transition="Transition.Fade">
                                                         <div class="d-flex justify-center" style="height: 100%">
@@ -70,7 +70,7 @@
                             <!-- 简介区域 -->
                             @if (!string.IsNullOrEmpty(Media.Summary))
                             {
-                                <MudItem xs="12" md="@(Media.Pictures != null && Media.Pictures.Count > 0 ? 4 : 12)" Class="pb-1">
+                                <MudItem xs="12" md="@(Media.Pictures?.Any(CanPreview) == true ? 4 : 12)" Class="pb-1">
                                     <MudPaper Elevation="2" Class="pa-2 h-100 rounded-lg" Style="height: 360px; overflow-y: auto;">
                                         <MudText Typo="Typo.subtitle1" Color="Color.Primary" Class="mb-1 d-flex align-center">
                                             <MudIcon Icon="@Icons.Material.Filled.Description" Size="Size.Small" Class="mr-1" />

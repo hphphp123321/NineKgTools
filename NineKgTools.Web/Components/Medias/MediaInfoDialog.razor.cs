@@ -40,6 +40,11 @@ public partial class MediaInfoDialog : ComponentBase
 
     protected override void OnInitialized() => _draftTitle = Media?.Title;
 
+    // 图片接口在缺图时也会回源。仅缓存预览只展示本地已有的图片。
+    private bool CanPreview(Image image) => !Media.CacheOnly ||
+        (image.Id > 0 && !string.IsNullOrEmpty(image.Name) &&
+         (image.Content is { Length: > 0 } || image.File?.Exists == true));
+
     /// <summary>
     /// 关闭（取消）。保存中禁止关闭。
     /// </summary>

@@ -203,7 +203,8 @@ public class FilesService
                 // .cache 漂移修复：用户关进程重启 / 清缓存 / 复制数据目录漏文件后，
                 // 数据库 Image 记录还在但 cache 文件丢失。短路返回前按需重建。
                 if (dbMedia == null) return null;
-                if (options?.Strategy != IdentificationStrategy.CacheOnly)
+                dbMedia.CacheOnly = options?.Strategy == IdentificationStrategy.CacheOnly;
+                if (!dbMedia.CacheOnly)
                 {
                     await services.GetRequiredService<ImageService>().EnsureMediaImagesAsync(dbMedia);
                 }
@@ -271,10 +272,7 @@ public class FilesService
     /// </summary>
     /// <param name="media"> 媒体信息 </param>
     /// <param name="cancellationToken"> 取消令牌 </param>
-    public Task AddMediaToDatabase(MediaBase media, CancellationToken cancellationToken = default) =>
-        AddMediaToDatabase(media, allowNetwork: true, cancellationToken);
-
-    internal async Task AddMediaToDatabase(MediaBase media, bool allowNetwork, CancellationToken cancellationToken)
+    public async Task AddMediaToDatabase(MediaBase media, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -286,7 +284,7 @@ public class FilesService
         // 独立于页面和识别作用域，避免提交其他预览的未保存编辑。
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<MediaService>();
-        var saved = await writer.ImportAsync(MediaDraft.ForImport(media), allowNetwork, cancellationToken);
+        var saved = await writer.ImportAsync(MediaDraft.ForImport(media), cancellationToken);
         if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
         media.Id = saved.Id;
         media.Source = saved.Source.Copy();

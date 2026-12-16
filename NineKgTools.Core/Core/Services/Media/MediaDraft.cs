@@ -19,6 +19,7 @@ internal static class MediaDraft
     {
         var draft = Metadata(media);
         draft.Id = media.Id;
+        draft.CacheOnly = media.CacheOnly;
         draft.Source = media.Source?.Copy();
         draft.Favorites = media.Favorites.Copy();
         draft.Size = media.Size;

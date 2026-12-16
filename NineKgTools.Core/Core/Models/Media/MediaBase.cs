@@ -24,6 +24,13 @@ public class MediaBase
     public int Id { get; set; }
 
     /// <summary>
+    /// 本次识别只用缓存。随预览和待入库 JSON 传递，不写入正式媒体表，也不影响下次识别。
+    /// </summary>
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CacheOnly { get; internal set; }
+
+    /// <summary>
     /// 媒体源，包含了媒体的文件路径等信息
     /// </summary>
     public MediaSource? Source { get; set; }

@@ -614,6 +614,7 @@ public class WebsiteService
         var cached = await _cacheService.GetAsync(name, id, options);
         if (cached == null) return null;
         cached.Source = source?.Copy();
+        cached.CacheOnly = options.Strategy == IdentificationStrategy.CacheOnly;
         cached.Size = source?.GetSize() ?? 0;
         cached.StoreDate = DateTime.Now;
         IdentificationDiagnosticsContext.RecordCacheHit(name, id, cached);
