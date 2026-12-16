@@ -160,7 +160,7 @@ public partial class TasksPage : ComponentBase, IDisposable
 
         if (!confirmed) return;
 
-        bool success = TaskService.CancelTask(taskId);
+        bool success = await TaskService.CancelByIdAsync(taskId);
         if (success)
         {
             Snackbar.Add("任务取消指令已发送", Severity.Success);

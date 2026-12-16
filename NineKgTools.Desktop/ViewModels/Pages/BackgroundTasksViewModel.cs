@@ -15,7 +15,7 @@ using Serilog;
 
 namespace NineKgTools.Desktop.ViewModels.Pages;
 
-public enum TaskStatusFilter { All, Running, Succeeded, Failed }
+public enum TaskStatusFilter { All, Running, Succeeded, Failed, Cancelled }
 
 public partial class BackgroundTasksViewModel : PageViewModelBase
 {
@@ -53,6 +53,7 @@ public partial class BackgroundTasksViewModel : PageViewModelBase
     [NotifyPropertyChangedFor(nameof(IsFilterRunning))]
     [NotifyPropertyChangedFor(nameof(IsFilterSucceeded))]
     [NotifyPropertyChangedFor(nameof(IsFilterFailed))]
+    [NotifyPropertyChangedFor(nameof(IsFilterCancelled))]
     private TaskStatusFilter _selectedFilter = TaskStatusFilter.All;
 
     [ObservableProperty]
@@ -72,12 +73,16 @@ public partial class BackgroundTasksViewModel : PageViewModelBase
     private int _failedCount;
 
     [ObservableProperty]
+    private int _cancelledCount;
+
+    [ObservableProperty]
     private bool _showEmpty = true;
 
     public bool IsFilterAll => SelectedFilter == TaskStatusFilter.All;
     public bool IsFilterRunning => SelectedFilter == TaskStatusFilter.Running;
     public bool IsFilterSucceeded => SelectedFilter == TaskStatusFilter.Succeeded;
     public bool IsFilterFailed => SelectedFilter == TaskStatusFilter.Failed;
+    public bool IsFilterCancelled => SelectedFilter == TaskStatusFilter.Cancelled;
 
     public BackgroundTasksViewModel(
         TaskProgressService progressService,
@@ -233,9 +238,7 @@ public partial class BackgroundTasksViewModel : PageViewModelBase
         if (item is null) return;
         try
         {
-            // CancelTaskAsync 处理 Hangfire 排队任务；CancelTask 处理运行中
-            await _taskService.CancelTaskAsync(item.TaskId);
-            _taskService.CancelTask(item.TaskId);
+            await _taskService.CancelByIdAsync(item.TaskId);
             Refresh();
         }
         catch (Exception ex)
@@ -325,8 +328,8 @@ public partial class BackgroundTasksViewModel : PageViewModelBase
                 or TaskExecutionStatus.Retrying);
             SucceededCount = allTasks.Count(t => t.Status == TaskExecutionStatus.Succeeded);
             FailedCount = allTasks.Count(t => t.Status is TaskExecutionStatus.Failed
-                or TaskExecutionStatus.Timeout
-                or TaskExecutionStatus.Cancelled);
+                or TaskExecutionStatus.Timeout);
+            CancelledCount = allTasks.Count(t => t.Status == TaskExecutionStatus.Cancelled);
 
             // 应用 filter
             var filtered = SelectedFilter switch
@@ -336,8 +339,8 @@ public partial class BackgroundTasksViewModel : PageViewModelBase
                     or TaskExecutionStatus.Retrying),
                 TaskStatusFilter.Succeeded => allTasks.Where(t => t.Status == TaskExecutionStatus.Succeeded),
                 TaskStatusFilter.Failed => allTasks.Where(t => t.Status is TaskExecutionStatus.Failed
-                    or TaskExecutionStatus.Timeout
-                    or TaskExecutionStatus.Cancelled),
+                    or TaskExecutionStatus.Timeout),
+                TaskStatusFilter.Cancelled => allTasks.Where(t => t.Status == TaskExecutionStatus.Cancelled),
                 _ => allTasks,
             };
 

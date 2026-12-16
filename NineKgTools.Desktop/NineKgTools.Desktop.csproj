@@ -54,8 +54,6 @@
 
         <!-- Hangfire DI 注册需要的扩展（Hangfire.Core 在 NineKgTools.Core 已经引入） -->
         <PackageReference Include="Hangfire.NetCore" Version="1.8.20" />
-        <!-- SQLite 持久化存储：让识别 / 监控等任务跨重启续跑（取代 Phase 0 的 MemoryStorage） -->
-        <PackageReference Include="Hangfire.SQLite" Version="1.4.2" />
     </ItemGroup>
 
     <ItemGroup>

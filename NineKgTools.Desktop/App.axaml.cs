@@ -240,45 +240,19 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// 轮询直到父任务真正执行完毕——给 CLI 一次性命令（--rescan-folder 等）等待 Hangfire 后台任务完成用，
-    /// 否则进程提前退出会让 MemoryStorage 里的 Job 全部丢失。
-    ///
-    /// 终止信号优先使用 <see cref="TaskMetadataStore.GetTaskAsync"/> 返回 null
-    /// （UnifiedTaskService.ExecuteParentTaskAsync 的 finally 块在父任务彻底结束后才清理元数据）。
-    /// 这比 progress.Status 更可靠：observation 显示父任务还在运行子任务时
-    /// progress.Status 已经被某条不明路径标记为 Failed（疑似 reporter 串扰），导致旧实现误判提前退出。
-    /// </summary>
+    /// <summary>一次性命令等待业务结果发布。父任务结束派发时，子任务可能仍在运行。</summary>
     private static async Task WaitForTaskCompletionAsync(string taskId, TimeSpan timeout)
     {
-        var metadataStore = Program.Services.GetService<TaskMetadataStore>();
-        var progressService = Program.Services.GetService<TaskProgressService>();
-        if (metadataStore is null)
+        var metadata = Program.Services.GetRequiredService<TaskMetadataStore>();
+        try
         {
-            Log.Warning("WaitForTaskCompletionAsync: TaskMetadataStore 未注册，无法轮询");
-            return;
+            await metadata.WaitForCompletionAsync(taskId, timeout);
+            var status = Program.Services.GetRequiredService<TaskProgressService>().GetProgress(taskId)?.Status;
+            Log.Information("任务已结束: {TaskId}, {Status}", taskId, status);
         }
-
-        var deadline = DateTime.UtcNow + timeout;
-        Log.Information("WaitForTaskCompletionAsync: 等待任务完成 TaskId={TaskId}, Timeout={Timeout}s",
-            taskId, timeout.TotalSeconds);
-
-        // 进入轮询前 metadata 一定已经存在（IdentifyBatchMedia 同步阶段就把 task 存了）。
-        // 这里轮询直到 metadata 被父任务的 finally 块清理掉——这是父任务真正结束的唯一可靠信号。
-        while (DateTime.UtcNow < deadline)
+        catch (TimeoutException)
         {
-            var task = await metadataStore.GetTaskAsync(taskId);
-            if (task is null)
-            {
-                var status = progressService?.GetProgress(taskId)?.Status;
-                Log.Information("WaitForTaskCompletionAsync: TaskId={TaskId} 元数据已清理，任务结束 (Status={Status})",
-                    taskId, status?.ToString() ?? "Unknown");
-                return;
-            }
-            await Task.Delay(500);
+            Log.Warning("等待任务 {TaskId} 超时，已等待 {Timeout}", taskId, timeout);
         }
-
-        Log.Warning("WaitForTaskCompletionAsync: TaskId={TaskId} 超时（{Timeout}s 仍未结束）",
-            taskId, timeout.TotalSeconds);
     }
 }

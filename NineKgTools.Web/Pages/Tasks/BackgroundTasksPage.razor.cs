@@ -188,7 +188,7 @@ public partial class BackgroundTasksPage : ComponentBase, IDisposable
 
         try
         {
-            bool success = TaskService.CancelTask(task.TaskId);
+            bool success = await TaskService.CancelByIdAsync(task.TaskId);
             if (success)
             {
                 Snackbar.Add("后台任务已停止", Severity.Success);

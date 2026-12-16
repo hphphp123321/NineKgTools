@@ -44,10 +44,11 @@
                     <MudSelect Value="@_statusFilter"
                                Label="状态筛选"
                                Clearable="true"
-                               ValueChanged="@((bool? value) => { _statusFilter = value; ApplyFilters(); })">
-                        <MudSelectItem Value="@((bool?)null)">全部</MudSelectItem>
-                        <MudSelectItem Value="@((bool?)true)">成功</MudSelectItem>
-                        <MudSelectItem Value="@((bool?)false)">失败</MudSelectItem>
+                               ValueChanged="@((TaskExecutionStatus? value) => { _statusFilter = value; ApplyFilters(); })">
+                        <MudSelectItem Value="@((TaskExecutionStatus?)null)">全部</MudSelectItem>
+                        <MudSelectItem Value="@((TaskExecutionStatus?)TaskExecutionStatus.Succeeded)">成功</MudSelectItem>
+                        <MudSelectItem Value="@((TaskExecutionStatus?)TaskExecutionStatus.Failed)">失败</MudSelectItem>
+                        <MudSelectItem Value="@((TaskExecutionStatus?)TaskExecutionStatus.Cancelled)">已取消</MudSelectItem>
                     </MudSelect>
                 </MudItem>
                 <MudItem xs="12" md="3">
@@ -97,8 +98,8 @@
                 <TemplateColumn Title="状态" Sortable="false">
                     <CellTemplate>
                         <MudChip T="string" Size="Size.Small"
-                                 Color="@GetStatusColor(context.Item.Success)">
-                            @(context.Item.Success ? "成功" : "失败")
+                                 Color="@TaskUIHelper.GetStatusColor(context.Item.Status)">
+                            @TaskUIHelper.GetStatusText(context.Item.Status)
                         </MudChip>
                     </CellTemplate>
                 </TemplateColumn>
@@ -115,6 +116,7 @@
                         </MudText>
                     </CellTemplate>
                 </TemplateColumn>
+                <PropertyColumn Property="x => x.CancelledItems" Title="取消数"/>
                 <TemplateColumn Property="x => x.StartTime" Title="开始时间">
                     <CellTemplate>
                         <MudText>@context.Item.StartTime.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</MudText>

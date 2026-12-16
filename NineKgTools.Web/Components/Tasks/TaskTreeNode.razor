@@ -38,26 +38,33 @@
                 </MudText>
                 @if (TaskProgress.IsParentTask)
                 {
+                    var stats = TaskProgress.ChildrenStats;
                     <div class="d-flex align-center flex-wrap gap-2 mt-1">
                         <MudText Typo="Typo.caption" Color="Color.Secondary">
-                            子任务进度: @TaskProgress.ChildrenStats.SucceededCount / @TaskProgress.ChildrenStats.TotalCount
+                            已结束 @stats.CompletedCount / @TaskProgress.TotalItems 个子任务
                         </MudText>
-                        @if (TaskProgress.ChildrenStats.RunningCount > 0)
+                        @if (stats.RunningCount > 0)
                         {
                             <MudChip T="string" Size="Size.Small" Color="Color.Primary" Class="task-chip-compact">
-                                @TaskProgress.ChildrenStats.RunningCount 运行中
+                                @stats.RunningCount 运行中
                             </MudChip>
                         }
-                        @if (TaskProgress.ChildrenStats.PendingCount > 0)
+                        @if (stats.PendingCount > 0)
                         {
                             <MudChip T="string" Size="Size.Small" Color="Color.Default" Class="task-chip-compact">
-                                @TaskProgress.ChildrenStats.PendingCount 待处理
+                                @stats.PendingCount 待处理
                             </MudChip>
                         }
-                        @if (TaskProgress.ChildrenStats.HasFailures)
+                        @if (stats.HasFailures)
                         {
                             <MudChip T="string" Size="Size.Small" Color="Color.Error" Class="task-chip-compact">
-                                @TaskProgress.ChildrenStats.FailedCount 失败
+                                @stats.FailedCount 失败
+                            </MudChip>
+                        }
+                        @if (stats.CancelledCount > 0)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Default" Class="task-chip-compact">
+                                @stats.CancelledCount 已取消
                             </MudChip>
                         }
                     </div>
@@ -94,7 +101,7 @@
                 @if (TaskProgress.TotalItems > 0)
                 {
                     <div>
-                        <MudText Typo="Typo.caption" Color="Color.Secondary">已处理</MudText>
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">@(TaskProgress.IsParentTask ? "成功" : "已处理")</MudText>
                         <MudText Typo="Typo.body2">@TaskProgress.ProcessedItems / @TaskProgress.TotalItems</MudText>
                     </div>
                 }

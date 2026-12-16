@@ -67,7 +67,7 @@ public partial class TaskItemViewModel : ObservableObject
         {
             var s = Progress.ChildrenStats;
             if (s.TotalCount == 0) return "";
-            var done = s.SucceededCount + s.FailedCount + s.CancelledCount + s.SkippedCount;
+            var done = s.CompletedCount;
             return $"({done}/{s.TotalCount} 完成)";
         }
     }
@@ -202,7 +202,7 @@ public partial class TaskItemViewModel : ObservableObject
     private string Fingerprint()
     {
         var s = Progress.ChildrenStats;
-        var done = s.SucceededCount + s.FailedCount + s.CancelledCount + s.SkippedCount;
+        var done = s.CompletedCount;
         return string.Concat(
             ((int)Status).ToString(), "|",
             ProgressPercentage.ToString("F1"), "|",

@@ -81,19 +81,23 @@
                 <MudPaper Class="pa-4 mb-3" Elevation="0" Outlined="true">
                     <MudText Typo="Typo.h6" Class="mb-3">统计信息</MudText>
                     <MudGrid Spacing="2">
-                        <MudItem xs="4">
+                        <MudItem xs="3">
                             <MudText Typo="Typo.caption" Color="Color.Secondary">总数</MudText>
                             <MudText Typo="Typo.h5">@_taskProgress.TotalItems</MudText>
                         </MudItem>
-                        <MudItem xs="4">
-                            <MudText Typo="Typo.caption" Color="Color.Secondary">已处理</MudText>
+                        <MudItem xs="3">
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">@(_taskProgress.IsParentTask ? "成功" : "已处理")</MudText>
                             <MudText Typo="Typo.h5" Color="Color.Primary">@_taskProgress.ProcessedItems</MudText>
                         </MudItem>
-                        <MudItem xs="4">
+                        <MudItem xs="3">
                             <MudText Typo="Typo.caption" Color="Color.Secondary">失败</MudText>
                             <MudText Typo="Typo.h5" Color="@(_taskProgress.FailedItems > 0 ? Color.Error : Color.Default)">
                                 @_taskProgress.FailedItems
                             </MudText>
+                        </MudItem>
+                        <MudItem xs="3">
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">已取消</MudText>
+                            <MudText Typo="Typo.h5">@_taskProgress.CancelledItems</MudText>
                         </MudItem>
                     </MudGrid>
                 </MudPaper>
@@ -145,27 +149,32 @@
             <!-- 子任务信息 -->
             @if (_taskProgress.IsParentTask && _taskProgress.ChildTasks.Any())
             {
+                var stats = _taskProgress.ChildrenStats;
                 <MudPaper Class="pa-4 mb-3" Elevation="0" Outlined="true">
                     <MudText Typo="Typo.h6" Class="mb-3">
-                        子任务信息 (@_taskProgress.ChildrenStats.TotalCount 个)
+                        子任务信息 (@stats.TotalCount 个)
                     </MudText>
 
                     <MudGrid Spacing="2" Class="mb-3">
-                        <MudItem xs="3">
+                        <MudItem xs="4" sm="3">
                             <MudText Typo="Typo.caption" Color="Color.Secondary">运行中</MudText>
-                            <MudText Typo="Typo.h6" Color="Color.Primary">@_taskProgress.ChildrenStats.RunningCount</MudText>
+                            <MudText Typo="Typo.h6" Color="Color.Primary">@stats.RunningCount</MudText>
                         </MudItem>
-                        <MudItem xs="3">
+                        <MudItem xs="4" sm="2">
                             <MudText Typo="Typo.caption" Color="Color.Secondary">待处理</MudText>
-                            <MudText Typo="Typo.h6">@_taskProgress.ChildrenStats.PendingCount</MudText>
+                            <MudText Typo="Typo.h6">@stats.PendingCount</MudText>
                         </MudItem>
-                        <MudItem xs="3">
+                        <MudItem xs="4" sm="2">
                             <MudText Typo="Typo.caption" Color="Color.Secondary">成功</MudText>
-                            <MudText Typo="Typo.h6" Color="Color.Success">@_taskProgress.ChildrenStats.SucceededCount</MudText>
+                            <MudText Typo="Typo.h6" Color="Color.Success">@stats.SucceededCount</MudText>
                         </MudItem>
-                        <MudItem xs="3">
+                        <MudItem xs="4" sm="3">
                             <MudText Typo="Typo.caption" Color="Color.Secondary">失败</MudText>
-                            <MudText Typo="Typo.h6" Color="Color.Error">@_taskProgress.ChildrenStats.FailedCount</MudText>
+                            <MudText Typo="Typo.h6" Color="Color.Error">@stats.FailedCount</MudText>
+                        </MudItem>
+                        <MudItem xs="4" sm="2">
+                            <MudText Typo="Typo.caption" Color="Color.Secondary">已取消</MudText>
+                            <MudText Typo="Typo.h6">@stats.CancelledCount</MudText>
                         </MudItem>
                     </MudGrid>
 

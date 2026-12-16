@@ -29,19 +29,20 @@ public sealed class TaskDetailsDialogContext
         {
             IsCompleted = true;
             Success = history.Success;
-            StatusIcon = history.Success ? "✓" : "✕";
-            StatusText = history.Success ? "已成功" : "失败";
-            StatusBrushKey = history.Success ? "SystemFillColorSuccessBrush" : "SystemFillColorCriticalBrush";
+            var cancelled = history.Status == TaskExecutionStatus.Cancelled;
+            StatusIcon = cancelled ? "⊘" : history.Success ? "✓" : "✕";
+            StatusText = cancelled ? "已取消" : history.Success ? "已成功" : "失败";
+            StatusBrushKey = cancelled ? "TextFillColorTertiaryBrush" : history.Success ? "SystemFillColorSuccessBrush" : "SystemFillColorCriticalBrush";
             StartTimeText = history.StartTime.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
             EndTimeText = history.EndTime.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
             DurationText = FormatDuration(history.Duration);
             ProcessedItems = history.ProcessedItems;
             FailedItems = history.FailedItems;
-            HasItemStats = history.ProcessedItems + history.FailedItems > 0;
+            HasItemStats = history.ProcessedItems + history.FailedItems + history.CancelledItems > 0;
             ItemStatsText = HasItemStats
-                ? $"{history.ProcessedItems} 成功 / {history.FailedItems} 失败"
+                ? $"{history.ProcessedItems} 成功 / {history.FailedItems} 失败 / {history.CancelledItems} 取消"
                 : "—";
-            ErrorMessage = history.Success ? null : history.Message;
+            ErrorMessage = history.Success || cancelled ? null : history.Message;
             HasError = !string.IsNullOrEmpty(ErrorMessage);
             SourcePath = history.SourcePath ?? "";
             HasSourcePath = !string.IsNullOrEmpty(SourcePath);
@@ -83,7 +84,7 @@ public sealed class TaskDetailsDialogContext
             FailedItems = s.FailedCount;
             HasItemStats = s.TotalCount > 0;
             ItemStatsText = HasItemStats
-                ? $"{s.SucceededCount + s.FailedCount + s.CancelledCount + s.SkippedCount} / {s.TotalCount} 子任务完成"
+                ? $"{s.CompletedCount} / {s.TotalCount} 子任务完成"
                 : "—";
 
             ErrorMessage = progress.ErrorMessage;

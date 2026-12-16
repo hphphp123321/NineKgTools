@@ -26,7 +26,7 @@ public partial class TaskExecutionHistoryPage : ComponentBase, IDisposable
 
     // 筛选条件
     private string _searchText = "";
-    private bool? _statusFilter;
+    private TaskExecutionStatus? _statusFilter;
     private TaskType? _searchTaskType;
 
     private System.Threading.Timer? _refreshTimer;
@@ -87,7 +87,7 @@ public partial class TaskExecutionHistoryPage : ComponentBase, IDisposable
             query = query.Where(x => x.TaskName.Contains(_searchText, StringComparison.OrdinalIgnoreCase));
 
         if (_statusFilter.HasValue)
-            query = query.Where(x => x.Success == _statusFilter.Value);
+            query = query.Where(x => x.Status == _statusFilter.Value);
 
         if (_searchTaskType.HasValue)
             query = query.Where(x => x.TaskType == _searchTaskType.Value);
@@ -130,7 +130,7 @@ public partial class TaskExecutionHistoryPage : ComponentBase, IDisposable
     private bool CanRetryIdentification(TaskExecutionInfo info)
     {
         // 只有失败的单文件识别任务且有源路径才能重新识别
-        return !info.Success &&
+        return info.Status == TaskExecutionStatus.Failed &&
                info.TaskType == TaskType.SingleSourceIdentification &&
                !string.IsNullOrEmpty(info.SourcePath);
     }
@@ -281,7 +281,6 @@ public partial class TaskExecutionHistoryPage : ComponentBase, IDisposable
         }
     }
 
-    private Color GetStatusColor(bool success) => success ? Color.Success : Color.Error;
 
     public void Dispose()
     {

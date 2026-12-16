@@ -29,58 +29,19 @@ builder.WebHost.ConfigureKestrel(serverOptions =>
 AppBootstrap.ConfigureCoreServices(builder.Services, config, logger);
 
 // 配置hangfire后台服务
-// var hangfireConnectionString = builder.Configuration.GetConnectionString("HangfireConnection");
 builder.Services.AddHangfire(configuration => configuration
     .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
     .UseSimpleAssemblyNameTypeSerializer()
     .UseRecommendedSerializerSettings()
     .UseSerilogLogProvider()
     .UseMemoryStorage());
-// .UseSQLiteStorage(hangfireConnectionString));
 
 // 禁用Hangfire默认的自动重试，改用项目自定义重试逻辑
 GlobalJobFilters.Filters.Add(new AutomaticRetryAttribute { Attempts = 0 });
 
-// 添加Hangfire的服务器，配置多个优先级队列
-// 获取识别任务的最大并发数配置
-var identificationWorkers = config.Tasks?.MaxConcurrentIdentificationTasks ?? 5;
+builder.Services.AddHangfireServer(o => TaskWorkers.ConfigureGeneral(o, "NineKgTools"));
+builder.Services.AddHangfireServer(o => TaskWorkers.ConfigureIdentification(o, "NineKgTools", config.Tasks));
 
-// 主服务器处理除 identification 以外的所有队列
-builder.Services.AddHangfireServer(options =>
-{
-    // identification 队列独占给专用识别服务器处理（见下方第二个 AddHangfireServer）。
-    // 如果此处包含 identification，主服务器的 ProcessorCount*2 个 worker 也会拉识别任务，
-    // 会让 MaxConcurrentIdentificationTasks 的限制失效（实际并发 = 5 + ProcessorCount*2）。
-    options.Queues = new[] { "critical", "high", "default", "low", "background" };
-
-    // 设置工作线程数
-    options.WorkerCount = Environment.ProcessorCount * 2;
-
-    // 设置轮询间隔
-    options.SchedulePollingInterval = TimeSpan.FromSeconds(15);
-
-    // 设置服务器名称
-    options.ServerName = $"{Environment.MachineName}:NineKgTools";
-});
-
-// 为 identification 队列添加专门的服务器，提供更精细的并发控制
-builder.Services.AddHangfireServer(options =>
-{
-    // 只处理识别任务队列
-    options.Queues = new[] { "identification" };
-
-    // 使用配置的并发数
-    options.WorkerCount = identificationWorkers;
-
-    // 设置轮询间隔
-    options.SchedulePollingInterval = TimeSpan.FromSeconds(15);
-
-    // 设置服务器名称
-    options.ServerName = $"{Environment.MachineName}:NineKgTools-Identification";
-});
-
-Log.Information("Hangfire 配置完成：主服务器 Worker={WorkerCount}（不含 identification 队列），识别专用服务器 Worker={IdentificationWorkers}",
-    Environment.ProcessorCount * 2, identificationWorkers);
 builder.Services.AddMvc();
 
 builder.Services.AddScoped(sp => new HttpClient

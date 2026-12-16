@@ -19,8 +19,8 @@
                     </MudItem>
                     <MudItem xs="12" md="6">
                         <MudText Typo="Typo.caption" Color="Color.Secondary">状态</MudText>
-                        <MudChip T="string" Color="@(ExecutionInfo.Success ? Color.Success : Color.Error)" Size="Size.Small">
-                            @(ExecutionInfo.Success ? "成功" : "失败")
+                        <MudChip T="string" Color="@TaskUIHelper.GetStatusColor(ExecutionInfo.Status)" Size="Size.Small">
+                            @TaskUIHelper.GetStatusText(ExecutionInfo.Status)
                         </MudChip>
                     </MudItem>
                     <MudItem xs="12" md="6">
@@ -38,7 +38,7 @@
                             <div class="d-flex align-center">
                                 <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" Class="mr-2"/>
                                 <div>
-                                    <MudText Typo="Typo.caption" Color="Color.Secondary">处理总数</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">处理数</MudText>
                                     <MudText Typo="Typo.h6">@ExecutionInfo.ProcessedItems</MudText>
                                 </div>
                             </div>
@@ -77,7 +77,7 @@
                     {
                         <MudItem xs="12">
                             <MudDivider Class="my-3"/>
-                            <MudAlert Severity="@(ExecutionInfo.Success ? Severity.Success : Severity.Error)"
+                            <MudAlert Severity="@(ExecutionInfo.Success ? Severity.Success : ExecutionInfo.Status == TaskExecutionStatus.Cancelled ? Severity.Warning : Severity.Error)"
                                       Variant="Variant.Outlined"
                                       Dense="true">
                                 <MudText Typo="Typo.caption">任务消息：</MudText>
@@ -139,7 +139,7 @@
                             </MudText>
                         </ItemContent>
                     </MudTimelineItem>
-                    <MudTimelineItem Color="@(ExecutionInfo.Success ? Color.Success : Color.Error)" Size="Size.Small">
+                    <MudTimelineItem Color="@TaskUIHelper.GetStatusColor(ExecutionInfo.Status)" Size="Size.Small">
                         <ItemOpposite>
                             <MudText Typo="Typo.caption" Color="Color.Secondary">
                                 @ExecutionInfo.EndTime.ToLocalTime().ToString("HH:mm:ss")
@@ -186,6 +186,11 @@
 
     private string GetSuccessRate()
     {
+        if (ExecutionInfo.TaskType is TaskType.BatchSourceIdentification or TaskType.SingleSourceIdentification)
+        {
+            var total = ExecutionInfo.ProcessedItems + ExecutionInfo.FailedItems + ExecutionInfo.CancelledItems;
+            return total == 0 ? "0.0" : (100d * ExecutionInfo.ProcessedItems / total).ToString("F1");
+        }
         if (ExecutionInfo.ProcessedItems == 0) return "0.0";
         var successCount = ExecutionInfo.ProcessedItems - ExecutionInfo.FailedItems;
         return ((double)successCount / ExecutionInfo.ProcessedItems * 100).ToString("F1");

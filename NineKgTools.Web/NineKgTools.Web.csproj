@@ -16,7 +16,6 @@
     <PackageReference Include="Hangfire" Version="1.8.20" />
     <PackageReference Include="Hangfire.AspNetCore" Version="1.8.20" />
     <PackageReference Include="Hangfire.MemoryStorage" Version="1.8.1.2" />
-    <PackageReference Include="Hangfire.SQLite" Version="1.4.2" />
   </ItemGroup>
 
   <ItemGroup>

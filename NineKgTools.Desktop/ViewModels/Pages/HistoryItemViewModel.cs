@@ -1,3 +1,4 @@
+using NineKgTools.Core.Models.Tasks;
 using Avalonia.Media;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Desktop.Services;
@@ -16,32 +17,35 @@ public sealed class HistoryItemViewModel
         TaskName = info.TaskName;
         TaskTypeText = info.TaskType.ToString();
         Success = info.Success;
-        StatusIcon = info.Success ? "✓" : "✕";
-        StatusText = info.Success ? "成功" : "失败";
+        Failed = info.Status == TaskExecutionStatus.Failed;
+        var cancelled = info.Status == TaskExecutionStatus.Cancelled;
+        StatusIcon = cancelled ? "⊘" : info.Success ? "✓" : "✕";
+        StatusText = cancelled ? "已取消" : info.Success ? "成功" : "失败";
 
         StartTimeText = info.StartTime.ToString("yyyy-MM-dd HH:mm:ss");
         DurationText = FormatDuration(info.Duration);
 
         ProcessedItems = info.ProcessedItems;
         FailedItems = info.FailedItems;
-        StatsText = info.ProcessedItems + info.FailedItems > 0
-            ? $"{info.ProcessedItems} 成功 / {info.FailedItems} 失败"
+        StatsText = info.ProcessedItems + info.FailedItems + info.CancelledItems > 0
+            ? $"{info.ProcessedItems} 成功 / {info.FailedItems} 失败 / {info.CancelledItems} 取消"
             : "—";
 
         Message = info.Message ?? "";
         SourcePath = info.SourcePath ?? "";
         HasSourcePath = !string.IsNullOrEmpty(SourcePath);
 
-        StatusBrush = ResourceLookup.Brush(info.Success
+        StatusBrush = ResourceLookup.Brush(cancelled ? "TextFillColorTertiaryBrush" : info.Success
             ? "SystemFillColorSuccessBrush"
             : "SystemFillColorCriticalBrush");
-        StatusIconData = ResourceLookup.Geometry(info.Success ? "IconCheck" : "IconClose");
+        StatusIconData = ResourceLookup.Geometry(cancelled ? "IconCancel" : info.Success ? "IconCheck" : "IconClose");
     }
 
     public string TaskId { get; }
     public string TaskName { get; }
     public string TaskTypeText { get; }
     public bool Success { get; }
+    public bool Failed { get; }
     public string StatusIcon { get; }
     public string StatusText { get; }
     public IBrush? StatusBrush { get; }
