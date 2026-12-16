@@ -26,6 +26,8 @@ public enum FileSortField
 
 public partial class SourcesPage : ComponentBase
 {
+    [Inject] private ManualAddMediaHelper ManualAdd { get; set; } = null!;
+    [Inject] private IdentificationDialogService IdentificationDialogs { get; set; } = null!;
     [Inject] private Config Config { get; set; }
     [Inject] private ISnackbar Snackbar { get; set; }
     [Inject] private ScopedOperation<FilesService> FilesService { get; set; }
@@ -33,7 +35,6 @@ public partial class SourcesPage : ComponentBase
     [Inject] private ScopedOperation<MediaService> MediaService { get; set; }
     [Inject] private ScopedOperation<SourceService> SourceService { get; set; }
     [Inject] private IDialogService DialogService { get; set; }
-    [Inject] private NavigationManager NavigationManager { get; set; }
 
     private SourceConfig _sourceConfig = new();
 
@@ -128,106 +129,14 @@ public partial class SourcesPage : ComponentBase
     private Task HandleManualAddFromPathAsync(string? path)
     {
         if (string.IsNullOrWhiteSpace(path)) return Task.CompletedTask;
-        return ManualAddMediaHelper.OpenByPathAsync(
-            path, DialogService, SourceService, MediaService, Snackbar, NavigationManager);
+        return ManualAdd.OpenByPathAsync(path);
     }
 
     // 尝试识别媒体（立即返回结果，并且默认不添加到数据库）
     private async Task HandleIdentifyMedia(string? path)
     {
-        if (string.IsNullOrEmpty(path)) return;
-
-        var initOptions = Config.Identification.ToIdentificationOptions();
-        initOptions.AutoAddToDatabase = false;
-
-        var parameters = new DialogParameters
-        {
-            { "SourcePath", path },
-            { "InitialOptions", initOptions }
-        };
-
-        var options = new DialogOptions
-        {
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true,
-            CloseButton = true,
-            CloseOnEscapeKey = true,
-            Position = DialogPosition.Center
-        };
-
-        var dialog = await DialogService.ShowAsync<IdentificationOptionsDialog>("识别选项配置", parameters, options);
-        var result = await dialog.Result;
-
-        if (result == null || result.Canceled)
-            return;
-
-        var identificationOptions = result.Data as Core.Models.Identification.IdentificationOptions;
-        if (identificationOptions == null)
-        {
-            Snackbar.Add("获取识别选项失败", Severity.Error);
-            return;
-        }
-
-        using var cancellationTokenSource = new System.Threading.CancellationTokenSource();
-        var progressReporter = new DialogProgressReporter();
-
-        var loadingParameters = new DialogParameters
-        {
-            { "OnCancel", EventCallback.Factory.Create(this, () =>
-                {
-                    cancellationTokenSource.Cancel();
-                    Snackbar.Add("已请求取消识别", Severity.Info);
-                })
-            }
-        };
-
-        var loadingOptions = new DialogOptions
-        {
-            NoHeader = true,
-            CloseButton = false,
-            CloseOnEscapeKey = false,
-            Position = DialogPosition.Center
-        };
-
-        var loadingDialogRef = await DialogService.ShowAsync<IdentificationLoadingDialog>("", loadingParameters, loadingOptions);
-        var dialogInstance = loadingDialogRef.Dialog as IdentificationLoadingDialog;
-
-        progressReporter.OnProgress += (entry) =>
-        {
-            dialogInstance?.HandleProgress(entry);
-        };
-
-        try
-        {
-            var media = await FilesService.RunAsync(service => service.GetMediaByPath(path, identificationOptions, progressReporter, cancellationTokenSource.Token));
-            loadingDialogRef.Close();
-
-            if (media != null)
-            {
-                await ShowMediaInfoDialog(media);
-            }
-            else
-            {
-                Snackbar.Add($"无法识别: {Path.GetFileName(path)}", Severity.Warning);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            loadingDialogRef.Close();
-            Log.Information("识别已被用户取消: {Path}", path);
-            Snackbar.Add("识别已取消", Severity.Info);
-        }
-        catch (Exception ex)
-        {
-            loadingDialogRef.Close();
-            Log.Error(ex, "识别媒体失败: {Path}", path);
-            Snackbar.Add($"识别失败: {ex.Message}", Severity.Error);
-        }
-        finally
-        {
+        if (!string.IsNullOrWhiteSpace(path) && await IdentificationDialogs.IdentifyAsync(path))
             LoadRecentIdentifiedMedia();
-            StateHasChanged();
-        }
     }
 
     // 加入识别队列（提交任务后立即返回）
@@ -235,33 +144,8 @@ public partial class SourcesPage : ComponentBase
     {
         if (string.IsNullOrEmpty(path)) return;
 
-        var parameters = new DialogParameters
-        {
-            { "SourcePath", path },
-            { "InitialOptions", null }
-        };
-
-        var options = new DialogOptions
-        {
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true,
-            CloseButton = true,
-            CloseOnEscapeKey = true,
-            Position = DialogPosition.Center
-        };
-
-        var dialog = await DialogService.ShowAsync<IdentificationOptionsDialog>("识别选项配置", parameters, options);
-        var result = await dialog.Result;
-
-        if (result == null || result.Canceled)
-            return;
-
-        var identificationOptions = result.Data as Core.Models.Identification.IdentificationOptions;
-        if (identificationOptions == null)
-        {
-            Snackbar.Add("获取识别选项失败", Severity.Error);
-            return;
-        }
+        var identificationOptions = await IdentificationDialogs.ChooseOptionsAsync(path);
+        if (identificationOptions == null) return;
 
         try
         {
@@ -274,34 +158,6 @@ public partial class SourcesPage : ComponentBase
         {
             Log.Error(ex, "提交识别任务失败: {Path}", path);
             Snackbar.Add($"提交任务失败: {ex.Message}", Severity.Error);
-        }
-    }
-
-    // 显示媒体信息弹窗
-    private async Task ShowMediaInfoDialog(MediaBase media)
-    {
-        var parameters = new DialogParameters
-        {
-            { nameof(MediaInfoDialog.Media), media },
-            {
-                nameof(MediaInfoDialog.OnConfirmAsync),
-                new Func<MediaBase, Task>(async m => await FilesService.RunAsync(service => service.AddMediaToDatabase(m)))
-            }
-        };
-
-        var options = new DialogOptions
-        {
-            CloseButton = true,
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true,
-            Position = DialogPosition.Center
-        };
-
-        var dialog = await DialogService.ShowAsync<MediaInfoDialog>("媒体信息", parameters, options);
-        var result = await dialog.Result;
-        if (result is { Canceled: false })
-        {
-            Snackbar.Add($"添加媒体到数据库成功: {media.Title}", Severity.Success);
         }
     }
 

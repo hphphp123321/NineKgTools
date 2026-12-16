@@ -4,11 +4,8 @@ using NineKgTools.Core.Models.Tasks;
 
 namespace NineKgTools.Components.Medias;
 
-public partial class IdentificationLoadingDialog : ComponentBase, IDisposable
+public partial class IdentificationLoadingDialog : ComponentBase
 {
-    [CascadingParameter]
-    private IMudDialogInstance MudDialog { get; set; } = null!;
-
     /// <summary>
     /// 进度百分比 (0-100)
     /// </summary>
@@ -47,45 +44,13 @@ public partial class IdentificationLoadingDialog : ComponentBase, IDisposable
         InvokeAsync(StateHasChanged);
     }
 
-    /// <summary>
-    /// 更新进度信息
-    /// </summary>
-    /// <param name="progress">进度百分比</param>
-    /// <param name="message">消息（null则保持原值）</param>
-    /// <param name="currentItem">当前处理项（null则保持原值）</param>
-    public void UpdateProgress(double progress, string? message = null, string? currentItem = null)
-    {
-        Progress = progress;
-        if (message != null)
-            Message = message;
-        if (currentItem != null)
-            CurrentItem = currentItem;
-        InvokeAsync(StateHasChanged);
-    }
+    private bool _cancelRequested;
 
-    /// <summary>
-    /// 处理取消操作
-    /// </summary>
+    // 等待识别退出后统一关闭，避免用户再次操作尚未结束的请求。
     private async Task HandleCancel()
     {
-        if (OnCancel.HasDelegate)
-        {
-            await OnCancel.InvokeAsync();
-        }
-        MudDialog.Close(DialogResult.Cancel());
-    }
-
-    /// <summary>
-    /// 关闭对话框
-    /// </summary>
-    /// <param name="success">是否成功</param>
-    public void Close(bool success = true)
-    {
-        MudDialog.Close(success ? DialogResult.Ok(true) : DialogResult.Cancel());
-    }
-
-    public void Dispose()
-    {
-        // 清理资源（如果需要）
+        if (_cancelRequested) return;
+        _cancelRequested = true;
+        await OnCancel.InvokeAsync();
     }
 }

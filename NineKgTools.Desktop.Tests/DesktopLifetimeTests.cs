@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Headless;
+using Avalonia.Input;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
 using Avalonia.Threading;
@@ -17,18 +18,30 @@ using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Cache;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Favorites;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 using NineKgTools.Core.Services.Logger;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels;
 using NineKgTools.Desktop.ViewModels.Pages;
+using NineKgTools.Desktop.ViewModels.Dialogs;
+using NineKgTools.Desktop.Views.Dialogs;
 using NineKgTools.Desktop.Views.Pages;
 using Xunit;
 
 namespace NineKgTools.Desktop.Tests;
 
-public class DesktopLifetimeTests
+// 复用 Headless 的工作线程。每次 Dispatch 仍建立独立的 Application 和 Dispatcher。
+public sealed class DesktopSession : IDisposable
+{
+    public HeadlessUnitTestSession Session { get; } =
+        HeadlessUnitTestSession.StartNew(typeof(DesktopLifetimeTests), AvaloniaTestIsolationLevel.PerTest);
+
+    public void Dispose() => Session.Dispose();
+}
+
+public class DesktopLifetimeTests(DesktopSession desktop) : IClassFixture<DesktopSession>
 {
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>()
         .UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
@@ -127,24 +140,8 @@ public class DesktopLifetimeTests
                 tabs.SelectedIndex = 1;
                 page.ToggleAllCommand.Execute(null);
 
-                async Task<FAContentDialog> WaitForConfirmationAsync(Task action)
-                {
-                    for (int i = 0; i < 200; i++)
-                    {
-                        if (action.IsCompleted)
-                        {
-                            await action;
-                            throw new InvalidOperationException("命令未等待用户确认。");
-                        }
-                        var hit = window.GetVisualDescendants().OfType<FAContentDialog>().SingleOrDefault();
-                        if (hit != null) return hit;
-                        await Task.Delay(10, ct);
-                    }
-                    throw new TimeoutException("未显示批量确认对话框。");
-                }
-
                 var cancel = page.SecondaryBatchCommand.ExecuteAsync(window.Content);
-                var dialog = await WaitForConfirmationAsync(cancel);
+                var dialog = await WaitForDialogAsync(window, cancel, ct);
                 Assert.Equal("批量丢弃", dialog.PrimaryButtonText);
                 dialog.Hide();
                 await cancel.WaitAsync(ct);
@@ -153,7 +150,7 @@ public class DesktopLifetimeTests
 
                 // 在确认框打开时替换一项。只有还与预览版本匹配的另一项可被丢弃。
                 var submit = page.SecondaryBatchCommand.ExecuteAsync(window.Content);
-                dialog = await WaitForConfirmationAsync(submit);
+                dialog = await WaitForDialogAsync(window, submit, ct);
                 await using (var db = await factory.CreateDbContextAsync(ct))
                     await db.PendingIdentifications.Where(p => p.Id == 2)
                         .ExecuteUpdateAsync(set => set.SetProperty(p => p.IdentifiedAt, DateTime.UtcNow), ct);
@@ -170,11 +167,78 @@ public class DesktopLifetimeTests
             finally { window.Close(); }
         });
 
-    private static async Task RunDesktopAsync(Func<ServiceProvider, string, CancellationToken, Task> exercise)
+    [Fact]
+    public Task ManualDialog_RejectsAnOlderFormAndKeepsTheTypedTitle() =>
+        RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var path = Path.Combine(folder, "manual.mp3");
+            await File.WriteAllTextAsync(path, "fixture", ct);
+            var files = root.GetRequiredService<ScopedOperation<FilesService>>();
+            var first = await files.RunAsync(s => s.BeginManualAddAsync(path));
+            var stale = await files.RunAsync(s => s.BeginManualAddAsync(path));
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var window = new Window { Content = new Border(), Width = 1140, Height = 840 };
+            window.Show();
+            try
+            {
+                var submit = ManualAddMediaDialog.ShowAsync(first, files, window);
+                var dialog = await WaitForDialogAsync(window, submit, ct);
+                var view = Assert.IsType<ManualAddMediaDialog>(dialog.Content);
+                var fields = Assert.IsType<ManualAddMediaDialogContext>(view.DataContext);
+                Assert.Equal(TopCategory.Audio, fields.SelectedTopCategory?.Value);
+                fields.TitleValue = "Desktop first";
+                fields.Summary = "Notes";
+                Assert.Equal("创建", dialog.PrimaryButtonText);
+                window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+                window.KeyReleaseQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+                var result = Assert.IsType<ManualAddMediaDialog.Result>(await submit.WaitAsync(TimeSpan.FromSeconds(6), ct));
+                Assert.True(result.FullyFilled);
+
+                var retry = ManualAddMediaDialog.ShowAsync(stale, files, window);
+                dialog = await WaitForDialogAsync(window, retry, ct);
+                view = Assert.IsType<ManualAddMediaDialog>(dialog.Content);
+                fields = Assert.IsType<ManualAddMediaDialogContext>(view.DataContext);
+                fields.TitleValue = "Desktop second";
+                window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+                window.KeyReleaseQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+                for (int i = 0; i < 200 && string.IsNullOrEmpty(fields.ErrorMessage); i++)
+                    await Task.Delay(10, ct);
+                Assert.Contains("已变更", fields.ErrorMessage);
+                Assert.Equal("Desktop second", fields.TitleValue);
+                Assert.False(retry.IsCompleted);
+                dialog.Hide();
+                Assert.Null(await retry.WaitAsync(ct));
+                var factory = root.GetRequiredService<IDbContextFactory<MediaDbContext>>();
+                await using var db = await factory.CreateDbContextAsync(ct);
+                var saved = await db.Audios.SingleAsync(m => m.Source!.FullPath == path, ct);
+                Assert.Equal(result.MediaId, saved.Id);
+                Assert.Equal("Desktop first", saved.Title);
+                Assert.Equal("Notes", saved.Summary);
+            }
+            finally { window.Close(); }
+        });
+
+    private static async Task<FAContentDialog> WaitForDialogAsync(Window window, Task action, CancellationToken ct)
     {
-        using var session = HeadlessUnitTestSession.StartNew(typeof(DesktopLifetimeTests));
+        for (int i = 0; i < 200; i++)
+        {
+            if (action.IsCompleted)
+            {
+                await action;
+                throw new InvalidOperationException("命令未等待用户确认。");
+            }
+            var hit = window.GetVisualDescendants().OfType<FAContentDialog>().SingleOrDefault();
+            if (hit != null) return hit;
+            await Task.Delay(10, ct);
+        }
+        throw new TimeoutException("未显示确认对话框。");
+    }
+
+
+    private async Task RunDesktopAsync(Func<ServiceProvider, string, CancellationToken, Task> exercise)
+    {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await session.Dispatch(async () =>
+        await desktop.Session.Dispatch(async () =>
         {
             var temp = Directory.CreateTempSubdirectory("ninekg-ui-");
             try

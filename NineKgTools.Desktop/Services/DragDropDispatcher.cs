@@ -205,7 +205,7 @@ public class DragDropDispatcher
 
     /// <summary>
     /// 强制 SkipCache 重新识别整个文件夹——给 IPC 命令 / SourcesPage Rescan 用。
-    /// 绕过 GetMediaByPath 的"已存在"短路，让 DLsite 重新爬取 + 重新下载图片。
+    /// 绕过 IdentifyAsync 的"已存在"短路，让 DLsite 重新爬取 + 重新下载图片。
     /// 修复历史脏数据（Media.Poster=null / cache 文件丢失）。
     /// 返回提交后的父任务 TaskId（失败返回 null）。CLI 一次性命令的调用方可拿来轮询完成。
     /// </summary>

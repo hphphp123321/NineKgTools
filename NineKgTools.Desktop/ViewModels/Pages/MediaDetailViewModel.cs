@@ -862,11 +862,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     {
         if (string.IsNullOrEmpty(FilePath)) return;
 
-        // 走 IdentificationFlowService：选项对话框 → 进度+诊断对话框 → 预览/入库（与 Web 端
-        // SourceDetailPage.HandleReidentifyAsync 行为对齐）。入库成功后 reload 当前媒体——
-        // mediaId 在重识别成功后通常不变（FilesService.AddMediaToDatabase 内部已处理 source/media
-        // 关联），但保险起见仍按 _media.Id 重载。
-        var result = await _identificationFlow.RunInteractiveAsync(FilePath, IdentificationFlowKind.Reidentify);
+        var result = await _identificationFlow.RunInteractiveAsync(FilePath, IdentificationFlowKind.Reidentify, _media?.Source);
 
         if (result == IdentificationFlowResult.Imported && _media != null)
         {

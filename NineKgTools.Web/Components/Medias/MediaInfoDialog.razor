@@ -15,6 +15,16 @@
                     @if (CanRename)
                     {
                         <MudItem xs="12" Class="px-3 py-2">
+                            @if (RefreshNotice != null)
+                            {
+                                <MudAlert Severity="Severity.Info" Class="mb-2">@RefreshNotice</MudAlert>
+                                @if (!string.IsNullOrWhiteSpace(SuggestedTitle) && SuggestedTitle != _draftTitle)
+                                {
+                                    <MudButton Disabled="@_isSaving" OnClick="@(() => _draftTitle = SuggestedTitle)">
+                                        使用识别标题
+                                    </MudButton>
+                                }
+                            }
                             <MudTextField T="string" Label="入库标题" @bind-Value="_draftTitle"
                                           Immediate="true" Required="true" RequiredError="请填写入库标题"
                                           Disabled="@_isSaving" Variant="Variant.Outlined" />

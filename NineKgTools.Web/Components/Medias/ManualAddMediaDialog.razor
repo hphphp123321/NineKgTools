@@ -39,6 +39,12 @@
             </div>
 
             <div class="nk-dialog-content manual-add-body">
+                @if (Target.ReplacesPending)
+                {
+                    <MudAlert Severity="Severity.Warning" Class="mb-2">
+                        此来源已有待入库结果。确认创建将使用手动填写的资料入库并移除该结果。
+                    </MudAlert>
+                }
                 @if (!string.IsNullOrEmpty(_errorMessage))
                 {
                     <MudAlert Severity="Severity.Error"

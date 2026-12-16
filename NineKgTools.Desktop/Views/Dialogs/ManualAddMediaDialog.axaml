@@ -39,6 +39,9 @@
                 </StackPanel>
             </Border>
 
+            <TextBlock x:Name="PendingHint" TextWrapping="Wrap" IsVisible="False"
+                       Text="此来源已有待入库结果。确认创建将使用手动填写的资料入库并移除该结果。" />
+
             <!-- 错误提示（preview2 无 InfoBar，自渲染语义色 Border 与 NineKgConfirmDialog 警告条一致） -->
             <Border IsVisible="{Binding HasError}"
                     Padding="12,8"

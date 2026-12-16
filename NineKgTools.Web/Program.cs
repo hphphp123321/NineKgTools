@@ -65,6 +65,8 @@ builder.Services.AddHttpContextAccessor(); // 添加 HttpContextAccessor 支持�
 builder.Services.AddSingleton<PasswordService>();
 builder.Services.AddScoped<UserInitializationService>();
 builder.Services.AddScoped<AuthService>();
+builder.Services.AddScoped<NineKgTools.Components.Medias.IdentificationDialogService>();
+builder.Services.AddScoped<NineKgTools.Components.Medias.ManualAddMediaHelper>();
 builder.Services.AddScoped<AuthenticationStateProvider, CookieAuthenticationStateProvider>();
 builder.Services.AddAuthorizationCore();
 

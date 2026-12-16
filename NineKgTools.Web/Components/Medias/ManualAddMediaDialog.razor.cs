@@ -5,13 +5,7 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
 using MudBlazor;
 using NineKgTools.Core.Models.Categories;
-using NineKgTools.Core.Models.Media;
-using NineKgTools.Core.Models.Media.Audio;
-using NineKgTools.Core.Models.Media.Game;
-using NineKgTools.Core.Models.Media.Picture;
 using NineKgTools.Core.Models.Media.Source;
-using NineKgTools.Core.Models.Media.Text;
-using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Utils;
 using Serilog;
@@ -36,8 +30,8 @@ public partial class ManualAddMediaDialog : ComponentBase
 {
     [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = null!;
 
-    /// <summary>要关联的媒体源。对话框内只读展示，入库时会直接挂到新建的 MediaBase 上。</summary>
-    [Parameter, EditorRequired] public MediaSource Source { get; set; } = null!;
+    [Parameter, EditorRequired] public ManualAddTarget Target { get; set; } = null!;
+    private MediaSource Source { get; set; } = null!;
 
     [Inject] private ScopedOperation<FilesService> FilesService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
@@ -108,6 +102,7 @@ public partial class ManualAddMediaDialog : ComponentBase
 
     protected override void OnInitialized()
     {
+        Source = Target.Source;
         // 预填标题为文件名（不含扩展名）
         _title = Path.GetFileNameWithoutExtension(Source.FullPath);
         if (string.IsNullOrWhiteSpace(_title))
@@ -209,42 +204,10 @@ public partial class ManualAddMediaDialog : ComponentBase
 
         try
         {
-            var top = _selectedTopCategory!.Value;
-
-            // 子分类：优先用户选的，否则 fallback 到"其他X"
-            var category = _selectedSubCategory ?? GetDefaultCategoryFor(top);
-
-            // 简介：用户填了就用，没填保留 MediaBase 默认"暂无简介"
-            var summary = string.IsNullOrWhiteSpace(_summary) ? "暂无简介" : _summary.Trim();
-
-            var baseline = new MediaBase
-            {
-                Title = _title.Trim(),
-                Category = category,
-                Source = Source,
-                Summary = summary,
-                Rating = _ratingInt
-            };
-
-            MediaBase media = top switch
-            {
-                TopCategory.Video => new VideoMedia(baseline),
-                TopCategory.Audio => new AudioMedia(baseline),
-                TopCategory.Picture => new PictureMedia(baseline),
-                TopCategory.Text => new TextMedia(baseline),
-                TopCategory.Game => new GameMedia(baseline),
-                _ => throw new InvalidOperationException($"不支持的顶层分类: {top}")
-            };
-
-            await FilesService.RunAsync(service => service.AddMediaToDatabase(media));
-
-            Log.Information(
-                "手动创建媒体成功: Id={Id}, Title={Title}, TopCategory={Top}, Category={Category}, " +
-                "FullyFilled={Full}, HasSummary={HasSummary}, Rating={Rating}",
-                media.Id, media.Title, top, category.Name,
-                HasOptionalContent, !string.IsNullOrWhiteSpace(_summary), _ratingInt);
-
-            MudDialog.Close(DialogResult.Ok(new ManualAddMediaResult(media.Id, HasOptionalContent)));
+            var draft = Target.CreateDraft(_title, _selectedTopCategory!.Value, _selectedSubCategory, _summary, _ratingInt);
+            var id = await FilesService.RunAsync(service => service.CommitAsync(draft));
+            Log.Information("手动创建媒体成功: Id={Id}, Title={Title}", id, draft.Preview.Title);
+            MudDialog.Close(DialogResult.Ok(new ManualAddMediaResult(id, HasOptionalContent)));
         }
         catch (Exception ex)
         {
@@ -254,20 +217,6 @@ public partial class ManualAddMediaDialog : ComponentBase
             StateHasChanged();
         }
     }
-
-    /// <summary>
-    /// 为每个 TopCategory 选择一个"其他X"作为默认具体分类（语义上表示"未细化"），
-    /// 用户进入 MediaPage 后可通过 CategorySelector 修改到更精确的分类。
-    /// </summary>
-    private static Category GetDefaultCategoryFor(TopCategory top) => top switch
-    {
-        TopCategory.Video => StaticCategories.OtherVideo,
-        TopCategory.Audio => StaticCategories.OtherAudio,
-        TopCategory.Picture => StaticCategories.OtherPicture,
-        TopCategory.Text => StaticCategories.OtherText,
-        TopCategory.Game => StaticCategories.OtherGame,
-        _ => StaticCategories.Unknown
-    };
 
     private static string GetTopCategoryName(TopCategory category) => category switch
     {

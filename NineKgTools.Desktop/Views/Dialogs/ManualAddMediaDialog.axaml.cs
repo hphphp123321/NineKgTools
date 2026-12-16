@@ -5,14 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using FluentAvalonia.UI.Controls;
-using NineKgTools.Core.Models.Categories;
-using NineKgTools.Core.Models.Media;
-using NineKgTools.Core.Models.Media.Audio;
-using NineKgTools.Core.Models.Media.Game;
-using NineKgTools.Core.Models.Media.Picture;
 using NineKgTools.Core.Models.Media.Source;
-using NineKgTools.Core.Models.Media.Text;
-using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Dialogs;
@@ -37,14 +30,17 @@ public partial class ManualAddMediaDialog : UserControl
     ///
     /// 入库失败时不关闭对话框，把错误显示在 InfoBar 上让用户改后重试。
     /// </summary>
-    public static async Task<Result?> ShowAsync(MediaSource source, ScopedOperation<FilesService> filesService)
+    public static async Task<Result?> ShowAsync(ManualAddTarget target, ScopedOperation<FilesService> filesService,
+        Visual? ownerVisual = null)
     {
-        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(target);
+        var source = target.Source;
         ArgumentNullException.ThrowIfNull(filesService);
 
         var ctx = new ManualAddMediaDialogContext(source);
         var view = new ManualAddMediaDialog { DataContext = ctx };
 
+        view.PendingHint.IsVisible = target.ReplacesPending;
         var dialog = new FAContentDialog
         {
             Title = BuildTitleVisual(source),
@@ -83,15 +79,11 @@ public partial class ManualAddMediaDialog : UserControl
             var deferral = args.GetDeferral();
             try
             {
-                var media = BuildMedia(ctx);
-                await filesService.RunAsync(service => service.AddMediaToDatabase(media));
-
-                Log.Information(
-                    "桌面端手动创建媒体: Id={Id}, Title={Title}, TopCategory={Top}, " +
-                    "FullyFilled={Full}",
-                    media.Id, media.Title, ctx.SelectedTopCategory!.Value, ctx.HasOptionalContent);
-
-                result = new Result(media.Id, ctx.HasOptionalContent);
+                var draft = target.CreateDraft(ctx.TitleValue, ctx.SelectedTopCategory!.Value,
+                    ctx.SelectedSubCategory, ctx.Summary, ctx.Rating);
+                var id = await filesService.RunAsync(service => service.CommitAsync(draft));
+                Log.Information("桌面端手动创建媒体: Id={Id}, Title={Title}", id, draft.Preview.Title);
+                result = new Result(id, ctx.HasOptionalContent);
             }
             catch (Exception ex)
             {
@@ -105,51 +97,13 @@ public partial class ManualAddMediaDialog : UserControl
             }
         };
 
-        await dialog.ShowAsync();
+        if (ownerVisual != null && TopLevel.GetTopLevel(ownerVisual) is { } owner)
+            await dialog.ShowAsync(owner);
+        else
+            await dialog.ShowAsync();
         return result;
     }
 
-    /// <summary>
-    /// 把 context 里的字段组装成具体子类型的 MediaBase（VideoMedia/AudioMedia/...）。
-    /// 子分类未选时 fallback 到"其他X"，简介未填时 fallback 到"暂无简介"。
-    /// </summary>
-    private static MediaBase BuildMedia(ManualAddMediaDialogContext ctx)
-    {
-        var top = ctx.SelectedTopCategory!.Value;
-        var category = ctx.SelectedSubCategory ?? GetDefaultCategoryFor(top);
-        var summary = string.IsNullOrWhiteSpace(ctx.Summary) ? "暂无简介" : ctx.Summary.Trim();
-
-        var baseline = new MediaBase
-        {
-            Title = ctx.TitleValue.Trim(),
-            Category = category,
-            Source = ctx.Source,
-            Summary = summary,
-            Rating = ctx.Rating,
-        };
-
-        return top switch
-        {
-            TopCategory.Video => new VideoMedia(baseline),
-            TopCategory.Audio => new AudioMedia(baseline),
-            TopCategory.Picture => new PictureMedia(baseline),
-            TopCategory.Text => new TextMedia(baseline),
-            TopCategory.Game => new GameMedia(baseline),
-            _ => throw new InvalidOperationException($"不支持的顶层分类: {top}"),
-        };
-    }
-
-    private static Category GetDefaultCategoryFor(TopCategory top) => top switch
-    {
-        TopCategory.Video => StaticCategories.OtherVideo,
-        TopCategory.Audio => StaticCategories.OtherAudio,
-        TopCategory.Picture => StaticCategories.OtherPicture,
-        TopCategory.Text => StaticCategories.OtherText,
-        TopCategory.Game => StaticCategories.OtherGame,
-        _ => StaticCategories.Unknown,
-    };
-
-    /// <summary>对齐 NineKgConfirmDialog / TagEditorDialog 的 Title slot 自渲染样式。</summary>
     private static Control BuildTitleVisual(MediaSource source)
     {
         IBrush iconBrush = ResourceLookup.Brush("SystemFillColorAttentionBrush") ?? Brushes.Gray;

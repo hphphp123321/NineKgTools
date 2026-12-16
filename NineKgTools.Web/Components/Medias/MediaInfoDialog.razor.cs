@@ -33,6 +33,9 @@ public partial class MediaInfoDialog : ComponentBase
     /// </summary>
     [Parameter] public bool HideConfirmButton { get; set; }
 
+    [Parameter] public string? RefreshNotice { get; set; }
+    [Parameter] public string? SuggestedTitle { get; set; }
+
     private bool _isSaving;
     private string? _errorMessage;
     private string? _draftTitle;

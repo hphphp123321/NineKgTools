@@ -5,22 +5,18 @@ using NineKgTools.Components.FileExplorer;
 using NineKgTools.Components.Medias;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
-using NineKgTools.Core.Services;
-using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
-using NineKgTools.Core.Services.Source;
 using NineKgTools.Utils;
 
 namespace NineKgTools.Pages.Medias;
 
 public partial class MediaOverviewPage : ComponentBase
 {
+    [Inject] private ManualAddMediaHelper ManualAdd { get; set; } = null!;
     [Inject] private IDbContextFactory<MediaDbContext> DbContextFactory { get; set; } = null!;
     [Inject] private NavigationManager NavigationManager { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
     [Inject] private IDialogService DialogService { get; set; } = null!;
-    [Inject] private ScopedOperation<SourceService> SourceService { get; set; } = null!;
-    [Inject] private ScopedOperation<MediaService> MediaService { get; set; } = null!;
 
     [Parameter] public string? Category { get; set; }
 
@@ -241,7 +237,6 @@ public partial class MediaOverviewPage : ComponentBase
             return;
 
         // 第 3 步：交给共享 Helper 处理重复检测、对话框、导航
-        await ManualAddMediaHelper.OpenByPathAsync(
-            selectedPath, DialogService, SourceService, MediaService, Snackbar, NavigationManager);
+        await ManualAdd.OpenByPathAsync(selectedPath);
     }
 }

@@ -5,9 +5,7 @@ using NineKgTools.Components.Medias;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Models.Categories;
-using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
-using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Files.Interfaces;
 using NineKgTools.Core.Services.Media;
@@ -18,15 +16,15 @@ namespace NineKgTools.Pages.Sources;
 
 public partial class UnknownPage : ComponentBase
 {
+    [Inject] private ManualAddMediaHelper ManualAdd { get; set; } = null!;
+    [Inject] private IdentificationDialogService IdentificationDialogs { get; set; } = null!;
     [Inject] private ScopedOperation<SourceService> SourceService { get; set; } = default!;
     [Inject] private ScopedOperation<FilesService> FilesService { get; set; } = default!;
     [Inject] private ScopedOperation<PendingIdentificationService> PendingIdentificationService { get; set; } = default!;
     [Inject] private PendingBatchService Batches { get; set; } = default!;
     [Inject] private IDialogService DialogService { get; set; } = default!;
     [Inject] private ISnackbar Snackbar { get; set; } = default!;
-    [Inject] private Config Config { get; set; } = default!;
     [Inject] private IFileExplorerService FileExplorerService { get; set; } = default!;
-    [Inject] private NavigationManager NavigationManager { get; set; } = default!;
 
     /// <summary>
     /// 查询参数 ?tab= —— 支持从主页"待处理"卡片或其它入口直接落到指定 Tab：
@@ -260,131 +258,12 @@ public partial class UnknownPage : ComponentBase
     /// </summary>
     private async Task HandleIdentifyMediaAsync(MediaSource source)
     {
-        var initOptions = Config.Identification.ToIdentificationOptions();
-        initOptions.AutoAddToDatabase = false;
-
-        var parameters = new DialogParameters
-        {
-            { "SourcePath", source.FullPath },
-            { "InitialOptions", initOptions }
-        };
-
-        var options = new DialogOptions
-        {
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true,
-            CloseButton = true,
-            CloseOnEscapeKey = true,
-            Position = DialogPosition.Center
-        };
-
-        var dialog = await DialogService.ShowAsync<IdentificationOptionsDialog>("识别选项配置", parameters, options);
-        var result = await dialog.Result;
-
-        if (result == null || result.Canceled)
-            return;
-
-        var identificationOptions = result.Data as Core.Models.Identification.IdentificationOptions;
-        if (identificationOptions == null)
-        {
-            Snackbar.Add("获取识别选项失败", Severity.Error);
-            return;
-        }
-
-        using var cancellationTokenSource = new CancellationTokenSource();
-        var progressReporter = new DialogProgressReporter();
-
-        var loadingParameters = new DialogParameters
-        {
-            {
-                "OnCancel", EventCallback.Factory.Create(this, () =>
-                {
-                    cancellationTokenSource.Cancel();
-                    Snackbar.Add("已请求取消识别", Severity.Info);
-                })
-            }
-        };
-
-        var loadingOptions = new DialogOptions
-        {
-            NoHeader = true,
-            CloseButton = false,
-            CloseOnEscapeKey = false,
-            Position = DialogPosition.Center
-        };
-
-        var loadingDialogRef =
-            await DialogService.ShowAsync<IdentificationLoadingDialog>("", loadingParameters, loadingOptions);
-        var dialogInstance = loadingDialogRef.Dialog as IdentificationLoadingDialog;
-
-        progressReporter.OnProgress += (entry) =>
-        {
-            dialogInstance?.HandleProgress(entry);
-        };
-
-        try
-        {
-            var media = await FilesService.RunAsync(service => service.GetMediaByPath(source.FullPath, identificationOptions, progressReporter,
-                cancellationTokenSource.Token));
-            loadingDialogRef.Close();
-
-            if (media != null)
-            {
-                await ShowMediaInfoDialogAsync(media);
-                await LoadUnprocessedSourcesAsync();
-            }
-            else
-            {
-                Snackbar.Add($"无法识别: {source.FullPath}", Severity.Warning);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            loadingDialogRef.Close();
-            Snackbar.Add("识别已取消", Severity.Info);
-        }
-        catch (Exception ex)
-        {
-            loadingDialogRef.Close();
-            Log.Error(ex, "识别媒体失败: {Path}", source.FullPath);
-            Snackbar.Add($"识别失败: {ex.Message}", Severity.Error);
-        }
+        await IdentificationDialogs.IdentifyAsync(source.FullPath, source, refresh: source.Identified);
+        await LoadAllAsync();
     }
 
-    /// <summary>
-    /// 【待识别 Tab】手动添加媒体 —— 跳过识别流程，让用户只填最少信息（标题 + TopCategory）
-    /// 就创建一个空的 MediaBase 并直接入库，成功后跳转到 MediaPage 编辑模式补齐其他字段。
-    /// 场景：识别源搜不到该作品（个人录制、冷门资源等）。
-    /// </summary>
-    private async Task HandleManualAddMediaAsync(MediaSource source)
-    {
-        var parameters = new DialogParameters
-        {
-            { nameof(ManualAddMediaDialog.Source), source }
-        };
-        var options = new DialogOptions
-        {
-            MaxWidth = MaxWidth.Small,
-            FullWidth = true,
-            CloseButton = true,
-            CloseOnEscapeKey = true,
-            Position = DialogPosition.Center
-        };
-
-        var dialog = await DialogService.ShowAsync<ManualAddMediaDialog>(
-            "手动添加媒体", parameters, options);
-        var result = await dialog.Result;
-
-        if (result is { Canceled: false, Data: ManualAddMediaResult ok })
-        {
-            Snackbar.Add(
-                ok.FullyFilled ? "已创建媒体" : "已创建媒体，即将进入编辑",
-                Severity.Success);
-            var suffix = ok.FullyFilled ? string.Empty : "?edit=true";
-            NavigationManager.NavigateTo($"/media/{ok.MediaId}{suffix}");
-        }
-        // 跳转后本页卸载，无需 LoadAllAsync；取消则保持列表不变
-    }
+    private Task HandleManualAddMediaAsync(MediaSource source) =>
+        ManualAdd.OpenByPathAsync(source.FullPath, source.Id);
 
     /// <summary>
     /// 加入识别队列
@@ -402,7 +281,7 @@ public partial class UnknownPage : ComponentBase
     /// </summary>
     private async Task HandlePendingPreviewAsync(MediaDraft draft)
     {
-        await ShowMediaInfoDialogAsync(draft.Preview, draft);
+        await IdentificationDialogs.ShowPreviewAsync(draft);
         await LoadAllAsync();
     }
 
@@ -522,38 +401,6 @@ public partial class UnknownPage : ComponentBase
         {
             Log.Error(ex, "丢弃识别结果失败: {Path}", source.FullPath);
             Snackbar.Add($"丢弃失败: {ex.Message}", Severity.Error);
-        }
-    }
-
-    /// <summary>
-    /// 显示媒体信息对话框。对话框内部会处理入库操作，显示加载/错误状态，
-    /// 成功则关闭并返回 Ok；本方法只在成功后显示成功提示。
-    /// </summary>
-    private async Task ShowMediaInfoDialogAsync(MediaBase media, MediaDraft? draft = null)
-    {
-        var parameters = new DialogParameters
-        {
-            { nameof(MediaInfoDialog.Media), media },
-            {
-                nameof(MediaInfoDialog.OnConfirmAsync),
-                new Func<MediaBase, Task>(m => FilesService.RunAsync(service =>
-                    draft == null ? service.AddMediaToDatabase(m) : service.CommitAsync(draft)))
-            }
-        };
-        var options = new DialogOptions
-        {
-            CloseButton = true,
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true,
-            Position = DialogPosition.Center
-        };
-
-        var dialog = await DialogService.ShowAsync<MediaInfoDialog>("媒体信息", parameters, options);
-        var result = await dialog.Result;
-
-        if (result is { Canceled: false })
-        {
-            Snackbar.Add($"添加媒体到数据库成功: {media.Title}", Severity.Success);
         }
     }
 

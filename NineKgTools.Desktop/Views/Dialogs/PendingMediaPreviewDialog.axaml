@@ -13,6 +13,8 @@
                     CornerRadius="{DynamicResource OverlayCornerRadius}"
                     Background="{DynamicResource LayerFillColorDefaultBrush}">
                 <StackPanel Spacing="6">
+                    <TextBlock x:Name="RefreshHint" TextWrapping="Wrap" IsVisible="False" />
+                    <Button x:Name="UseSuggestion" Content="使用识别标题" IsVisible="False" />
                     <TextBox x:Name="ImportTitle" Text="{Binding Title, Mode=OneTime}"
                              PlaceholderText="入库标题" AutomationProperties.Name="入库标题" />
                     <TextBlock Text="{Binding SourcePath}"

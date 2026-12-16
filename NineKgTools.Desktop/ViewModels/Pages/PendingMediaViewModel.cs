@@ -212,7 +212,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
         // 走 IdentificationFlowService：选项 → 进度+诊断 → 预览/入库。
         // 入库成功（Imported）该行就会从"待识别"列表消失——刷新两个 Tab。
         // 其他结果（取消 / 未匹配 / 用户拒绝）不影响状态，不需要刷新（页面已经在最新态）。
-        var result = await _identificationFlow.RunInteractiveAsync(item.FullPath, IdentificationFlowKind.FirstTime);
+        var result = await _identificationFlow.RunInteractiveAsync(item.FullPath, IdentificationFlowKind.FirstTime, item.Source);
 
         if (result == IdentificationFlowResult.Imported)
         {
@@ -227,7 +227,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
 
         // Helper 内部已处理：路径重复检测 → 对话框 → 入库 → 打开 MediaDetailWindow
         // 失败已经在 Helper 里 Log + InfoBar 提示，这里只关心成功后刷新两个 Tab
-        var newId = await _manualAdd.OpenByPathAsync(item.FullPath);
+        var newId = await _manualAdd.OpenByPathAsync(item.FullPath, item.SourceId);
         if (newId.HasValue)
         {
             // 入库后该 MediaSource 通常会变 Identified=true && InDatabase=true，
@@ -287,9 +287,9 @@ public partial class PendingMediaViewModel : PageViewModelBase
         if (item is null) return;
 
         // 走 IdentificationFlowService：选项 → 进度+诊断 → 预览/入库。Reidentify 语义会自动
-        // 把 SkipCache=true 预填进选项。入库成功 → 旧 Pending 行被 AddMediaToDatabase 清理 + source
+        // 把 SkipCache=true 预填进选项。入库成功 → 旧 Pending 行被 CommitAsync 清理 + source
         // 标 InDatabase=true，该行从"待入库"列表消失。用户取消预览（UserDeclined）则旧 Pending 行还在。
-        var result = await _identificationFlow.RunInteractiveAsync(item.FullPath, IdentificationFlowKind.Reidentify);
+        var result = await _identificationFlow.RunInteractiveAsync(item.FullPath, IdentificationFlowKind.Reidentify, item.Source);
 
         if (result == IdentificationFlowResult.Imported)
         {

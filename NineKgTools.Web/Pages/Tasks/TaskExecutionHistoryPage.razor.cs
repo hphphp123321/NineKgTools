@@ -3,23 +3,17 @@ using MudBlazor;
 using NineKgTools.Components.Medias;
 using NineKgTools.Components.Tasks;
 using NineKgTools.Core.Models.Tasks;
-using NineKgTools.Core.Services;
-using NineKgTools.Core.Services.Configs;
-using NineKgTools.Core.Services.Files;
-using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tasks;
-using NineKgTools.Utils;
 using Serilog;
 
 namespace NineKgTools.Pages.Tasks;
 
 public partial class TaskExecutionHistoryPage : ComponentBase, IDisposable
 {
+    [Inject] private IdentificationDialogService IdentificationDialogs { get; set; } = null!;
     [Inject] private UnifiedTaskService TaskService { get; set; } = null!;
     [Inject] private IDialogService DialogService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
-    [Inject] private Config Config { get; set; } = null!;
-    [Inject] private ScopedOperation<FilesService> FilesService { get; set; } = null!;
 
     private List<TaskExecutionInfo> _allHistory = new();
     private List<TaskExecutionInfo> _filteredHistory = new();
@@ -154,133 +148,8 @@ public partial class TaskExecutionHistoryPage : ComponentBase, IDisposable
             return;
         }
 
-        var initOptions = Config.Identification.ToIdentificationOptions();
-        initOptions.AutoAddToDatabase = false;
-
-        // 1. 打开IdentificationOptionsDialog让用户配置识别选项
-        var parameters = new DialogParameters
-        {
-            { "SourcePath", info.SourcePath },
-            { "InitialOptions", initOptions }
-        };
-
-        var options = new DialogOptions
-        {
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true,
-            CloseButton = true,
-            CloseOnEscapeKey = true,
-            Position = DialogPosition.Center
-        };
-
-        var dialog = await DialogService.ShowAsync<IdentificationOptionsDialog>("识别选项配置", parameters, options);
-        var result = await dialog.Result;
-
-        // 用户取消配置
-        if (result == null || result.Canceled)
-            return;
-
-        var identificationOptions = result.Data as Core.Models.Identification.IdentificationOptions;
-        if (identificationOptions == null)
-        {
-            Snackbar.Add("获取识别选项失败", Severity.Error);
-            return;
-        }
-
-        // 创建取消令牌源
-        using var cancellationTokenSource = new System.Threading.CancellationTokenSource();
-
-        // 创建进度报告器
-        var progressReporter = new DialogProgressReporter();
-
-        // 2. 显示识别进度对话框（带进度条和取消按钮）
-        var loadingParameters = new DialogParameters
-        {
-            { "OnCancel", EventCallback.Factory.Create(this, () =>
-                {
-                    cancellationTokenSource.Cancel();
-                    Snackbar.Add("已请求取消识别", Severity.Info);
-                })
-            }
-        };
-
-        var loadingOptions = new DialogOptions
-        {
-            NoHeader = true,
-            CloseButton = false,
-            CloseOnEscapeKey = false,
-            Position = DialogPosition.Center
-        };
-
-        var loadingDialogRef = await DialogService.ShowAsync<IdentificationLoadingDialog>("", loadingParameters, loadingOptions);
-
-        // 获取对话框实例以便更新进度
-        var dialogInstance = loadingDialogRef.Dialog as IdentificationLoadingDialog;
-
-        // 订阅进度更新事件
-        progressReporter.OnProgress += (entry) =>
-        {
-            dialogInstance?.HandleProgress(entry);
-        };
-
-        // 3. 调用识别服务
-        try
-        {
-            var media = await FilesService.RunAsync(service => service.GetMediaByPath(info.SourcePath, identificationOptions, progressReporter, cancellationTokenSource.Token));
-
-            // 关闭加载对话框
-            loadingDialogRef.Close();
-
-            if (media != null)
-            {
-                // 显示媒体信息对话框 —— 由对话框自身完成入库流程并反馈状态
-                var mediaParameters = new DialogParameters
-                {
-                    { nameof(MediaInfoDialog.Media), media },
-                    {
-                        nameof(MediaInfoDialog.OnConfirmAsync),
-                        new Func<Core.Models.Media.MediaBase, Task>(async m => await FilesService.RunAsync(service => service.AddMediaToDatabase(m)))
-                    }
-                };
-
-                var mediaOptions = new DialogOptions
-                {
-                    CloseButton = true,
-                    MaxWidth = MaxWidth.Medium,
-                    FullWidth = true,
-                    Position = DialogPosition.Center
-                };
-
-                var mediaDialog = await DialogService.ShowAsync<MediaInfoDialog>("媒体信息", mediaParameters, mediaOptions);
-                var mediaResult = await mediaDialog.Result;
-                if (mediaResult is { Canceled: false })
-                {
-                    Snackbar.Add($"添加媒体到数据库成功: {media.Title}", Severity.Success);
-                }
-            }
-            else
-            {
-                Snackbar.Add("无法识别该文件", Severity.Warning);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // 关闭加载对话框
-            loadingDialogRef.Close();
-
-            Log.Information("识别已被用户取消: {Path}", info.SourcePath);
-            Snackbar.Add("识别已取消", Severity.Info);
-        }
-        catch (Exception ex)
-        {
-            // 关闭加载对话框
-            loadingDialogRef.Close();
-
-            Log.Error(ex, "识别媒体失败: {Path}", info.SourcePath);
-            Snackbar.Add("识别失败，请重试", Severity.Error);
-        }
+        await IdentificationDialogs.IdentifyAsync(info.SourcePath);
     }
-
 
     public void Dispose()
     {

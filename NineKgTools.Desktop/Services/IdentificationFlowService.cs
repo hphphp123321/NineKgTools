@@ -5,7 +5,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using NineKgTools.Core.Models.Identification;
-using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Configs;
@@ -22,7 +21,7 @@ namespace NineKgTools.Desktop.Services;
 /// 桌面端"交互式识别"共享流程：选项对话框（A）→ 进度+诊断对话框（B）→ 预览/入库对话框（C）。
 ///
 /// 与 Web 端 <c>UnknownPage.HandleIdentifyMediaAsync</c> / <c>SourceDetailPage.HandleReidentifyAsync</c>
-/// 行为对齐：调 <see cref="FilesService.GetMediaByPath"/> 同步等结果（不是 fire-and-forget Hangfire 队列）；
+/// 行为对齐：调 <see cref="FilesService.IdentifyForPreviewAsync"/> 同步等结果（不是 fire-and-forget Hangfire 队列）；
 /// 识别期间通过 <see cref="IdentificationDiagnosticsContext"/> 自开作用域采集诊断，实时反馈到 B 对话框。
 ///
 /// 调用方：
@@ -47,7 +46,8 @@ public class IdentificationFlowService
     /// 跑一次完整流程。返回 <see cref="IdentificationFlowResult"/> 让调用方按结果刷新 UI。
     /// 错误均已 Log，UI 侧脱敏文案由调用方决定（通常 Serilog 已足够）。
     /// </summary>
-    public async Task<IdentificationFlowResult> RunInteractiveAsync(string path, IdentificationFlowKind kind)
+    public async Task<IdentificationFlowResult> RunInteractiveAsync(string path, IdentificationFlowKind kind,
+        MediaSource? expectedSource = null)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -105,7 +105,7 @@ public class IdentificationFlowService
             catch (Exception ex) { Log.Warning(ex, "取消识别请求异常：{Path}", path); }
         });
 
-        MediaBase? media = null;
+        IdentificationPreview? preview = null;
         Exception? identifyError = null;
         var wasCanceled = false;
 
@@ -115,7 +115,9 @@ public class IdentificationFlowService
         {
             try
             {
-                media = await _filesService.RunAsync(service => service.GetMediaByPath(path, options, reporter, cts.Token));
+                preview = await _filesService.RunAsync(service =>
+                    service.IdentifyForPreviewAsync(path, options, reporter, cts.Token, expectedSource));
+                cts.Token.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException)
             {
@@ -129,28 +131,31 @@ public class IdentificationFlowService
         }
 
         diagnostics.EndTime = DateTime.UtcNow;
+        var media = preview?.Media;
         if (media == null && diagnostics.OverallFailureReason == null)
         {
             diagnostics.OverallFailureReason = wasCanceled
                 ? "用户取消"
-                : (identifyError != null ? "识别异常" : "未能匹配任何网站");
+                : preview?.Outcome.FailureReason ?? "识别异常";
         }
 
         await handle.CloseAsync();
 
         if (wasCanceled) return IdentificationFlowResult.Canceled;
-        if (identifyError != null) return IdentificationFlowResult.Failed;
-        if (media == null)
+        if (preview == null || media == null || identifyError != null)
         {
-            Log.Information("识别未能匹配：{Path}", path);
-            return IdentificationFlowResult.NoMatch;
+            var message = preview?.FailureMessage ?? "识别失败，请稍后重试。";
+            await NineKgConfirmDialog.ShowAsync(null, "未能识别", message, confirmText: "知道了", cancelText: "");
+            return preview?.Outcome is IdentificationOutcome.NoMatch
+                ? IdentificationFlowResult.NoMatch : IdentificationFlowResult.Failed;
         }
 
         // ============= 步骤 3：预览 + 用户确认入库 =============
         bool approve;
         try
         {
-            approve = await PendingMediaPreviewDialog.ShowAsync(media, media.Source);
+            approve = await PendingMediaPreviewDialog.ShowAsync(media, media.Source, preview.Draft?.RefreshNotice,
+                preview.Draft?.SuggestedTitle);
         }
         catch (Exception ex)
         {
@@ -158,6 +163,7 @@ public class IdentificationFlowService
             return IdentificationFlowResult.Failed;
         }
 
+        if (preview.Draft == null) return IdentificationFlowResult.Existing;
         if (!approve)
         {
             // 用户在预览界面取消——与 Web 行为一致：识别结果丢弃，不保留 Pending（Web 也是这样）
@@ -167,7 +173,7 @@ public class IdentificationFlowService
 
         try
         {
-            await _filesService.RunAsync(service => service.AddMediaToDatabase(media));
+            await _filesService.RunAsync(service => service.CommitAsync(preview.Draft));
             Log.Information("交互式识别入库成功：{Title} ({Path})", media.Title, path);
             return IdentificationFlowResult.Imported;
         }
@@ -216,6 +222,9 @@ public enum IdentificationFlowResult
 
     /// <summary>识别成功但用户在预览阶段拒绝入库</summary>
     UserDeclined,
+
+    /// <summary>已查阅正式媒体，无需提交</summary>
+    Existing,
 
     /// <summary>识别成功且用户确认入库——调用方应刷新列表</summary>
     Imported,

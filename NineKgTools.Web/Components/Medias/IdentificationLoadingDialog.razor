@@ -44,12 +44,12 @@
             }
 
             <!-- 取消按钮 -->
-            <MudButton OnClick="HandleCancel"
+            <MudButton OnClick="HandleCancel" Disabled="@_cancelRequested"
                        Variant="Variant.Outlined"
                        Color="Color.Error"
                        Class="mt-4 align-self-center"
                        StartIcon="@Icons.Material.Filled.Cancel">
-                取消
+                @(_cancelRequested ? "正在取消…" : "取消")
             </MudButton>
         </MudContainer>
     </DialogContent>
