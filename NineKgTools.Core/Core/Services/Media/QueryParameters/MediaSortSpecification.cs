@@ -38,12 +38,7 @@ public class MediaSortSpecification(
 {
     public IQueryable<MediaBase> Apply(IQueryable<MediaBase> query)
     {
-        if (sortOption is MediaSortOption.FavoriteTimeAsc or MediaSortOption.FavoriteTimeDesc)
-        {
-            return ApplyFavoriteTimeSort(query);
-        }
-
-        query = sortOption switch
+        var ordered = sortOption switch
         {
             MediaSortOption.IdAsc => query.OrderBy(m => m.Id),
             MediaSortOption.IdDesc => query.OrderByDescending(m => m.Id),
@@ -59,17 +54,22 @@ public class MediaSortSpecification(
             MediaSortOption.LastOpenDateDesc => query.OrderByDescending(m => m.LastOpenDate),
             MediaSortOption.RatingAsc => query.OrderBy(m => m.Rating),
             MediaSortOption.RatingDesc => query.OrderByDescending(m => m.Rating),
+            MediaSortOption.FavoriteTimeAsc or MediaSortOption.FavoriteTimeDesc => ApplyFavoriteTimeSort(query),
             _ => query.OrderBy(m => m.Title)
         };
 
-        return query;
+        // 拆分查询的每条 SQL 必须取到同一页。Id 和 Title 已有唯一约束，其余排序用 Id 打破平局。
+        return sortOption is MediaSortOption.IdAsc or MediaSortOption.IdDesc
+            or MediaSortOption.TitleAsc or MediaSortOption.TitleDesc
+            ? ordered
+            : ordered.ThenBy(m => m.Id);
     }
 
     /// <summary>
     /// 按收藏时间排序：对每个媒体做关联子查询取其在（指定）收藏夹中最新的 CreatedTime。
     /// 未被收藏的媒体收藏时间为 null——升序排最前、降序排最后（SQLite NULL 排序默认行为）。
     /// </summary>
-    private IQueryable<MediaBase> ApplyFavoriteTimeSort(IQueryable<MediaBase> query)
+    private IOrderedQueryable<MediaBase> ApplyFavoriteTimeSort(IQueryable<MediaBase> query)
     {
         if (favoriteLinks == null)
         {
