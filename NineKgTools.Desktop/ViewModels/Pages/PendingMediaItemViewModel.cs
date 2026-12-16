@@ -3,6 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 
 namespace NineKgTools.Desktop.ViewModels.Pages;
@@ -15,7 +16,8 @@ public partial class PendingMediaItemViewModel : ObservableObject
     public MediaSource Source { get; }
 
     /// <summary>待入库 Tab：识别得到的媒体（来自 PendingIdentification.MediaBaseJson 反序列化）</summary>
-    public MediaBase? IdentifiedMedia { get; }
+    public MediaDraft? Draft { get; }
+    public MediaBase? IdentifiedMedia => Draft?.Preview;
 
     public int SourceId => Source.Id;
     public string FullPath => Source.FullPath;
@@ -70,9 +72,7 @@ public partial class PendingMediaItemViewModel : ObservableObject
     [ObservableProperty]
     private bool _isSelected;
 
-    public PendingMediaItemViewModel(MediaSource source, MediaBase? identifiedMedia = null)
-    {
-        Source = source;
-        IdentifiedMedia = identifiedMedia;
-    }
+    public PendingMediaItemViewModel(MediaSource source) => Source = source;
+
+    public PendingMediaItemViewModel(MediaDraft draft) : this(draft.Source) => Draft = draft;
 }

@@ -28,17 +28,47 @@ public class SourceService
             .SingleOrDefaultAsync(m => m.FullPath == mediaSource.FullPath);
     }
 
-    // 界面操作可能跨多个作用域。识别前以数据库中的正式关联为准。
-    internal Task<MediaSource?> GetSourceSnapshotAsync(string path, CancellationToken ct) =>
-        _dbContext.MediaSources.AsNoTracking().Include(s => s.MediaBase)
-            .SingleOrDefaultAsync(s => s.FullPath == path, ct);
-
-    // 调用方持有写事务。在预览期间被移除或丢弃的来源不能由旧结果重新创建。
-    internal static void ValidateSnapshot(MediaSource snapshot, MediaSource? current)
+    // 同一条 SQL 取得来源、正式关联和待入库版本。快照不持有 EF 导航。
+    internal async Task<MediaSource> ReadForIdentificationAsync(MediaSource candidate, CancellationToken ct)
     {
-        if (snapshot.Id == 0) return;
-        if (current == null || current.Id != snapshot.Id || (snapshot.Identified && !current.Identified))
+        var row = await _dbContext.MediaSources.AsNoTracking().Where(s => s.FullPath == candidate.FullPath)
+            .Select(s => new
+            {
+                Source = s, Media = s.MediaBase,
+                Pending = _dbContext.PendingIdentifications.FirstOrDefault(p => p.MediaSourceId == s.Id)
+            }).SingleOrDefaultAsync(ct);
+        var source = row?.Source ?? candidate;
+        source.MediaBase = row?.Media;
+        source.Revision = SourceRevision.Read(source, row?.Pending);
+        return source;
+    }
+
+    // 在写事务中验证。旧预览不能消费后来替换的草稿，也不能在删除后复活来源。
+    internal static void ValidateSnapshot(MediaSource snapshot, MediaSource? current, PendingIdentification? pending)
+    {
+        var version = SourceRevision.Read(current, pending);
+        if (current != null && !version.IsConsistent(current))
+            throw new MediaConflictException("来源和入库记录状态不一致，请核对后重试。");
+
+        if (snapshot.Revision is { } expected)
+        {
+            if (expected != version)
+                throw new MediaConflictException("来源或待入库结果已变更，请刷新后重试。");
+        }
+        else if (snapshot.Id != 0 && (current == null || current.Id != snapshot.Id ||
+            (snapshot.Identified && !current.Identified)))
             throw new MediaConflictException("来源已移除或状态已变更，请刷新后重试。");
+    }
+
+    internal async Task RememberUnmatchedAsync(string path, CancellationToken ct)
+    {
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+        if (!await _dbContext.MediaSources.AnyAsync(s => s.FullPath == path, ct))
+        {
+            _dbContext.MediaSources.Add(new MediaSource(path));
+            await _dbContext.SaveChangesAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
     }
 
     /// <summary>

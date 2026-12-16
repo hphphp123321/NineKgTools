@@ -1,5 +1,4 @@
-﻿using System.ComponentModel;
-using Microsoft.Extensions.DependencyInjection;
+﻿using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Identification;
@@ -8,7 +7,6 @@ using NineKgTools.Core.Services.Tasks.Interfaces;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Images;
 using NineKgTools.Core.Services.Media;
-using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
@@ -36,7 +34,7 @@ public class FilesService
     public FilesService(Config config, SourceService sourceService,
         WebsiteService websiteService, MediaService mediaService,
         UnifiedTaskService taskService,
-        TaskProgressService taskProgressService, IServiceScopeFactory serviceScopeFactory,
+        IServiceScopeFactory serviceScopeFactory,
         MonitorService monitorService)
     {
         _taskService = taskService;
@@ -124,189 +122,100 @@ public class FilesService
         return task.TaskId;
     }
 
-    /// <summary>
-    /// 【对内接口 - 仅供 Task 层使用】
-    /// 通过路径识别媒体信息，执行实际的网站查询和识别操作
-    /// </summary>
-    /// <param name="path"> 文件路径 </param>
-    /// <param name="options"> 识别选项配置 </param>
-    /// <param name="progressReporter"> 进度报告器（可选） </param>
-    /// <param name="cancellationToken"> 取消令牌 </param>
-    /// <returns> 媒体信息 </returns>
-    /// <remarks>
-    /// 此方法是核心识别逻辑，由 SingleSourceIdentificationTask 和 BatchSourceIdentificationTask 调用。
-    /// 前端应使用 IdentifySingleMedia 或 IdentifyBatchMedia 提交任务到队列。
-    /// </remarks>
-    [EditorBrowsable(EditorBrowsableState.Advanced)]  // 在 IDE 中隐藏此方法
-    public async Task<MediaBase?> GetMediaByPath(string path, IdentificationOptions? options, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    /// <summary>只识别，不写媒体库。后台和交互预览共用同一次站点查询。</summary>
+    public async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options = null,
+        IProgressReporter? reporter = null, CancellationToken cancellationToken = default)
     {
-        // 通知识别开始
-        if (progressReporter != null)
-        {
-            await progressReporter.StartAsync($"识别媒体: {Path.GetFileName(path)}", 1);
-        }
-
-        try
-        {
-        // 检查是否已取消
         cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(path) || options?.Strategy != IdentificationStrategy.Manual && !IsValidMediaSource(path))
+            return new IdentificationOutcome.Unavailable("文件名不合法或已被过滤。", false);
 
-        // 如果提供了识别选项并且是手动模式，使用手动识别流程
-        if (options != null && options.Strategy == IdentificationStrategy.Manual)
-        {
-            if (progressReporter != null)
-            {
-                await progressReporter.DebugAsync("使用手动识别模式", path);
-            }
-            return await HandleManualIdentificationWithProgress(path, options, progressReporter, cancellationToken);
-        }
+        var source = await _sourceService.ReadForIdentificationAsync(MediaSourceFactory.Create(path), cancellationToken);
+        if (source.Revision?.IsConsistent(source) != true)
+            return new IdentificationOutcome.Unavailable("来源和正式记录状态不一致，请核对。", false);
 
-        if (!IsValidMediaSource(path))
-        {
-            if (progressReporter != null)
-            {
-                await progressReporter.WarningAsync("文件名不合法，跳过处理", null, path);
-            }
-            Log.Debug("文件名不合法，跳过处理: {FileName}", path);
-            return null;
-        }
+        var refresh = options?.SkipCache == true ||
+            options?.Strategy is IdentificationStrategy.ForceRefresh or IdentificationStrategy.Manual;
+        if (!refresh && source.MediaBase is { } media)
+            return new IdentificationOutcome.Existing(media.Id, media.Title, media.GetType().Name);
 
-        var mediaSource = MediaSourceFactory.Create(path);
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"解析媒体源: {mediaSource.GetFileName()}", path);
-        }
-
-        // 如果提供了识别选项，将选项信息附加到MediaSource
-        if (options != null)
-        {
-            AttachOptionsToMediaSource(mediaSource, options);
-        }
-
-        var mediaDbSource = await _sourceService.GetSourceSnapshotAsync(mediaSource.FullPath, cancellationToken);
-        if (mediaDbSource != null)
-        {
-            // 根据识别策略决定是否使用缓存
-            if (options?.SkipCache == true || options?.Strategy == IdentificationStrategy.ForceRefresh)
-            {
-                if (progressReporter != null)
-                {
-                    await progressReporter.InfoAsync("根据识别选项跳过缓存，重新识别", 20, path);
-                }
-                Log.Information("根据识别选项跳过缓存，重新识别媒体: {Path}", path);
-            }
-            else if (mediaDbSource is { InDatabase: true, MediaBase: not null })
-            {
-                using var readScope = _serviceScopeFactory.CreateScope();
-                var services = readScope.ServiceProvider;
-                var dbMedia = await services.GetRequiredService<MediaService>().GetMediaAsync(mediaDbSource.MediaBase.Id);
-                // .cache 漂移修复：用户关进程重启 / 清缓存 / 复制数据目录漏文件后，
-                // 数据库 Image 记录还在但 cache 文件丢失。短路返回前按需重建。
-                if (dbMedia == null) return null;
-                dbMedia.CacheOnly = options?.Strategy == IdentificationStrategy.CacheOnly;
-                if (!dbMedia.CacheOnly)
-                {
-                    await services.GetRequiredService<ImageService>().EnsureMediaImagesAsync(dbMedia);
-                }
-                if (progressReporter != null)
-                {
-                    await progressReporter.SuccessAsync($"使用缓存: {dbMedia.Title}", 100, path);
-                }
-                Log.Debug("媒体源：{MediaSourceFullPath} 已经存在并且已处理，对应媒体: {MediaTtile}", mediaSource.FullPath,
-                    dbMedia.Title);
-                return dbMedia;
-            }
-
-            mediaSource = mediaDbSource; // 用数据库中的数据覆盖，重新解析
-        }
-
-        // 更新进度：正在查询网站
-        if (progressReporter != null)
-        {
-            await progressReporter.InfoAsync("正在查询网站数据...", 50, path);
-        }
-
-        // 传递识别选项、进度报告器和CancellationToken到WebsiteService
-        var media = await _websiteService.GetMediaInfoAsync(mediaSource, options, progressReporter, cancellationToken);
-
-        // 通知完成或失败
-        if (progressReporter != null)
-        {
-            if (media != null)
-            {
-                await progressReporter.CompleteAsync($"识别成功: {media.Title}", 1, 0);
-            }
-            else
-            {
-                await progressReporter.FailAsync("未能识别媒体信息");
-            }
-        }
-
-        // 识别失败时，将媒体源保存到数据库（标记为未识别、未入库），以便在待处理页面中显示
-        if (media == null && mediaDbSource == null && options?.Strategy != IdentificationStrategy.CacheOnly)
-        {
-            mediaSource.Identified = false;
-            mediaSource.InDatabase = false;
-            await _sourceService.AddMediaSourceAsync(mediaSource);
-        }
-
-        return media;
-        }
-        catch (Exception ex)
-        {
-            // 通知失败
-            if (progressReporter != null)
-            {
-                await progressReporter.FailAsync($"识别失败: {ex.Message}", ex);
-            }
-
-            Log.Error(ex, "识别媒体时发生错误: {Path}", path);
-            throw;
-        }
+        if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
+        return await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
     }
 
-    /// <summary>
-    /// 将媒体信息添加到数据库中（正式入库）。
-    /// 会把对应 MediaSource 的 Identified 和 InDatabase 标记为 true，
-    /// 并清理可能存在的 PendingIdentification 行。
-    /// </summary>
-    /// <param name="media"> 媒体信息 </param>
-    /// <param name="cancellationToken"> 取消令牌 </param>
-    public async Task AddMediaToDatabase(MediaBase media, CancellationToken cancellationToken = default)
+    internal async Task<MediaBase> ReadExistingAsync(IdentificationOutcome.Existing existing, bool cacheOnly,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        await using var scope = _serviceScopeFactory.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var media = await services.GetRequiredService<MediaService>().GetMediaAsync(existing.MediaId)
+            ?? throw new MediaConflictException("媒体已被删除，请刷新后重试。");
+        media.CacheOnly = cacheOnly;
+        if (!cacheOnly) await services.GetRequiredService<ImageService>().EnsureMediaImagesAsync(media);
+        return media;
+    }
+
+    internal Task RememberUnmatchedAsync(IdentificationOutcome.NoMatch miss, CancellationToken ct) =>
+        _sourceService.RememberUnmatchedAsync(miss.Path, ct);
+
+    /// <summary>供现有交互预览使用。兼容入口仅在明确未匹配时登记新来源。</summary>
+    public async Task<MediaBase?> GetMediaByPath(string path, IdentificationOptions? options,
+        IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    {
+        if (progressReporter != null) await progressReporter.StartAsync($"识别媒体: {Path.GetFileName(path)}", 1);
+        var outcome = await IdentifyAsync(path, options, progressReporter, cancellationToken);
+        switch (outcome)
+        {
+            case IdentificationOutcome.Existing existing:
+                var media = await ReadExistingAsync(existing, options?.Strategy == IdentificationStrategy.CacheOnly, cancellationToken);
+                if (progressReporter != null) await progressReporter.CompleteAsync($"已入库: {existing.Title}", 1, 0);
+                return media;
+            case IdentificationOutcome.Matched matched:
+                if (progressReporter != null) await progressReporter.CompleteAsync($"识别成功: {matched.Draft.Preview.Title}", 1, 0);
+                return matched.Draft.Preview;
+            case IdentificationOutcome.NoMatch miss when options?.Strategy != IdentificationStrategy.Manual:
+                await RememberUnmatchedAsync(miss, cancellationToken);
+                break;
+        }
+        if (progressReporter != null) await progressReporter.FailAsync(outcome.FailureReason!);
+        return null;
+    }
+
+    /// <summary>在独立写事务中提交，成功后才把稳定 ID 和当前来源返回给界面。</summary>
+    public async Task<int> CommitAsync(MediaDraft draft, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
-        if (media.Source == null)
-            throw new InvalidOperationException("AddMediaToDatabase: media.Source 不能为 null");
-
-        if (media.Id > 0 && media.Source.InDatabase) return;
-
-        // 独立于页面和识别作用域，避免提交其他预览的未保存编辑。
+        if (draft.Preview.Id > 0 && draft.Source.InDatabase)
+        {
+            var existing = await _mediaService.GetMediaIdByFullPathAsync(draft.Source.FullPath);
+            if (existing != draft.Preview.Id) throw new MediaConflictException("来源已变更，请刷新后重试。");
+            return existing.Value;
+        }
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<MediaService>();
-        var saved = await writer.ImportAsync(MediaDraft.ForImport(media), cancellationToken);
+        var saved = await writer.ImportAsync(draft.PrepareImport(), cancellationToken);
         if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
-        media.Id = saved.Id;
-        media.Source = saved.Source.Copy();
+        draft.Accept(saved.Source, saved.Id);
+        return saved.Id;
     }
 
-    /// <summary>
-    /// 将"已识别但不立即入库"的 MediaBase 结果暂存到 PendingIdentification 表，
-    /// 对应 MediaSource 设为 Identified = true, InDatabase = false。
-    /// 由后台识别任务在 AutoAddToDatabase = false 时调用。
-    /// </summary>
-    public async Task SaveIdentifiedButPendingAsync(MediaBase media, CancellationToken cancellationToken = default)
+    public async Task<int> SavePendingAsync(MediaDraft draft, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
-        if (media.Source == null)
-            throw new InvalidOperationException("SaveIdentifiedButPendingAsync: media.Source 不能为 null");
-
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var pending = scope.ServiceProvider.GetRequiredService<PendingIdentificationService>();
-        media.Source = await pending.SaveCandidateAsync(media.Source, media, cancellationToken);
+        var saved = await pending.SaveCandidateAsync(draft.Source, draft.Preview, cancellationToken);
+        draft.Accept(saved, saved.Revision?.MediaId ?? 0);
+        return saved.Id;
     }
-    
+
+    public Task AddMediaToDatabase(MediaBase media, CancellationToken cancellationToken = default) =>
+        CommitAsync(new MediaDraft(media), cancellationToken);
+
+    public Task SaveIdentifiedButPendingAsync(MediaBase media, CancellationToken cancellationToken = default) =>
+        SavePendingAsync(new MediaDraft(media), cancellationToken);
+
     /// <summary>
     /// 用户明确要求按路径移除库记录时调用。监控事件不能证明用户要删除记录。
     /// </summary>
@@ -338,110 +247,6 @@ public class FilesService
 
     #region 私有方法
     
-    /// <summary>
-    /// 处理手动识别流程（带进度通知）
-    /// </summary>
-    /// <param name="path">文件路径</param>
-    /// <param name="options">识别选项</param>
-    /// <param name="progressReporter">进度报告器</param>
-    /// <param name="cancellationToken">取消令牌</param>
-    /// <returns>媒体信息</returns>
-    private async Task<MediaBase?> HandleManualIdentificationWithProgress(string path, IdentificationOptions options, IProgressReporter? progressReporter, CancellationToken cancellationToken = default)
-    {
-        // 检查是否已取消
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (string.IsNullOrEmpty(options.PreferredWebsite))
-        {
-            Log.Warning("手动识别模式需要指定网站名称");
-            return null;
-        }
-        
-        var websiteId = options.GetWebsiteId(options.PreferredWebsite);
-        if (string.IsNullOrEmpty(websiteId))
-        {
-            Log.Warning("手动识别模式需要指定网站ID");
-            return null;
-        }
-        
-        // 验证ID格式
-        if (!WebsiteIdValidatorManager.ValidateId(options.PreferredWebsite, websiteId))
-        {
-            Log.Warning("网站ID格式无效: {Website} - {Id}", options.PreferredWebsite, websiteId);
-            return null;
-        }
-        
-        Log.Information("使用手动识别模式: 网站={Website}, ID={Id}, 名称={Name}", 
-            options.PreferredWebsite, websiteId, options.CustomIdentificationName);
-        
-        // 创建MediaSource（如果提供了路径）
-        MediaSource? mediaSource = null;
-        if (!string.IsNullOrEmpty(path))
-        {
-            mediaSource = MediaSourceFactory.Create(path);
-            AttachOptionsToMediaSource(mediaSource, options);
-        }
-        
-        // 调用WebsiteService进行手动识别
-        var media = await _websiteService.IdentifyBySpecificWebsiteAsync(
-            options.PreferredWebsite,
-            websiteId,
-            mediaSource,
-            options,
-            progressReporter,
-            cancellationToken);
-            
-        if (media != null)
-        {
-            Log.Information("手动识别成功: {Title}", media.Title);
-            
-            // 通知成功
-            if (progressReporter != null)
-            {
-                await progressReporter.CompleteAsync($"识别成功: {media.Title}", 1, 0);
-            }
-        }
-        else
-        {
-            Log.Warning("手动识别失败");
-            
-            // 通知失败
-            if (progressReporter != null)
-            {
-                await progressReporter.FailAsync($"手动识别失败: {options.PreferredWebsite} - {websiteId}");
-            }
-        }
-        
-        return media;
-    }
-    
-    /// <summary>
-    /// 将识别选项附加到MediaSource
-    /// </summary>
-    /// <param name="mediaSource">媒体源</param>
-    /// <param name="options">识别选项</param>
-    private void AttachOptionsToMediaSource(MediaSource mediaSource, IdentificationOptions options)
-    {
-        // 由于MediaSource没有Infos属性，我们通过其他方式传递选项信息
-        // 选项信息将通过IdentificationOptions参数直接传递给WebsiteService
-        // 这里可以记录日志或进行其他处理
-        
-        if (!string.IsNullOrEmpty(options.CustomIdentificationName))
-        {
-            Log.Debug("将使用自定义识别名称: {CustomName}", options.CustomIdentificationName);
-        }
-        
-        if (!string.IsNullOrEmpty(options.PreferredWebsite))
-        {
-            Log.Debug("将优先使用网站: {Website}", options.PreferredWebsite);
-        }
-        
-        if (!string.IsNullOrEmpty(options.WebsiteSpecificId))
-        {
-            Log.Debug("将使用网站特定ID: {Id}", options.WebsiteSpecificId);
-        }
-    }
-
     /// <summary>
     /// 验证文件是否为有效的媒体文件（根据配置过滤）
     /// </summary>

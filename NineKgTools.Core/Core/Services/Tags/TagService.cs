@@ -288,8 +288,12 @@ public class TagService
     /// <param name="tags"></param>
     public async Task<List<Tag>> FindTagsAsync(List<Tag> tags)
     {
-        var dbTags = await Task.WhenAll(tags.Select(FindTagAsync));
-        return dbTags.Where(t => t != null).Select(t => t!).ToList();
+        var names = tags.Select(t => t.Name).Distinct().ToArray();
+        if (names.Length == 0) return [];
+        var matches = await _context.Tags.Include(t => t.TopTag)
+            .Where(t => names.Contains(t.Name)).OrderBy(t => t.Id).ToListAsync();
+        var byName = matches.ToLookup(t => t.Name);
+        return names.Select(name => byName[name].FirstOrDefault()).OfType<Tag>().ToList();
     }
 
     public async Task<Tag?> FindTagAsync(Tag tag)

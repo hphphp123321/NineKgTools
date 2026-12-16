@@ -10,6 +10,7 @@ using NineKgTools.Core.Models.Media.Audio;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Favorites;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tags;
@@ -74,21 +75,21 @@ public class OperationScopeTests : LibraryFixture
         var sources = Root.GetRequiredService<ScopedOperation<SourceService>>();
         var pending = Root.GetRequiredService<ScopedOperation<PendingIdentificationService>>();
         var media = Audio("pending.mp3", "Pending");
+        await Root.GetRequiredService<ScopedOperation<FilesService>>()
+            .RunAsync(s => s.SaveIdentifiedButPendingAsync(media));
         var source = media.Source!;
-        source.Identified = true;
-        await sources.RunAsync(s => s.AddMediaSourceAsync(source));
-        await pending.RunAsync(s => s.SaveAsync(source, media));
+        var draft = (await pending.RunAsync(s => s.LoadDraftAsync(source.Id)))!;
         await Assert.ThrowsAsync<MediaConflictException>(() => sources.RunAsync(s => s.RemoveUnidentifiedAsync(source.Id)));
-        await pending.RunAsync(s => s.DiscardAsync(source.Id, removeSource));
+        await pending.RunAsync(s => s.DiscardAsync(draft));
         Assert.Null(await pending.RunAsync(s => s.LoadAsync(source.Id)));
         var remaining = await sources.RunAsync(s => s.GetDetailsAsync(source.Id));
-        if (removeSource) Assert.Null(remaining);
-        else
+        Assert.False(remaining!.Identified);
+        if (removeSource)
         {
-            Assert.False(remaining!.Identified);
             await sources.RunAsync(s => s.RemoveUnidentifiedAsync(source.Id));
+            Assert.Null(await sources.RunAsync(s => s.GetDetailsAsync(source.Id)));
         }
-        await Assert.ThrowsAsync<MediaConflictException>(() => pending.RunAsync(s => s.DiscardAsync(source.Id, true)));
+        await Assert.ThrowsAsync<MediaConflictException>(() => pending.RunAsync(s => s.DiscardAsync(draft)));
     }
 
     [Fact]
@@ -97,6 +98,9 @@ public class OperationScopeTests : LibraryFixture
         var sources = Root.GetRequiredService<ScopedOperation<SourceService>>();
         var pending = Root.GetRequiredService<ScopedOperation<PendingIdentificationService>>();
         var media = Audio("imported.mp3", "Imported");
+        await Root.GetRequiredService<ScopedOperation<FilesService>>()
+            .RunAsync(s => s.SaveIdentifiedButPendingAsync(media));
+        var draft = (await pending.RunAsync(s => s.LoadDraftAsync(media.Source!.Id)))!;
         await SaveAsync(media);
         var source = (await sources.RunAsync(s => s.GetDetailsAsync(media.Source!.Id)))!;
         await sources.RunAsync(s => s.SetCategoryAsync(source, TopCategory.Game));
@@ -104,7 +108,7 @@ public class OperationScopeTests : LibraryFixture
         await Assert.ThrowsAsync<MediaConflictException>(() => sources.RunAsync(s => s.SetCategoryAsync(source, TopCategory.Video)));
         await Assert.ThrowsAsync<MediaConflictException>(() => sources.RunAsync(s => s.SetEntryFileAsync(source, "stale-entry")));
         await Assert.ThrowsAsync<MediaConflictException>(() => sources.RunAsync(s => s.RemoveUnidentifiedAsync(source.Id)));
-        await Assert.ThrowsAsync<MediaConflictException>(() => pending.RunAsync(s => s.DiscardAsync(source.Id, true)));
+        await Assert.ThrowsAsync<MediaConflictException>(() => pending.RunAsync(s => s.DiscardAsync(draft)));
         var current = (await sources.RunAsync(s => s.GetDetailsAsync(source.Id)))!;
         Assert.Equal("new-entry", current.EntryFilePath);
         Assert.Equal(TopCategory.Game, current.PossibleTopCategory);

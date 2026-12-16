@@ -84,46 +84,58 @@ public class SingleSourceIdentificationTask : IIdentificationTask
 
         try
         {
-
-            var media = await IdentifyAsync(progressReporter, cancellationToken);
+            await using var scope = _serviceScopeFactory.CreateAsyncScope();
+            var files = scope.ServiceProvider.GetRequiredService<FilesService>();
+            var outcome = await ProcessAsync(files, progressReporter, cancellationToken);
             diagnostics.EndTime = DateTime.UtcNow;
-
-            if (media != null)
+            var data = new Dictionary<string, object>
             {
-                await progressReporter.CompleteAsync($"识别成功: {media.Title}", 1, 0);
-
-                var successResult = TaskResult.CreateSuccess(TaskId, TaskName, $"成功识别: {media.Title}", 1);
-                successResult.StartTime = startTime;
-                successResult.ResultData = new Dictionary<string, object>
-                {
-                    ["mediaId"] = media.Id,
-                    ["title"] = media.Title,
-                    ["mediaType"] = media.GetType().Name,
-                    ["filePath"] = _filePath,
-                    ["identificationDiagnostics"] = diagnostics,
-                };
-                return successResult;
+                ["filePath"] = _filePath,
+                ["identificationDiagnostics"] = diagnostics,
+                ["outcome"] = outcome.GetType().Name
+            };
+            TaskResult result;
+            if (outcome.FailureReason is { } reason)
+            {
+                diagnostics.OverallFailureReason = reason;
+                await progressReporter.FailAsync(reason);
+                result = TaskResult.CreateFailure(TaskId, TaskName, reason);
+                result.Retryable = outcome is IdentificationOutcome.Unavailable { CanRetry: true };
+                result.FailedItems = 1;
             }
             else
             {
-                if (diagnostics.OverallFailureReason == null)
+                string message;
+                if (outcome is IdentificationOutcome.Existing existing)
                 {
-                    diagnostics.OverallFailureReason = "未能获取媒体信息";
+                    data["mediaId"] = existing.MediaId;
+                    data["title"] = existing.Title;
+                    data["mediaType"] = existing.MediaType;
+                    message = $"已入库，保留原记录: {existing.Title}";
                 }
-                await progressReporter.FailAsync("识别失败: 未能获取媒体信息");
-                var failureResult = TaskResult.CreateFailure(TaskId, TaskName, diagnostics.OverallFailureReason);
-                // 站点异常可重试，确定的无匹配和仅缓存未命中直接结束。
-                failureResult.Retryable = _options?.Strategy != IdentificationStrategy.CacheOnly &&
-                    diagnostics.WebsiteAttempts.Any(a => a.Status == WebsiteAttemptStatus.Exception);
-                failureResult.StartTime = startTime;
-                failureResult.FailedItems = 1;
-                failureResult.ResultData = new Dictionary<string, object>
+                else
                 {
-                    ["filePath"] = _filePath,
-                    ["identificationDiagnostics"] = diagnostics,
-                };
-                return failureResult;
+                    var draft = ((IdentificationOutcome.Matched)outcome).Draft;
+                    var preview = draft.Preview;
+                    data["sourceId"] = draft.Source.Id;
+                    data["mediaId"] = preview.Id;
+                    data["title"] = preview.Title;
+                    data["mediaType"] = preview.GetType().Name;
+                    data["outcome"] = draft.Source.InDatabase ? "Imported" : "Pending";
+                    message = draft.Source.InDatabase ? $"已入库: {preview.Title}" : $"已暂存待确认: {preview.Title}";
+                }
+                await progressReporter.CompleteAsync(message, 1, 0);
+                result = TaskResult.CreateSuccess(TaskId, TaskName, message, 1);
             }
+            result.StartTime = startTime;
+            result.ResultData = data;
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            diagnostics.EndTime = DateTime.UtcNow;
+            diagnostics.OverallFailureReason = "任务被取消";
+            throw;
         }
         catch (Exception ex)
         {
@@ -133,6 +145,8 @@ public class SingleSourceIdentificationTask : IIdentificationTask
             await progressReporter.FailAsync($"识别异常: {ex.Message}", ex);
 
             var errorResult = TaskResult.CreateFailure(TaskId, TaskName, ex.Message, ex);
+            // 重放旧任务会重新读取版本，进而覆盖用户刚刚替换或改名的候选。
+            errorResult.Retryable = ex is not MediaConflictException;
             errorResult.StartTime = startTime;
             errorResult.FailedItems = 1;
             errorResult.ResultData = new Dictionary<string, object>
@@ -179,55 +193,59 @@ public class SingleSourceIdentificationTask : IIdentificationTask
         }
     }
 
+    // 旧任务接口只负责投影，识别和写入均复用同一流程。
     public async Task<MediaBase?> IdentifyAsync(IProgressReporter progressReporter, CancellationToken cancellationToken = default)
     {
-        // 创建新的作用域并解析FilesService
-        using var scope = _serviceScopeFactory.CreateScope();
-        var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
-
-        await progressReporter.DebugAsync("开始解析文件名...", _filePath);
-
-        // 直接传递progressReporter和cancellationToken给FilesService
-        var media = await filesService.GetMediaByPath(_filePath, _options, progressReporter, cancellationToken);
-
-        // 命中正式库只读返回。自动入库开关只决定新识别结果的去向。
-        if (media is { Id: > 0, Source.InDatabase: true })
+        await using var scope = _serviceScopeFactory.CreateAsyncScope();
+        var files = scope.ServiceProvider.GetRequiredService<FilesService>();
+        var outcome = await ProcessAsync(files, progressReporter, cancellationToken);
+        return outcome switch
         {
-            await progressReporter.SuccessAsync("已入库，跳过重复保存", null, _filePath);
-            return media;
-        }
-
-        if (media != null)
-        {
-            if (_options?.AutoAddToDatabase == true)
-            {
-                await progressReporter.PhaseAsync("正在保存到数据库", 90);
-                try
-                {
-                    await filesService.AddMediaToDatabase(media, cancellationToken);
-                }
-                catch (MediaConflictException) when (media.Source is { InDatabase: false })
-                {
-                    // 新来源遇到同名作品时保留候选，用户可以修改标题再确认。
-                    await filesService.SaveIdentifiedButPendingAsync(media, cancellationToken);
-                    throw;
-                }
-                await progressReporter.SuccessAsync("已保存到数据库", null, _filePath);
-                Log.Information("媒体已自动添加到数据库: {Title} ({FilePath})", media.Title, _filePath);
-            }
-            else
-            {
-                // 识别成功但不自动入库：落 Pending，等待人工在"待处理"页面确认入库
-                await progressReporter.PhaseAsync("正在暂存识别结果", 90);
-                await filesService.SaveIdentifiedButPendingAsync(media, cancellationToken);
-                var message = media.Source?.InDatabase == true ? "来源已入库，保留原记录" : "已保存为待入库";
-                await progressReporter.SuccessAsync(message, null, _filePath);
-            }
-        }
-
-        return media;
+            IdentificationOutcome.Matched match => match.Draft.Preview,
+            IdentificationOutcome.Existing existing =>
+                await files.ReadExistingAsync(existing, _options?.Strategy == IdentificationStrategy.CacheOnly, cancellationToken),
+            _ => null
+        };
     }
-    
+
+    private async Task<IdentificationOutcome> ProcessAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)
+    {
+        await reporter.StartAsync($"识别媒体: {Path.GetFileName(_filePath)}", 1);
+        var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct);
+        ct.ThrowIfCancellationRequested();
+        if (outcome is IdentificationOutcome.NoMatch miss && _options?.Strategy != IdentificationStrategy.Manual)
+            await files.RememberUnmatchedAsync(miss, ct);
+        if (outcome is not IdentificationOutcome.Matched match) return outcome;
+
+        var draft = match.Draft;
+        // 已入库来源的强制刷新只生成预览，后台没有用户确认，不能覆盖原有字段。
+        if (draft.Source.Revision is { MediaId: int existingId, Title: { } original, MediaType: { } type })
+            return new IdentificationOutcome.Existing(existingId, original, type);
+
+        if (_options is { AutoAddToDatabase: true, Strategy: not IdentificationStrategy.Manual })
+        {
+            await reporter.PhaseAsync("正在保存到数据库", 90);
+            try
+            {
+                await files.CommitAsync(draft, ct);
+            }
+            catch (MediaConflictException) when (!draft.Source.InDatabase)
+            {
+                // 同名时保留候选。来源版本不一致时暂存也会被拒绝，不能覆盖新结果。
+                await files.SavePendingAsync(draft, ct);
+                throw;
+            }
+        }
+        else
+        {
+            await reporter.PhaseAsync("正在暂存识别结果", 90);
+            await files.SavePendingAsync(draft, ct);
+            if (draft.Source.Revision is { MediaId: int id, Title: { } title, MediaType: { } mediaType })
+                return new IdentificationOutcome.Existing(id, title, mediaType);
+        }
+        return match;
+    }
+
     public Task<BatchIdentificationResult> IdentifyBatchAsync(IProgressReporter progressReporter, CancellationToken cancellationToken = default)
     {
         // 单文件识别不支持批量

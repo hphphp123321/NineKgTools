@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Components;
-using Microsoft.EntityFrameworkCore;
 using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Medias;
@@ -16,11 +15,6 @@ using NineKgTools.Utils;
 using Serilog;
 
 namespace NineKgTools.Pages.Sources;
-
-/// <summary>
-/// 待入库列表项 —— 包含源记录和已反序列化的 MediaBase。
-/// </summary>
-public record PendingEntry(MediaSource Source, MediaBase Media);
 
 public partial class UnknownPage : ComponentBase
 {
@@ -47,8 +41,8 @@ public partial class UnknownPage : ComponentBase
     private List<MediaSource> _allUnprocessedSources = new();
     private List<MediaSource> _filteredSources = new();
 
-    private List<PendingEntry> _allPendingSources = new();
-    private List<PendingEntry> _filteredPendingSources = new();
+    private List<MediaDraft> _allPendingSources = new();
+    private List<MediaDraft> _filteredPendingSources = new();
 
     // 正在入库中的 MediaSource Id 集合，支持多行独立 loading 态、防止同一行双击重复触发
     private readonly HashSet<int> _committingSourceIds = new();
@@ -61,7 +55,7 @@ public partial class UnknownPage : ComponentBase
 
     // 两个 Tab 的选中项独立维护，切 Tab 时各自清空（OnActiveTabChanged）
     private HashSet<MediaSource> _selectedItems = new();
-    private HashSet<PendingEntry> _selectedPendingItems = new();
+    private HashSet<MediaDraft> _selectedPendingItems = new();
 
     // 统计：两个 Tab 各算一份分类计数，CurrentCategoryCounts 暴露当前 Tab 的那份
     private int _totalCount;
@@ -131,8 +125,8 @@ public partial class UnknownPage : ComponentBase
         {
             _allUnprocessedSources = await SourceService.RunAsync(service => service.GetUnidentifiedAsync());
 
-            var raw = await PendingIdentificationService.RunAsync(service => service.GetAllPendingAsync());
-            _allPendingSources = raw.Select(t => new PendingEntry(t.source, t.media)).ToList();
+            _allPendingSources = await PendingIdentificationService.RunAsync(service => service.GetDraftsAsync());
+            _selectedPendingItems.Clear();
 
             UpdateStatistics();
             ApplyFilters();
@@ -205,7 +199,7 @@ public partial class UnknownPage : ComponentBase
                 .Where(s => s.FullPath.Contains(_searchText, StringComparison.OrdinalIgnoreCase));
             pendingQuery = pendingQuery
                 .Where(p => p.Source.FullPath.Contains(_searchText, StringComparison.OrdinalIgnoreCase)
-                            || p.Media.Title.Contains(_searchText, StringComparison.OrdinalIgnoreCase));
+                            || p.Preview.Title.Contains(_searchText, StringComparison.OrdinalIgnoreCase));
         }
 
         _filteredSources = unidentifiedQuery.ToList();
@@ -249,7 +243,7 @@ public partial class UnknownPage : ComponentBase
 
         _activeTabIndex = newIndex;
         _selectedItems = new HashSet<MediaSource>();
-        _selectedPendingItems = new HashSet<PendingEntry>();
+        _selectedPendingItems = new HashSet<MediaDraft>();
         StateHasChanged();
     }
 
@@ -410,18 +404,19 @@ public partial class UnknownPage : ComponentBase
     /// <summary>
     /// 【待入库 Tab】预览识别结果 —— 弹 MediaInfoDialog。用户点"添加到数据库"即入库，点取消不丢弃。
     /// </summary>
-    private async Task HandlePendingPreviewAsync(MediaBase media)
+    private async Task HandlePendingPreviewAsync(MediaDraft draft)
     {
-        await ShowMediaInfoDialogAsync(media);
+        await ShowMediaInfoDialogAsync(draft.Preview, draft);
         await LoadAllAsync();
     }
 
     /// <summary>
-    /// 【待入库 Tab】快捷入库 —— 不弹对话框直接调用 FilesService.AddMediaToDatabase。
+    /// 【待入库 Tab】快捷入库 —— 按列表读取时的版本提交。
     /// 入库期间该行的按钮会切换为 loading 态，同一行其他操作被禁用。
     /// </summary>
-    private async Task HandlePendingCommitAsync(MediaSource source, MediaBase media)
+    private async Task HandlePendingCommitAsync(MediaDraft draft)
     {
+        var source = draft.Source;
         // 已在进行中则直接忽略（防止快速双击造成并发入库）
         if (!_committingSourceIds.Add(source.Id))
             return;
@@ -430,8 +425,8 @@ public partial class UnknownPage : ComponentBase
 
         try
         {
-            await FilesService.RunAsync(service => service.AddMediaToDatabase(media));
-            Snackbar.Add($"已入库: {media.Title}", Severity.Success);
+            await FilesService.RunAsync(service => service.CommitAsync(draft));
+            Snackbar.Add($"已入库: {draft.Preview.Title}", Severity.Success);
             await LoadAllAsync();
         }
         catch (Exception ex)
@@ -447,7 +442,7 @@ public partial class UnknownPage : ComponentBase
     }
 
     /// <summary>
-    /// 【待入库 Tab】批量入库 —— 对选中的每条 PendingEntry 依次调 AddMediaToDatabase。
+    /// 【待入库 Tab】批量入库 —— 对选中的每条 MediaDraft 依次提交。
     /// 成功/失败数汇总后用 Snackbar 显示。入库期间按钮切为 loading 态，防止双击。
     /// </summary>
     private async Task HandleBatchCommitPendingAsync()
@@ -480,7 +475,7 @@ public partial class UnknownPage : ComponentBase
 
             try
             {
-                await FilesService.RunAsync(service => service.AddMediaToDatabase(entry.Media));
+                await FilesService.RunAsync(service => service.CommitAsync(entry));
                 successCount++;
             }
             catch (Exception ex)
@@ -504,7 +499,7 @@ public partial class UnknownPage : ComponentBase
     }
 
     /// <summary>
-    /// 【待入库 Tab】批量丢弃识别结果 —— 对选中的每条 PendingEntry 删除 Pending 行并把源回到"待识别"。
+    /// 【待入库 Tab】批量丢弃识别结果 —— 对选中的每条 MediaDraft 删除 Pending 行并把源回到"待识别"。
     /// </summary>
     private async Task HandleBatchDiscardPendingAsync()
     {
@@ -534,7 +529,7 @@ public partial class UnknownPage : ComponentBase
         {
             try
             {
-                await PendingIdentificationService.RunAsync(service => service.DiscardAsync(entry.Source.Id, removeSource: false));
+                await PendingIdentificationService.RunAsync(service => service.DiscardAsync(entry));
                 successCount++;
             }
             catch (Exception ex)
@@ -556,8 +551,9 @@ public partial class UnknownPage : ComponentBase
     /// <summary>
     /// 【待入库 Tab】丢弃识别结果 —— 删除 PendingIdentification 并把 MediaSource 回到"待识别"状态。
     /// </summary>
-    private async Task HandlePendingDiscardAsync(MediaSource source)
+    private async Task HandlePendingDiscardAsync(MediaDraft draft)
     {
+        var source = draft.Source;
         var confirm = await NineKgConfirmDialog.ShowAsync(
             DialogService,
             "确认丢弃",
@@ -573,7 +569,7 @@ public partial class UnknownPage : ComponentBase
 
         try
         {
-            await PendingIdentificationService.RunAsync(service => service.DiscardAsync(source.Id, removeSource: false));
+            await PendingIdentificationService.RunAsync(service => service.DiscardAsync(draft));
             Snackbar.Add("已丢弃识别结果", Severity.Info);
             await LoadAllAsync();
         }
@@ -588,14 +584,15 @@ public partial class UnknownPage : ComponentBase
     /// 显示媒体信息对话框。对话框内部会处理入库操作，显示加载/错误状态，
     /// 成功则关闭并返回 Ok；本方法只在成功后显示成功提示。
     /// </summary>
-    private async Task ShowMediaInfoDialogAsync(MediaBase media)
+    private async Task ShowMediaInfoDialogAsync(MediaBase media, MediaDraft? draft = null)
     {
         var parameters = new DialogParameters
         {
             { nameof(MediaInfoDialog.Media), media },
             {
                 nameof(MediaInfoDialog.OnConfirmAsync),
-                new Func<MediaBase, Task>(async m => await FilesService.RunAsync(service => service.AddMediaToDatabase(m)))
+                new Func<MediaBase, Task>(m => FilesService.RunAsync(service =>
+                    draft == null ? service.AddMediaToDatabase(m) : service.CommitAsync(draft)))
             }
         };
         var options = new DialogOptions

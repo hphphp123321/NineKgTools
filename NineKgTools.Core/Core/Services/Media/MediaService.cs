@@ -209,9 +209,13 @@ public partial class MediaService
         {
             try
             {
-                saved = await SaveMediaAsync(media);
-                var pending = await _dbContext.PendingIdentifications
-                    .SingleOrDefaultAsync(p => p.MediaSourceId == saved.Source!.Id, cancellationToken);
+                var source = media.Source ?? throw new ArgumentException("媒体缺少来源", nameof(media));
+                var current = await _sourceService.FindMediaSourceAsync(source);
+                var pending = current == null ? null : await _dbContext.PendingIdentifications
+                    .SingleOrDefaultAsync(p => p.MediaSourceId == current.Id, cancellationToken);
+                SourceService.ValidateSnapshot(source, current, pending);
+                if (pending != null) PendingIdentificationService.EnsureReadable(pending);
+                saved = await SaveMediaAsync(media, current);
                 if (pending != null)
                 {
                     _dbContext.PendingIdentifications.Remove(pending);
@@ -234,11 +238,9 @@ public partial class MediaService
         return saved;
     }
 
-    private async Task<MediaBase> SaveMediaAsync(MediaBase media)
+    private async Task<MediaBase> SaveMediaAsync(MediaBase media, MediaSource? dbSource)
     {
-        var source = media.Source ?? throw new ArgumentException("媒体缺少来源", nameof(media));
-        var dbSource = await _sourceService.FindMediaSourceAsync(source);
-        SourceService.ValidateSnapshot(source, dbSource);
+        var source = media.Source!;
         var existing = dbSource?.MediaBase;
         await CheckTitleAsync(media.Title, existing?.Id ?? 0);
         if (existing != null)

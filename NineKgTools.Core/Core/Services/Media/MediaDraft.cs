@@ -4,6 +4,7 @@ using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Audio;
 using NineKgTools.Core.Models.Media.Game;
 using NineKgTools.Core.Models.Media.Picture;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Models.Tags;
@@ -13,9 +14,39 @@ namespace NineKgTools.Core.Services.Media;
 /// <summary>
 /// 只复制正向资料。避免把 EF 反向导航、已跟踪的对象或写入产生的临时 ID 带入另一次操作。
 /// </summary>
-internal static class MediaDraft
+public sealed class MediaDraft
 {
-    public static MediaBase ForImport(MediaBase media)
+    /// <summary>兼容现有预览组件。只包含本次操作独占的对象，写入前再复制一份。</summary>
+    public MediaBase Preview { get; }
+    public bool CacheOnly { get; }
+    public MediaSource Source => _source.Copy();
+    private MediaSource _source;
+
+    internal MediaDraft(MediaBase preview)
+    {
+        ArgumentNullException.ThrowIfNull(preview.Source);
+        _source = preview.Source.Copy();
+        CacheOnly = preview.CacheOnly;
+        Preview = preview;
+    }
+
+    // 预览组件可修改标题等资料，但不能把待确认版本指向另一个来源或改变联网策略。
+    internal MediaBase PrepareImport()
+    {
+        var candidate = ForImport(Preview);
+        candidate.Source = _source.Copy();
+        candidate.CacheOnly = CacheOnly;
+        return candidate;
+    }
+
+    internal void Accept(MediaSource source, int mediaId = 0)
+    {
+        _source = source.Copy();
+        Preview.Source = source.Copy();
+        Preview.Id = mediaId;
+    }
+
+    internal static MediaBase ForImport(MediaBase media)
     {
         var draft = Metadata(media);
         draft.Id = media.Id;
@@ -28,14 +59,14 @@ internal static class MediaDraft
         return draft;
     }
 
-    public static MediaBase Metadata(MediaBase media, bool includeFiles = true)
+    private static MediaBase Metadata(MediaBase media)
     {
         Image? ImageCopy(Image? image)
         {
             if (image == null) return null;
             var copy = image.Copy();
             copy.Media = null;
-            copy.File = includeFiles && image.File != null ? new FileInfo(image.File.FullName) : null;
+            copy.File = image.File != null ? new FileInfo(image.File.FullName) : null;
             copy.Content = image.Content?.ToArray();
             return copy;
         }

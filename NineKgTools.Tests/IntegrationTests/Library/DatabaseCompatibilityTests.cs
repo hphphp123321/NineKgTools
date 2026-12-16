@@ -75,9 +75,10 @@ public class DatabaseCompatibilityTests : LibraryFixture
         var expired = Source("expired.mp3");
         var recent = Source("recent.mp3");
         expired.Identified = recent.Identified = true;
+        var json = MediaBaseJsonSerializer.Serialize(Audio("pending.mp3", "Pending"));
         db.PendingIdentifications.AddRange(
-            new PendingIdentification { MediaSource = expired, IdentifiedAt = cutoff.AddHours(-1) },
-            new PendingIdentification { MediaSource = recent, IdentifiedAt = cutoff.AddHours(1) });
+            new PendingIdentification { MediaBaseJson = json, MediaSource = expired, IdentifiedAt = cutoff.AddHours(-1) },
+            new PendingIdentification { MediaBaseJson = json, MediaSource = recent, IdentifiedAt = cutoff.AddHours(1) });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
 

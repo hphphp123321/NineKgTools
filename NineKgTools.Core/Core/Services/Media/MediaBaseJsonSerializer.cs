@@ -1,7 +1,13 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Models.Media.Audio;
+using NineKgTools.Core.Models.Media.Game;
+using NineKgTools.Core.Models.Media.Picture;
+using NineKgTools.Core.Models.Media.Text;
+using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Models.Media.Source;
 
 namespace NineKgTools.Core.Services.Media;
@@ -41,9 +47,19 @@ public static class MediaBaseJsonSerializer
             return null;
 
         var result = JsonSerializer.Deserialize<MediaBase>(json, Options);
-        if (result != null && source != null)
-            result.Source = source;
-
+        if (result == null) return null;
+        result.Source = source;
+        // 旧演示库只有 $type 和标题。用明确的子类型选择对应的“其他”分类。
+        if (result.Category is null or { TopCategory: TopCategory.Unknown })
+            result.Category = result switch
+            {
+                AudioMedia => StaticCategories.OtherAudio,
+                GameMedia => StaticCategories.OtherGame,
+                VideoMedia => StaticCategories.OtherVideo,
+                TextMedia => StaticCategories.OtherText,
+                PictureMedia => StaticCategories.OtherPicture,
+                _ => StaticCategories.Unknown
+            };
         return result;
     }
 }

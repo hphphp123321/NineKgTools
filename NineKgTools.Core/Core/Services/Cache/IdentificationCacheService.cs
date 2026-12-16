@@ -1,11 +1,9 @@
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.Extensions.Caching.Memory;
 using NineKgTools.Core.Models.Cache;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services.Configs;
-using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Websites;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Cache;
@@ -17,6 +15,7 @@ public class IdentificationCacheService
 {
     private readonly IMemoryCache _memoryCache;
     private readonly TimeSpan _defaultExpiration;
+    private readonly Config _config;
     private long _generation;
     
     // 统计信息
@@ -27,6 +26,7 @@ public class IdentificationCacheService
     public IdentificationCacheService(IMemoryCache memoryCache, Config config)
     {
         _memoryCache = memoryCache;
+        _config = config;
         
         // 默认缓存30分钟，可以从配置中读取
         _defaultExpiration = TimeSpan.FromMinutes(
@@ -54,105 +54,49 @@ public class IdentificationCacheService
     /// <param name="websiteName">网站名称</param>
     /// <param name="websiteId">网站特定ID</param>
     /// <returns>缓存的媒体信息，如果不存在返回null</returns>
-    public Task<MediaBase?> GetAsync(string websiteName, string websiteId)
+    public Task<MediaBase?> GetAsync(string websiteName, string websiteId) =>
+        GetAsync(websiteName, websiteId, null);
+
+    public Task<MediaBase?> GetAsync(string websiteName, string websiteId, IdentificationOptions? options) =>
+        Task.FromResult(Find(websiteName, websiteId, options)?.CreatePreview());
+
+    internal WorkMetadata? Find(string websiteName, string websiteId, IdentificationOptions? options)
     {
-        var key = GenerateCacheKey(websiteName, websiteId);
-        
-        if (_memoryCache.TryGetValue<IdentificationCacheEntry>(key, out var entry) && entry != null)
+        if (options?.SkipCache == true || options?.Strategy == IdentificationStrategy.ForceRefresh) return null;
+        if (_memoryCache.TryGetValue<WorkMetadata>(GenerateCacheKey(websiteName, websiteId, options), out var work))
         {
             Interlocked.Increment(ref _totalHits);
-            entry.RecordAccess();
-            
-            Log.Debug("缓存命中: 网站={Website}, ID={Id}, 命中次数={HitCount}", 
-                websiteName, websiteId, entry.HitCount);
-            
-            // 不把缓存中的可变集合交给预览、编辑或 EF 跟踪。
-            return Task.FromResult<MediaBase?>(MediaDraft.Metadata(entry.Media, includeFiles: false));
+            return work;
         }
-        
         Interlocked.Increment(ref _totalMisses);
-        Log.Debug("缓存未命中: 网站={Website}, ID={Id}", websiteName, websiteId);
-        
-        return Task.FromResult<MediaBase?>(null);
+        return null;
     }
-    
-    /// <summary>
-    /// 从缓存获取媒体信息（带选项）
-    /// </summary>
-    public async Task<MediaBase?> GetAsync(string websiteName, string websiteId, 
-        IdentificationOptions? options)
+
+    public Task SetAsync(string websiteName, string websiteId, MediaBase media,
+        CacheSource source = CacheSource.Automatic, TimeSpan? expiration = null)
     {
-        // 如果配置了跳过缓存，直接返回null
-        if (options?.SkipCache == true)
-        {
-            Log.Debug("根据选项跳过缓存: 网站={Website}, ID={Id}", websiteName, websiteId);
-            return null;
-        }
-        
-        return await GetAsync(websiteName, websiteId);
+        Store(WebsiteMetadata.Capture(websiteName, websiteId, media), source, expiration);
+        return Task.CompletedTask;
     }
-    
-    /// <summary>
-    /// 设置缓存
-    /// </summary>
-    /// <param name="websiteName">网站名称</param>
-    /// <param name="websiteId">网站特定ID</param>
-    /// <param name="media">媒体信息</param>
-    /// <param name="source">缓存来源</param>
-    /// <param name="expiration">过期时间（可选）</param>
-    public async Task SetAsync(string websiteName, string websiteId, 
-        MediaBase media, CacheSource source = CacheSource.Automatic, 
-        TimeSpan? expiration = null)
+
+    internal void Store(WorkMetadata work, CacheSource source, TimeSpan? expiration = null)
     {
-        if (media == null)
-        {
-            Log.Warning("尝试缓存null媒体信息: 网站={Website}, ID={Id}", 
-                websiteName, websiteId);
-            return;
-        }
-        
-        var key = GenerateCacheKey(websiteName, websiteId);
-        var entry = new IdentificationCacheEntry
-        {
-            Media = MediaDraft.Metadata(media, includeFiles: false),
-            WebsiteName = websiteName,
-            WebsiteId = websiteId,
-            CacheKey = key,
-            Source = source,
-            CreatedAt = DateTime.UtcNow,
-            LastAccessedAt = DateTime.UtcNow,
-            HitCount = 0
-        };
-        
-        var cacheOptions = new MemoryCacheEntryOptions
+        if (string.IsNullOrWhiteSpace(work.ExternalId)) return;
+        var key = GenerateCacheKey(work.Website, work.ExternalId, null);
+        var settings = new MemoryCacheEntryOptions
         {
             SlidingExpiration = expiration ?? _defaultExpiration,
-            Priority = source == CacheSource.Manual ? 
-                CacheItemPriority.High : CacheItemPriority.Normal,
-            Size = 1 // 设置缓存条目大小
+            Priority = source == CacheSource.Manual ? CacheItemPriority.High : CacheItemPriority.Normal,
+            Size = 1
         };
-        
-        // 注册驱逐回调
-        cacheOptions.RegisterPostEvictionCallback((key, value, reason, state) =>
-        {
-            Interlocked.Increment(ref _totalEvictions);
-            Log.Debug("缓存被驱逐: Key={Key}, Reason={Reason}", key, reason);
-        });
-        
-        _memoryCache.Set(key, entry, cacheOptions);
-        
-        Log.Information("媒体信息已缓存: 网站={Website}, ID={Id}, 标题={Title}, 来源={Source}", 
-            websiteName, websiteId, media.Title, source);
-        
-        await Task.CompletedTask;
+        settings.RegisterPostEvictionCallback((_, _, _, _) => Interlocked.Increment(ref _totalEvictions));
+        _memoryCache.Set(key, work, settings);
     }
-    
-    /// <summary>
-    /// 移除特定缓存
-    /// </summary>
+
+    /// <summary>移除指定站点和 ID 的缓存。</summary>
     public void Remove(string websiteName, string websiteId)
     {
-        var key = GenerateCacheKey(websiteName, websiteId);
+        var key = GenerateCacheKey(websiteName, websiteId, null);
         _memoryCache.Remove(key);
         
         Log.Debug("缓存已移除: 网站={Website}, ID={Id}", websiteName, websiteId);
@@ -172,46 +116,18 @@ public class IdentificationCacheService
     /// <summary>
     /// 生成缓存键
     /// </summary>
-    private string GenerateCacheKey(string websiteName, string websiteId)
+    public string GenerateCacheKey(string websiteName, string websiteId, IdentificationOptions? options)
     {
-        return $"identification:{Interlocked.Read(ref _generation)}:{websiteName}:{websiteId}".ToLowerInvariant();
+        // 指定 ID 的查询不受本地文件名和自定义标题影响。Steam 的请求还包含地区和语言。
+        var site = websiteName.Trim().ToLowerInvariant();
+        var id = Uri.EscapeDataString(websiteId.Trim().ToLowerInvariant());
+        var steam = _config.Website?.Steam;
+        var region = string.IsNullOrWhiteSpace(steam?.CountryCode) ? "us" : steam.CountryCode;
+        var language = string.IsNullOrWhiteSpace(steam?.Language) ? "schinese" : steam.Language;
+        var variant = site == "steam" ? $":{region}:{language}".ToLowerInvariant() : "";
+        return $"identification:{Interlocked.Read(ref _generation)}:{Uri.EscapeDataString(site)}:{id}{variant}";
     }
-    
-    /// <summary>
-    /// 生成带选项的缓存键
-    /// </summary>
-    public string GenerateCacheKey(string websiteName, string websiteId, 
-        IdentificationOptions? options)
-    {
-        if (options == null)
-        {
-            return GenerateCacheKey(websiteName, websiteId);
-        }
-        
-        var keyBuilder = new StringBuilder();
-        keyBuilder.Append(GenerateCacheKey(websiteName, websiteId));
-        
-        // 添加影响结果的选项到键中
-        if (!string.IsNullOrEmpty(options.CustomIdentificationName))
-        {
-            keyBuilder.Append($":name:{options.CustomIdentificationName}");
-        }
-        
-        // 为了避免键过长，使用哈希
-        var keyString = keyBuilder.ToString().ToLowerInvariant();
-        if (keyString.Length > 100)
-        {
-            using var sha256 = SHA256.Create();
-            var hashBytes = sha256.ComputeHash(Encoding.UTF8.GetBytes(keyString));
-            return $"identification:{Convert.ToBase64String(hashBytes)}";
-        }
-        
-        return keyString;
-    }
-    
-    /// <summary>
-    /// 预热缓存（批量加载）
-    /// </summary>
+
     public async Task WarmupAsync(Dictionary<(string website, string id), MediaBase> items)
     {
         Log.Information("开始预热缓存，共 {Count} 项", items.Count);

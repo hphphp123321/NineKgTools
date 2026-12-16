@@ -89,10 +89,9 @@ public partial class PendingMediaViewModel : PageViewModelBase
             PendingIdentifyCount = pendingIdentify.Count;
             ShowIdentifyEmpty = pendingIdentify.Count == 0;
 
-            // Tab 2: 待入库 = PendingIdentificationService.GetAllPendingAsync
-            var pendingDatabase = await _pendingService.RunAsync(service => service.GetAllPendingAsync());
+            var pendingDatabase = await _pendingService.RunAsync(service => service.GetDraftsAsync());
             PendingDatabaseItems = new ObservableCollection<PendingMediaItemViewModel>(
-                pendingDatabase.Select(t => new PendingMediaItemViewModel(t.source, t.media)));
+                pendingDatabase.Select(draft => new PendingMediaItemViewModel(draft)));
             PendingDatabaseCount = pendingDatabase.Count;
             ShowDatabaseEmpty = pendingDatabase.Count == 0;
         }
@@ -168,13 +167,11 @@ public partial class PendingMediaViewModel : PageViewModelBase
     [RelayCommand]
     private async Task ApproveDatabaseAsync(PendingMediaItemViewModel? item)
     {
-        if (item is null || item.IdentifiedMedia is null) return;
+        if (item?.Draft is not { } draft) return;
         try
         {
-            // 把识别得到的 MediaBase 正式写入数据库；FilesService.AddMediaToDatabase 内部
-            // 会同时维护 Identified/InDatabase 标志 + 清理 PendingIdentification 记录
-            await _filesService.RunAsync(service => service.AddMediaToDatabase(item.IdentifiedMedia));
-            Log.Information("已入库：{Title}", item.IdentifiedMedia.Title);
+            await _filesService.RunAsync(service => service.CommitAsync(draft));
+            Log.Information("已入库：{Title}", draft.Preview.Title);
             await RefreshAsync();
         }
         catch (Exception ex)
@@ -204,10 +201,10 @@ public partial class PendingMediaViewModel : PageViewModelBase
     [RelayCommand]
     private async Task DiscardDatabaseAsync(PendingMediaItemViewModel? item)
     {
-        if (item is null) return;
+        if (item?.Draft is not { } draft) return;
         var confirmed = await NineKgConfirmDialog.ShowAsync(null,
             title: "丢弃识别结果",
-            message: "丢弃后此识别结果将不再保留，媒体源也会从待入库列表移除。",
+            message: "丢弃后此识别结果将被清除，来源回到待识别列表。",
             intent: DialogIntent.Destructive,
             targetName: item.IdentifiedTitle ?? item.DisplayName,
             confirmText: "确认丢弃");
@@ -215,11 +212,13 @@ public partial class PendingMediaViewModel : PageViewModelBase
 
         try
         {
-            await _pendingService.RunAsync(service => service.DiscardAsync(item.SourceId, removeSource: true));
+            await _pendingService.RunAsync(service => service.DiscardAsync(draft));
             await RefreshAsync();
         }
         catch (Exception ex)
         {
+            if (ex is MediaConflictException)
+                await NineKgConfirmDialog.ShowAsync(null, "未能丢弃", ex.Message, confirmText: "知道了", cancelText: "");
             Log.Error(ex, "丢弃待入库记录失败：{Path}", item.FullPath);
         }
     }

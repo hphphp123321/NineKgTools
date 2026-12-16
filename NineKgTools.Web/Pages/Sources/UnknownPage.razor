@@ -6,6 +6,7 @@
 @using NineKgTools.Core.Models.Categories
 @using NineKgTools.Core.Models.Media
 @using NineKgTools.Core.Models.Media.Source
+@using NineKgTools.Core.Services.Media
 @using NineKgTools.Utils
 
 <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4">
@@ -499,7 +500,7 @@
                         else
                         {
                             <MudDataGrid Items="@_filteredPendingSources"
-                                         T="PendingEntry"
+                                         T="MediaDraft"
                                          Elevation="0"
                                          Dense="true"
                                          Hover="true"
@@ -510,9 +511,9 @@
                                          Class="unknown-datagrid"
                                          MultiSelection="true"
                                          SelectedItems="@_selectedPendingItems"
-                                         SelectedItemsChanged="@((HashSet<PendingEntry> items) => _selectedPendingItems = items)">
+                                         SelectedItemsChanged="@((HashSet<MediaDraft> items) => _selectedPendingItems = items)">
                                 <Columns>
-                                    <SelectColumn T="PendingEntry" ShowInFooter="false" ShowInHeader="true"/>
+                                    <SelectColumn T="MediaDraft" ShowInFooter="false" ShowInHeader="true"/>
                                     <TemplateColumn Title="类型" Sortable="true" SortBy="@(x => x.Source.PossibleTopCategory)">
                                         <CellTemplate>
                                             <MudChip T="string"
@@ -534,12 +535,12 @@
                                             </div>
                                         </CellTemplate>
                                     </TemplateColumn>
-                                    <TemplateColumn Title="识别标题" Sortable="true" SortBy="@(x => x.Media.Title)">
+                                    <TemplateColumn Title="识别标题" Sortable="true" SortBy="@(x => x.Preview.Title)">
                                         <CellTemplate>
                                             @{
-                                                var title = string.IsNullOrWhiteSpace(context.Item.Media.Title)
+                                                var title = string.IsNullOrWhiteSpace(context.Item.Preview.Title)
                                                     ? context.Item.Source.GetFileName()
-                                                    : context.Item.Media.Title;
+                                                    : context.Item.Preview.Title;
                                             }
                                             <MudTooltip Text="@title" Delay="500">
                                                 <MudText Typo="Typo.body2" Class="unknown-cell-name">
@@ -571,7 +572,7 @@
                                                                    Color="Color.Info"
                                                                    aria-label="预览并确认入库"
                                                                    Disabled="@rowDisabled"
-                                                                   OnClick="@(() => HandlePendingPreviewAsync(context.Item.Media))"/>
+                                                                   OnClick="@(() => HandlePendingPreviewAsync(context.Item))"/>
                                                 </MudTooltip>
                                                 @if (committing)
                                                 {
@@ -594,7 +595,7 @@
                                                                        Color="Color.Success"
                                                                        aria-label="直接入库"
                                                                        Disabled="@rowDisabled"
-                                                                       OnClick="@(() => HandlePendingCommitAsync(context.Item.Source, context.Item.Media))"/>
+                                                                       OnClick="@(() => HandlePendingCommitAsync(context.Item))"/>
                                                     </MudTooltip>
                                                 }
                                                 <MudTooltip Text="重新识别（替换结果）">
@@ -611,7 +612,7 @@
                                                                    Color="Color.Warning"
                                                                    aria-label="丢弃识别结果"
                                                                    Disabled="@rowDisabled"
-                                                                   OnClick="@(() => HandlePendingDiscardAsync(context.Item.Source))"/>
+                                                                   OnClick="@(() => HandlePendingDiscardAsync(context.Item))"/>
                                                 </MudTooltip>
                                                 <MudMenu Icon="@Icons.Material.Filled.MoreHoriz"
                                                          Size="Size.Small"
@@ -662,12 +663,12 @@
                                                              TransformOrigin="Origin.TopRight">
                                                         <MudMenuItem Icon="@Icons.Material.Filled.Visibility"
                                                                      IconColor="Color.Info"
-                                                                     OnClick="@(() => HandlePendingPreviewAsync(context.Item.Media))">
+                                                                     OnClick="@(() => HandlePendingPreviewAsync(context.Item))">
                                                             预览入库
                                                         </MudMenuItem>
                                                         <MudMenuItem Icon="@Icons.Material.Filled.CheckCircle"
                                                                      IconColor="Color.Success"
-                                                                     OnClick="@(() => HandlePendingCommitAsync(context.Item.Source, context.Item.Media))">
+                                                                     OnClick="@(() => HandlePendingCommitAsync(context.Item))">
                                                             直接入库
                                                         </MudMenuItem>
                                                         <MudMenuItem Icon="@Icons.Material.Filled.FindInPage"
@@ -677,7 +678,7 @@
                                                         </MudMenuItem>
                                                         <MudMenuItem Icon="@Icons.Material.Filled.RestartAlt"
                                                                      IconColor="Color.Warning"
-                                                                     OnClick="@(() => HandlePendingDiscardAsync(context.Item.Source))">
+                                                                     OnClick="@(() => HandlePendingDiscardAsync(context.Item))">
                                                             丢弃结果
                                                         </MudMenuItem>
                                                         <MudDivider/>
@@ -706,7 +707,7 @@
                                     </TemplateColumn>
                                 </Columns>
                                 <PagerContent>
-                                    <MudDataGridPager T="PendingEntry" PageSizeOptions="new int[]{10, 25, 50, 100}"/>
+                                    <MudDataGridPager T="MediaDraft" PageSizeOptions="new int[]{10, 25, 50, 100}"/>
                                 </PagerContent>
                             </MudDataGrid>
                         }
