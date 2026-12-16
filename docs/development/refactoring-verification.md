@@ -40,6 +40,26 @@ dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~Integratio
 
 另用两份演示库副本验证宿主启动，均使用临时数据目录、空的监控目录、禁用 AI 和定时任务。Web 连续启动两次，`/healthz` 和 `/login` 均返回 200。桌面端通过临时程序两次调用 Release 程序集的 `BootstrapAsync`，成功解析 `IdentificationFlowService`、`PendingMediaViewModel` 和 `MediaDetailViewModel`，未启动图形界面。两份库与演示库按原有列逐行对比，25 条媒体、8 条来源、18 条收藏关联和 4 条待入库记录均一致。`PRAGMA integrity_check` 返回 `ok`，`PRAGMA foreign_key_check` 均无结果。这组宿主检查未纳入 CI。
 
+### 阶段 D 分支验证
+
+调度核心 `ffbb25d`，两端接入 `74645d6`。在 Linux x64 上使用第 1 节的 Release 构建和测试命令。Web 和桌面端均为 0 错误，仍有编译警告。全量测试 **199 通过、0 失败、1 跳过**，跳过项仍是 `TestVectorMatching_ShouldFindSimilarTags`。本轮增加 [17 个调度用例](../../NineKgTools.Tests/IntegrationTests/Library/BatchSchedulingTests.cs)，可单独运行。
+
+```bash
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~BatchSchedulingTests'
+```
+
+单线程对照实验先只启动普通工作线程。旧实现把批次也送入识别队列，队列断言失败。只改队列后父作业继续等待子任务，测试仍超时。当前实现中，普通线程完成派发时批次仍显示运行中。启动识别线程后，子任务的最终结果决定批次结果。
+
+| 对应目标 | 分支上已验证 | 尚待验证 |
+|---|---|---|
+| V12 | 真实 Hangfire 内存队列。并发 1 和 2 下分别跑完 1,001 个模拟子任务，每批只汇总一次，历史保留 1,000 条。多批次和立即执行同时运行，峰值未超过设定值。空目录只启动一次监控，目录离线报告失败 | 两端都用真实大目录，覆盖深层扫描与持续文件变更 |
+| V13 | 首次失败后恢复及重试耗尽，检查实际重试队列。覆盖无匹配、入队失败、无效子任务、重复或迟到投递、排队与运行中取消、退避时取消、保留已提交的成功项、兼容接口的失败清单。模拟时钟触发 24 小时超时并释放活动记录 | 真实站点超时和长时间负载，图形界面逐项操作和通知 |
+| V14 | SQLite 触发器拒绝保存，观察者未收到成功，迟到通知无法改写失败状态。两个宿主分别启动两次，结果见下文 | 真实扫描与监控同时写入、写入期间关窗、进程异常退出后重扫 |
+
+另用两个独立的演示库副本，分别启动 Web 和桌面端后台服务，均设置 `tasks.max_concurrent_identification_tasks: 1`，关闭外部站点、AI 和定时任务。在各自的监控目录放入一个无法匹配的文件，等待批次结束，再正常退出并启动第二次。桌面端通过临时程序调用启动流程，未打开图形界面。四次批次均结束并报告 0 成功、1 失败。两份库各新增一条未识别来源，按演示库原有列核对，原有 25 条媒体、8 条来源、18 条收藏关联和 4 条待入库记录均未变化。两份库的 `integrity_check` 均返回 `ok`，`foreign_key_check` 均无结果。
+
+上述宿主检查未纳入 CI，验证范围是配置目录的重复扫描。手动队列、活动批次和执行历史保存在当前进程，重启后不会续跑。
+
 ### 改动会触及哪些入口
 
 | 场景 | 应一起检查的现有文件 |

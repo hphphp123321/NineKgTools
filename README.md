@@ -230,7 +230,7 @@ docker compose up -d
 
 | 主机路径 | 容器路径 | 说明 |
 |---|---|---|
-| `./data` | `/app/Database` | SQLite 主库 + 向量库 + Hangfire 库 |
+| `./data` | `/app/Database` | SQLite 主库和向量库。后台队列保存在进程内存中 |
 | `./logs` | `/app/Logs` | Serilog 日志文件 |
 | `./config` | `/app/Config` | `config.yaml` + `tags.yaml` |
 | `./media` | `/app/media` | `watch_folders` 监视的媒体目录 |
@@ -328,7 +328,7 @@ dotnet run --project NineKgTools.Web
 <tr><td>运行时</td><td>.NET 10 LTS</td><td>性能、单文件部署、跨平台容器友好</td></tr>
 <tr><td>Web UI</td><td>Blazor Server + MudBlazor 8</td><td>C# 单语言全栈、Material Design、SignalR 实时推送</td></tr>
 <tr><td>桌面端</td><td>Avalonia 12 + FluentAvalonia 3</td><td>三平台原生（Win/Mac/Linux），Win11 Mica / Fluent 视觉，Velopack 打包 + 自动更新</td></tr>
-<tr><td>后台任务</td><td>Hangfire 1.8 + SQLite 存储</td><td>Dashboard 开箱即用、持久化重启不丢任务</td></tr>
+<tr><td>后台任务</td><td>Hangfire 1.8 + MemoryStorage</td><td>单项识别独立限流。重启后重扫监控目录，手动任务需重新提交</td></tr>
 <tr><td>存储</td><td>SQLite + EF Core 10</td><td>零运维、单文件便于备份、性能足够</td></tr>
 <tr><td>向量库</td><td>SqliteVec (Microsoft.SemanticKernel)</td><td>不引入 Qdrant/Milvus 的运维负担</td></tr>
 <tr><td>AI</td><td>OpenAI (via Semantic Kernel)</td><td>协议标准，任何兼容代理均可替换</td></tr>

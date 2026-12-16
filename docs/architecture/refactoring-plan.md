@@ -1,10 +1,10 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已实现 A0–A3 的首批修复。原始调研基于 `work` 分支 `678bb89`。下文的风险描述以该基线为准，B–E 和后续发布步骤仍属计划。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-a-分支验证)。
+**状态**　`refactor/media-library-safety` 已实现 A0–A3 的首批修复和 D1–D3 的调度改动。原始调研基于 `work` 分支 `678bb89`。风险和工时以该基线为准。实际覆盖范围见[阶段 A](../development/refactoring-verification.md#阶段-a-分支验证)和[阶段 D](../development/refactoring-verification.md#阶段-d-分支验证)的分支验证记录。下一步是 B1，统一建库、旧库预检和迁移入口。
 
 已实现的行为包括缺失报告、同名冲突提示、同来源原位更新、入库事务、识别缓存隔离和重扫保护。两个宿主都支持在预览中改名。不新增数据库迁移。仅缓存策略暂随草稿及待入库 JSON 传递，C 阶段迁入独立的识别结果类型。
 
-**发布前**　仍需补测真实挂载故障、监控溢出、两端交互和取消等场景。完成后再按照第 8 节安排发布。
+**发布前**　仍需补测真实挂载故障、监控溢出、两端交互和写入时关闭窗口等场景。完成后再按照第 8 节安排发布。
 
 [实施顺序](#1-先做什么) · [接口取舍](#2-范围与架构决定) · [数据保护](#3-a-第一版先保护数据) · [数据库](#4-b-数据库作用域与依赖升级) · [识别与保存](#5-c-让识别确认和保存有明确的契约) · [批量任务](#6-d-让批量任务在任意有效并发配置下结束) · [扩展与部署](#7-e-降低下一次功能变更的成本) · [上线与回滚](#8-上线观测和回滚)
 
@@ -209,10 +209,14 @@ public abstract record IdentificationOutcome
 
 涉及 [UnifiedTaskService](../../NineKgTools.Core/Core/Services/Tasks/UnifiedTaskService.cs)、[TaskMetadataStore](../../NineKgTools.Core/Core/Services/Tasks/TaskMetadataStore.cs)、[TaskProgressService](../../NineKgTools.Core/Core/Services/Progress/TaskProgressService.cs) 和 [BatchSourceIdentificationTask](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/BatchSourceIdentificationTask.cs)。
 
+**分支进展**　`ffbb25d` 和 `74645d6` 已实现两端共用的双队列配置、同一宿主内的识别并发限制、派发后释放线程、按最终结果汇总、取消传播和超时清理。队列继续使用内存，已移除两端未启用的 Hangfire.SQLite 依赖。当前调用方式见[任务管理系统](task-management-system.md)。下方保留原始实施步骤以便核对。
+
+`IParentTask.CreateChildTasksAsync` 已接收取消令牌，批次仍保留 `IIdentificationTask` 兼容入口。拆分接口、与 C 阶段联测及 V12–V14 剩余的端到端场景尚未完成，详见[验收记录](../development/refactoring-verification.md#阶段-d-分支验证)。
+
 ### D1　先分离调度，再改接口
 
-- 只让真正执行单项识别的任务占用识别并发名额。Web 保留独立队列。桌面端目前使用单个混合线程池，需在同一宿主内给识别执行设置独立上限，或与 Web 共用同一套双队列配置。保留普通任务和文件监控的执行能力。
-- 立即执行、首次入队和延迟重试统一选队。现在重试经 `ScheduleRetryAsync` 转向通用 `ExecuteTaskAsync`，测试必须记录实际消费队列与峰值并发。区分稳定的业务 `TaskId`、每次调度的 `JobId` 与尝试次数，更新取消映射。
+- 只让真正执行单项识别的任务占用识别并发名额。Web 保留独立队列。基线桌面端使用单个混合线程池，需在同一宿主内给识别执行设置独立上限，或与 Web 共用同一套双队列配置。保留普通任务和文件监控的执行能力。
+- 立即执行、首次入队和延迟重试统一选队。基线的重试经 `ScheduleRetryAsync` 转向通用 `ExecuteTaskAsync`，测试必须记录实际消费队列与峰值并发。区分稳定的业务 `TaskId`、每次调度的 `JobId` 与尝试次数，更新取消映射。
 - 去掉父任务无条件调用 `CompleteAsync` 的路径。把单线程对照实验固化，短期修复只缓解队列阻塞。两个宿主都通过 D2 后才视为解决。
 
 ### D2　派发完成就释放线程

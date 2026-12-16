@@ -23,7 +23,7 @@ app:
 database:
   # 数据库文件保存路径
   path: Database/database.db
-  # Hangfire数据库文件保存路径
+  # 兼容旧配置。当前 Web 和桌面端使用内存队列，不读取此路径
   hangfire_path: Database/hangfire.db
 # 日志配置
 log:
