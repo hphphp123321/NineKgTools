@@ -45,6 +45,51 @@
             </PageHeader>
         </MudItem>
 
+        @if (_issues.Count > 0)
+        {
+            <MudItem xs="12">
+                <MudPaper Class="pa-4 card-bordered-warning">
+                    <details class="pending-report">
+                        <summary>待核对 @_issues.Count 项 · 原始记录已保留</summary>
+                        <p>以下来源的数据不一致，已暂停入库和自动清理。请按编号核对记录，修正后刷新列表。</p>
+                        <ul>
+                            @foreach (var issue in _issues)
+                            {
+                                <li>
+                                    <strong>@issue.Reference</strong> · @issue.Reason
+                                    <div>@issue.FullPath</div>
+                                </li>
+                            }
+                        </ul>
+                    </details>
+                </MudPaper>
+            </MudItem>
+        }
+
+        @if (_lastBatch is { } batch)
+        {
+            <MudItem xs="12">
+                <MudPaper Class="d-flex align-start pa-4">
+                    <details class="pending-report" open="@(batch.Failed != 0)" @key="batch">
+                        <summary aria-live="polite">@batch.Summary</summary>
+                        <ul>
+                            @foreach (var row in batch.Items.OrderBy(i => i.Success))
+                            {
+                                <li>
+                                    <strong class="@(row.Success ? "mud-success-text" : "mud-error-text")">
+                                        @(row.Success ? "成功" : "失败") · 来源 #@row.SourceId
+                                    </strong> · @row.Message
+                                    <div>@row.FullPath</div>
+                                </li>
+                            }
+                        </ul>
+                    </details>
+                    <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" aria-label="关闭批量结果"
+                                   OnClick="@(() => _lastBatch = null)" />
+                </MudPaper>
+            </MudItem>
+        }
+
         <!-- 主 Tab 切换器 —— 定义整个页面的上下文，驱动下面的统计/筛选/数据 -->
         <MudItem xs="12">
             <div class="pending-tab-switcher" role="tablist" aria-label="待处理状态切换">
@@ -304,7 +349,7 @@
                                        Color="Color.Primary"
                                        aria-label="正在加载待处理媒体源"/>
                 }
-                <div role="tabpanel" id="pending-tabpanel"
+                <div role="tabpanel" id="pending-tabpanel" inert="@(_isBatchProcessing || _isLoading)"
                      aria-labelledby="@(IsUnidentifiedTab ? "tab-unidentified" : "tab-pending")">
                 @if (IsUnidentifiedTab)
                 {

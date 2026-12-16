@@ -1,5 +1,9 @@
 using Avalonia;
 using Avalonia.Headless;
+using Avalonia.Controls;
+using Avalonia.VisualTree;
+using Avalonia.Threading;
+using FluentAvalonia.UI.Controls;
 using Hangfire;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -19,6 +23,7 @@ using NineKgTools.Core.Services.Logger;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels;
 using NineKgTools.Desktop.ViewModels.Pages;
+using NineKgTools.Desktop.Views.Pages;
 using Xunit;
 
 namespace NineKgTools.Desktop.Tests;
@@ -26,7 +31,10 @@ namespace NineKgTools.Desktop.Tests;
 public class DesktopLifetimeTests
 {
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>()
-        .WithInterFont().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
+        .UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
+        .WithInterFont()
+        // 弹窗浮层不一定继承 Window 字体，Headless 的默认字体无法渲染半粗体。
+        .With(new Avalonia.Media.FontManagerOptions { DefaultFamilyName = "avares://Avalonia.Fonts.Inter/Assets#Inter" });
 
     [Fact]
     public Task DesktopHost_NavigationAndWindowsKeepStateWithoutHoldingAContext() =>
@@ -72,6 +80,94 @@ public class DesktopLifetimeTests
             await navigation.NavigateAsRootAsync(typeof(FavoritesViewModel));
             var favorites = Assert.IsType<FavoritesViewModel>(navigation.CurrentPage);
             Assert.Contains(favorites.Items, card => card.Id == preview.Id && card.Title == "确认后的音频");
+        });
+
+    [Fact]
+    public Task PendingPage_SeparatesIssuesAndRejectsReplacedDraftDuringBatchDiscard() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            var factory = root.GetRequiredService<IDbContextFactory<MediaDbContext>>();
+            await using (var db = await factory.CreateDbContextAsync(ct))
+            {
+                await db.PendingIdentifications.Where(p => p.Id == 4)
+                    .ExecuteUpdateAsync(set => set.SetProperty(p => p.MediaBaseJson, "broken"), ct);
+                await db.MediaSources.Where(s => s.Id == 7)
+                    .ExecuteUpdateAsync(set => set.SetProperty(s => s.Identified, false), ct);
+            }
+
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var page = root.GetRequiredService<PendingMediaViewModel>();
+            await page.OnEnterAsync();
+            Assert.Equal(2, page.Issues.Count);
+            Assert.Equal(2, page.PendingDatabaseCount);
+            Assert.Equal(4, page.PendingIdentifyCount);
+            Assert.DoesNotContain(page.PendingIdentifyItems, item => item.SourceId == 7);
+            var window = new Window { Content = new PendingMediaPage { DataContext = page }, Width = 1140, Height = 780 };
+            window.Show();
+            try
+            {
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background, ct);
+                var tabs = Assert.Single(window.GetVisualDescendants().OfType<TabControl>());
+                Assert.Equal(3, tabs.ItemCount);
+                page.ToggleAllCommand.Execute(null);
+                Assert.Equal(4, page.SelectedCount);
+                tabs.SelectedIndex = 1;
+                Assert.False(page.HasSelection);
+                Assert.All(page.PendingIdentifyItems, row => Assert.False(row.IsSelected));
+                page.PendingDatabaseItems[0].IsSelected = true;
+                Assert.Equal(1, page.SelectedCount);
+                page.ToggleAllCommand.Execute(null);
+                Assert.Equal(2, page.SelectedCount);
+                tabs.SelectedIndex = 2;
+                Assert.False(page.ShowBatchActions);
+                Assert.False(page.HasSelection);
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background, ct);
+                Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(),
+                    text => text.Text?.Contains("来源 #7") == true);
+                tabs.SelectedIndex = 1;
+                page.ToggleAllCommand.Execute(null);
+
+                async Task<FAContentDialog> WaitForConfirmationAsync(Task action)
+                {
+                    for (int i = 0; i < 200; i++)
+                    {
+                        if (action.IsCompleted)
+                        {
+                            await action;
+                            throw new InvalidOperationException("命令未等待用户确认。");
+                        }
+                        var hit = window.GetVisualDescendants().OfType<FAContentDialog>().SingleOrDefault();
+                        if (hit != null) return hit;
+                        await Task.Delay(10, ct);
+                    }
+                    throw new TimeoutException("未显示批量确认对话框。");
+                }
+
+                var cancel = page.SecondaryBatchCommand.ExecuteAsync(window.Content);
+                var dialog = await WaitForConfirmationAsync(cancel);
+                Assert.Equal("批量丢弃", dialog.PrimaryButtonText);
+                dialog.Hide();
+                await cancel.WaitAsync(ct);
+                Assert.Equal(2, page.SelectedCount);
+                Assert.False(page.HasBatchResult);
+
+                // 在确认框打开时替换一项。只有还与预览版本匹配的另一项可被丢弃。
+                var submit = page.SecondaryBatchCommand.ExecuteAsync(window.Content);
+                dialog = await WaitForConfirmationAsync(submit);
+                await using (var db = await factory.CreateDbContextAsync(ct))
+                    await db.PendingIdentifications.Where(p => p.Id == 2)
+                        .ExecuteUpdateAsync(set => set.SetProperty(p => p.IdentifiedAt, DateTime.UtcNow), ct);
+                dialog.Hide(FAContentDialogResult.Primary);
+                await submit.WaitAsync(ct);
+                Assert.Equal(2, page.Issues.Count);
+                Assert.Equal(5, page.PendingIdentifyCount);
+                Assert.Equal(6, Assert.Single(page.PendingDatabaseItems).SourceId);
+                Assert.Equal(1, page.LastBatch!.Succeeded);
+                Assert.Equal(1, page.LastBatch.Failed);
+                Assert.True(page.ReportExpanded);
+                Assert.False(page.HasSelection);
+            }
+            finally { window.Close(); }
         });
 
     private static async Task RunDesktopAsync(Func<ServiceProvider, string, CancellationToken, Task> exercise)

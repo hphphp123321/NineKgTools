@@ -1,9 +1,8 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
+using Avalonia;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Microsoft.EntityFrameworkCore;
-using NineKgTools.Core.DbContexts;
-using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
@@ -16,7 +15,7 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 
 public partial class PendingMediaViewModel : PageViewModelBase
 {
-    private readonly IDbContextFactory<MediaDbContext> _dbFactory;
+    private readonly PendingBatchService _batches;
     private readonly ScopedOperation<SourceService> _sourceService;
     private readonly ScopedOperation<PendingIdentificationService> _pendingService;
     private readonly ScopedOperation<FilesService> _filesService;
@@ -37,7 +36,37 @@ public partial class PendingMediaViewModel : PageViewModelBase
     [ObservableProperty]
     private int _pendingDatabaseCount;
 
-    /// <summary>选中 Tab 索引：0=待识别 / 1=待入库</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasIssues))]
+    private IReadOnlyList<SourceIssue> _issues = [];
+    public bool HasIssues => Issues.Count > 0;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasBatchResult))]
+    private PendingBatchResult? _lastBatch;
+    public bool HasBatchResult => LastBatch != null;
+
+    [ObservableProperty]
+    private bool _reportExpanded;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSelection))]
+    [NotifyPropertyChangedFor(nameof(SelectAllLabel))]
+    private int _selectedCount;
+    public bool HasSelection => SelectedCount > 0;
+    public bool ShowBatchActions => CurrentItems.Count > 0;
+    public string SelectAllLabel => SelectedCount == CurrentItems.Count ? "取消全选" : "全选";
+    public string PrimaryAction => SelectedTabIndex == 0 ? "加入识别队列" : "批量入库";
+    public string SecondaryAction => SelectedTabIndex == 0 ? "移除来源" : "批量丢弃";
+
+    private IReadOnlyList<PendingMediaItemViewModel> CurrentItems => SelectedTabIndex switch
+    {
+        0 => PendingIdentifyItems,
+        1 => PendingDatabaseItems,
+        _ => []
+    };
+
+    /// <summary>0 为待识别，1 为待入库，2 为只读的待核对记录。</summary>
     [ObservableProperty]
     private int _selectedTabIndex;
 
@@ -51,14 +80,14 @@ public partial class PendingMediaViewModel : PageViewModelBase
     private bool _showDatabaseEmpty;
 
     public PendingMediaViewModel(
-        IDbContextFactory<MediaDbContext> dbFactory,
+        PendingBatchService batches,
         ScopedOperation<SourceService> sourceService,
         ScopedOperation<PendingIdentificationService> pendingService,
         ScopedOperation<FilesService> filesService,
         IdentificationFlowService identificationFlow,
         ManualAddMediaHelper manualAdd)
     {
-        _dbFactory = dbFactory;
+        _batches = batches;
         _sourceService = sourceService;
         _pendingService = pendingService;
         _filesService = filesService;
@@ -76,24 +105,20 @@ public partial class PendingMediaViewModel : PageViewModelBase
 
         try
         {
-            // Tab 1: 待识别 = MediaSources where Identified=false
-            await using var db = await _dbFactory.CreateDbContextAsync();
-            var pendingIdentify = await db.MediaSources
-                .AsNoTracking()
-                .Where(s => !s.Identified)
-                .OrderBy(s => s.Id)
-                .ToListAsync();
-
-            PendingIdentifyItems = new ObservableCollection<PendingMediaItemViewModel>(
-                pendingIdentify.Select(s => new PendingMediaItemViewModel(s)));
-            PendingIdentifyCount = pendingIdentify.Count;
-            ShowIdentifyEmpty = pendingIdentify.Count == 0;
-
-            var pendingDatabase = await _pendingService.RunAsync(service => service.GetDraftsAsync());
-            PendingDatabaseItems = new ObservableCollection<PendingMediaItemViewModel>(
-                pendingDatabase.Select(draft => new PendingMediaItemViewModel(draft)));
-            PendingDatabaseCount = pendingDatabase.Count;
-            ShowDatabaseEmpty = pendingDatabase.Count == 0;
+            var inbox = await _pendingService.RunAsync(service => service.LoadInboxAsync());
+            foreach (var row in PendingIdentifyItems.Concat(PendingDatabaseItems))
+                row.PropertyChanged -= RowChanged;
+            PendingIdentifyItems = new(inbox.Unidentified.Select(source => new PendingMediaItemViewModel(source)));
+            PendingDatabaseItems = new(inbox.Drafts.Select(draft => new PendingMediaItemViewModel(draft)));
+            foreach (var row in PendingIdentifyItems.Concat(PendingDatabaseItems))
+                row.PropertyChanged += RowChanged;
+            PendingIdentifyCount = PendingIdentifyItems.Count;
+            PendingDatabaseCount = PendingDatabaseItems.Count;
+            ShowIdentifyEmpty = PendingIdentifyCount == 0;
+            ShowDatabaseEmpty = PendingDatabaseCount == 0;
+            Issues = inbox.Issues;
+            if (!HasIssues && SelectedTabIndex == 2) SelectedTabIndex = 0;
+            UpdateSelection();
         }
         catch (Exception ex)
         {
@@ -102,6 +127,78 @@ public partial class PendingMediaViewModel : PageViewModelBase
         finally
         {
             IsLoading = false;
+        }
+    }
+
+    partial void OnSelectedTabIndexChanged(int value)
+    {
+        foreach (var item in PendingIdentifyItems.Concat(PendingDatabaseItems))
+            item.IsSelected = false;
+        UpdateSelection();
+        OnPropertyChanged(nameof(PrimaryAction));
+        OnPropertyChanged(nameof(SecondaryAction));
+    }
+
+    private void UpdateSelection()
+    {
+        SelectedCount = CurrentItems.Count(item => item.IsSelected);
+        OnPropertyChanged(nameof(SelectAllLabel));
+        OnPropertyChanged(nameof(ShowBatchActions));
+    }
+
+    private void RowChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (sender is PendingMediaItemViewModel row && e.PropertyName == nameof(row.IsSelected))
+            SelectedCount += row.IsSelected ? 1 : -1;
+    }
+
+    [RelayCommand]
+    private void ToggleAll()
+    {
+        var select = SelectedCount < CurrentItems.Count;
+        foreach (var row in CurrentItems) row.IsSelected = select;
+    }
+
+    [RelayCommand]
+    private Task PrimaryBatchAsync(Visual? owner) => ApplyBatchAsync(owner, false);
+
+    [RelayCommand]
+    private Task SecondaryBatchAsync(Visual? owner) => ApplyBatchAsync(owner, true);
+
+    private async Task ApplyBatchAsync(Visual? owner, bool destructive)
+    {
+        if (IsLoading || !HasSelection) return;
+        var selected = CurrentItems.Where(row => row.IsSelected).ToArray();
+        var pending = SelectedTabIndex == 1;
+        var action = destructive ? SecondaryAction : PrimaryAction;
+        var message = (pending, destructive) switch
+        {
+            (true, true) => "清除所选识别结果，保留来源并退回待识别。",
+            (true, false) => "逐项确认入库。失败的结果会保留，其他项目继续入库。",
+            (false, true) => "从媒体库移除所选来源，磁盘文件会保留。",
+            _ => "将所选来源加入识别队列，后台将按当前自动入库设置处理。"
+        };
+        if (!await NineKgConfirmDialog.ShowAsync(owner, $"确认{action}", message,
+            destructive ? DialogIntent.DestructiveBatch : DialogIntent.Affirmative,
+            confirmText: action, affectedCount: selected.Length)) return;
+
+        IsLoading = true;
+        try
+        {
+            var result = (pending, destructive) switch
+            {
+                (true, true) => await _batches.DiscardAsync(selected.Select(row => row.Draft!)),
+                (true, false) => await _batches.ApproveAsync(selected.Select(row => row.Draft!)),
+                (false, true) => await _batches.RemoveAsync(selected.Select(row => row.Source)),
+                _ => await _batches.QueueAsync(selected.Select(row => row.Source))
+            };
+            LastBatch = result;
+            ReportExpanded = result.Failed > 0;
+        }
+        finally
+        {
+            IsLoading = false;
+            await RefreshAsync();
         }
     }
 
@@ -158,6 +255,8 @@ public partial class PendingMediaViewModel : PageViewModelBase
         }
         catch (Exception ex)
         {
+            if (ex is MediaConflictException)
+                await NineKgConfirmDialog.ShowAsync(null, "未能移除", ex.Message, confirmText: "知道了", cancelText: "");
             Log.Error(ex, "丢弃媒体源失败：{Path}", item.FullPath);
         }
     }

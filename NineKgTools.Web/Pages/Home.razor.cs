@@ -15,6 +15,7 @@ namespace NineKgTools.Pages;
 
 public partial class Home : ComponentBase, IDisposable
 {
+    [Inject] private ScopedOperation<PendingIdentificationService> Pending { get; set; } = null!;
     [Inject] private ScopedOperation<MediaService> MediaService { get; set; } = null!;
     [Inject] private IDbContextFactory<MediaDbContext> DbContextFactory { get; set; } = null!;
 
@@ -32,7 +33,8 @@ public partial class Home : ComponentBase, IDisposable
     // 待处理入口：待识别和待入库数量，用于主页 inbox 导航卡片
     private int _unidentifiedCount;
     private int _pendingCount;
-    private bool HasPendingItems => _unidentifiedCount > 0 || _pendingCount > 0;
+    private int _reviewCount;
+    private bool HasPendingItems => _unidentifiedCount > 0 || _pendingCount > 0 || _reviewCount > 0;
 
     // 加载/错误状态
     private bool _isLoading = true;
@@ -100,14 +102,10 @@ public partial class Home : ComponentBase, IDisposable
         _totalFavoriteCount = await db.Medias.CountAsync(m => m.Favorites.Any(), _cts.Token);
     }
 
-    /// <summary>
-    /// 加载"待处理"入口的两个计数：待识别（Identified = false）与待入库（PendingIdentification 行数）
-    /// </summary>
     private async Task LoadPendingCounts()
     {
-        await using var db = await DbContextFactory.CreateDbContextAsync(_cts.Token);
-        _unidentifiedCount = await db.MediaSources.CountAsync(s => !s.Identified, _cts.Token);
-        _pendingCount = await db.PendingIdentifications.CountAsync(_cts.Token);
+        var counts = await Pending.RunAsync(service => service.GetInboxCountsAsync(_cts.Token));
+        (_unidentifiedCount, _pendingCount, _reviewCount) = counts;
     }
 
     /// <summary>

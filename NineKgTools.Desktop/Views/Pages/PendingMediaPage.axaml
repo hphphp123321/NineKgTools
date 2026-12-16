@@ -1,12 +1,12 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:NineKgTools.Desktop.ViewModels.Pages"
-             xmlns:ui="using:FluentAvalonia.UI.Controls"
+             xmlns:media="using:NineKgTools.Core.Services.Media"
              x:Class="NineKgTools.Desktop.Views.Pages.PendingMediaPage"
              x:DataType="vm:PendingMediaViewModel"
              x:Name="PageRoot">
 
-    <Grid RowDefinitions="Auto,*">
+    <Grid RowDefinitions="Auto,Auto,Auto,*" IsEnabled="{Binding !IsLoading}">
 
         <!-- ========== Row 0: 头部（标题 + 刷新） ========== -->
         <Grid Grid.Row="0" Margin="32,24,32,12" ColumnDefinitions="*,Auto">
@@ -23,8 +23,41 @@
             </Button>
         </Grid>
 
-        <!-- ========== Row 1: 双 Tab ========== -->
-        <TabControl Grid.Row="1"
+        <Expander Grid.Row="1" Margin="32,0,32,12"
+                  IsVisible="{Binding HasBatchResult}" IsExpanded="{Binding ReportExpanded, Mode=TwoWay}"
+                  Header="{Binding LastBatch.Summary}" HorizontalAlignment="Stretch">
+            <ScrollViewer MaxHeight="170">
+                <ItemsControl ItemsSource="{Binding LastBatch.Items}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="media:PendingItemResult">
+                            <StackPanel Margin="0,4,12,6">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="失败" Foreground="{DynamicResource SystemFillColorCriticalBrush}"
+                                               IsVisible="{Binding !Success}" />
+                                    <TextBlock Text="成功" Foreground="{DynamicResource SystemFillColorSuccessBrush}"
+                                               IsVisible="{Binding Success}" />
+                                    <TextBlock Text="{Binding SourceId, StringFormat='来源 #{0}'}" />
+                                </StackPanel>
+                                <TextBlock Text="{Binding Message}" TextWrapping="Wrap" />
+                                <SelectableTextBlock Text="{Binding FullPath}" TextWrapping="Wrap" FontSize="12" Opacity="0.7" />
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </Expander>
+
+        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="10" Margin="32,0,32,10"
+                    IsVisible="{Binding ShowBatchActions}">
+            <Button Content="{Binding SelectAllLabel}" Command="{Binding ToggleAllCommand}" />
+            <TextBlock Text="{Binding SelectedCount, StringFormat='已选 {0} 项'}" VerticalAlignment="Center" />
+            <Button Content="{Binding PrimaryAction}" Command="{Binding PrimaryBatchCommand}" CommandParameter="{Binding #PageRoot}"
+                    IsEnabled="{Binding HasSelection}" Theme="{DynamicResource AccentButtonTheme}" />
+            <Button Content="{Binding SecondaryAction}" Command="{Binding SecondaryBatchCommand}" CommandParameter="{Binding #PageRoot}"
+                    IsEnabled="{Binding HasSelection}" />
+        </StackPanel>
+
+        <TabControl Grid.Row="3"
                     SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}"
                     Margin="32,0,32,16">
 
@@ -80,9 +113,11 @@
                                             BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
                                             BorderThickness="1"
                                             CornerRadius="8">
-                                        <Grid ColumnDefinitions="Auto,16,*,Auto">
+                                        <Grid ColumnDefinitions="Auto,Auto,16,*,Auto">
+                                            <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" VerticalAlignment="Center"
+                                                      AutomationProperties.Name="{Binding DisplayName}" />
                                             <!-- 分类图标 -->
-                                            <Border Grid.Column="0" Width="40" Height="40"
+                                            <Border Grid.Column="1" Width="40" Height="40"
                                                     CornerRadius="6"
                                                     Background="{DynamicResource SubtleFillColorTertiaryBrush}"
                                                     VerticalAlignment="Center">
@@ -93,7 +128,7 @@
                                             </Border>
 
                                             <!-- 主信息 -->
-                                            <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center">
+                                            <StackPanel Grid.Column="3" Spacing="2" VerticalAlignment="Center">
                                                 <TextBlock Text="{Binding DisplayName}"
                                                            FontWeight="SemiBold"
                                                            TextTrimming="CharacterEllipsis" />
@@ -105,7 +140,7 @@
                                             </StackPanel>
 
                                             <!-- 操作按钮组 -->
-                                            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6"
+                                            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="6"
                                                         VerticalAlignment="Center">
                                                 <Button Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).IdentifyCommand}"
                                                         CommandParameter="{Binding}"
@@ -178,8 +213,10 @@
                                             BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
                                             BorderThickness="1"
                                             CornerRadius="8">
-                                        <Grid ColumnDefinitions="Auto,16,*,Auto">
-                                            <Border Grid.Column="0" Width="40" Height="40"
+                                        <Grid ColumnDefinitions="Auto,Auto,16,*,Auto">
+                                            <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}" VerticalAlignment="Center"
+                                                      AutomationProperties.Name="{Binding DisplayName}" />
+                                            <Border Grid.Column="1" Width="40" Height="40"
                                                     CornerRadius="6"
                                                     Background="{DynamicResource SubtleFillColorTertiaryBrush}"
                                                     VerticalAlignment="Center">
@@ -189,7 +226,7 @@
                                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
                                             </Border>
 
-                                            <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center">
+                                            <StackPanel Grid.Column="3" Spacing="2" VerticalAlignment="Center">
                                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                                     <TextBlock Text="{Binding DisplayName}"
                                                                FontSize="12"
@@ -212,7 +249,7 @@
                                                 </StackPanel>
                                             </StackPanel>
 
-                                            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6"
+                                            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="6"
                                                         VerticalAlignment="Center">
                                                 <Button Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).PreviewDatabaseCommand}"
                                                         CommandParameter="{Binding}"
@@ -237,6 +274,33 @@
                 </Grid>
             </TabItem>
 
+            <TabItem IsVisible="{Binding HasIssues}">
+                <TabItem.Header>
+                    <TextBlock Text="{Binding Issues.Count, StringFormat='待核对 ({0})'}"
+                               Foreground="{DynamicResource SystemFillColorCautionBrush}" />
+                </TabItem.Header>
+                <Grid RowDefinitions="Auto,*">
+                    <TextBlock Margin="0,4,0,12" TextWrapping="Wrap"
+                               Text="以下来源的数据不一致，已保留原始记录，暂停入库和自动清理。请按编号核对，修正后刷新列表。" />
+                    <ScrollViewer Grid.Row="1">
+                        <ItemsControl ItemsSource="{Binding Issues}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="media:SourceIssue">
+                                    <Border Padding="16,12" Margin="0,0,12,8" CornerRadius="8"
+                                            Background="{DynamicResource LayerFillColorDefaultBrush}"
+                                            BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="1">
+                                        <StackPanel Spacing="4">
+                                            <TextBlock Text="{Binding Reference}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding Reason}" TextWrapping="Wrap" />
+                                            <SelectableTextBlock Text="{Binding FullPath}" TextWrapping="Wrap" FontSize="12" Opacity="0.7" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Grid>
+            </TabItem>
         </TabControl>
 
     </Grid>

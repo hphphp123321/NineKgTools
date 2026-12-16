@@ -58,7 +58,9 @@ public partial class NineKgConfirmDialog : UserControl
             DefaultButton = FAContentDialogButton.Primary,
         };
 
-        var result = await dialog.ShowAsync();
+        var result = ownerVisual != null && TopLevel.GetTopLevel(ownerVisual) is { } owner
+            ? await dialog.ShowAsync(owner)
+            : await dialog.ShowAsync();
         return result == FAContentDialogResult.Primary;
     }
 

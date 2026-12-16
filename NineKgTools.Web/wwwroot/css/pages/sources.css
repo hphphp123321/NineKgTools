@@ -714,3 +714,34 @@
         transition: none;
     }
 }
+
+/* 单项结果可展开核对，长路径与大量条目不会挤走整个操作区。 */
+.pending-report {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.pending-report summary {
+    cursor: pointer;
+    font-weight: 600;
+    line-height: 2;
+}
+
+.pending-report ul {
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+    max-height: min(32vh, 320px);
+    overflow: auto;
+}
+
+.pending-report li {
+    border-top: 1px solid var(--mud-palette-divider);
+    padding: 10px 0;
+}
+
+.pending-report li div, .pending-report p {
+    color: var(--mud-palette-text-secondary);
+    font-size: .875rem;
+}

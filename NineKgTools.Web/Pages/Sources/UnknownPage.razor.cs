@@ -21,6 +21,7 @@ public partial class UnknownPage : ComponentBase
     [Inject] private ScopedOperation<SourceService> SourceService { get; set; } = default!;
     [Inject] private ScopedOperation<FilesService> FilesService { get; set; } = default!;
     [Inject] private ScopedOperation<PendingIdentificationService> PendingIdentificationService { get; set; } = default!;
+    [Inject] private PendingBatchService Batches { get; set; } = default!;
     [Inject] private IDialogService DialogService { get; set; } = default!;
     [Inject] private ISnackbar Snackbar { get; set; } = default!;
     [Inject] private Config Config { get; set; } = default!;
@@ -38,10 +39,12 @@ public partial class UnknownPage : ComponentBase
     // 0 = 待识别，1 = 待入库
     private int _activeTabIndex;
 
-    private List<MediaSource> _allUnprocessedSources = new();
+    private IReadOnlyList<SourceIssue> _issues = [];
+    private PendingBatchResult? _lastBatch;
+    private IReadOnlyList<MediaSource> _allUnprocessedSources = [];
     private List<MediaSource> _filteredSources = new();
 
-    private List<MediaDraft> _allPendingSources = new();
+    private IReadOnlyList<MediaDraft> _allPendingSources = [];
     private List<MediaDraft> _filteredPendingSources = new();
 
     // 正在入库中的 MediaSource Id 集合，支持多行独立 loading 态、防止同一行双击重复触发
@@ -123,9 +126,11 @@ public partial class UnknownPage : ComponentBase
 
         try
         {
-            _allUnprocessedSources = await SourceService.RunAsync(service => service.GetUnidentifiedAsync());
-
-            _allPendingSources = await PendingIdentificationService.RunAsync(service => service.GetDraftsAsync());
+            var inbox = await PendingIdentificationService.RunAsync(service => service.LoadInboxAsync());
+            _allUnprocessedSources = inbox.Unidentified.OrderByDescending(s => s.FullPath).ToList();
+            _allPendingSources = inbox.Drafts;
+            _issues = inbox.Issues;
+            _selectedItems.Clear();
             _selectedPendingItems.Clear();
 
             UpdateStatistics();
@@ -204,6 +209,9 @@ public partial class UnknownPage : ComponentBase
 
         _filteredSources = unidentifiedQuery.ToList();
         _filteredPendingSources = pendingQuery.ToList();
+        // 过滤掉的行不应被下一次批量操作静默处理。
+        _selectedItems.IntersectWith(_filteredSources);
+        _selectedPendingItems.IntersectWith(_filteredPendingSources);
         StateHasChanged();
     }
 
@@ -383,22 +391,10 @@ public partial class UnknownPage : ComponentBase
     /// </summary>
     private async Task HandleAddToQueueAsync(MediaSource source)
     {
-        try
-        {
-            var identificationOptions = Config.Identification.ToIdentificationOptions();
-            identificationOptions.AutoAddToDatabase = true;
-
-            var taskId = await FilesService.RunAsync(service => service.IdentifySingleMedia(source.FullPath, identificationOptions));
-            var fileName = Path.GetFileName(source.FullPath);
-            Snackbar.Add($"已将 {fileName} 加入识别队列，任务ID: {taskId}", Severity.Success);
-
-            Log.Information("媒体识别任务已提交: {Path}, TaskId: {TaskId}", source.FullPath, taskId);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "加入识别队列失败: {Path}", source.FullPath);
-            Snackbar.Add($"加入识别队列失败: {ex.Message}", Severity.Error);
-        }
+        var batch = await Batches.QueueAsync([source]);
+        var result = batch.Items.Single();
+        Snackbar.Add($"{source.GetFileName()} · {result.Message}", result.Success ? Severity.Success : Severity.Error);
+        if (!result.Success) await LoadAllAsync();
     }
 
     /// <summary>
@@ -441,61 +437,39 @@ public partial class UnknownPage : ComponentBase
         }
     }
 
-    /// <summary>
-    /// 【待入库 Tab】批量入库 —— 对选中的每条 MediaDraft 依次提交。
-    /// 成功/失败数汇总后用 Snackbar 显示。入库期间按钮切为 loading 态，防止双击。
-    /// </summary>
+    private async Task RunBatchAsync(Func<Task<PendingBatchResult>> execute)
+    {
+        if (_isBatchProcessing || _isLoading) return;
+        _isBatchProcessing = true;
+        _lastBatch = null;
+        StateHasChanged();
+        try
+        {
+            _lastBatch = await execute();
+            Snackbar.Add(_lastBatch.Summary, _lastBatch.Failed > 0 ? Severity.Warning : Severity.Success);
+        }
+        finally
+        {
+            _isBatchProcessing = false;
+            await LoadAllAsync();
+        }
+    }
+
     private async Task HandleBatchCommitPendingAsync()
     {
         if (_selectedPendingItems.Count == 0 || _isBatchProcessing)
             return;
 
+        var selection = _selectedPendingItems.ToArray();
         var confirm = await NineKgConfirmDialog.ShowAsync(
             DialogService,
             "确认批量入库",
-            "把选中的识别结果一次性提交到媒体库。",
+            "逐项确认所选结果。失败的项目会保留，其他项目继续入库。",
             intent: ConfirmIntent.Affirmative,
             confirmText: "入库",
-            affectedCount: _selectedPendingItems.Count);
+            affectedCount: selection.Length);
 
-        if (!confirm)
-            return;
-
-        _isBatchProcessing = true;
-        StateHasChanged();
-
-        var itemsToCommit = _selectedPendingItems.ToList();
-        var successCount = 0;
-        var failCount = 0;
-
-        foreach (var entry in itemsToCommit)
-        {
-            _committingSourceIds.Add(entry.Source.Id);
-            StateHasChanged();
-
-            try
-            {
-                await FilesService.RunAsync(service => service.CommitAsync(entry));
-                successCount++;
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex, "批量入库时失败: {Path}", entry.Source.FullPath);
-                failCount++;
-            }
-            finally
-            {
-                _committingSourceIds.Remove(entry.Source.Id);
-            }
-        }
-
-        _selectedPendingItems.Clear();
-        _isBatchProcessing = false;
-
-        Snackbar.Add($"批量入库完成：成功 {successCount} 条，失败 {failCount} 条",
-            failCount > 0 ? Severity.Warning : Severity.Success);
-
-        await LoadAllAsync();
+        if (confirm) await RunBatchAsync(() => Batches.ApproveAsync(selection));
     }
 
     /// <summary>
@@ -506,46 +480,17 @@ public partial class UnknownPage : ComponentBase
         if (_selectedPendingItems.Count == 0 || _isBatchProcessing)
             return;
 
+        var selection = _selectedPendingItems.ToArray();
         var confirm = await NineKgConfirmDialog.ShowAsync(
             DialogService,
             "确认批量丢弃",
             "丢弃后这些媒体源会回到\"待识别\"状态，识别结果被清除。",
             intent: ConfirmIntent.DestructiveBatch,
             confirmText: "丢弃",
-            affectedCount: _selectedPendingItems.Count,
+            affectedCount: selection.Length,
             warningLine: "丢弃不可恢复，但可重新识别");
 
-        if (!confirm)
-            return;
-
-        _isBatchProcessing = true;
-        StateHasChanged();
-
-        var itemsToDiscard = _selectedPendingItems.ToList();
-        var successCount = 0;
-        var failCount = 0;
-
-        foreach (var entry in itemsToDiscard)
-        {
-            try
-            {
-                await PendingIdentificationService.RunAsync(service => service.DiscardAsync(entry));
-                successCount++;
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex, "批量丢弃时失败: {Path}", entry.Source.FullPath);
-                failCount++;
-            }
-        }
-
-        _selectedPendingItems.Clear();
-        _isBatchProcessing = false;
-
-        Snackbar.Add($"批量丢弃完成：成功 {successCount} 条，失败 {failCount} 条",
-            failCount > 0 ? Severity.Warning : Severity.Success);
-
-        await LoadAllAsync();
+        if (confirm) await RunBatchAsync(() => Batches.DiscardAsync(selection));
     }
 
     /// <summary>
@@ -682,45 +627,16 @@ public partial class UnknownPage : ComponentBase
         if (_selectedItems.Count == 0 || _isBatchProcessing)
             return;
 
+        var selection = _selectedItems.ToArray();
         var confirm = await NineKgConfirmDialog.ShowAsync(
             DialogService,
             "确认批量删除",
             "所有选中的媒体源记录将被永久删除。",
             intent: ConfirmIntent.DestructiveBatch,
             confirmText: "删除",
-            affectedCount: _selectedItems.Count);
+            affectedCount: selection.Length);
 
-        if (!confirm)
-            return;
-
-        _isBatchProcessing = true;
-        StateHasChanged();
-
-        var itemsToDelete = _selectedItems.ToList();
-        var successCount = 0;
-        var failCount = 0;
-
-        foreach (var source in itemsToDelete)
-        {
-            try
-            {
-                await SourceService.RunAsync(service => service.RemoveUnidentifiedAsync(source.Id));
-
-                successCount++;
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex, "批量删除时失败: {Path}", source.FullPath);
-                failCount++;
-            }
-        }
-
-        _selectedItems.Clear();
-        _isBatchProcessing = false;
-
-        Snackbar.Add($"批量删除完成：成功 {successCount} 个，失败 {failCount} 个",
-            failCount > 0 ? Severity.Warning : Severity.Success);
-        await LoadUnprocessedSourcesAsync();
+        if (confirm) await RunBatchAsync(() => Batches.RemoveAsync(selection));
     }
 
     /// <summary>
@@ -731,48 +647,17 @@ public partial class UnknownPage : ComponentBase
         if (_selectedItems.Count == 0 || _isBatchProcessing)
             return;
 
+        var selection = _selectedItems.ToArray();
         var confirm = await NineKgConfirmDialog.ShowAsync(
             DialogService,
             "确认批量识别",
-            "将选中的媒体源加入识别队列，后台会依次处理。",
+            "将选中的来源加入识别队列，后台将按当前自动入库设置处理。",
             intent: ConfirmIntent.Affirmative,
             confirmText: "加入队列",
             icon: Icons.Material.Filled.QueuePlayNext,
-            affectedCount: _selectedItems.Count);
+            affectedCount: selection.Length);
 
-        if (!confirm)
-            return;
-
-        _isBatchProcessing = true;
-        StateHasChanged();
-
-        var itemsToProcess = _selectedItems.ToList();
-        var successCount = 0;
-        var failCount = 0;
-
-        foreach (var source in itemsToProcess)
-        {
-            try
-            {
-                var identificationOptions = Config.Identification.ToIdentificationOptions();
-                identificationOptions.AutoAddToDatabase = true;
-
-                await FilesService.RunAsync(service => service.IdentifySingleMedia(source.FullPath, identificationOptions));
-                successCount++;
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex, "加入识别队列失败: {Path}", source.FullPath);
-                failCount++;
-            }
-        }
-
-        _selectedItems.Clear();
-        _isBatchProcessing = false;
-        StateHasChanged();
-
-        Snackbar.Add($"已加入识别队列：成功 {successCount} 个，失败 {failCount} 个",
-            failCount > 0 ? Severity.Warning : Severity.Success);
+        if (confirm) await RunBatchAsync(() => Batches.QueueAsync(selection));
     }
 
     /// <summary>

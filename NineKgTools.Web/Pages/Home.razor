@@ -227,6 +227,10 @@
                             <MudText Typo="Typo.h6" Color="Color.Warning">待处理</MudText>
                             <MudText Typo="Typo.caption" Color="Color.Secondary">识别队列与入库审阅</MudText>
                         </div>
+                        @if (_reviewCount > 0)
+                        {
+                            <MudLink Href="/source/pending" Color="Color.Warning">待核对 @_reviewCount 项</MudLink>
+                        }
                     </div>
                     <div class="home-pending-grid">
                         <MudLink Href="/source/pending?tab=unidentified"

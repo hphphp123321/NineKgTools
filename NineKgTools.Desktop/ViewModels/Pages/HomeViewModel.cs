@@ -8,6 +8,8 @@ using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Tasks;
+using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Progress;
@@ -23,6 +25,8 @@ public partial class HomeViewModel : PageViewModelBase
     private readonly Config _config;
     private readonly MonitorService _monitorService;
     private readonly TaskProgressService _progressService;
+    private readonly ScopedOperation<PendingIdentificationService> _pending;
+    private bool _refreshingInbox;
     private readonly NavigationService _navigation;
     private readonly ImageCacheService _imageCache;
     private DispatcherTimer? _refreshTimer;
@@ -110,6 +114,9 @@ public partial class HomeViewModel : PageViewModelBase
     [ObservableProperty]
     private int _pendingDatabaseCount;
 
+    [ObservableProperty]
+    private int _reviewCount;
+
     // ========== 库的丰富度展示（Recent / TopTags / TopActiveCreators） ==========
 
     /// <summary>最近添加的 8 部媒体（DB 上限）——OnEnter 时按 StoreDate desc 拉，作为"库的温度"+ 跳详情入口</summary>
@@ -168,17 +175,18 @@ public partial class HomeViewModel : PageViewModelBase
     public string RunningTaskText => RunningTaskCount == 0 ? "无运行中任务" : $"{RunningTaskCount} 个运行中";
     public string FailedTaskText => FailedTaskCount == 0 ? "无失败任务" : $"{FailedTaskCount} 个失败需关注";
     public bool HasFailedTasks => FailedTaskCount > 0;
-    public bool HasPending => PendingIdentifyCount + PendingDatabaseCount > 0;
+    public bool HasPending => PendingIdentifyCount + PendingDatabaseCount + ReviewCount > 0;
 
     public string PendingActionText
     {
         get
         {
             if (!HasPending) return "无待处理项";
-            if (PendingIdentifyCount > 0 && PendingDatabaseCount > 0)
-                return $"{PendingIdentifyCount} 待识别 · {PendingDatabaseCount} 待入库";
-            if (PendingIdentifyCount > 0) return $"{PendingIdentifyCount} 项待识别";
-            return $"{PendingDatabaseCount} 项待入库";
+            var parts = new List<string>();
+            if (PendingIdentifyCount > 0) parts.Add($"{PendingIdentifyCount} 待识别");
+            if (PendingDatabaseCount > 0) parts.Add($"{PendingDatabaseCount} 待入库");
+            if (ReviewCount > 0) parts.Add($"{ReviewCount} 待核对");
+            return string.Join(" · ", parts);
         }
     }
 
@@ -204,12 +212,14 @@ public partial class HomeViewModel : PageViewModelBase
     }
 
     public HomeViewModel(IDbContextFactory<MediaDbContext> dbFactory,
+        ScopedOperation<PendingIdentificationService> pending,
         Config config, MonitorService monitorService,
         TaskProgressService progressService,
         NavigationService navigation,
         ImageCacheService imageCache)
     {
         _dbFactory = dbFactory;
+        _pending = pending;
         _config = config;
         _monitorService = monitorService;
         _progressService = progressService;
@@ -430,16 +440,13 @@ public partial class HomeViewModel : PageViewModelBase
 
     private async Task RefreshPendingCountsAsync()
     {
+        if (_refreshingInbox) return;
+        _refreshingInbox = true;
         try
         {
-            await using var db = await _dbFactory.CreateDbContextAsync();
-            PendingIdentifyCount = await db.MediaSources
-                .AsNoTracking()
-                .CountAsync(s => !s.Identified);
-            PendingDatabaseCount = await db.MediaSources
-                .AsNoTracking()
-                .CountAsync(s => s.Identified && !s.InDatabase);
-
+            // SQLite 查询和旧草稿解析可能同步完成，避免阻塞界面线程或重叠轮询。
+            var counts = await Task.Run(() => _pending.RunAsync(service => service.GetInboxCountsAsync()));
+            (PendingIdentifyCount, PendingDatabaseCount, ReviewCount) = counts;
             OnPropertyChanged(nameof(HasPending));
             OnPropertyChanged(nameof(PendingActionText));
         }
@@ -447,6 +454,7 @@ public partial class HomeViewModel : PageViewModelBase
         {
             Log.Debug(ex, "RefreshPendingCountsAsync 失败（非阻塞）");
         }
+        finally { _refreshingInbox = false; }
     }
 
     // ========== 快速跳转命令 ==========
