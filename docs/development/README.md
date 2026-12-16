@@ -211,6 +211,10 @@ edit = await media.SaveEditAsync(edit);
 
 两个操作之间可等待用户输入。保存成功后使用返回的新草稿继续编辑，发生 `MediaConflictException` 时保留原草稿并提示用户。放弃本地编辑后再读取当前版本。相关媒体在 `UpdateRelatedMediasAsync` 中双向保存，传入新增及移除的 ID。
 
+跨类型转换使用 `BeginConversionAsync(edit)` 加载选项，调用 `Preview(categoryId, authorId)` 展示将移除的资料。需要选择作者时等待用户选择。有损失时由界面单独确认，再将同一份预览传给 `ConfirmConversionAsync(preview)`，后续编辑使用返回的新草稿。具体规则见[转换流程](../architecture/media-identification-flow.md#已入库媒体的类型转换)。
+
+`CreatorSyncInterceptor` 只对新建媒体汇总职责。修改已有媒体的创作者职责时使用 `SaveEditAsync` 或类型转换服务，以便区分原有职责与从创作者页单独关联的作品。直接修改 EF 导航后调用 `SaveChangesAsync` 不会自动更新已有媒体的汇总。
+
 仅在本地排查数据库问题时同时设置 `DOTNET_ENVIRONMENT=Development` 和 `NINEKG_EF_SENSITIVE_LOGGING=true` 才会记录 EF 参数值。参数可能包含路径和媒体信息，排查后请关闭选项并注意日志的保存和分享范围。
 
 ### 测试
@@ -219,7 +223,7 @@ edit = await media.SaveEditAsync(edit);
 
 ```bash
 dotnet test NineKgTools.Tests -c Release
-dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests|FullyQualifiedName~ManualAddTests'
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests|FullyQualifiedName~ManualAddTests|FullyQualifiedName~MediaConversionTests'
 dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
 ```
 

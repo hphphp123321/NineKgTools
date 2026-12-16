@@ -1,8 +1,8 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 第一批交互入口迁移和字段合并。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-c3-第一批分支验证)。
+**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并与五类媒体转换。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-c3-第二批分支验证)。
 
-**接下来**　C3 第二批根据[五类媒体转换调研](#五类媒体转换调研)实现独立的损失预览、确认和事务内回读验证。当前普通编辑和重新识别仍拒绝跨类型覆盖。沿用现有数据库和待入库 JSON。
+**接下来**　C3 继续验证图片和向量更新失败后的恢复。按媒体 ID 重建失败的资源，确保重试不会重复提交媒体。再补测两个宿主在写入中断和重启后的行为，沿用现有数据库和待入库 JSON。
 
 **发布前**　仍需处理 ImageSharp 的安全公告，并补测真实挂载故障、监控溢出、两端交互和写入时关闭窗口等场景。完成后再按照第 8 节安排发布。
 
@@ -194,7 +194,9 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 [字段合并规则](../../NineKgTools.Core/Core/Models/Media/RefreshFields.cs)同时用于提示和保存。除明确确认的标题外，只有打开预览时为空、保存时仍为空且站点有内容的字段才会写入。附图已有其他归属时另建图片行。来源分类和入口以事务中读取的记录为准。详见[识别流程](media-identification-flow.md#交互确认与字段合并)。
 
-**尚未完成**　下列第 4 项的独立类型转换、派生资源失败后的专项恢复演练，以及五类媒体在两个宿主里的完整端到端验证。
+**第二批已实施**　[转换预览](../../NineKgTools.Core/Core/Services/Media/MediaConversion.cs)和[事务内转换](../../NineKgTools.Core/Core/Services/Media/MediaService.Conversion.cs)已接入两端详情页。普通编辑仅更换同类型下的分类，重新识别仍拒绝跨类型覆盖。见[用户操作指南](../user-guide/03-media-library.md#如何转换媒体类型)。
+
+**尚未完成**　派生资源失败后的专项恢复演练、写入时关闭实际宿主和重启验证，以及五类媒体从识别到重新打开的完整双端验证。
 
 1. **字段归属。** 来源路径、入口文件、收藏及收藏时间、用户关联和人工修改默认保留。站点信息只填空白或覆盖本次明确选择的字段。没有历史字段来源时不得猜测哪些字段由用户编辑。无法安全合并时展示差异，后台不静默覆盖。
 2. **并发。** 用规范化来源与现有唯一索引保护首次写入。保存前在事务内比较数据库值与读取快照。发生并发写冲突时重新读库，已完成同一请求返回相同 ID，不同编辑则提示刷新。待入库批准、丢弃、超期清理须比较待入库 ID 及修改标记，旧请求不能消耗新草稿。若需要跨进程的显式版本列，另提迁移。
@@ -217,9 +219,9 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 | `Pictures` | `PageNum` | 演员、作者、插画 |
 | `Texts` | `BookNum`、`WordCount`、单值 `AuthorId` | 作者、插画 |
 
-下一批实现时，先把目标类型无法承载的已填字段、各角色姓名和制作社团列给用户。多作者转文本需要明确选出一名作者，不能根据集合顺序挑选。演员和配音分开处理。保留同名角色后，按 [SyncCreators](../../NineKgTools.Core/Core/Models/Media/MediaBase.cs) 的语义核对 `MediaCreator`，制作社团不计入创作者。角色表的列顺序和命名并不统一，例如 `TextIllustrators.IllustratorsId` 与 `AudioIllustrator.IllustratorId`。转换实现应使用 EF 映射或明确列名。
+转换前列出将移除的已填字段、各职责对应的姓名和制作社团。多作者转文本由用户选择一名作者。演员和配音分别处理，制作社团不计入创作者汇总。角色表的列顺序和命名并不统一，例如 `TextIllustrators.IllustratorsId` 与 `AudioIllustrator.IllustratorId`。除文本作者外，角色关系由 EF 导航写入。
 
-[内存库演练](../development/refactoring-verification.md#阶段-c3-第一批分支验证)已检查 20 种方向的 SQLite 约束和故障回滚。正式开放前，还要在原事务中清空 EF 跟踪状态、重新加载实际派生类型并比较保留的关联。需要覆盖多作者、并发编辑、用户取消及窗口关闭场景。
+[内存库演练](../development/refactoring-verification.md#阶段-c3-第一批分支验证)核对了 SQLite 约束。后续[集成测试](../development/refactoring-verification.md#阶段-c3-第二批分支验证)通过实际服务执行全部 20 个方向，回读派生类型、分类、角色和保留的关联，并验证再次编辑、过期预览、并发确认和写入失败后的回滚。
 
 ## 6. D 让批量任务在任意有效并发配置下结束
 
