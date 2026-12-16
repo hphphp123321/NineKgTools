@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services.Media;
 using Serilog;
 
 namespace NineKgTools.Components.Medias;
@@ -34,6 +35,10 @@ public partial class MediaInfoDialog : ComponentBase
 
     private bool _isSaving;
     private string? _errorMessage;
+    private string? _draftTitle;
+    private bool CanRename => Media is { Id: 0 } && !HideConfirmButton && OnConfirmAsync != null;
+
+    protected override void OnInitialized() => _draftTitle = Media?.Title;
 
     /// <summary>
     /// 关闭（取消）。保存中禁止关闭。
@@ -49,7 +54,7 @@ public partial class MediaInfoDialog : ComponentBase
     /// </summary>
     private async Task ConfirmAsync()
     {
-        if (_isSaving) return;
+        if (_isSaving || (CanRename && string.IsNullOrWhiteSpace(_draftTitle))) return;
 
         // 旧用法：没有回调 → 直接返回 Ok，让调用方处理
         if (OnConfirmAsync == null)
@@ -62,16 +67,24 @@ public partial class MediaInfoDialog : ComponentBase
         _isSaving = true;
         StateHasChanged();
 
+        var originalTitle = Media.Title;
         try
         {
+            if (CanRename && _draftTitle != originalTitle) Media.Title = _draftTitle!.Trim();
             await OnConfirmAsync(Media);
             // 成功 → 关闭对话框
             MudDialog.Close(DialogResult.Ok(true));
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "MediaInfoDialog 添加到数据库失败: {Title}", Media?.Title);
-            _errorMessage = "添加到数据库失败，请稍后重试。";
+            Media.Title = originalTitle;
+            if (ex is MediaConflictException)
+                _errorMessage = ex.Message;
+            else
+            {
+                Log.Error(ex, "MediaInfoDialog 添加到数据库失败: {Title}", Media.Title);
+                _errorMessage = "添加到数据库失败，请稍后重试。";
+            }
             _isSaving = false;
             StateHasChanged();
         }

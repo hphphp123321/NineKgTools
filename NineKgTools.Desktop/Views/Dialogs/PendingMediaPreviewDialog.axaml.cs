@@ -24,6 +24,7 @@ public partial class PendingMediaPreviewDialog : UserControl
 
         var ctx = new PendingMediaPreviewDialogContext(media, source);
         var view = new PendingMediaPreviewDialog { DataContext = ctx };
+        view.ImportTitle.IsReadOnly = media.Id > 0;
 
         var dialog = new FAContentDialog
         {
@@ -32,10 +33,17 @@ public partial class PendingMediaPreviewDialog : UserControl
             PrimaryButtonText = "确认入库",
             CloseButtonText = "关闭",
             DefaultButton = FAContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(media.Title),
         };
+        view.ImportTitle.TextChanged += (_, _) =>
+            dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(view.ImportTitle.Text);
 
         var result = await dialog.ShowAsync();
-        return result == FAContentDialogResult.Primary;
+        if (result != FAContentDialogResult.Primary || string.IsNullOrWhiteSpace(view.ImportTitle.Text))
+            return false;
+        if (media.Id == 0 && media.Title != view.ImportTitle.Text)
+            media.Title = view.ImportTitle.Text.Trim();
+        return true;
     }
 
     private static Control BuildTitleVisual()

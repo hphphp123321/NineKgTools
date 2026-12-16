@@ -11,6 +11,7 @@ using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Services.Cache;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 using NineKgTools.Core.Services.Websites;
@@ -167,5 +168,15 @@ public class IdentificationTests : LibraryFixture
         var pending = await db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync();
         Assert.EndsWith("B.mp3", pending.MediaSource!.FullPath);
         Assert.False(pending.MediaSource.InDatabase);
+
+        var candidate = await scope.ServiceProvider.GetRequiredService<PendingIdentificationService>()
+            .LoadAsync(pending.MediaSourceId);
+        Assert.NotNull(candidate);
+        candidate.Title = "Online (B)";
+        await SaveAsync(candidate);
+        using var verify = Root.CreateScope();
+        var read = verify.ServiceProvider.GetRequiredService<MediaDbContext>();
+        Assert.Equal(["Online", "Online (B)"], await read.Medias.OrderBy(m => m.Title).Select(m => m.Title).ToListAsync());
+        Assert.False(await read.PendingIdentifications.AnyAsync());
     }
 }

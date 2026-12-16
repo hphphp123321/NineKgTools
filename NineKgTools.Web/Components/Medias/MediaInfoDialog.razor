@@ -12,6 +12,14 @@
             @if (Media != null)
             {
                 <MudGrid Class="ma-0 pa-0">
+                    @if (CanRename)
+                    {
+                        <MudItem xs="12" Class="px-3 py-2">
+                            <MudTextField T="string" Label="入库标题" @bind-Value="_draftTitle"
+                                          Immediate="true" Required="true" RequiredError="请填写入库标题"
+                                          Disabled="@_isSaving" Variant="Variant.Outlined" />
+                        </MudItem>
+                    }
                     <!-- 标题图片区域 -->
                     <MudItem xs="12" Class="pa-0">
                         <div style="position: relative; height: 200px; overflow: hidden; background: linear-gradient(135deg, #1e88e5, #9c27b0);">
@@ -193,7 +201,7 @@
             <MudButton Variant="Variant.Filled"
                        Color="Color.Success"
                        OnClick="ConfirmAsync"
-                       Disabled="@_isSaving"
+                       Disabled="@(_isSaving || (CanRename && string.IsNullOrWhiteSpace(_draftTitle)))"
                        StartIcon="@(_isSaving ? null : Icons.Material.Filled.CloudUpload)">
                 @if (_isSaving)
                 {
@@ -216,5 +224,3 @@
 </MudDialog>
 
 @* 所有样式已迁移到 /css/components/medias.css *@
-
- 

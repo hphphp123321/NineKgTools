@@ -13,9 +13,8 @@
                     CornerRadius="{DynamicResource OverlayCornerRadius}"
                     Background="{DynamicResource LayerFillColorDefaultBrush}">
                 <StackPanel Spacing="6">
-                    <TextBlock Text="{Binding Title}"
-                               Theme="{StaticResource SubtitleTextBlockStyle}"
-                               TextWrapping="Wrap" />
+                    <TextBox x:Name="ImportTitle" Text="{Binding Title, Mode=OneTime}"
+                             PlaceholderText="入库标题" AutomationProperties.Name="入库标题" />
                     <TextBlock Text="{Binding SourcePath}"
                                FontSize="11"
                                Opacity="0.65"
