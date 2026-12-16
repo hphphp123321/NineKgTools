@@ -283,6 +283,56 @@ public class DesktopLifetimeTests(DesktopSession desktop) : IClassFixture<Deskto
         });
 
     [Fact]
+    public Task TypeConversion_CanVisitEveryDirectionWithoutReopeningTheDetail() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var manager = root.GetRequiredService<WindowManager>();
+            var window = manager.OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                while (page.IsLoading) await Task.Delay(10, ct);
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background, ct);
+                Assert.Null(page.LoadError);
+                var factory = root.GetRequiredService<IDbContextFactory<MediaDbContext>>();
+                Category[] categories =
+                [
+                    StaticCategories.OtherAudio, StaticCategories.OtherText, StaticCategories.OtherGame,
+                    StaticCategories.OtherPicture, StaticCategories.OtherVideo
+                ];
+                // 每一轮从音频出发，按固定步长走一圈。五类的四种步长覆盖所有有向组合。
+                Assert.Equal(TopCategory.Audio, page.TopCategory);
+                for (int step = 1; step < categories.Length; step++)
+                for (int i = 1; i <= categories.Length; i++)
+                {
+                    var expected = categories[i * step % categories.Length];
+                    var button = Assert.Single(window.GetVisualDescendants().OfType<Button>(),
+                        b => b.Content as string == "转换类型");
+                    Assert.True(button.IsEffectivelyEnabled);
+                    var action = page.ConvertTypeCommand.ExecuteAsync(button.CommandParameter);
+                    var dialog = await WaitForDialogAsync(window, action, ct);
+                    var view = Assert.IsType<MediaConversionDialog>(dialog.Content);
+                    var target = view.FindControl<ComboBox>("Target")!;
+                    Assert.DoesNotContain(target.Items.OfType<ConversionCategory>(), c => c.Type == page.TopCategory);
+                    target.SelectedItem = target.Items.OfType<ConversionCategory>().Single(c => c.Id == expected.Id);
+                    var check = view.FindControl<CheckBox>("Acknowledge")!;
+                    if (check.IsVisible) check.IsChecked = true;
+                    Assert.True(dialog.IsPrimaryButtonEnabled);
+                    dialog.Hide(FAContentDialogResult.Primary);
+                    await action.WaitAsync(ct);
+
+                    Assert.Null(page.SaveError);
+                    Assert.Equal(expected.TopCategory, page.TopCategory);
+                    Assert.Equal(expected.Name, page.CategorySubName);
+                    await using var db = await factory.CreateDbContextAsync(ct);
+                    Assert.Equal(expected.Id, await db.Medias.Where(m => m.Id == 1).Select(m => m.Category.Id).SingleAsync(ct));
+                }
+            }
+            finally { manager.CloseAll(); }
+        });
+
+    [Fact]
     public Task TypeConversion_ClosingWindowDuringReviewCannotCommit() =>
         RunDesktopAsync(async (root, _, ct) =>
         {
