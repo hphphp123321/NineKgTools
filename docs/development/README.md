@@ -38,6 +38,7 @@ NineKgTools/
 │   ├── Components/           #   可复用组件
 │   └── wwwroot/              #   静态资源 + 模块化 CSS
 ├── NineKgTools.Desktop/      # Avalonia 桌面端
+├── NineKgTools.Desktop.Tests/ # Avalonia Headless 窗口和导航测试
 ├── NineKgTools.Tests/        # xUnit、SQLite 集成测试和 EF Core InMemory 单元测试
 ├── Config/                   # config.example.yaml / tags.yaml
 ├── scripts/
@@ -104,7 +105,7 @@ dotnet run --project NineKgTools.Web
 
 ## 数据库迁移
 
-Web 和桌面端都从 [AppBootstrap.RunStartupAsync](../../NineKgTools.Core/Core/Hosting/AppBootstrap.cs) 进入 [MediaDbContextMigrator.EnsureSchemaAsync](../../NineKgTools.Core/Core/DbContexts/MediaDbContextMigrator.cs)。脚本 `scripts/seed/SeedDemoDb` 建库时也使用此入口。只有媒体库就绪后，才会初始化标签、分类、收藏、来源等业务数据。运行前先停止所有会写入该库的实例，并保留完整备份。
+Web 和桌面端都从 [AppBootstrap.RunStartupAsync](../../NineKgTools.Core/Core/Hosting/AppBootstrap.cs) 进入 [MediaDbContextMigrator.EnsureSchemaAsync](../../NineKgTools.Core/Core/DbContexts/MediaDbContextMigrator.cs)。脚本 `scripts/seed/SeedDemoDb` 建库时也使用此入口。只有媒体库就绪后，才会初始化标签、分类、收藏等业务数据。运行前先停止所有会写入该库的实例，并保留完整备份。
 
 | 数据库状态 | 启动行为 |
 |---|---|
@@ -195,15 +196,34 @@ log:
 
 如果想看运行中的任务：**Tasks 页 → 运行中 → 详情**，识别诊断信息实时刷新。
 
-### 测试
+### 数据库作用域与编辑草稿
 
-```bash
-dotnet test                              # 跑全部 156 个测试
-dotnet test --filter "FullyQualifiedName~MediaName"   # 只跑名字匹配的
-dotnet test --filter "Category=Integration"           # 跑集成测试（如果有 trait）
+两端都开启 `ValidateScopes` 和 `ValidateOnBuild`。数据库上下文由每次操作的作用域持有。Web 组件、桌面页面、单例和对话框可注入 `ScopedOperation<TService>`。在回调内完成查询和流读取，返回已加载的数据。并行分支分别调用 `RunAsync`。多步写入由一个服务方法管理事务。通过 `IDbContextFactory<MediaDbContext>` 直接创建的上下文由调用者用 `await using` 释放。
+
+例如，`media` 是注入的 `ScopedOperation<MediaService>`。以下代码使用 `NineKgTools.Core.Services.Media` 中的扩展方法。
+
+```csharp
+var edit = await media.LoadEditAsync(id);
+if (edit == null) return;
+edit.Draft.Title = newTitle;
+edit = await media.SaveEditAsync(edit);
 ```
 
-注意：`VectorDatabaseTests` 里有 2 个集成测试默认 fail（DI 链问题），属于 v1.1 的清理工作。
+两个操作之间可等待用户输入。保存成功后使用返回的新草稿继续编辑，发生 `MediaConflictException` 时保留原草稿并提示用户。放弃本地编辑后再读取当前版本。相关媒体在 `UpdateRelatedMediasAsync` 中双向保存，传入新增及移除的 ID。
+
+仅在本地排查数据库问题时同时设置 `DOTNET_ENVIRONMENT=Development` 和 `NINEKG_EF_SENSITIVE_LOGGING=true` 才会记录 EF 参数值。参数可能包含路径和媒体信息，排查后请关闭选项并注意日志的保存和分享范围。
+
+### 测试
+
+从仓库根目录运行。桌面端命令以 Linux x64 为例。
+
+```bash
+dotnet test NineKgTools.Tests -c Release
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests'
+dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
+```
+
+桌面端测试通过 Avalonia Headless 创建窗口，使用临时演示库副本和内存任务队列。测试不启动识别工作线程。核心测试中调用外部 OpenAI 的向量匹配用例仍标为跳过，本地向量检索可离线验证。更多检查见[重构验证记录](refactoring-verification.md#阶段-b3-分支验证)。
 
 ## 常见坑
 

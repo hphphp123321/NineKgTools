@@ -1,6 +1,6 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已实现 A0–A3 的首批修复、D1–D3 的调度改动、B1 的数据库启动检查和 B2 的 EF Core 升级。原始调研基于 `work` 分支 `678bb89`。风险和工时以该基线为准。实际覆盖范围见[阶段 A](../development/refactoring-verification.md#阶段-a-分支验证)、[阶段 D](../development/refactoring-verification.md#阶段-d-分支验证)、[阶段 B1](../development/refactoring-verification.md#阶段-b1-分支验证)和[阶段 B2](../development/refactoring-verification.md#阶段-b2-分支验证)的分支验证记录。下一步是 B3，先处理桌面单例持有数据库上下文的问题。
+**状态**　`refactor/media-library-safety` 已实现 A0–A3 的首批修复、D1–D3 的调度改动，以及 B1–B3 的数据库启动检查、EF Core 升级和作用域调整。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-b3-分支验证)。下一步是 C1，用音频识别、暂存、确认和收藏验证新的接口。
 
 已实现的行为包括缺失报告、同名冲突提示、同来源原位更新、入库事务、识别缓存隔离和重扫保护。两个宿主都支持在预览中改名。不新增数据库迁移。仅缓存策略暂随草稿及待入库 JSON 传递，C 阶段迁入独立的识别结果类型。
 
@@ -143,12 +143,14 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 ### B3　按一次读写操作划分作用域
 
-- [桌面注册](../../NineKgTools.Desktop/Program.cs)中的 `ImageCacheService` 单例只缓存图片资源，读库时创建短作用域。`DragDropDispatcher` 提交完任务就释放作用域。`IdentificationFlowService` 的获取候选与确认写入各用一次作用域，等待对话框期间不持有上下文。
-- [NavigationService](../../NineKgTools.Desktop/Services/NavigationService.cs) 与 [WindowManager](../../NineKgTools.Desktop/Services/WindowManager.cs) 需覆盖真实页面创建、后退与关窗。历史保留路由参数、筛选、选中项和滚动位置，或只保留已经与 EF 脱离的 ViewModel。过渡期明确页面作用域的持有者和释放点。单改注册为 `Transient` 无法解决根容器解析问题。
-- Web 的 Blazor Server 连接可能长期存活。将组件直接持有的实体改为只读投影或编辑草稿。并行操作各有上下文，事务内则保持同一实例。现有 `IDbContextFactory<MediaDbContext>` 也按 scoped 注册，单例优先注入 `IServiceScopeFactory`，在作用域内解析服务。
-- [SourceService](../../NineKgTools.Core/Core/Services/Source/SourceService.cs) 会把来源列表写进静态对象。审查 `StaticSources`、分类、收藏夹与标签等全局引用，保留不可变值或 ID，移除跨上下文复用的可编辑实体。开发和测试开启 `ValidateScopes`、`ValidateOnBuild`。敏感数据日志仅在显式开发配置中打开。
+**分支已实施**　[ScopedOperation](../../NineKgTools.Core/Core/Services/ScopedOperation.cs) 只持有 `IServiceScopeFactory`。每次执行创建作用域，等待回调完成后释放，异常和取消也走同一路径。[两个宿主](../../NineKgTools.Core/Core/Hosting/AppBootstrap.cs) 都启用依赖注入检查。上下文工厂可共享，直接注入的上下文仍在本次操作内共享。没有新增迁移。
 
-**发布条件**　通过 V07–V09、V15。升级前留存工作版本和数据快照。包升级无数据结构变化时可撤回依赖提交。数据已更改时按第 8 节恢复。作用域调整可按宿主撤回，先保留已验证的单例修复。
+- [桌面端](../../NineKgTools.Desktop/Program.cs)按操作解析图片、拖放、识别、搜索和手动入库服务。候选识别与确认写入分开，等用户决定时没有数据库连接需要保留。[导航历史](../../NineKgTools.Desktop/Services/NavigationService.cs)保留脱离跟踪的页面，返回时恢复订阅和定时器。[独立窗口](../../NineKgTools.Desktop/Services/WindowManager.cs)关闭后解除订阅。
+- Web 组件和桌面详情都通过[编辑草稿](../../NineKgTools.Core/Core/Services/Media/MediaService.Editing.cs)读写。保存时在事务内重查原始值和关联 ID，旧草稿遇到冲突时保留输入。独立修改的打开时间、入口路径和双向关联不会被详情保存覆盖。没有修改收藏时沿用库内最新选择。
+- [来源服务](../../NineKgTools.Core/Core/Services/Source/SourceService.cs)取消全量静态缓存。预设类别和默认收藏每次返回独立对象。待入库丢弃、未识别来源删除会重新核对当前状态。Web 丢弃时保留来源，桌面端移除来源，沿用原有交互，统一语义仍属 C2。
+- 正常运行关闭 EF 敏感值记录。调试方式和测试命令见[开发说明](../development/README.md#数据库作用域与编辑草稿)。[验证记录](../development/refactoring-verification.md#阶段-b3-分支验证)区分了自动测试、临时宿主演练和仍需补测的平台。
+
+**发布条件**　通过 V07–V09、V15。升级前留存工作版本和数据快照。包升级无数据结构变化时可撤回依赖提交。数据已更改时按第 8 节恢复。回退 B3 时同步恢复两个宿主和共享服务的调用签名。
 
 ## 5. C 让识别、确认和保存有明确的契约
 
