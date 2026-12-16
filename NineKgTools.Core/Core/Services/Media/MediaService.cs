@@ -237,12 +237,20 @@ public class MediaService
     {
         var source = media.Source ?? throw new ArgumentException("媒体缺少来源", nameof(media));
         var dbSource = await _sourceService.FindMediaSourceAsync(source);
+        SourceService.ValidateSnapshot(source, dbSource);
         var existing = dbSource?.MediaBase;
         await CheckTitleAsync(media.Title, existing?.Id ?? 0);
         if (existing != null)
         {
             if (existing.GetType() != media.GetType())
                 throw new MediaConflictException("来源已关联其他类型的媒体，已保留原记录。");
+
+            if (source is { Id: > 0, InDatabase: false })
+            {
+                // 旧预览的重复确认不能按重新识别处理。
+                if (existing.Title == media.Title) return existing;
+                throw new MediaConflictException("该来源已由其他操作入库，请刷新后查看。");
+            }
 
             // 重新识别保留主键、用户维护的关联和入口路径。不能确认归属的字段只填空值。
             var current = (await GetMediaAsync(existing.Id))!;
@@ -715,7 +723,7 @@ public class MediaService
                 Log.Debug("添加媒体向量: {Id} - {Title}", media.Id, media.Title);
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             Log.Information("存储媒体向量操作已被取消: {MediaId} - {MediaTitle}", media.Id, media.Title);
             throw;

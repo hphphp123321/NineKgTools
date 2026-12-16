@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Source;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Media;
@@ -27,6 +28,7 @@ public class PendingIdentificationService
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
             .SingleOrDefaultAsync(s => s.FullPath == candidate.FullPath, ct);
+        SourceService.ValidateSnapshot(candidate, source);
         if (source is { InDatabase: true } || source?.MediaBase != null)
             return source.Copy();
 

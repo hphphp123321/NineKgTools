@@ -36,6 +36,14 @@ public class SourceService
         _dbContext.MediaSources.AsNoTracking().Include(s => s.MediaBase)
             .SingleOrDefaultAsync(s => s.FullPath == path, ct);
 
+    // 调用方持有写事务。在预览期间被移除或丢弃的来源不能由旧结果重新创建。
+    internal static void ValidateSnapshot(MediaSource snapshot, MediaSource? current)
+    {
+        if (snapshot.Id == 0) return;
+        if (current == null || current.Id != snapshot.Id || (snapshot.Identified && !current.Identified))
+            throw new MediaConflictException("来源已移除或状态已变更，请刷新后重试。");
+    }
+
     /// <summary>
     /// 批量查询给定路径列表中已存在 MediaSource 记录的 path→Id 映射。
     /// 用于 SourcesPage 等场景判断哪些路径已经被识别过，决定是否显示"查看详情"按钮。

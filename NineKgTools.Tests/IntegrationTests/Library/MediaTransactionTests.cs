@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
@@ -50,6 +51,42 @@ public class MediaTransactionTests : LibraryFixture
         Assert.True((await read.MediaSources.SingleAsync()).InDatabase);
         Assert.Equal(draft.Id, (await read.MediaFavorites.SingleAsync()).MediaBaseId);
         Assert.True((await read.Images.SingleAsync()).File?.Exists);
+    }
+
+    [Fact]
+    public async Task LateApproval_DoesNotOverwriteAnAlreadyConfirmedTitle()
+    {
+        var first = Audio("A.mp3", "Candidate");
+        using var scope = Root.CreateScope();
+        var files = scope.ServiceProvider.GetRequiredService<FilesService>();
+        await files.SaveIdentifiedButPendingAsync(first);
+        var pending = scope.ServiceProvider.GetRequiredService<PendingIdentificationService>();
+        var late = await pending.LoadAsync(first.Source!.Id);
+        Assert.NotNull(late);
+
+        first.Title = "Approved";
+        await SaveAsync(first);
+        await Assert.ThrowsAsync<MediaConflictException>(() => SaveAsync(late));
+        using var verify = Root.CreateScope();
+        var db = verify.ServiceProvider.GetRequiredService<MediaDbContext>();
+        Assert.Equal("Approved", (await db.Medias.SingleAsync()).Title);
+        Assert.False(await db.PendingIdentifications.AnyAsync());
+    }
+
+    [Fact]
+    public async Task LateApproval_DoesNotRecreateARemovedSource()
+    {
+        var draft = Audio("A.mp3", "Removed");
+        using var scope = Root.CreateScope();
+        var files = scope.ServiceProvider.GetRequiredService<FilesService>();
+        await files.SaveIdentifiedButPendingAsync(draft);
+        await files.RemoveMediaByPath(draft.Source!.FullPath);
+        await Assert.ThrowsAsync<MediaConflictException>(() => SaveAsync(draft));
+        await Assert.ThrowsAsync<MediaConflictException>(() => files.SaveIdentifiedButPendingAsync(draft));
+        using var verify = Root.CreateScope();
+        var db = verify.ServiceProvider.GetRequiredService<MediaDbContext>();
+        Assert.False(await db.MediaSources.AnyAsync());
+        Assert.False(await db.Medias.AnyAsync());
     }
 
     [Fact]
