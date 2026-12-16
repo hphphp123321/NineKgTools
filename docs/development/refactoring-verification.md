@@ -1,0 +1,173 @@
+# 重构调研记录与验收清单
+
+配套[重构计划](../architecture/refactoring-plan.md)。基线为 `678bb89`。第 1、2 节为已观察到的事实，第 3 节为实施后的目标，第 4 节提供只读核对方法。单次实验时间仅用于说明事件顺序。
+
+[基线](#1-基线和范围) · [复现实验](#2-可复现的证据) · [验收矩阵](#3-目标验收矩阵) · [只读 SQL](#4-sqlite-只读核对) · [上游资料](#5-外部技术依据)
+
+## 1. 基线和范围
+
+- Linux x64，.NET SDK 10.0.405。按 `git ls-files` 统计四个项目的 C# 源文件，排除 `/Migrations/` 后共 427 个文件、68,628 行，含注释和空行，不含 Razor 和 AXAML 模板。Core 213 个文件，Web 70 个，Desktop 125 个，Tests 19 个。
+- [共享属性](../../Directory.Build.props) 固定 C# 13。[Core](../../NineKgTools.Core/NineKgTools.Core.csproj) 使用 EF Core 9.0.7、Hangfire.Core 1.8.20、Hangfire.MemoryStorage 1.8.1.2。[桌面端](../../NineKgTools.Desktop/NineKgTools.Desktop.csproj) 使用 Avalonia 12.0.2、CommunityToolkit.Mvvm 与 Velopack。部分说明仍写 MAUI、.NET 9、EF Core 10 或队列持久化，实施前以实际注册和构建结果为准。
+- 原版 Web 与 Linux 桌面端 Release 编译成功，有编译警告。xUnit 155 通过、0 失败、1 跳过，跳过的是向量匹配测试。原测试主要覆盖文件名分词、关键词、相关度、标签和向量。Web 在独立目录首次启动及重启后，`/healthz` 与 `/login` 均返回 200。
+- 另一个隔离副本试验了精简接口、按任务类型选队列、给三个桌面服务创建操作作用域。能够构建且现有测试仍通过，但页面作用域与任务最终状态仍有问题。实验改动未合入仓库。
+- 真实站点、外部 AI、实际 NAS 故障、桌面图形操作、Windows、macOS 和完整发布镜像未实测。以下临时验证程序只为调研编写，尚未纳入 xUnit 或 CI。运行现有测试不会自动执行后面的验收矩阵。
+
+可在装有兼容 SDK 的干净副本中，从仓库根目录运行基线命令。Linux 上用单个 RID 限制桌面还原范围。本次使用本地 NuGet 包缓存，未做在线依赖审计。按下面的命令在干净副本复跑，Web 构建连同 Core 有 221 条警告，随后桌面端构建有 20 条警告，两次均为 0 个错误。警告数受还原方式和增量构建影响。
+
+```bash
+dotnet build NineKgTools.Web/NineKgTools.Web.csproj -c Release
+dotnet build NineKgTools.Desktop/NineKgTools.Desktop.csproj -c Release -p:RuntimeIdentifiers=linux-x64
+dotnet test NineKgTools.Tests/NineKgTools.Tests.csproj -c Release --logger "trx;LogFileName=baseline.trx" --results-directory ./TestResults
+```
+
+### 改动会触及哪些入口
+
+| 场景 | 应一起检查的现有文件 |
+|---|---|
+| 扫描或监控 | [FilesService](../../NineKgTools.Core/Core/Services/Files/FilesService.cs)、[MonitorService](../../NineKgTools.Core/Core/Services/Files/MonitorService.cs)、[批量任务](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/BatchSourceIdentificationTask.cs)、[单项任务](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/SingleSourceIdentificationTask.cs) |
+| 指定站点识别 | [IdentificationOptions](../../NineKgTools.Core/Core/Models/Identification/IdentificationOptions.cs)、[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs)、[识别缓存](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs)、[识别设置](../../NineKgTools.Core/Core/Services/Configs/IdentificationConfig.cs) |
+| Web 识别、暂存与确认 | [来源列表](../../NineKgTools.Web/Pages/Sources/SourcesPage.razor.cs)、[来源详情](../../NineKgTools.Web/Pages/Sources/SourceDetailPage.razor.cs)、[待处理](../../NineKgTools.Web/Pages/Sources/UnknownPage.razor.cs)、[任务历史](../../NineKgTools.Web/Pages/Tasks/TaskExecutionHistoryPage.razor.cs)、[手动添加](../../NineKgTools.Web/Components/Medias/ManualAddMediaDialog.razor.cs) |
+| 桌面识别、暂存与确认 | [交互识别](../../NineKgTools.Desktop/Services/IdentificationFlowService.cs)、[待处理](../../NineKgTools.Desktop/ViewModels/Pages/PendingMediaViewModel.cs)、[手动添加](../../NineKgTools.Desktop/Views/Dialogs/ManualAddMediaDialog.axaml.cs)、[拖放](../../NineKgTools.Desktop/Services/DragDropDispatcher.cs) |
+| 详情、关联与派生资源 | [Web 详情](../../NineKgTools.Web/Pages/Medias/MediaPage.razor.cs)、[桌面详情](../../NineKgTools.Desktop/ViewModels/Pages/MediaDetailViewModel.cs)、[MediaService](../../NineKgTools.Core/Core/Services/Media/MediaService.cs)、[图片](../../NineKgTools.Core/Core/Services/Images/ImageService.cs)、[媒体向量同步](../../NineKgTools.Core/Core/Services/Tasks/ScheduledTasks/MediaVectorSyncTask.cs) |
+
+## 2. 可复现的证据
+
+### 2.1 文件和数据库
+
+在临时工作目录用 `AppBootstrap.ConfigureCoreServices` 注册服务。将主库路径和监控位置指向该目录，挂载 Hangfire.MemoryStorage。站点集合替换为可计数的模拟实现。每次写入结束后都从新的 DI 作用域重新查询 SQLite，避免只读到还在内存里跟踪的对象。
+
+| 操作 | 原版结果 | 对计划的影响 |
+|---|---|---|
+| 导入并收藏 A.mp3，随后导入同标题 Song 的 B.mp3 | 媒体只剩 B，ID 从 1 变成 2，收藏关联从 1 变为 0 | 五种媒体类型都要检查按标题删旧逻辑。此次实测音频 |
+| 单独建库并收藏 A，用同路径和新标题构造新的音频对象调用 `AddMediaToDatabase` | 仅剩新 ID 2，收藏关联由 1 变为 0 | 同来源更新与不同来源冲突要分别验证 |
+| 另建库并收藏 A，令 SQLite 拒绝插入同名 B，再从新作用域读库 | 报 SQLite Error 19，媒体、收藏关联、来源均为 0 | 删除已提前提交。写入失败后必须核对旧数据 |
+| 对已有 C.mp3 关闭自动入库并执行单项重扫 | 保留正式媒体，同时新增待入库记录，来源 `InDatabase=false` | 区分正式库命中与新识别结果 |
+| 暂时改名监控目录后手动触发 `MediaCleanup`，再恢复原目录 | 3 条媒体、2 条收藏关联、1 条待入库记录全部消失，5 个磁盘文件仍在 | 清理和监控删除回调均需保护。这次运行的是清理任务 |
+| 对未入库文件选择 `CacheOnly`，未指定网站或 ID | 模拟站点收到 1 次调用 | 检查策略必须早于所有联网分支 |
+| 不同作用域依次自动识别 A、B，指定同一模拟站点和 ID 123。手动修改 A 的返回标题 | 站点调用共 1 次，B 返回 A 的路径和编辑值，引用相同。没有把 B 提交到数据库 | 缓存只存站点快照，每次创建独立草稿 |
+| 用 `SearchCacheManager` 写入非空搜索结果，调用 `ClearAll` 后重读 | 仍命中，且引用相同 | 搜索缓存需真实失效并隔离每次请求 |
+
+失败注入只在测试新建的独立 SQLite 文件中进行。先成功写入第一条音频，再用测试拦截器或临时 SQLite 触发器拒绝下一次插入 `Medias`。断言源文件、旧记录、关联和收藏时间原样保留。测试结束释放连接并销毁该临时夹具。
+
+### 2.2 建库和迁移
+
+[仓库演示库](../assets/seed/README.md) 来自截图流程，无迁移历史、无收藏时间列。复制后对副本直接执行 [EnsureSchemaAsync](../../NineKgTools.Core/Core/DbContexts/MediaDbContextMigrator.cs) 两次，不启动目录监控。首轮结果为 `Migrated`，第二轮为 `AlreadyUpToDate`。以下为迁移前后旧列的整行集合对比。
+
+| 表 | 行数 | 旧列内容变化 |
+|---|---:|---:|
+| Medias | 25 | 0 |
+| MediaFavorite | 18 | 0 |
+| MediaSources | 8 | 0 |
+| PendingIdentifications | 4 | 0 |
+| MediaTag | 109 | 0 |
+| MediaCreator | 77 | 0 |
+| MediaRelationship | 0 | 0 |
+
+18 条收藏关联均获得非最小时间，四条旧 JSON 均反序列化为 `GameMedia`。迁移前后完整性检查正常，外键检查均无返回行。演示库中的 25 条媒体没有来源，8 个独立来源分别处于待识别和待入库状态。需要额外构造已入库来源、完整关联关系以及另外四类旧草稿，不能只靠这份样本。
+
+另建四个文件分别验证。以下差异中，列默认值差异不等于已有收藏时间错误。
+
+| 夹具 | 当前结果 |
+|---|---|
+| 从空路径调用当前迁移器 | `DatabaseCreated`，第二次为 `AlreadyUpToDate`。收藏时间列无 SQL 默认值 |
+| 从空路径直接执行 `Database.MigrateAsync` | 迁移 ID 一致，收藏时间列默认值为 `0001-01-01 00:00:00`。额外有 EF 迁移锁表。两库的 `integrity_check`、`foreign_key_check` 均正常 |
+| 只有首个迁移，`NINEKG_DB_AUTO_MIGRATE=false` | 两次均返回 `Skipped`，只保留首个历史条目。此实验只执行迁移器，未启动完整宿主 |
+| 只有一张无关表，没有迁移历史 | 当前迁移器已写入首个基线，然后因缺少 `MediaFavorite` 表失败。需在写入任何历史记录之前校验结构 |
+
+### 2.3 调度、生命周期与部署
+
+队列实验使用 Core 真实注册和两个 Hangfire 内存服务器，普通池 8 个工作线程，专用识别池按下表配置。一个目录内只有一个测试文件，禁用站点以制造确定的识别失败。该实验测调度和状态，未对真实站点测速。
+
+| 识别线程 / 允许重试次数 | 观察结果 |
+|---|---|
+| 1 / 0 | 第 42 秒仍为 0/1，父任务正在运行，单项任务在同队列等待 |
+| 2 / 0 | 第 16 秒父子进度均失败，第 17 秒父任务显示成功，父子执行历史均为失败 |
+| 2 / 1 | 第 16 秒父任务失败，第 17 秒成功，子任务仍为 `Retrying`。第 30 秒父任务又显示失败，重试使用通用 `ExecuteTaskAsync` |
+| 1 / 0，实验原型 | 父任务进入普通队列后，子任务可运行并按预期失败。父任务进度和历史仍不一致 |
+
+[UnifiedTaskService](../../NineKgTools.Core/Core/Services/Tasks/UnifiedTaskService.cs) 在决定是否重试之前已在内部执行方法中更新历史并通知父任务。父任务等待的是调度作业，汇总从展示历史读取。与此同时 [TaskProgressService](../../NineKgTools.Core/Core/Services/Progress/TaskProgressService.cs) 根据子进度改写父状态。两个入口都能决定结果，重试窗口中容易发生矛盾。
+
+对桌面实际注册开启 `ValidateOnBuild`、`ValidateScopes`，发现 `ImageCacheService → ImageService`、`DragDropDispatcher → FilesService` 和 `IdentificationFlowService → FilesService` 三组作用域冲突。原始交互识别使用的数据库上下文与根容器解析出的对象引用相同。原型调整三处后构建检查通过，但从根容器解析 `FavoritesViewModel` 仍因 `FavoriteService` 失败。这是作用域风险，未实际复现并发崩溃。
+
+静态对照还发现 Web 丢弃草稿后显式将两个标志归零，桌面端调用 `RemoveMediaSourceAsync`。两端验收需比较最终数据库关系。部署实验仅验证原始启动脚本的模板复制步骤，空目录挂载会遮住模板并导致复制失败。仍需完整镜像测试。
+
+## 3. 目标验收矩阵
+
+下表均为**待实现或待纳入自动化**的验收要求。优先做临时文件库的集成测试，状态机和策略用参数化单元测试，宿主生命周期和实际界面另做运行检查。一次覆盖一个业务动作，授权删除和自动缺失检测使用不同测试。
+
+| 编号 | 场景与输入 | 必须观察到的结果 |
+|---|---|---|
+| V01 | 根目录改名、无权限、空挂载、单项暂缺、删除后重建、重复事件、监控溢出 | 无自动删除和错误降级。恢复后来源、收藏、待入库仍可用。用户明确移除只影响目标记录 |
+| V02 | 同名不同路径、同名跨分类、同一路径换标题、切换顶层类型 | 冲突可见，无误覆盖。同类型更新保留原 ID、收藏时间、入口文件、标签和关联。类型转换不支持时拒绝并保留原数据 |
+| V03 | 插入被拒、写完媒体但清理草稿前失败、双击确认、两个作用域同时保存 | 失败前后业务行和旧图一致，无新孤立行。重复提交返回同一 ID 或明确冲突，无部分提交 |
+| V04 | 同站同 ID 先 A 后 B，编辑标题及嵌套标签，同时请求，再次读取 | 顺序请求一次站点即可。路径及编辑值互不传播，缓存无跟踪对象。并发返回值各自正确 |
+| V05 | `CacheOnly` 有键、无键、禁用站点、缺图、冲突选项。另测强制刷新 | 仅缓存路径的站点、图片下载、AI 调用计数均为 0。强制刷新按配置真正访问模拟站点 |
+| V06 | 已入库、待入库来源重复扫描，分别开关自动入库并模拟取消 | 已入库不降级，原待入库在无新有效结果时保留。不会二次添加收藏或覆盖人工编辑 |
+| V07 | 空库、演示库、只有首迁移、当前库、未知结构、超前版本、禁用自动迁移 | 已知结构迁移后再次启动无额外变更。未知结构不写基线。必要迁移被跳过时宿主不启动写操作 |
+| V08 | EF 升级前后，收藏多选排序、跨页同分排序、大列表筛选、分时区读写、待入库过期 | 相同样本查询 ID、顺序、收藏时间与过期结果符合预期。模型变更与迁移脚本均经审查 |
+| V09 | 容器严格检查、打开收藏页、返回、双窗口、并发加载图片、Web 两个会话同时编辑 | 页面可创建和关闭。无根作用域长持有或并发共享上下文。编辑冲突有反馈，不影响另一窗口 |
+| V10 | 五种类型分别做站点匹配、手动录入、旧 JSON 读取、编辑、提交、再次打开 | 类型与专有字段保留，取消不污染预览，损坏 JSON 可定位且未被清空 |
+| V11 | 两端分别执行批准、丢弃、批量部分失败、保留天数为零、过期与批准并发 | 来源状态符合主计划表。旧请求不能删除新草稿。手动识别始终需要确认 |
+| V12 | 识别并发 1、2，各提交空目录、单文件、多个批次、1,001 个子任务 | 无占线程等待，所有批次能结束。重试也遵守并发限制。对账不依赖历史容量，监控最多启动一次 |
+| V13 | 首次失败后成功、重试耗尽、派发中断、重复和迟到回调、父任务取消 | 最终结果未定前父任务不能完成。计数不重复，进度、通知和执行历史一致。取消后停止重试 |
+| V14 | 识别成功但保存失败、重启、扫描与监控重叠、窗口中途关闭 | 保存失败不显示成功，结束后的状态不被改写。重扫不重复入库，不承诺续跑内存作业 |
+| V15 | 两端旧配置升级、Web 路由与登录、桌面导航及拖放、安装版和便携版启动、旧版恢复演练 | 配置和独立数据目录不串用。恢复后的浏览、收藏和待处理可用。覆盖 Linux、Windows 和 macOS 对应发布目标 |
+| V16 | 第四个模拟站点、优先级、禁用、ID 校验、策略回退、超时和取消 | 通用选项两端可见。新增站点不改保存与调度。保留原站点的正常结果、诊断及取消语义 |
+| V17 | 搜索后变更数据并清缓存、向量不可用、相同原图名、Compose 空目录及已有配置 | 搜索无旧值，任务元数据不被清除，关键字检索可用。图片不串用。空目录建齐模板，已有文件字节不变，不可写时明确失败 |
+
+**自动化落点**　建议在 `NineKgTools.Tests/IntegrationTests` 下按 `Library`、`Identification`、`Migrations`、`Tasks` 分组。真实队列测试单独隔离 Hangfire 全局配置，用可观察条件和超时等待，避免按第几秒断言。大批量先测纯汇总器，再做真实队列专项。涉及环境变量、静态字典和宿主启动的用例用独立进程或串行测试集合，每轮恢复原状态。
+
+**性能与发布记录**　首次建立性能基线时固定 SDK、机器、缓存状态和数据种子。分别测冷启动、1,000 个来源的重复扫描、1,001 项批次和带收藏筛选的分页查询。预热一次，扫描至少重复五轮，记录中位吞吐与峰值内存，分页查询至少采集 100 次并记录 P95。比较前后必须使用相同站点模拟和并发参数。当前没有可用的生产性能基线。
+
+## 4. SQLite 只读核对
+
+三组 SQL 已在迁移后的演示库、新建库、全量迁移库和带已入库及待处理来源的临时库上验证。执行时在已停止写入的测试副本上打开只读连接。先检查表结构。以下检查按现有两次迁移后的结构编写，旧库缺列时不要直接运行依赖该列的语句。
+
+```sql
+PRAGMA integrity_check;
+PRAGMA foreign_key_check;
+PRAGMA table_info('MediaFavorite');
+PRAGMA index_list('Medias');
+PRAGMA index_list('MediaSources');
+SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId;
+SELECT COUNT(*) AS invalid_favorite_time FROM MediaFavorite
+WHERE CreatedTime IS NULL OR CreatedTime LIKE '0001-%';
+```
+
+完整性检查应只返回 `ok`，外键检查应无记录，最小时间计数应为 0。已存在的历史异常单独记录。以下查询应在正常样本上返回零行。输出是核对线索，禁止据此自动删除。
+
+```sql
+SELECT s.Id, s.Identified, s.InDatabase, s.MediaBaseId, p.Id AS PendingId
+FROM MediaSources AS s
+LEFT JOIN PendingIdentifications AS p ON p.MediaSourceId = s.Id
+WHERE NOT (
+       (s.Identified = 0 AND s.InDatabase = 0 AND s.MediaBaseId IS NULL AND p.Id IS NULL)
+    OR (s.Identified = 1 AND s.InDatabase = 0 AND s.MediaBaseId IS NULL AND p.Id IS NOT NULL)
+    OR (s.Identified = 1 AND s.InDatabase = 1 AND s.MediaBaseId IS NOT NULL AND p.Id IS NULL)
+);
+```
+
+第一次写入前和最后一次写入后分别导出下列查询结果，在测试程序里按主键比较。对于只改变架构的操作，除计划新增或转换的字段外，差异应为空。比对清单保存在临时测试目录，真实文件路径和 JSON 不上传到公共 CI 日志。
+
+```sql
+SELECT Id, Title FROM Medias ORDER BY Id;
+SELECT Id, FullPath, MediaBaseId, Identified, InDatabase FROM MediaSources ORDER BY Id;
+SELECT MediaBaseId, FavoriteId, CreatedTime FROM MediaFavorite ORDER BY 1, 2;
+SELECT MediaBaseId, TagId FROM MediaTag ORDER BY 1, 2;
+SELECT MediaBaseId, CreatorId FROM MediaCreator ORDER BY 1, 2;
+SELECT Id, MediaSourceId, MediaTypeName, IdentifiedAt, MediaBaseJson
+FROM PendingIdentifications ORDER BY Id;
+```
+
+## 5. 外部技术依据
+
+下列链接指向已经查阅的上游文档源文件和与项目依赖相同版本的 Hangfire 源码。项目观测与上游建议分开判断。
+
+| 资料 | 与本项目的关系 |
+|---|---|
+| [EF Core 支持周期](https://github.com/dotnet/EntityFramework.Docs/blob/main/entity-framework/core/what-is-new/index.md) 与 [EF Core 10 破坏性变更](https://github.com/dotnet/EntityFramework.Docs/blob/main/entity-framework/core/what-is-new/ef-core-10.0/breaking-changes.md) | 决定独立安排 EF 升级，特别回归集合参数与 SQLite 时间读写 |
+| [建库 API](https://github.com/dotnet/EntityFramework.Docs/blob/main/entity-framework/core/managing-schemas/ensure-created.md) 与 [SQLite 迁移限制](https://github.com/dotnet/EntityFramework.Docs/blob/main/entity-framework/core/providers/sqlite/limitations.md) | 新库应沿用迁移链。SQLite 部分结构变更依赖重建表，旧库必须先预检再登记基线 |
+| [EF Core 事务](https://github.com/dotnet/EntityFramework.Docs/blob/main/entity-framework/core/saving/transactions.md) 与 [测试策略](https://github.com/dotnet/EntityFramework.Docs/blob/main/entity-framework/core/testing/choosing-a-testing-strategy.md) | 默认事务保证单次保存。跨多次保存要显式协调，用真实 SQLite 检查约束和回滚 |
+| [.NET 服务生命周期](https://github.com/dotnet/docs/blob/main/docs/core/extensions/dependency-injection/service-lifetimes.md) 与 [Blazor 使用 EF Core](https://github.com/dotnet/AspNetCore.Docs/blob/main/aspnetcore/blazor/blazor-ef-core.md) | 单例需要显式作用域。长期交互的组件适合按操作创建上下文 |
+| [Hangfire 1.8.20 自动重试说明](https://github.com/HangfireIO/Hangfire/blob/v1.8.20/src/Hangfire.Core/AutomaticRetryAttribute.cs) | 即使禁用自动重试，作业仍可能再次执行，入库与汇总都需去重 |
+| [FileSystemWatcher 行为说明](https://github.com/dotnet/dotnet-api-docs/blob/main/xml/System.IO/FileSystemWatcher.xml) | 文件操作可能产生多个事件，缓冲溢出也会遗漏变化。监控回调需要复核和补扫 |

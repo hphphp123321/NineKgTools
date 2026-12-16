@@ -1,0 +1,291 @@
+# NineKgTools 重构计划
+
+**状态**　提案，尚未实施。基于 `work` 分支 `678bb89`，适用于 Web、桌面端和共享的 Core。文中的类型名、排期和行为变更均为建议。实验条件、复现步骤、验证 SQL 和资料来源见[调研记录与验收清单](../development/refactoring-verification.md)。
+
+[实施顺序](#1-先做什么) · [接口取舍](#2-范围与架构决定) · [数据保护](#3-a-第一版先保护数据) · [数据库](#4-b-数据库作用域与依赖升级) · [识别与保存](#5-c-让识别确认和保存有明确的契约) · [批量任务](#6-d-让批量任务在任意有效并发配置下结束) · [扩展与部署](#7-e-降低下一次功能变更的成本) · [上线与回滚](#8-上线观测和回滚)
+
+## 1. 先做什么
+
+保留共享 Core、两个独立宿主和 Tests。先让一次识别、一次保存、一个批次各自有清晰的完成条件，再缩小接口。**首个可发布版本只处理数据保护和缓存隔离，不改表、不搬目录。** 如果维护时间有限，可以在这个版本停下，后续重构仍可独立推进。
+
+优先级依据是已复现的用户损失、故障影响范围和改动可逆性。
+
+| 风险 | 在当前版本观察到的情况 | 第一处改动 |
+|---|---|---|
+| 数据丢失 | 离线目录触发清理后，3 条媒体、2 条收藏关联和 1 条待入库记录消失。磁盘文件仍在 | A1，暂停自动物理删除库记录 |
+| 数据丢失 | 同标题新文件写入失败后，旧媒体和收藏仍被删除。同一路径换标题重新入库也会更换 ID、丢收藏 | A2，写入前检查冲突，保护原记录 |
+| 识别串用 | 相同网站和作品 ID 下，B 收到 A 的路径和未保存标题 | A3，让每次预览拥有独立数据 |
+| 批量任务停滞或误报 | 单个识别线程被父任务占用。允许重试时，子任务仍在重试，父任务曾显示成功 | D1、D2，可与 B、C 并行 |
+| 两端行为不同 | 丢弃待入库结果时，Web 保留来源，桌面端还会删除来源 | C2，按用户指南统一语义 |
+| 数据库生命周期与升级 | 三个桌面单例直接持有短生命周期服务。新库和迁移库的收藏时间列默认值不同 | B1–B3，分别处理上下文与迁移 |
+
+### 里程碑与成本
+
+按一位熟悉项目的开发者全职实施估算，含编写测试、修改和自验。区间用于安排优先级，尚无历史工时数据支撑交付日期。每一行可拆分发布。编号表示工作项，括号内的验收编号对应[验收清单](../development/refactoring-verification.md)。
+
+| 里程碑 | 交付物 | 依赖 | 估计人日 |
+|---|---|---|---:|
+| A　保护现有媒体库 | 可单独发布的修复，含 SQLite 回归测试 | 从 A0 开始 | 4–7 |
+| B　理清数据库生命周期 | 迁移预检、EF Core 升级、按操作创建作用域 | A0。正式切换依赖 A 通过 | 6–10 |
+| C　统一识别与入库 | 两端和后台共用预览、保存、待确认逻辑 | A。写入切换依赖 B | 8–13 |
+| D　修正任务调度 | 单线程可执行，重试、取消和汇总一致 | A0 后即可着手，最后与 C 联测 | 6–10 |
+| E　收窄接口并交付 | 站点接入、搜索失效、部署与维护文档 | 站点迁移依赖 C，交付验证覆盖 A–D | 5–8 |
+| 合计 | 不含可选的同名并存、一对多来源、跨重启恢复 | A 完成后用真实工时重估 | **29–48** |
+
+**建议先合入 A0 → A1 → A2 → A3，然后投入 D1 与 B1。** 单人维护时先消除批量任务卡住的条件，再做 B 的剩余工作。不同开发者可同时推进 B 与 D，避免两人同时改 `FilesService` 的入库分支。每个提交只承担一种行为改变，修复与等价重构分开审查。
+
+### 第一轮提交建议
+
+| 顺序 | 提交主题 | 审查时看什么 |
+|---|---|---|
+| A0 | `test: 建立隔离媒体库与站点夹具` | 空库和演示库可独立创建及重复启动，基线测试不接触用户目录 |
+| A1 | `fix: 目录暂不可用时保留媒体与收藏` | V01 覆盖定时清理、监控回调和用户主动移除三条路径 |
+| A2a | `fix: 同名冲突保留原记录并返回冲突` | V02 覆盖五种类型、跨类型冲突和已有来源。界面显示具体原因 |
+| A2b | `fix: 写入失败时恢复原有媒体关系` | V03 在插入前后分别注入故障，旧 ID、收藏时间、关联和草稿均保留 |
+| A3a | `fix: 隔离不同来源的识别缓存并限制联网` | V04、V05 直接检查对象引用、嵌套集合和模拟调用次数 |
+| A3b | `fix: 普通重扫保持已入库状态` | V06 对两种自动入库配置分别重扫两次，之后核对数据库 |
+
+若 A2a 尚未具备安全更新能力，先保留已有记录并提示冲突，避免在 A2b 完成前允许覆盖。A1 可先行发布。A0 的迁移样本与 D 的任务夹具分别维护，避免旧阶段的业务假设成为新实现的验收条件。
+
+## 2. 范围与架构决定
+
+目前 [Web](../../NineKgTools.Web/Program.cs) 与 [Desktop](../../NineKgTools.Desktop/Program.cs) 都调用 [AppBootstrap](../../NineKgTools.Core/Core/Hosting/AppBootstrap.cs)，默认各自管理数据目录。维护两套界面有实际需要，共享数据库进程、远程 API 和微服务均不在本轮范围内。初期仅在 `NineKgTools.Core/Core` 内新增识别与入库用例，旧入口逐个委托给新实现，迁完调用方再删除旧路径。
+
+```text
+Web 页面 / Avalonia ViewModel / 单项后台任务
+            │  请求、操作意图、取消令牌
+            ▼
+      识别用例 ── 查询已有来源 ── 站点选择、缓存、匹配
+            │  已有条目 / 新候选 / 未命中 / 暂不可用
+            ▼
+      界面确认或后台入库策略
+            │  独立草稿、预期版本、目标来源
+            ▼
+      入库用例 ── 一个操作作用域、一个 SQLite 事务
+            │  提交后返回稳定的 MediaId
+            └── 失效搜索缓存，安排图片和向量同步
+
+批量任务只负责拆分与汇总。站点、页面和进度报告器都不决定任务最终状态。
+```
+
+| 保留或调整 | 决定与理由 |
+|---|---|
+| 保留 [IFileExplorerService](../../NineKgTools.Core/Core/Services/Files/Interfaces/IFileExplorerService.cs)、[`ISpecification<T>`](../../NineKgTools.Core/Core/Services/Media/QueryParameters/ISpecification.cs) | 一个隔离真实的平台差异，一个支持查询组合。保留收藏时间排序和现有筛选。 |
+| 保留并简化 [IWebsite](../../NineKgTools.Core/Core/Services/Websites/IWebsite.cs) | 保留异步自动匹配、按站点 ID 查询、只读分类信息、取消和诊断。站点返回资料，内部可以使用自己的排序算法。 |
+| 收回 [HTML 解析接口](../../NineKgTools.Core/Core/Services/Websites/ScraperInterfaces/MediaScraperExtension.cs) | 目前只有 DLsite 采用该组接口。把 HTML 文档、解析细节和按媒体类型分派放到 DLsite 内部，保留分文件实现。出现第二个真实复用方后再提取共享解析器。 |
+| 退役 [IIdentificationTask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IIdentificationTask.cs) | 单项和批量各有一个方法只能抛异常。先改调度判断，再让单项沿用 `ITask`，批量沿用 `IParentTask`。待调用方迁完后去掉重复接口。 |
+| 拆分 [IProgressReporter](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IProgressReporter.cs) 的权限 | 底层只报告阶段、数量和诊断。任务执行器持有写最终状态的权限，交互对话框独立处理关闭和取消。 |
+| 直接使用 EF Core 和现有依赖注入 | 同一个事务里的多个服务共享一个上下文。保留现有查询规范，暂不引入通用仓储、MediatR、CQRS 或新的项目层级。 |
+
+**评审标准**　新增站点时应能复用任务、确认和保存流程。新增入库规则时只改 Core 和测试。修改 UI 样式不应影响识别行为。除确有平台差异、外部依赖或替代实现的地方外，优先使用职责单一的具体类。
+
+## 3. A 第一版先保护数据
+
+### A0　把复现步骤固化为回归测试
+
+在 [NineKgTools.Tests](../../NineKgTools.Tests/NineKgTools.Tests.csproj) 增加独立的临时目录、文件型 SQLite、模拟站点、可控时间和后台队列测试夹具。先固定当前正常行为，再把复现失败的测试与对应修复放在同一个 PR。保留真实迁移、约束和级联行为。禁用真实外站、AI、用户目录监视及无关定时任务。
+
+[CI](../../.github/workflows/ci.yml) 增加 Linux Avalonia Release 构建和集成测试。现有 Tests 只引用 Core，桌面容器和 ViewModel 构造检查可放在独立的小型宿主测试项目中，避免生产项目相互引用。以同一 SDK、同一构建参数记录警告，新增代码不得引入新的可空引用警告。暂不把所有历史警告设为错误。
+
+### A1　把磁盘缺失和用户删除分开
+
+- 修改 [MediaCleanupTask](../../NineKgTools.Core/Core/Services/Tasks/ScheduledTasks/MediaCleanupTask.cs)、[MonitorService](../../NineKgTools.Core/Core/Services/Files/MonitorService.cs) 和 [FolderMonitor](../../NineKgTools.Core/Core/Services/Files/FolderMonitor.cs)。自动清理与监控回调共用缺失判断。首版只报告候选，不删除媒体、来源、收藏、图片或向量。用户明确执行的移除仍可用。
+- 根目录不存在、无权枚举、挂载异常、目录意外为空或来源不属于当前监控根时，分别记录原因。单项缺失先复查，恢复后从候选中消失。缺失状态独立于入库状态，不借用 `Identified` 标记离线。
+- 合并重复创建和删除事件。重命名、监控缓冲溢出时重新核对受影响范围，保留 [FileStabilityChecker](../../NineKgTools.Core/Core/Services/Files/FileStabilityChecker.cs)。区分启动扫描前已独立提交监控和手动批次结束后才开始监控两条路径。对后者补一次增量检查。对外分别报告检查数、疑似缺失数和真正删除数。
+- 明确扫描深度。`IdentifyBatchMedia` 当前接收 `maxDepth` 却固定传 0，监控也只看第一层。先保持首层行为，对已有调用中的非默认值记录诊断。统一扫描与监控语义后再开放递归。
+
+### A2　防止同名覆盖和失败后丢记录
+
+[MediaService](../../NineKgTools.Core/Core/Services/Media/MediaService.cs) 存在按来源先删再插、切换顶层分类先删再插两条路径。[AudioMediaService](../../NineKgTools.Core/Core/Services/Media/Audio/AudioMediaService.cs) 等五类服务还有按标题删除的路径。要同时检查手工添加、重新识别、详情编辑和后台保存。
+
+1. 将来源路径、远端作品标识和本地媒体主键分开。先按来源查本地 ID，再查标题冲突。`FullPath` 沿用当前完整路径规则，避免全局小写或批量重写旧路径。标题仅用于展示、搜索及现有唯一索引的冲突检测。
+2. 不同来源撞标题时保留旧条目，返回可展示的冲突结果。后台保留待处理材料并提示人工处理，禁止自动覆盖或反复重试。数据库唯一约束仍负责处理并发竞争，捕获约束冲突后在新作用域核对实际记录。
+3. 同来源同类型按原主键更新。先保护原 ID、收藏时间、来源和用户编辑。不能安全转换类型时，先拒绝破坏性转换并明确告知用户。后续再实现可验证的类型迁移。
+4. 将主库写入和待入库清理放入同一事务。逐一核对下层 `SaveChangesAsync` 是否共用同一上下文。首版可用显式事务包住现有多次保存，外部网络请求、删除文件及向量写入移出事务。事务完成前避免修改不可恢复的外部资源。
+
+### A3　隔离缓存，修正普通重扫
+
+[IdentificationCacheService](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs) 保存站点资料快照。读写两端均不能泄漏可变引用。保留五类专有字段，不使用会丢失派生信息的基类浅复制。若快照映射尚未覆盖某类型，暂时绕过该类型的共享缓存。已有媒体普通重扫时只允许按需修复本地派生资源，不重复入库、不创建待确认记录。`CacheOnly` 在自动搜索、按 ID 请求、图片补全和 AI 调用之前统一检查，缺少键也必须零外部调用。
+
+**发布条件**　通过 V01–V06，两个宿主均能打开旧库。任一删除或误写回归立即停止发布。回退时保持自动清理关闭、监控删除回调停用，必要时暂时暂停后台写入，保留用户主动读取与导出能力。不要重新启用已知会覆盖旧记录的写入路径。
+
+## 4. B 数据库、作用域与依赖升级
+
+### B1　统一建库和迁移入口
+
+当前 [MediaDbContextMigrator](../../NineKgTools.Core/Core/DbContexts/MediaDbContextMigrator.cs) 对新库执行 `EnsureCreatedAsync` 后登记全部迁移，旧库缺历史表时直接登记首个迁移。[AppBootstrap](../../NineKgTools.Core/Core/Hosting/AppBootstrap.cs) 未根据 `Skipped` 判断业务能否启动。建议先在现有 EF 版本上独立修复，再升级包。
+
+| 输入 | 建议处理 | 验收 |
+|---|---|---|
+| 路径不存在、可创建，或已确认空库 | 用现有迁移链创建新库。保留旧的首次初始化约定，明确提示自动迁移开关的适用范围 | 与全量迁移库比较列、默认值、唯一索引、外键和迁移 ID |
+| 有业务表，无历史表 | 只读比对已知版本结构。匹配首版时登记首个迁移，再按顺序执行。已有收藏时间列的已知版本单独识别 | 旧收藏时间不被覆盖，启动两次不重复执行 |
+| 已有历史且版本受支持 | 只执行缺少的迁移。已登记完整的新库允许已知的列默认值差异，单独评估是否值得重建表 | 迁移前后核对关系和内容，不能只比较行数 |
+| 自动迁移关闭且存在必要的待执行迁移 | 预检后停止业务初始化，输出版本、备份和升级提示。保持开关含义，记录这项启动行为变化 | 监控、定时任务、业务写入均未启动 |
+| 无法访问、结构不匹配、版本高于程序、迁移失败 | 终止启动，保留现场。禁止对未知库登记基线或重建 | 出错前后比较历史表、业务行和文件清单 |
+
+固定已有两个迁移，后续只追加。预检联合检查表、列、主键、外键和关键索引，不能仅根据文件存在或 `CanConnectAsync` 的返回值推断库版本。迁移前先排除其他写入者，执行后核对 `integrity_check` 和 `foreign_key_check`。恢复遵循[升级指南](../user-guide/15-upgrade.md)，禁止用重置数据库代替恢复。
+
+### B2　把 EF Core 升级作为独立交付
+
+当前项目为 .NET 10、C# 13，EF Core 为 9.0.7。微软公布的 EF Core 9 支持截止日为 2026-11-10，EF Core 10 为 2028-11-10。建议选择实施时受支持的 10.0 补丁版本。统一 Core、Sqlite、Design、Tests 的 InMemory 和开发工具版本，检查 Semantic Kernel、SqliteVec 及本机 SQLite 传递依赖。其余包先冻结。
+
+审查模型快照差异，验证迁移设计工厂、已有迁移和发布包。在不同时区验证带偏移时间、已有本地收藏时间、UTC 待入库过期时间。对大列表的 `Contains` 筛选、分页排序和多表查询比较生成 SQL 与结果。若出现意外结构差异，单独定位，不把自动生成的迁移夹在依赖升级里。本步骤不同时升级 UI 框架或语言版本。
+
+### B3　按一次读写操作划分作用域
+
+- [桌面注册](../../NineKgTools.Desktop/Program.cs)中的 `ImageCacheService` 单例只缓存图片资源，读库时创建短作用域。`DragDropDispatcher` 提交完任务就释放作用域。`IdentificationFlowService` 的获取候选与确认写入各用一次作用域，等待对话框期间不持有上下文。
+- [NavigationService](../../NineKgTools.Desktop/Services/NavigationService.cs) 与 [WindowManager](../../NineKgTools.Desktop/Services/WindowManager.cs) 需覆盖真实页面创建、后退与关窗。历史保留路由参数、筛选、选中项和滚动位置，或只保留已经与 EF 脱离的 ViewModel。过渡期明确页面作用域的持有者和释放点。单改注册为 `Transient` 无法解决根容器解析问题。
+- Web 的 Blazor Server 连接可能长期存活。将组件直接持有的实体改为只读投影或编辑草稿。并行操作各有上下文，事务内则保持同一实例。现有 `IDbContextFactory<MediaDbContext>` 也按 scoped 注册，单例优先注入 `IServiceScopeFactory`，在作用域内解析服务。
+- [SourceService](../../NineKgTools.Core/Core/Services/Source/SourceService.cs) 会把来源列表写进静态对象。审查 `StaticSources`、分类、收藏夹与标签等全局引用，保留不可变值或 ID，移除跨上下文复用的可编辑实体。开发和测试开启 `ValidateScopes`、`ValidateOnBuild`。敏感数据日志仅在显式开发配置中打开。
+
+**发布条件**　通过 V07–V09、V15。升级前留存工作版本和数据快照。包升级无数据结构变化时可撤回依赖提交。数据已更改时按第 8 节恢复。作用域调整可按宿主撤回，先保留已验证的单例修复。
+
+## 5. C 让识别、确认和保存有明确的契约
+
+### C1　用一个真实流程打通新接口
+
+第一条流程选“后台识别音频 → 暂存 → Web 或桌面端确认 → 查看收藏”。它同时触及缓存、任务、数据库和界面。先用站点适配器支持旧实现，验证通过后再覆盖其余四类。下方给出结果类型示意，省略类型专有字段。
+
+```csharp
+using System.Collections.Immutable;
+
+public sealed record WorkMetadata(
+    string Website, string ExternalId, string Title, ImmutableArray<string> Tags);
+
+public abstract record IdentificationOutcome
+{
+    public sealed record Existing(int MediaId) : IdentificationOutcome;
+    public sealed record Matched(string Path, WorkMetadata Metadata) : IdentificationOutcome;
+    public sealed record NoMatch(string Path) : IdentificationOutcome;
+    public sealed record CacheMiss : IdentificationOutcome;
+    public sealed record Unavailable(string Reason, bool CanRetry) : IdentificationOutcome;
+}
+```
+
+| 边界 | 接收与返回 | 责任 |
+|---|---|---|
+| `IdentifyAsync` | 来源快照、识别选项、进度、取消令牌 → `IdentificationOutcome` | 查询已有记录，按规则选站、读缓存、识别。仅生成结果，不自行宣告入库成功 |
+| `WorkMetadata` | 站点、外部 ID、标题、不可变标签、图片描述及类型专有资料 | 只承载可共享信息。缓存键包含站点、规范化外部 ID 及实际影响结果的语言或类型参数 |
+| `MediaDraft` | 本次来源、可编辑字段、用户选择、已有 ID 与读取时版本 | 仅属于本次操作。保留音频声优、游戏作者、视频演职员等专有字段。禁止复用 EF 导航属性 |
+| `CommitAsync / SavePendingAsync / DiscardAsync` | 草稿或来源 ID、预期版本 → 已保存 ID、冲突或失败原因 | 校验状态、处理并发、维护收藏与来源、一次提交。确认前重新加载记录 |
+| `MediaBase` 及各派生类 | 存储适配层内部使用 | 继续由 EF 管理关系和 [CreatorSyncInterceptor](../../NineKgTools.Core/Core/DbContexts/CreatorSyncInterceptor.cs)。逐步停止通过界面传递被跟踪对象 |
+
+保留 `GetMediaByPath`、`AddMediaToDatabase` 等旧签名作为短期兼容入口，内部复用同一套规则。优先迁入需要区分 `Existing` 的后台单项任务。新旧实现只能有一个写入点。可以比较两份只读结果，禁止同时保存两次或重复请求外站。
+
+### C2　固定状态转换，统一两端
+
+在 Core 中集中判断 [MediaSource](../../NineKgTools.Core/Core/Models/Media/Source/MediaSource.cs)、正式媒体和 [PendingIdentification](../../NineKgTools.Core/Core/Models/Media/Source/PendingIdentification.cs) 的关系。第一轮保留两个布尔列。下表的顺序为 `Identified / InDatabase`，只约束参与识别的来源，无来源的手工媒体不应被批量改写。
+
+| 当前状态或事件 | 写入后的状态 | 用户可见结果 |
+|---|---|---|
+| 新文件确实未匹配 | `false / false`，无正式关联、无待入库 | 待识别 |
+| 后台新匹配，自动入库关闭 | `true / false`，同一来源恰有一份待入库 | 待确认，重复运行不增加行 |
+| 后台新匹配且自动入库，或用户确认保存 | `true / true`，关联正式媒体，无待入库 | 已入库，返回稳定 ID |
+| 普通重扫已入库来源 | 原有正式记录不变，不受自动入库开关影响 | 显示已存在 |
+| 已入库来源强制刷新 | 先生成独立预览。确认时按原 ID 更新，取消或失败保留原值 | 保留收藏时间、用户字段及已有关系 |
+| 待入库重新识别 | 仅新结果成功且用户或策略允许替换时覆盖旧草稿 | 失败或取消仍可打开旧草稿 |
+| 丢弃或正常过期 | 删除待入库记录，保留来源并设 `false / false` | 回到待识别。移除来源另设明确操作 |
+| 缓存未命中、网络异常或用户取消 | 不覆盖现存记录，不清空待入库 | 区分未命中、可重试错误、取消。取消令牌向上传播 |
+| 存在正式关联和待入库并存等矛盾数据 | 暂停该条自动更改，输出待核对清单 | 保留正式记录和原始 JSON，确认后才修复 |
+
+按[用户指南](../user-guide/04-pending.md)收拢 [Web 丢弃逻辑](../../NineKgTools.Web/Pages/Sources/UnknownPage.razor.cs)和[桌面丢弃逻辑](../../NineKgTools.Desktop/ViewModels/Pages/PendingMediaViewModel.cs)。批量操作按来源独立提交，返回逐项原因和计数。`pending_retention_days=0` 继续表示永久保留。
+
+### C3　写入规则和兼容策略
+
+1. **字段归属。** 来源路径、入口文件、收藏及收藏时间、用户关联和人工修改默认保留。站点信息只填空白或覆盖本次明确选择的字段。没有历史字段来源时不得猜测哪些字段由用户编辑。无法安全合并时展示差异，后台不静默覆盖。
+2. **并发。** 用规范化来源与现有唯一索引保护首次写入。保存前在事务内比较数据库值与读取快照。发生并发写冲突时重新读库，已完成同一请求返回相同 ID，不同编辑则提示刷新。待入库批准、丢弃、超期清理须比较待入库 ID 及修改标记，旧请求不能消耗新草稿。若需要跨进程的显式版本列，另提迁移。
+3. **事务。** 一个来源一次提交，覆盖媒体、子类型、作者关系、来源标志和待入库清理。耗时下载在事务外完成。提交后按 `MediaId` 失效查询缓存、更新图片引用与 `media_{id}` 向量。派生资源失败时单独重试或重建，不能让已经成功的主库写入再次执行。
+4. **类型转换。** 将变更顶层分类作为单独的保存操作。先审查基表与子表映射，展示将失去的专有字段，明确确认后在单一事务内切换子类型数据并保留基表 ID。重新加载校验派生类型、创作者关系与收藏。验证失败则完整回滚，保留原类型。
+5. **旧草稿。** [MediaBaseJsonSerializer](../../NineKgTools.Core/Core/Services/Media/MediaBaseJsonSerializer.cs) 目前序列化期间会临时清空导航属性。改为独立映射，保留旧 `$type` 和 `MediaTypeName`。第一版继续写旧格式。新格式先部署双读，再决定是否启用新写入。损坏或未知类型保留原文并允许诊断，禁止自动覆盖。
+6. **入口迁移。** 后台单项 → Web 待处理、来源详情、任务历史重试和手动添加 → 桌面交互识别、待处理和手动添加 → 两端详情编辑与入口文件修改。先迁写入，再抽出读模型。保留现有路由、桌面命令、快捷操作、筛选和编辑后跳转行为。
+
+**发布条件**　通过 V02–V06、V10、V11、V14。先用音频进行小范围验证，再逐类启用。以旧入口调用安全写入实现作为回退方式。旧程序无法读取新草稿前，不打开新格式写入。
+
+## 6. D 让批量任务在任意有效并发配置下结束
+
+涉及 [UnifiedTaskService](../../NineKgTools.Core/Core/Services/Tasks/UnifiedTaskService.cs)、[TaskMetadataStore](../../NineKgTools.Core/Core/Services/Tasks/TaskMetadataStore.cs)、[TaskProgressService](../../NineKgTools.Core/Core/Services/Progress/TaskProgressService.cs) 和 [BatchSourceIdentificationTask](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/BatchSourceIdentificationTask.cs)。
+
+### D1　先分离调度，再改接口
+
+- 只让真正执行单项识别的任务占用识别并发名额。Web 保留独立队列。桌面端目前使用单个混合线程池，需在同一宿主内给识别执行设置独立上限，或与 Web 共用同一套双队列配置。保留普通任务和文件监控的执行能力。
+- 立即执行、首次入队和延迟重试统一选队。现在重试经 `ScheduleRetryAsync` 转向通用 `ExecuteTaskAsync`，测试必须记录实际消费队列与峰值并发。区分稳定的业务 `TaskId`、每次调度的 `JobId` 与尝试次数，更新取消映射。
+- 去掉父任务无条件调用 `CompleteAsync` 的路径。把单线程对照实验固化，短期修复只缓解队列阻塞。两个宿主都通过 D2 后才视为解决。
+
+### D2　派发完成就释放线程
+
+1. 批次建立时先登记预期子任务 ID 和总数，再派发。用“派发已结束”标记防止首个子任务抢先触发汇总。派发失败要记录失败项，不能永远等待没有成功入队的任务。
+2. 父任务派发后返回并保留业务状态。移除占用线程的 `WaitForChildTasksCompletionAsync`。当前 `IParentTask` 继承 `ITask`，过渡期阻止普通执行入口直接调用批量任务的占位 `ExecuteAsync`。后续将公共描述字段与单项执行、批次拆分能力分开，删除占位方法。空目录也走一次汇总，按原请求决定是否启动目录监控。枚举失败须与空目录区分。
+3. 单次尝试的失败先交给重试策略。站点超时等暂时错误按已有上限与退避规则重试。无匹配、输入错误、仅缓存未命中、人工冲突和用户取消均不盲目重试。保留尝试诊断，最后一次才通知父任务。
+4. 以 `(ParentTaskId, ChildTaskId)` 去重。只有派发结束且所有子任务均有最终结果时，才能原子地取得一次汇总权。独立维护活动批次状态，不从最多 1,000 条的展示历史中反推。异常退出、超时和元数据丢失都要有明确失败路径与释放策略。
+5. 取消操作先阻止新增和重试，再取消排队及运行中的工作。向站点、等待和写库传递令牌。已经提交的记录保留并计入成功数。批次结束后迟到的回调不能改写状态，监控注册最多一次。
+6. 沿用 `Succeeded / Failed / Cancelled`。全部成功或合法空批次才成功，有最终失败则失败，仅取消且没有失败则取消。汇总展示成功、失败和取消数量。进度、历史、诊断与通知都消费同一结果。Hangfire 作业返回只表示该次调度已处理。
+
+### D3　明确重启边界
+
+本轮保留双端内存队列。重启后重新扫描已配置目录，已入库来源与已有草稿须支持重复扫描。修订 [README](../../README.md) 中持久化与重启不丢任务的描述，审查两端未使用的 Hangfire.SQLite 引用。若将来需要恢复手工队列，另行设计可序列化的任务参数、幂等提交、活动批次持久化与停机迁移。仅替换队列存储无法恢复进程内的任务对象。
+
+**发布条件**　通过 V12–V14。在停止接收新任务、等待已有写入结束后切换版本。回退时可临时关闭批量入口，保留单项与已提交数据。需要重新扫描的目录单独列出，禁止承诺恢复所有运行中的任务。
+
+## 7. E 降低下一次功能变更的成本
+
+### E1　新增站点只改必要文件
+
+把站点名称、支持分类、ID 示例、验证规则和启用状态随站点一起注册。让 [ID 校验器](../../NineKgTools.Core/Core/Models/Identification/IWebsiteIdValidator.cs)、[Web 设置](../../NineKgTools.Web/Pages/Websites/WebsitePage.razor.cs)和[桌面设置](../../NineKgTools.Desktop/Views/Pages/WebsitesPage.axaml)共享通用元数据。站点特有凭证仍由宿主按需展示。
+
+按站点替换返回值，保留分类优先级、首个成功即停止和每站诊断。先迁一个 JSON 站点，再迁另一个，最后处理 DLsite 的 HTML 特有逻辑。同步 `GetMediaInfo` 和公开 `PriorityQueue` 的 `SearchMediaAsync` 在仓库中未找到消费者。删除前核对外部调用，必要时保留一个兼容版本并标明迁移方式。
+
+| 现有识别选项 | 应明确的行为 |
+|---|---|
+| `Auto` | 按类型和配置顺序尝试，尊重禁用项与指定站点限制 |
+| `Manual` | 限定用户选择的目标。ID 不合法时直接反馈，确认前不入库 |
+| `Hybrid` | 先按指定信息尝试，失败后按明示的允许范围回退，记录原因 |
+| `ForceRefresh / SkipCache` | 绕过旧匹配结果，保留本地身份与原记录，确认后更新 |
+| `CacheOnly` | 命中才返回，无键、未命中或与跳过缓存配置冲突时均不联网 |
+| `Quick` | 先用测试固定实际行为和超时配置。未实现的并行语义不写入承诺 |
+
+以上为目标行为。保留 YAML 名称、枚举兼容、站点开关和优先级。识别策略决定如何获取资料，调用来源与用户决定如何保存。引入第四个模拟站点，自动发现、校验和两端通用选项通过即可验收。
+
+### E2　查找、图片与向量
+
+- [GlobalSearchService](../../NineKgTools.Core/Core/Services/Search/GlobalSearchService.cs) 直接构造取消和缓存管理器，DI 另有注册。统一所有权。避免直接注入当前注册的单例取消管理器，因为它只有一个当前请求令牌。取消只影响同一搜索会话。并行查询各自使用上下文。实现 [SearchCacheManager.ClearAll](../../NineKgTools.Core/Core/Services/Search/SearchCacheManager.cs) 的实际失效，可使用版本号或失效令牌。只使搜索项过期，避免清空同一内存缓存里的任务元数据。
+- 搜索缓存返回独立结果，耗时、用户选择和取消状态按请求计算。保存、改名、删除及相关标签修改后重新查询。禁用 AI 或向量服务故障时仍能使用关键字搜索。
+- [ImageService](../../NineKgTools.Core/Core/Services/Images/ImageService.cs) 的文件名涉及标题与原图名。同名并存前要提供稳定键并兼容旧路径。确认没有其他引用后再回收旧图。向量继续使用稳定媒体 ID，验证新增、覆盖、删除和同步补偿。
+
+### E3　部署与维护收尾
+
+[Dockerfile](../../Dockerfile) 将只读模板放到 [Compose](../../docker-compose.yml) 挂载目录之外。入口分别补齐缺失的 `config.yaml` 和 `tags.yaml`，保留用户文件，目录不可写时输出处理提示。这个修复可单独提前发布。
+
+同步[媒体识别流程](media-identification-flow.md)、[任务管理](task-management-system.md)、[开发者指南](../development/README.md)、[部署说明](../operations/deployment.md)、[配置参考](../reference/config.md)和两端操作指南。核对 .NET 10、Avalonia、EF 包实际版本和内存队列。最后再清理重复入口、无消费者的抽象和误导性注释，避免把大范围移动文件与业务变更混在同一提交。
+
+**发布条件**　通过 V05、V10、V14–V17。站点可逐一切回兼容适配器，搜索有问题时可关闭搜索缓存，部署脚本保留现有挂载路径。
+
+## 8. 上线、观测和回滚
+
+**发布前**
+
+- [ ] 每个工作项关联复现测试、改动文件、兼容面、验收记录和回退动作。按[贡献指南](../../CONTRIBUTING.md)区分 `fix`、`refactor`、`chore`。涉及产品行为的改动写入 [CHANGELOG](../../CHANGELOG.md)。
+- [ ] 检查 [Directory.Build.props](../../Directory.Build.props) 中 0.2.1 与变更日志 0.2.2 的差异，以实际发布记录确定下一版。共享 Core 变更对齐 `web-v*`、`desktop-v*` 两条发布线，避免覆盖已有标签。
+- [ ] 用独立数据目录验证 Web、Docker、桌面安装版和便携版。先用演示库，再用授权的脱敏副本。临时验证禁止指向真实监控目录。备份各自数据库、配置、待处理数据和不可重建资源，记录版本、校验值和恢复演练结果。
+- [ ] 分别记录正常与故障样本。可使用批次 ID、阶段、耗时、命中数、写入数、冲突数、重试数和跳过清理的原因。日志避免记录凭据、完整文件路径和用户编辑内容。
+
+**建议的发布判断**
+
+| 指标 | 放行条件 | 触发后的动作 |
+|---|---|---|
+| 数据完整性 | 无意外删除、错绑来源或丢失收藏。外键检查无结果 | 停止自动写入和清理，保留异常库与日志副本 |
+| 识别与任务 | 仅缓存外部调用数为 0，终态矛盾为 0，完成数等于已登记总数 | 暂停相关策略或批量入口，保留单项和查询 |
+| 跨端与升级 | 同一组样本在各自独立库得到相同业务结果，升级和再次启动通过 | 暂停受影响宿主发布，复核版本和迁移历史 |
+| 性能 | 固定环境比较扫描吞吐、峰值内存、查询 P95。初始建议连续多轮退化超过 15% 时先剖析 | 排查额外查询、重复解析和图片加载。校准基线后再设硬门槛 |
+
+**回滚步骤**　暂停新任务与目录监控，等待在途事务结束，停止宿主并另存故障现场。纯代码变更且写入格式兼容时换回上一个通过保护测试的包。发生不兼容结构或格式变更时，在独立目录恢复升级前的完整快照与匹配版本，先验证 SQL、收藏、待入库和打开文件，再恢复监控。备份后的新增记录须对账并另行恢复，禁止直接覆盖唯一副本。Web 与桌面端分别操作。
+
+## 9. 暂缓的决定与完成定义
+
+| 暂缓项 | 本轮默认 | 何时另立计划 |
+|---|---|---|
+| 同名作品并存 | 保留标题唯一索引，冲突时保留原条目并提示 | 明确允许同名后，先改标题模糊匹配关联、图片键、去重与结果展示，再把唯一索引改普通索引。回退旧版本前处理新产生的同名数据 |
+| 一部作品对应多个来源 | 保留 [SourceDbContext](../../NineKgTools.Core/Core/DbContexts/SourceDbContext.cs) 一对一映射 | 需要多版本、跨盘副本时，单独定义主来源选择、删除最后一个来源及收藏的行为 |
+| 自动删除缺失项 | 默认只报告，可由用户确认移除 | 有明确保留期、恢复入口及可靠根目录可用性判定后再评估 |
+| 跨重启恢复、全项目分层、全面更换依赖 | 继续内存任务和模块化单体 | 有可量化的恢复或隔离需求再启动。依赖支持期问题单独处理 |
+
+**完成定义**　A–E 的验收记录可重复，旧库完成升级及恢复演练，Web 与桌面端共用一条安全写入路径，识别接口不泄漏可编辑实体，父任务只结算一次，两端真实页面通过作用域检查。未通过的项目写明复现、影响和临时限制，不能仅凭现有单元测试全绿宣布重构完成。

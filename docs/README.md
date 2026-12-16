@@ -16,6 +16,7 @@
 - **[搜索系统指南](development/search-system.md)** - 搜索系统架构和实现详解
 
 ### 架构文档
+- **[重构计划](architecture/refactoring-plan.md)** - 改动顺序、接口取舍、数据迁移与回滚。配套[调研记录与验收清单](development/refactoring-verification.md)
 - **[AI系统架构](architecture/ai-system.md)** - AI功能和向量数据库系统的完整架构说明
 - **[媒体识别流程](architecture/media-identification-flow.md)** - 媒体识别系统的详细流程说明
 - **[任务管理系统架构](architecture/task-management-system.md)** - 任务调度、进度报告和父子任务机制详解
