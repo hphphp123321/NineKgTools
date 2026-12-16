@@ -65,7 +65,7 @@ jobs:
           --logger "console;verbosity=normal"
           --results-directory ./TestResults
 
-      - name: Test desktop navigation, windows and pending workflows (Avalonia Headless)
+      - name: Test desktop navigation, windows, pending workflows and type conversion (Avalonia Headless)
         run: >-
           dotnet test NineKgTools.Desktop.Tests
           --configuration Release -p:RuntimeIdentifiers=linux-x64 --no-restore
@@ -76,7 +76,7 @@ jobs:
         run: |
           for zone in Asia/Shanghai America/Los_Angeles; do
             TZ="$zone" dotnet test NineKgTools.Tests -c Release --no-build \
-              --filter 'FullyQualifiedName~LegacyTimestamps|FullyQualifiedName~PendingCleanup_UsesUtc|FullyQualifiedName~DetachedEdit_CanSaveAgainWithoutReloading|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests|FullyQualifiedName~ManualAddTests'
+              --filter 'FullyQualifiedName~LegacyTimestamps|FullyQualifiedName~PendingCleanup_UsesUtc|FullyQualifiedName~DetachedEdit_CanSaveAgainWithoutReloading|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests|FullyQualifiedName~ManualAddTests|FullyQualifiedName~MediaConversionTests'
           done
 
       - name: Upload test results

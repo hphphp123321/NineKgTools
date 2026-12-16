@@ -35,7 +35,7 @@ public sealed class MediaEdit
 
     // 标量含分类、社团、海报等外键。多对多只比较成员 ID，避免 EF 返回顺序造成误报。
     // 相关媒体、来源入口和打开时间有独立写入入口，保存详情时不覆盖。
-    private static string Snapshot(EntityEntry<MediaBase> entry)
+    internal static string Snapshot(EntityEntry<MediaBase> entry)
     {
         var media = entry.Entity;
         return JsonSerializer.Serialize(new
@@ -53,6 +53,13 @@ public sealed class MediaEdit
     internal static IEnumerable<CollectionEntry> CreatorRoles(EntityEntry<MediaBase> entry) =>
         entry.Collections.Where(c => c.Metadata.TargetEntityType.ClrType == typeof(Creator)
             && c.Metadata.Name != nameof(MediaBase.Creators));
+
+    internal static IEnumerable<Creator> IndependentCreators(EntityEntry<MediaBase> entry)
+    {
+        var roles = CreatorRoles(entry).SelectMany(CreatorIds);
+        if (entry.Entity is TextMedia { Author: { } author }) roles = roles.Append(author.Id);
+        return entry.Entity.Creators.ExceptBy(roles, c => c.Id);
+    }
 
     internal static IEnumerable<int> CreatorIds(CollectionEntry role) =>
         role.CurrentValue?.Cast<Creator>().Select(c => c.Id) ?? [];
@@ -92,7 +99,7 @@ public partial class MediaService
 
                 var category = await RequireAsync<Category>(draft.Category.Id);
                 if (current.Category.TopCategory != category.TopCategory)
-                    throw new MediaConflictException("暂不支持跨顶层分类转换，已保留原记录。");
+                    throw new MediaConflictException("请退出编辑后使用“转换类型”，已保留原记录。");
                 await CheckTitleAsync(draft.Title, edit.Id);
 
                 // 新图只在验证通过后写入。保留原图记录供其他引用使用，孤立图片由缓存清理流程处理。
@@ -108,6 +115,8 @@ public partial class MediaService
                     if (!pictures.Contains(picture)) pictures.Add(picture);
                 }
 
+                // 在改动任何职责（包括文本作者外键）之前，区分直接建立的关联。
+                var independent = MediaEdit.IndependentCreators(entry).ToArray();
                 var lastOpened = current.LastOpenDate;
                 entry.CurrentValues.SetValues(draft);
                 current.LastOpenDate = lastOpened;
@@ -127,7 +136,7 @@ public partial class MediaService
                     text.Author = book.Author == null ? null : await RequireAsync<Creator>(book.Author.Id);
                 if (current is VideoMedia video && draft is VideoMedia film)
                     video.Makers = await ResolveAsync<Circle>(film.Makers?.Select(m => m.Id) ?? []);
-                current.SyncCreators();
+                current.SyncCreators(independent);
 
                 await _dbContext.SaveChangesAsync();
                 await transaction.CommitAsync();

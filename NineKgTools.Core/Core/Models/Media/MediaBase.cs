@@ -222,11 +222,13 @@ public class MediaBase
 
     /// <summary>
     /// 从子类的各个角色属性同步所有 Creator 到统一的 Creators 集合
-    /// 此方法应在保存 Media 前自动调用（通过 SaveChanges 拦截器）
+    /// 新增时由拦截器调用。编辑已有职责时同时保留直接关联的创作者。
     /// </summary>
-    public void SyncCreators()
+    public void SyncCreators() => SyncCreators([]);
+
+    internal void SyncCreators(IEnumerable<Creator> independent)
     {
-        var allCreators = new HashSet<Creator>();
+        var allCreators = independent.ToHashSet();
 
         // 根据实际类型收集 Creator
         switch (this)
