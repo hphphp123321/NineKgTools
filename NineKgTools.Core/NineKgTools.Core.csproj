@@ -30,6 +30,8 @@
     <PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="10.0.16" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.16" />
     <PackageReference Include="Microsoft.Extensions.FileProviders.Embedded" Version="9.0.8" />
+    <!-- Hangfire 和 jieba.NET 的最低依赖会使两个宿主解析到 Newtonsoft.Json 11。 -->
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="Selenium.Support" Version="4.34.0" />
     <PackageReference Include="Selenium.WebDriver" Version="4.34.0" />
     <PackageReference Include="Selenium.WebDriver.ChromeDriver" Version="138.0.7204.15700" />
@@ -45,9 +47,7 @@
     <PackageReference Include="X.PagedList" Version="10.5.7" />
     <PackageReference Include="YamlDotNet" Version="16.3.0" />
 
-    <!-- Semantic Kernel 向量数据库支持 -->
-    <PackageReference Include="Microsoft.SemanticKernel" Version="1.62.0" />
-    <PackageReference Include="Microsoft.SemanticKernel.Connectors.OpenAI" Version="1.62.0" />
+    <!-- 本地向量检索只需 SQLite 连接器。OpenaiService 使用 Betalgo。 -->
     <PackageReference Include="Microsoft.SemanticKernel.Connectors.SqliteVec" Version="1.53.0-preview" />
     <PackageReference Include="Microsoft.Extensions.VectorData.Abstractions" Version="9.7.0" />
     <PackageReference Include="System.Numerics.Tensors" Version="9.0.8" />

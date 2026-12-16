@@ -1,5 +1,4 @@
 using Microsoft.Extensions.VectorData;
-using Microsoft.SemanticKernel.Data;
 using NineKgTools.Core.Models.Vectors;
 using Serilog;
 
