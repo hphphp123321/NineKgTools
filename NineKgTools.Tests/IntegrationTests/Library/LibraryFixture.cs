@@ -108,6 +108,7 @@ public abstract class LibraryFixture : IAsyncLifetime
     {
         private int _calls;
         public int Calls => _calls;
+        public Func<MediaSource, CancellationToken, Task<MediaBase?>>? RespondAsync { get; set; }
         public string Name => "Test";
         public bool Enable { get; set; } = true;
         public List<TopCategory> TopCategories => [TopCategory.Audio];
@@ -123,7 +124,12 @@ public abstract class LibraryFixture : IAsyncLifetime
         }
 
         public Task<MediaBase?> GetMediaInfoAsync(MediaSource source, IProgressReporter? reporter = null,
-            CancellationToken ct = default) => Task.FromResult<MediaBase?>(GetMediaInfo(source));
+            CancellationToken ct = default)
+        {
+            if (RespondAsync == null) return Task.FromResult<MediaBase?>(GetMediaInfo(source));
+            Interlocked.Increment(ref _calls);
+            return RespondAsync(source, ct);
+        }
 
         public Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? source, IProgressReporter? reporter = null,
             CancellationToken ct = default) => GetMediaInfoAsync(source!, reporter, ct);

@@ -5,7 +5,16 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Models.Media.Audio;
+using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Cache;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Favorites;
+using NineKgTools.Core.Services.Tasks;
+using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 using NineKgTools.Core.Services.Logger;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels;
@@ -20,7 +29,52 @@ public class DesktopLifetimeTests
         .WithInterFont().UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
 
     [Fact]
-    public async Task DesktopHost_NavigationAndWindowsKeepStateWithoutHoldingAContext()
+    public Task DesktopHost_NavigationAndWindowsKeepStateWithoutHoldingAContext() =>
+        RunDesktopAsync(ExerciseDesktopAsync);
+
+    [Fact]
+    public Task CachedAudio_ApprovePendingThenOpenDefaultFavorite() =>
+        RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var audio = Path.Combine(folder, "pending.mp3");
+            await File.WriteAllTextAsync(audio, "fixture", ct);
+            var cache = root.GetRequiredService<IdentificationCacheService>();
+            const string externalId = "RJ12345678";
+            root.GetRequiredService<Config>().Website.DLsite.Enable = true;
+            await cache.SetAsync("DLsite", externalId, new AudioMedia
+            {
+                Title = "缓存音频", Category = StaticCategories.OtherAudio,
+                VoiceActors = [new Creator { Name = "声优", Types = [] }]
+            });
+            var task = new SingleSourceIdentificationTask(root.GetRequiredService<IServiceScopeFactory>(), audio,
+                new IdentificationOptions
+                {
+                    PreferredWebsite = "DLsite", WebsiteSpecificId = externalId,
+                    Strategy = IdentificationStrategy.CacheOnly, AutoAddToDatabase = false
+                });
+            var result = await root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(task);
+            Assert.True(result.Success, result.ErrorMessage);
+            Assert.Equal("Pending", result.ResultData!["outcome"]);
+
+            var navigation = root.GetRequiredService<NavigationService>();
+            await navigation.NavigateAsRootAsync(typeof(PendingMediaViewModel));
+            var pending = Assert.IsType<PendingMediaViewModel>(navigation.CurrentPage);
+            var item = Assert.Single(pending.PendingDatabaseItems, row => row.FullPath == audio);
+            var preview = Assert.IsType<AudioMedia>(item.IdentifiedMedia);
+            Assert.Equal("声优", Assert.Single(preview.VoiceActors!).Name);
+            preview.Title = "确认后的音频";
+            await pending.ApproveDatabaseCommand.ExecuteAsync(item);
+            Assert.DoesNotContain(pending.PendingDatabaseItems, row => row.FullPath == audio);
+            Assert.True(preview.Id > 0);
+            await root.GetRequiredService<ScopedOperation<FavoriteService>>()
+                .RunAsync(service => service.AddMediaToDefaultFavoriteAsync(preview.Id));
+
+            await navigation.NavigateAsRootAsync(typeof(FavoritesViewModel));
+            var favorites = Assert.IsType<FavoritesViewModel>(navigation.CurrentPage);
+            Assert.Contains(favorites.Items, card => card.Id == preview.Id && card.Title == "确认后的音频");
+        });
+
+    private static async Task RunDesktopAsync(Func<ServiceProvider, string, CancellationToken, Task> exercise)
     {
         using var session = HeadlessUnitTestSession.StartNew(typeof(DesktopLifetimeTests));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -29,7 +83,7 @@ public class DesktopLifetimeTests
             var temp = Directory.CreateTempSubdirectory("ninekg-ui-");
             try
             {
-                await ExerciseDesktopAsync(temp.FullName, timeout.Token);
+                await WithLibraryAsync(temp.FullName, timeout.Token, exercise);
             }
             finally
             {
@@ -41,7 +95,8 @@ public class DesktopLifetimeTests
         }, timeout.Token);
     }
 
-    private static async Task ExerciseDesktopAsync(string folder, CancellationToken cancellationToken)
+    private static async Task WithLibraryAsync(string folder, CancellationToken cancellationToken,
+        Func<ServiceProvider, string, CancellationToken, Task> exercise)
     {
         var path = Path.Combine(folder, "library.db");
         File.Copy(Path.Combine(AppContext.BaseDirectory, "seed", "demo.db"), path);
@@ -57,11 +112,19 @@ public class DesktopLifetimeTests
         await using var root = Program.BuildServices(config, new LoggerService(config), DesktopPreferences.Load(folder));
         Assert.Throws<InvalidOperationException>(() => root.GetRequiredService<MediaDbContext>());
         var factory = root.GetRequiredService<IDbContextFactory<MediaDbContext>>();
+        await using (var db = await factory.CreateDbContextAsync(cancellationToken))
+            await MediaDbContextMigrator.EnsureSchemaAsync(db, cancellationToken);
+        root.GetRequiredService<IGlobalConfiguration>();
+        await exercise(root, folder, cancellationToken);
+    }
+
+    private static async Task ExerciseDesktopAsync(ServiceProvider root, string folder, CancellationToken cancellationToken)
+    {
+        var factory = root.GetRequiredService<IDbContextFactory<MediaDbContext>>();
         List<string> names;
         List<int> ids;
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))
         {
-            await MediaDbContextMigrator.EnsureSchemaAsync(db, cancellationToken);
             names = await db.Images.OrderBy(i => i.Id).Select(i => i.Name).Take(4).ToListAsync(cancellationToken);
             ids = await db.Medias.OrderBy(m => m.Id).Select(m => m.Id).Take(2).ToListAsync(cancellationToken);
         }
@@ -132,7 +195,6 @@ public class DesktopLifetimeTests
         Assert.Same(selected, favorites.SelectedFavorite);
 
         // 仅使用内存队列，不启动后台识别或访问外部站点。
-        root.GetRequiredService<IGlobalConfiguration>();
         var dispatcher = root.GetRequiredService<DragDropDispatcher>();
         var submitted = false;
         dispatcher.TaskSubmitted += (_, _) => submitted = true;

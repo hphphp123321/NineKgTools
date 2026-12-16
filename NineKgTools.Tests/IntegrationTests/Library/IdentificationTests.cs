@@ -220,6 +220,7 @@ public class IdentificationTests : LibraryFixture
         var result = await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(task);
         Assert.False(result.Success);
         Assert.Contains("标题", result.ErrorMessage);
+        Assert.False(result.Retryable);
         using var scope = Root.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<MediaDbContext>();
         Assert.Single(await db.Medias.ToListAsync());
