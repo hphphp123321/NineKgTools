@@ -186,7 +186,10 @@ public class MediaService
     /// <returns></returns>
     public async Task<IEnumerable<MediaBase?>> AddOrUpdateMediaAsync(IEnumerable<MediaBase> medias)
     {
-        return await Task.WhenAll(medias.Select(AddOrUpdateMediaAsync));
+        var results = new List<MediaBase?>();
+        foreach (var media in medias)
+            results.Add(await AddOrUpdateMediaAsync(media));
+        return results;
     }
 
     /// <summary>
@@ -196,19 +199,42 @@ public class MediaService
     /// <returns></returns>
     public async Task<MediaBase?> AddOrUpdateMediaAsync(MediaBase media)
     {
-        // 如果对应 MediaSource 已有关联 Media（重新识别 / 手动重入库场景），
-        // 先按路径删除旧记录再插入新记录——从用户视角这是"用新识别结果替换旧记录"的预期行为。
-        // 注意：删除旧 Media 只清理向量/图片/外键，MediaSource 本身保留，因此新 Media 能关联同一 Source。
-        if (media.Source is { InDatabase: true })
+        var source = media.Source ?? throw new ArgumentException("媒体缺少来源", nameof(media));
+        var dbSource = await _sourceService.FindMediaSourceAsync(source);
+        var existing = dbSource?.MediaBase;
+        await CheckTitleAsync(media.Title, existing?.Id ?? 0);
+        if (existing != null)
         {
-            var exist = await MediaExistAsync(media.Source);
-            if (exist)
-            {
-                Log.Information("媒体源：{MediaSourceFullPath} 已有关联 Media，将删除旧记录后用新结果替换", media.Source.FullPath);
-                await RemoveMediaAsync(media.Source);
-            }
+            if (existing.GetType() != media.GetType())
+                throw new MediaConflictException("来源已关联其他类型的媒体，已保留原记录。");
+
+            // 重新识别保留主键、用户维护的关联和入口路径。不能确认归属的字段只填空值。
+            var current = (await GetMediaAsync(existing.Id))!;
+            current.Title = media.Title;
+            current.ReleaseDate ??= media.ReleaseDate;
+            current.SummaryTranslated ??= media.SummaryTranslated;
+            current.DescriptionTranslated ??= media.DescriptionTranslated;
+            if (current.Summary is "" or "暂无简介") current.Summary = media.Summary;
+            if (current.Description is "" or "暂无描述") current.Description = media.Description;
+            if (current.Size == 0) current.Size = media.Size;
+            if (current.Rating == 0) current.Rating = media.Rating;
+            if (current.Links.Count == 0) current.Links = media.Links;
+            if (current.AliasTitles.Count == 0) current.AliasTitles = media.AliasTitles;
+            if (current.Infos.Count == 0) current.Infos = media.Infos;
+            current.Poster ??= await _imageService.AddOrFindImageAsync(media.Poster, current.Title);
+            if (current.Pictures.Count == 0)
+                current.Pictures = await _imageService.AddOrFindImagesAsync(media.Pictures, current.Title);
+            dbSource!.Identified = dbSource.InDatabase = true;
+            await _dbContext.SaveChangesAsync();
+            return current;
         }
 
+        if (media.Id != 0)
+            throw new MediaConflictException("媒体来源已变更，请刷新后重试。");
+
+        media.Source = dbSource ?? source.Copy();
+        if (dbSource == null) media.Source.Id = 0;
+        media.Source.Identified = media.Source.InDatabase = true;
         await UpdateMediaBaseInfoAsync(media);
 
         var result = media.Category.TopCategory switch
@@ -319,7 +345,9 @@ public class MediaService
     /// </summary>
     public async Task<List<MediaBase?>> FindMediasAsync(List<MediaBase> medias)
     {
-        return [..await Task.WhenAll(medias.Select(m => FindMediaAsync(m.Title)))];
+        var found = new List<MediaBase?>();
+        foreach (var item in medias) found.Add(await FindMediaAsync(item.Title));
+        return found;
     }
 
     /// <summary>
@@ -348,7 +376,6 @@ public class MediaService
     private async Task UpdateMediaBaseInfoAsync(MediaBase media)
     {
         media.Circle = media.Circle == null ? null : await _creatorService.AddOrUpdateCircle(media.Circle);
-        media.Source ??= await _sourceService.FindMediaSourceAsync(media.Source);
         media.Category = await _categoryService.FindCategoryAsync(media.Category);
         media.Favorites = await _favoriteService.FindFavoriteAsync(media.Favorites);
         media.Tags = await _tagService.FindTagsAsync(media.Tags);
@@ -465,49 +492,28 @@ public class MediaService
             .LoadAsync();
     }
 
-    /// <summary>
-    /// 更新现有媒体
-    /// </summary>
-    /// <param name="media">要更新的媒体</param>
-    /// <returns>更新后的媒体</returns>
+    private async Task CheckTitleAsync(string title, int mediaId)
+    {
+        if (await _dbContext.Medias.AnyAsync(m => m.Title == title && m.Id != mediaId))
+            throw new MediaConflictException($"标题“{title}”已被其他媒体使用，请修改标题后重试。");
+    }
+
+    public async Task ValidateEditAsync(int id, string title, TopCategory category)
+    {
+        var original = await _dbContext.Medias.AsNoTracking().Where(m => m.Id == id)
+            .Select(m => (TopCategory?)m.Category.TopCategory).SingleOrDefaultAsync();
+        if (original == null)
+            throw new MediaConflictException("媒体记录已不存在，请刷新后重试。");
+        if (original != category)
+            throw new MediaConflictException("暂不支持跨顶层分类转换，已保留原记录。");
+        await CheckTitleAsync(title, id);
+    }
+
     public async Task<MediaBase?> UpdateMediaAsync(MediaBase media)
-    {   
+    {
         try
         {
-            // 检查媒体是否存在
-            var existingMedia = await _dbContext.Medias
-                .AsNoTracking()
-                .Include(m => m.Category)
-                .FirstOrDefaultAsync(m => m.Id == media.Id);
-            
-            if (existingMedia == null)
-            {
-                Log.Warning("尝试更新不存在的媒体，ID: {MediaId}", media.Id);
-                return null;
-            }
-            
-            // 检查顶层分类是否改变
-            var topCategoryChanged = existingMedia.Category.TopCategory != media.Category.TopCategory;
-            
-            if (topCategoryChanged)
-            {
-                var newMedia = media.Copy();
-                newMedia = media.Category.TopCategory switch
-                {
-                    TopCategory.Picture => new PictureMedia(newMedia),
-                    TopCategory.Video => new VideoMedia(newMedia),
-                    TopCategory.Audio => new AudioMedia(newMedia),
-                    TopCategory.Game => new GameMedia(newMedia),
-                    TopCategory.Text => new TextMedia(newMedia),
-                    _ => newMedia
-                };
-
-                // 如果顶层分类改变，先删除旧媒体
-                await RemoveMediaAsync(media);
-                await AddOrUpdateMediaAsync(newMedia);
-                Log.Information("媒体{MediaTitle}的顶层类型已更改为{NewCategory}，旧媒体条目已删除", media.Title, media.Category.TopCategory);
-            }
-            
+            await ValidateEditAsync(media.Id, media.Title, media.Category.TopCategory);
             // 更新媒体
             await _dbContext.SaveChangesAsync();
             
@@ -519,8 +525,10 @@ public class MediaService
         }
         catch (Exception ex)
         {
+            // 防止同一页面下次保存时意外提交被拒绝的编辑。
+            _dbContext.ChangeTracker.Clear();
             Log.Error(ex, "更新媒体失败: {MediaTitle}", media.Title);
-            return null;
+            throw;
         }
 
     }

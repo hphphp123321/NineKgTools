@@ -280,50 +280,17 @@ public class FilesService
         if (media.Source == null)
             throw new InvalidOperationException("AddMediaToDatabase: media.Source 不能为 null");
 
-        // 短路：GetMediaByPath 在 InDatabase=true 命中时直接返回 dbMedia（Id>0），
-        // 这种 media 已经在库里——再走 AddOrUpdateMediaAsync 会触发"删旧再插新"
-        // 路径，把刚加载出来的 Poster/Pictures 全删了（RemoveImageAsync 连 db 行 + .cache 文件），
-        // 而新插入路径又因为 image 对象和被删的 db 行处于同 EF tracker 而出错——结果就是
-        // db 里 Image 表清空 + .cache 文件被删，UI 失去封面。直接 return 跳过。
-        if (media.Id > 0 && media.Source.InDatabase)
-        {
-            Log.Debug("AddMediaToDatabase: 媒体已在数据库 (Id={MediaId}, Path={Path})，跳过重复入库",
-                media.Id, media.Source.FullPath);
-            return;
-        }
+        if (media.Id > 0 && media.Source.InDatabase) return;
 
-        // 防御性修复：IdentificationCacheService 是单例，会把 MediaBase 连同 Source 引用一起跨作用域
-        // 缓存。如果本次任务已经在当前 DbContext 里通过 FindMediaSourceAsync 跟踪了一个同 Id 的
-        // MediaSource 实例，下面的 AddAsync 会触发 EF 的"another instance ... already being tracked"
-        // 冲突。这里把 media.Source 重绑到当前作用域跟踪的那一份，确保只有一个 C# 实例。
-        var dbSource = await _sourceService.FindMediaSourceAsync(media.Source);
-        if (dbSource != null)
-        {
-            // 把缓存里带过来的最新字段同步到跟踪实例上（路径/类型等通常不变，但保持幂等）
-            dbSource.IsFolder = media.Source.IsFolder;
-            dbSource.PossibleTopCategory = media.Source.PossibleTopCategory;
-            dbSource.EntryFilePath = media.Source.EntryFilePath;
-            dbSource.Identified = true;
-            dbSource.InDatabase = true;
-            media.Source = dbSource;
-        }
-        else
-        {
-            // 当前 DbContext 里没有对应记录 → 作为新行插入。
-            // 重置 Id 为 0，避免缓存里带过来的陈旧 Id 让 EF 误以为是更新现有行。
-            media.Source.Id = 0;
-            media.Source.Identified = true;
-            media.Source.InDatabase = true;
-        }
-
-        await _mediaService.AddOrUpdateMediaAsync(media);
-
-        // 清理对应的 pending 暂存（若存在）。
-        // 用 SourceId > 0 判断是否有对应 MediaSource 数据库记录。
-        if (media.Source.Id > 0)
-        {
-            await _pendingIdentificationService.RemoveBySourceIdAsync(media.Source.Id, cancellationToken);
-        }
+        // 独立于页面和识别作用域，避免提交其他预览的未保存编辑。
+        await using var scope = _serviceScopeFactory.CreateAsyncScope();
+        var writer = scope.ServiceProvider.GetRequiredService<MediaService>();
+        var saved = await writer.AddOrUpdateMediaAsync(media);
+        if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
+        media.Id = saved.Id;
+        media.Source = saved.Source.Copy();
+        await scope.ServiceProvider.GetRequiredService<PendingIdentificationService>()
+            .RemoveBySourceIdAsync(media.Source.Id, cancellationToken);
     }
 
     /// <summary>

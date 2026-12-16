@@ -178,6 +178,8 @@ public partial class PendingMediaViewModel : PageViewModelBase
         }
         catch (Exception ex)
         {
+            if (ex is MediaConflictException)
+                await NineKgConfirmDialog.ShowAsync(null, "未能入库", ex.Message, confirmText: "知道了", cancelText: "");
             Log.Error(ex, "入库失败：{Path}", item.FullPath);
         }
     }

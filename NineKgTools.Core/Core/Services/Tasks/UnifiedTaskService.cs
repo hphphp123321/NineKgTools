@@ -12,6 +12,7 @@ using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Models.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.Interfaces;
@@ -180,11 +181,13 @@ public class UnifiedTaskService : IDisposable
 
             if (!result.Success)
             {
-                // 任务失败，检查是否需要重试
-                if (currentRetry < maxRetries)
+                // 同名或类型冲突需要人工处理，重试不能改变结果。
+                var conflict = result.Exception is MediaConflictException;
+                var reason = result.ErrorMessage ?? result.Message;
+                if (!conflict && currentRetry < maxRetries)
                 {
                     shouldCleanup = false; // 需要重试，不清理元数据
-                    await ScheduleRetryAsync(taskId, task, result.Message, currentRetry, maxRetries);
+                    await ScheduleRetryAsync(taskId, task, reason, currentRetry, maxRetries);
                 }
                 else
                 {
@@ -192,7 +195,7 @@ public class UnifiedTaskService : IDisposable
                     await _progressService.UpdateProgressAsync(taskId, p =>
                     {
                         p.Status = TaskExecutionStatus.Failed;
-                        p.ErrorMessage = $"任务失败（已重试 {maxRetries} 次）: {result.Message}";
+                        p.ErrorMessage = conflict ? reason : $"任务失败（已重试 {maxRetries} 次）: {reason}";
                         p.CurrentMessage = p.ErrorMessage;
                         p.EndTime = DateTime.UtcNow;
                     });
@@ -1016,7 +1019,7 @@ public class UnifiedTaskService : IDisposable
             EndTime = result.EndTime,
             Duration = result.Duration,
             Success = result.Success,
-            Message = result.Message,
+            Message = result.ErrorMessage ?? result.Message,
             ProcessedItems = result.ProcessedItems,
             FailedItems = result.FailedItems,
             SourcePath = sourcePath,

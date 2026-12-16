@@ -1,3 +1,4 @@
+using NineKgTools.Core.Services.Media;
 using System;
 using System.Linq;
 using System.Threading;
@@ -171,6 +172,8 @@ public class IdentificationFlowService
         }
         catch (Exception ex)
         {
+            if (ex is MediaConflictException)
+                await NineKgConfirmDialog.ShowAsync(null, "未能入库", ex.Message, confirmText: "知道了", cancelText: "");
             Log.Error(ex, "交互式识别入库失败：{Path}", path);
             return IdentificationFlowResult.Failed;
         }

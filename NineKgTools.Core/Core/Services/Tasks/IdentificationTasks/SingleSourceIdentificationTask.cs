@@ -10,6 +10,7 @@ using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Models.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.Interfaces;
@@ -192,7 +193,16 @@ public class SingleSourceIdentificationTask : IIdentificationTask
             if (_options?.AutoAddToDatabase == true)
             {
                 await progressReporter.PhaseAsync("正在保存到数据库", 90);
-                await filesService.AddMediaToDatabase(media, cancellationToken);
+                try
+                {
+                    await filesService.AddMediaToDatabase(media, cancellationToken);
+                }
+                catch (MediaConflictException) when (media.Source is { InDatabase: false })
+                {
+                    // 新来源遇到同名作品时保留候选，用户可以修改标题再确认。
+                    await filesService.SaveIdentifiedButPendingAsync(media, cancellationToken);
+                    throw;
+                }
                 await progressReporter.SuccessAsync("已保存到数据库", null, _filePath);
                 Log.Information("媒体已自动添加到数据库: {Title} ({FilePath})", media.Title, _filePath);
             }

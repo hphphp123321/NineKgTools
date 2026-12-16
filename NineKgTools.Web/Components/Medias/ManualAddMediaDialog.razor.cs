@@ -1,3 +1,4 @@
+using NineKgTools.Core.Services.Media;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
@@ -247,7 +248,7 @@ public partial class ManualAddMediaDialog : ComponentBase
         catch (Exception ex)
         {
             Log.Error(ex, "手动创建媒体失败: SourcePath={Path}", Source.FullPath);
-            _errorMessage = "创建失败，请稍后重试。";
+            _errorMessage = ex is MediaConflictException ? ex.Message : "创建失败，请稍后重试。";
             _isSaving = false;
             StateHasChanged();
         }

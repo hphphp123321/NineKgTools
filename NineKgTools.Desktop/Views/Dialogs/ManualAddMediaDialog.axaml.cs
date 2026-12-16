@@ -1,3 +1,4 @@
+using NineKgTools.Core.Services.Media;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -94,7 +95,7 @@ public partial class ManualAddMediaDialog : UserControl
             catch (Exception ex)
             {
                 Log.Error(ex, "桌面端手动创建媒体失败: Path={Path}", source.FullPath);
-                ctx.ErrorMessage = "创建失败，请稍后重试。";
+                ctx.ErrorMessage = ex is MediaConflictException ? ex.Message : "创建失败，请稍后重试。";
                 args.Cancel = true; // 保持 dialog 打开让用户看到错误
             }
             finally

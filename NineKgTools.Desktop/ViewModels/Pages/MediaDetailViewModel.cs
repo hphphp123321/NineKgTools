@@ -1350,8 +1350,10 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
         try
         {
-            // 把 ViewModel draft 字段写回 tracked _media 实例——SaveChanges 会 detect 变化持久化
-            _media.Title = string.IsNullOrWhiteSpace(Title) ? _media.Title : Title.Trim();
+            // 图片操作也会触发 SaveChanges，在改动跟踪对象前先检查冲突。
+            var title = string.IsNullOrWhiteSpace(Title) ? _media.Title : Title.Trim();
+            await _mediaService.ValidateEditAsync(_media.Id, title, (_editingCategory ?? _media.Category).TopCategory);
+            _media.Title = title;
             _media.Summary = string.IsNullOrWhiteSpace(Summary) ? "暂无简介" : Summary.Trim();
             // _media.Description 不再写——桌面端已取消该字段 UI，避免覆盖识别源 / Web 端编辑结果
             _media.Rating = Math.Clamp(Rating, 0f, 5f);
@@ -1393,7 +1395,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         catch (Exception ex)
         {
             Log.Error(ex, "MediaDetail 保存失败：mediaId={Id}", _media?.Id);
-            SaveError = "保存失败，请稍后重试。";
+            SaveError = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
         }
         finally
         {
@@ -1529,7 +1531,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         catch (Exception ex)
         {
             Log.Error(ex, "EditFavoritesAsync 失败");
-            SaveError = "保存失败，请稍后重试。";
+            SaveError = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
         }
     }
 
