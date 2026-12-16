@@ -19,6 +19,7 @@ public class TaskProgress
     public int TotalItems { get; set; }
     public int ProcessedItems { get; set; }
     public int FailedItems { get; set; }
+    public int CancelledItems { get; set; }
     public DateTime? StartTime { get; set; }
     public DateTime? EndTime { get; set; }
     public DateTime LastUpdateTime { get; set; } = DateTime.UtcNow;
@@ -75,7 +76,7 @@ public class TaskProgress
     public TimeSpan? Duration => EndTime.HasValue && StartTime.HasValue ?
         EndTime.Value - StartTime.Value : null;
 
-    public bool IsActive => Status == TaskExecutionStatus.Running || Status == TaskExecutionStatus.Pending;
+    public bool IsActive => Status is TaskExecutionStatus.Running or TaskExecutionStatus.Pending or TaskExecutionStatus.Retrying;
 
     /// <summary>
     /// 是否是父任务（有子任务）
@@ -90,7 +91,7 @@ public class TaskProgress
     {
         get
         {
-            if (!ChildTasks.Any())
+            if (EndTime.HasValue || !ChildTasks.Any())
                 return ProgressPercentage;
 
             // 递归计算所有子任务的平均进度
@@ -112,7 +113,7 @@ public class TaskProgress
             {
                 TotalCount = ChildTasks.Count,
                 PendingCount = ChildTasks.Count(c => c.Status == TaskExecutionStatus.Pending),
-                RunningCount = ChildTasks.Count(c => c.Status == TaskExecutionStatus.Running),
+                RunningCount = ChildTasks.Count(c => c.Status is TaskExecutionStatus.Running or TaskExecutionStatus.Retrying),
                 SucceededCount = ChildTasks.Count(c => c.Status == TaskExecutionStatus.Succeeded),
                 FailedCount = ChildTasks.Count(c => c.Status == TaskExecutionStatus.Failed),
                 CancelledCount = ChildTasks.Count(c => c.Status == TaskExecutionStatus.Cancelled),

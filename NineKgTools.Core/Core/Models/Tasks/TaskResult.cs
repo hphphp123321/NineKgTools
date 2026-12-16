@@ -27,6 +27,11 @@ public class TaskResult
     /// 是否成功
     /// </summary>
     public bool Success { get; set; }
+    public bool Cancelled { get; set; }
+    public int CancelledItems { get; set; }
+    public bool Retryable { get; set; } = true;
+    public TaskExecutionStatus Status => Success ? TaskExecutionStatus.Succeeded
+        : Cancelled ? TaskExecutionStatus.Cancelled : TaskExecutionStatus.Failed;
 
     /// <summary>
     /// 结果消息

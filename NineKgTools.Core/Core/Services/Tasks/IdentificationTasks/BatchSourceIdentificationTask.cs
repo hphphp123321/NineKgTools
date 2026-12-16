@@ -84,30 +84,20 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
     /// <summary>
     /// 父任务自身不执行实际识别，只是作为子任务的容器
     /// </summary>
-    public async Task<TaskResult> ExecuteAsync(IProgressReporter progressReporter, CancellationToken cancellationToken = default)
-    {
-        // 父任务本身不做实际工作，只是在创建子任务前做准备
-        await progressReporter.StartAsync($"开始批量识别文件夹: {Path.GetFileName(_folderPath)}");
-
-        // 实际的识别工作由子任务完成
-        // 这个方法不会被直接调用，而是通过 UnifiedTaskService 的父任务机制来处理
-
-        await progressReporter.CompleteAsync("父任务准备完成，等待子任务执行", 0, 0);
-
-        return TaskResult.CreateSuccess(TaskId, TaskName, "父任务容器创建成功");
-    }
+    public Task<TaskResult> ExecuteAsync(IProgressReporter progressReporter, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("批量任务必须通过 SubmitParentTaskAsync 派发");
 
     #region IParentTask 接口实现
 
     /// <summary>
     /// 创建子任务列表 - 为每个文件创建独立的 SingleSourceIdentificationTask
     /// </summary>
-    public async Task<List<ITask>> CreateChildTasksAsync()
+    public async Task<List<ITask>> CreateChildTasksAsync(CancellationToken cancellationToken = default)
     {
         Log.Information("开始为文件夹 {FolderPath} 创建子任务", _folderPath);
 
         // 获取所有待识别的文件
-        var files = await GetFilesToIdentifyAsync();
+        var files = await GetFilesToIdentifyAsync(cancellationToken);
 
         if (files.Count == 0)
         {
@@ -119,6 +109,7 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
         var childTasks = new List<ITask>();
         foreach (var filePath in files)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var childTask = new SingleSourceIdentificationTask(
                 _serviceScopeFactory,
                 filePath,
@@ -147,9 +138,9 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
     /// <summary>
     /// 单个子任务完成时的回调
     /// </summary>
-    public async Task OnChildTaskCompletedAsync(string childTaskId, TaskResult result)
+    public Task OnChildTaskCompletedAsync(string childTaskId, TaskResult result)
     {
-        if (_batchResult == null) return;
+        if (_batchResult == null) return Task.CompletedTask;
 
         // 实时更新批量结果
         if (result.Success)
@@ -178,7 +169,7 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
                 });
             }
         }
-        else
+        else if (!result.Cancelled)
         {
             // 如果子任务失败，记录到 FailedFiles
             var filePath = result.ResultData?.ContainsKey("filePath") == true
@@ -188,49 +179,21 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
             _batchResult.FailedFiles.Add(new FailedIdentification
             {
                 FilePath = filePath ?? "Unknown",
-                Reason = result.Message ?? "识别失败",
+                Reason = result.ErrorMessage ?? result.Message ?? "识别失败",
                 Exception = result.Exception
             });
         }
 
-        Log.Debug("子任务 {ChildTaskId} 完成，状态: {Status}", childTaskId, result.Success ? "成功" : "失败");
-
-        await Task.CompletedTask;
+        Log.Debug("子任务 {ChildTaskId} 完成，状态: {Status}", childTaskId, result.Status);
+        return Task.CompletedTask;
     }
 
     /// <summary>
-    /// 所有子任务完成后的回调 - 汇总结果并启动文件夹监控
+    /// 部分文件识别失败仍可以启动监控，取消批次或子任务时跳过。
     /// </summary>
     public async Task OnAllChildTasksCompletedAsync(List<TaskResult> childResults)
     {
-        if (_batchResult == null)
-        {
-            _batchResult = new BatchIdentificationResult
-            {
-                TaskId = TaskId,
-                TaskName = TaskName
-            };
-        }
-
-        var successCount = childResults.Count(r => r.Success);
-        var failedCount = childResults.Count - successCount;
-        var totalCount = childResults.Count;
-
-        _batchResult.ProcessedItems = totalCount;
-        _batchResult.FailedItems = failedCount;
-        _batchResult.Success = failedCount == 0;
-        _batchResult.Message = $"批量识别完成: 成功 {successCount}/{totalCount} 个文件";
-
-        if (failedCount > 0)
-        {
-            _batchResult.Message += $", 失败 {failedCount} 个";
-        }
-
-        Log.Information("文件夹批量识别任务完成: {FolderPath}, 成功: {Success}/{Total}, 失败: {Failed}",
-            _folderPath, successCount, totalCount, failedCount);
-
-        // 如果需要启动监控，创建文件夹监控任务（部分文件识别失败不应阻止监控）
-        if (_startMonitoringAfterCompletion)
+        if (_startMonitoringAfterCompletion && !childResults.Any(r => r.Cancelled))
         {
             try
             {
@@ -263,8 +226,6 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
                 Log.Warning(ex, "启动文件夹监控任务失败: {Path}", _folderPath);
             }
         }
-
-        await Task.CompletedTask;
     }
 
     #endregion
@@ -306,88 +267,36 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
     /// <summary>
     /// 获取待识别的文件列表
     /// </summary>
-    public async Task<List<string>> GetFilesToIdentifyAsync()
-    {
-        return await Task.Run(() =>
-        {
-            if (!Directory.Exists(_folderPath))
-            {
-                Log.Warning("文件夹不存在: {Path}", _folderPath);
-                return new List<string>();
-            }
+    public Task<List<string>> GetFilesToIdentifyAsync() => GetFilesToIdentifyAsync(CancellationToken.None);
 
+    private Task<List<string>> GetFilesToIdentifyAsync(CancellationToken cancellationToken)
+    {
+        return Task.Run(() =>
+        {
             using var scope = _serviceScopeFactory.CreateScope();
             var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
-
             var files = new List<string>();
-
-            // 使用深度控制扫描
-            ScanDirectoryWithDepth(_folderPath, 0, _maxDepth, filesService, files);
-
-            Log.Information("在文件夹 {Path} 中找到 {Count} 个待识别文件（扫描深度: {MaxDepth}）",
-                _folderPath, files.Count, _maxDepth == -1 ? "无限" : _maxDepth.ToString());
+            ScanDirectoryWithDepth(_folderPath, 0, filesService, files, cancellationToken);
             return files;
-        });
+        }, cancellationToken);
     }
 
-    /// <summary>
-    /// 递归扫描目录，支持深度控制
-    /// </summary>
-    /// <param name="currentPath">当前扫描路径</param>
-    /// <param name="currentDepth">当前深度（0为起始目录）</param>
-    /// <param name="maxDepth">最大深度（-1为无限，0为只扫描当前目录，1为扫描一级子目录）</param>
-    /// <param name="filesService">文件服务</param>
-    /// <param name="results">结果列表</param>
-    private void ScanDirectoryWithDepth(
-        string currentPath,
-        int currentDepth,
-        int maxDepth,
-        FilesService filesService,
-        List<string> results)
+    // 未能枚举的目录必须报告失败，不能当作一次成功的空扫描。
+    private void ScanDirectoryWithDepth(string path, int depth, FilesService filesService,
+        List<string> results, CancellationToken cancellationToken)
     {
-        try
+        foreach (var file in Directory.EnumerateFiles(path))
         {
-            // 扫描当前目录的文件
-            var allFiles = Directory.GetFiles(currentPath, "*.*", SearchOption.TopDirectoryOnly);
-            foreach (var file in allFiles)
-            {
-                if (filesService.IsValidMediaSource(file))
-                {
-                    results.Add(file);
-                }
-            }
-
-            // 检查当前目录下的文件夹（可能是媒体源）
-            var directories = Directory.GetDirectories(currentPath, "*", SearchOption.TopDirectoryOnly);
-            foreach (var dir in directories)
-            {
-                // 检查文件夹本身是否是媒体源（如解压后的文件夹）
-                if (IsValidMediaSource(dir))
-                {
-                    results.Add(dir);
-                }
-            }
-
-            // 检查是否需要继续递归扫描子目录
-            // maxDepth == -1：无限递归
-            // maxDepth == 0：只扫描当前目录，不递归
-            // maxDepth > 0：递归到指定深度
-            if (maxDepth == -1 || currentDepth < maxDepth)
-            {
-                foreach (var dir in directories)
-                {
-                    // 递归扫描子目录
-                    ScanDirectoryWithDepth(dir, currentDepth + 1, maxDepth, filesService, results);
-                }
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (filesService.IsValidMediaSource(file)) results.Add(file);
         }
-        catch (UnauthorizedAccessException ex)
+
+        foreach (var dir in Directory.EnumerateDirectories(path))
         {
-            Log.Warning("无权访问目录: {Path}", currentPath);
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "扫描目录时出错: {Path}", currentPath);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (IsValidMediaSource(dir)) results.Add(dir);
+            if (_maxDepth == -1 || depth < _maxDepth)
+                ScanDirectoryWithDepth(dir, depth + 1, filesService, results, cancellationToken);
         }
     }
 
@@ -418,8 +327,21 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
 
     public Task OnAfterExecuteAsync(TaskResult result, CancellationToken cancellationToken = default)
     {
-        // 父任务执行后的清理工作
-        // 注意：文件夹监控已在 OnAllChildTasksCompletedAsync 中启动
+        // 取消、超时或枚举失败也走这里。兼容接口和进度、历史使用同一份最终统计。
+        _batchResult ??= new BatchIdentificationResult { TaskId = TaskId, TaskName = TaskName };
+        _batchResult.TaskType = TaskType;
+        _batchResult.Success = result.Success;
+        _batchResult.Cancelled = result.Cancelled;
+        _batchResult.ProcessedItems = result.ProcessedItems;
+        _batchResult.FailedItems = result.FailedItems;
+        _batchResult.CancelledItems = result.CancelledItems;
+        _batchResult.Message = result.Message;
+        _batchResult.ErrorMessage = result.ErrorMessage;
+        _batchResult.Exception = result.Exception;
+        _batchResult.StartTime = result.StartTime;
+        _batchResult.EndTime = result.EndTime;
+        Log.Information("文件夹批量识别任务结束: {FolderPath}, 成功: {Success}, 失败: {Failed}, 取消: {Cancelled}",
+            _folderPath, result.ProcessedItems, result.FailedItems, result.CancelledItems);
         return Task.CompletedTask;
     }
 

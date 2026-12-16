@@ -41,6 +41,8 @@ public class TaskChildrenStats
     /// </summary>
     public int SkippedCount { get; set; }
 
+    public int CompletedCount => SucceededCount + FailedCount + CancelledCount + SkippedCount;
+
     /// <summary>
     /// 完成率（百分比，0-100）
     /// </summary>
@@ -49,8 +51,7 @@ public class TaskChildrenStats
         get
         {
             if (TotalCount == 0) return 0;
-            var completedCount = SucceededCount + FailedCount + CancelledCount + SkippedCount;
-            return (double)completedCount / TotalCount * 100;
+            return (double)CompletedCount / TotalCount * 100;
         }
     }
 
@@ -69,7 +70,7 @@ public class TaskChildrenStats
     /// <summary>
     /// 是否所有子任务都已完成
     /// </summary>
-    public bool AllCompleted => TotalCount > 0 && (SucceededCount + FailedCount + CancelledCount + SkippedCount) == TotalCount;
+    public bool AllCompleted => TotalCount > 0 && CompletedCount == TotalCount;
 
     /// <summary>
     /// 是否有失败的子任务

@@ -14,7 +14,7 @@ public interface IParentTask : ITask
     /// 在父任务提交时调用，用于动态生成所有子任务
     /// </summary>
     /// <returns>子任务列表</returns>
-    Task<List<ITask>> CreateChildTasksAsync();
+    Task<List<ITask>> CreateChildTasksAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 单个子任务完成时的回调

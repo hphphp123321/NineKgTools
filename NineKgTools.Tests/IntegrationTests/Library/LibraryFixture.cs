@@ -20,13 +20,14 @@ using NineKgTools.Core.Services.Websites;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
-// 每个测试独占数据库、文件夹、缓存和站点。不要加载用户 YAML 或启动后台服务器。
+// 每个测试独占数据库、文件夹、缓存和站点。不加载用户 YAML，仅调度测试按需启动内存队列的工作线程。
 public abstract class LibraryFixture : IAsyncLifetime
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("ninekg-test-");
     protected string Folder => Path.Combine(_root.FullName, "media");
     private string DatabasePath => Path.Combine(_root.FullName, "library.db");
     protected TestWebsite Website { get; } = new();
+    protected MemoryStorage Storage { get; } = new();
     protected ServiceProvider Root { get; private set; } = null!;
 
     public async Task InitializeAsync()
@@ -50,9 +51,8 @@ public abstract class LibraryFixture : IAsyncLifetime
         AppBootstrap.ConfigureCoreServices(services, config, new LoggerService(config));
         services.RemoveAll<IWebsite>();
         services.AddSingleton<IWebsite>(Website);
-        var storage = new MemoryStorage();
-        services.AddSingleton<IBackgroundJobClient>(new BackgroundJobClient(storage));
-        services.AddSingleton<IRecurringJobManager>(new RecurringJobManager(storage));
+        services.AddSingleton<IBackgroundJobClient>(new BackgroundJobClient(Storage));
+        services.AddSingleton<IRecurringJobManager>(new RecurringJobManager(Storage));
         Root = services.BuildServiceProvider();
 
         using var scope = Root.CreateScope();

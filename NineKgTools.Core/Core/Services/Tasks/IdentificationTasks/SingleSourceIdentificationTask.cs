@@ -84,7 +84,6 @@ public class SingleSourceIdentificationTask : IIdentificationTask
 
         try
         {
-            await progressReporter.StartAsync($"开始识别: {Path.GetFileName(_filePath)}", 1);
 
             var media = await IdentifyAsync(progressReporter, cancellationToken);
             diagnostics.EndTime = DateTime.UtcNow;
@@ -112,7 +111,10 @@ public class SingleSourceIdentificationTask : IIdentificationTask
                     diagnostics.OverallFailureReason = "未能获取媒体信息";
                 }
                 await progressReporter.FailAsync("识别失败: 未能获取媒体信息");
-                var failureResult = TaskResult.CreateFailure(TaskId, TaskName, "识别失败");
+                var failureResult = TaskResult.CreateFailure(TaskId, TaskName, diagnostics.OverallFailureReason);
+                // 站点异常可重试，确定的无匹配和仅缓存未命中直接结束。
+                failureResult.Retryable = _options?.Strategy != IdentificationStrategy.CacheOnly &&
+                    diagnostics.WebsiteAttempts.Any(a => a.Status == WebsiteAttemptStatus.Exception);
                 failureResult.StartTime = startTime;
                 failureResult.FailedItems = 1;
                 failureResult.ResultData = new Dictionary<string, object>

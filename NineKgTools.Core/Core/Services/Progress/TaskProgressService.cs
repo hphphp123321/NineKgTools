@@ -18,14 +18,12 @@ public class TaskProgressService
 {
     private readonly ConcurrentDictionary<string, TaskProgress> _taskProgressMap;
     private readonly ConcurrentDictionary<string, List<ITaskProgressObserver>> _observersMap;
-    private readonly ConcurrentDictionary<string, TaskProgressReporter> _reportersMap;
     private readonly object _lockObject = new();
     
     public TaskProgressService()
     {
         _taskProgressMap = new ConcurrentDictionary<string, TaskProgress>();
         _observersMap = new ConcurrentDictionary<string, List<ITaskProgressObserver>>();
-        _reportersMap = new ConcurrentDictionary<string, TaskProgressReporter>();
     }
     
     /// <summary>
@@ -35,27 +33,42 @@ public class TaskProgressService
     /// <param name="taskName">任务名称</param>
     /// <param name="parentTaskId">父任务ID（可选）</param>
     public IProgressReporter CreateProgressReporter(string taskId, string taskName, string? parentTaskId = null, TaskType? taskType = null)
+        => CreateReporter(taskId, taskName, parentTaskId, taskType, false);
+
+    // 单次尝试只能报告过程。最终状态由执行器在保存完成且决定不再重试后发布。
+    internal IProgressReporter CreateAttemptReporter(ITask task) =>
+        CreateReporter(task.TaskId, task.TaskName, task.ParentTaskId, task.TaskType, true);
+
+    private IProgressReporter CreateReporter(string taskId, string taskName, string? parentTaskId,
+        TaskType? taskType, bool attempt)
     {
-        var reporter = new TaskProgressReporter(taskId, taskName, this);
-        _reportersMap[taskId] = reporter;
-
-        // 只在不存在时创建新的进度信息，避免覆盖已有的进度
-        if (!_taskProgressMap.ContainsKey(taskId))
+        _taskProgressMap.GetOrAdd(taskId, _ => new TaskProgress
         {
-            _taskProgressMap[taskId] = new TaskProgress
-            {
-                TaskId = taskId,
-                TaskName = taskName,
-                TaskType = taskType,
-                Status = TaskExecutionStatus.Pending,
-                StartTime = DateTime.UtcNow,
-                ParentTaskId = parentTaskId
-            };
-        }
-
-        return reporter;
+            TaskId = taskId, TaskName = taskName, TaskType = taskType,
+            Status = TaskExecutionStatus.Pending, StartTime = DateTime.UtcNow, ParentTaskId = parentTaskId
+        });
+        return new TaskProgressReporter(taskId, taskName, this, attempt);
     }
-    
+
+    internal Task FinishAsync(TaskResult result) => UpdateProgressAsync(result.TaskId, p =>
+    {
+        p.Status = result.Status;
+        p.CurrentMessage = result.ErrorMessage ?? result.Message;
+        p.ErrorMessage = result.ErrorMessage;
+        p.ProcessedItems = result.ProcessedItems;
+        p.FailedItems = result.FailedItems;
+        p.CancelledItems = result.CancelledItems;
+        p.EndTime = result.EndTime;
+        p.EstimatedTimeRemaining = TimeSpan.Zero;
+        p.ProgressPercentage = 100;
+        p.AddLogEntry(new TaskLogEntry
+        {
+            Message = p.CurrentMessage ?? result.Status.ToString(),
+            Level = result.Success ? TaskLogLevel.Success : result.Cancelled ? TaskLogLevel.Warning : TaskLogLevel.Error,
+            Progress = 100
+        });
+    });
+
     /// <summary>
     /// 订阅任务进度
     /// </summary>
@@ -124,7 +137,7 @@ public class TaskProgressService
     public IEnumerable<TaskProgress> GetAllActiveProgress()
     {
         return _taskProgressMap.Values
-            .Where(p => p.Status == TaskExecutionStatus.Running || p.Status == TaskExecutionStatus.Pending)
+            .Where(p => p.IsActive)
             .OrderBy(p => p.StartTime)
             .ToList();
     }
@@ -144,17 +157,14 @@ public class TaskProgressService
     {
         if (_taskProgressMap.TryGetValue(taskId, out var progress))
         {
-            updateAction(progress);
-            progress.LastUpdateTime = DateTime.UtcNow;
-
-            // 通知所有观察者
-            await NotifyObserversAsync(taskId, progress);
-
-            // 如果是子任务，自动更新父任务的聚合进度
-            if (!string.IsNullOrEmpty(progress.ParentTaskId))
+            lock (progress)
             {
-                await UpdateParentAggregatedProgressAsync(taskId);
+                // 监控启动后会继续报告文件事件，普通任务的终态则不可逆。
+                if (progress.EndTime.HasValue && progress.TaskType != TaskType.FolderMonitor) return;
+                updateAction(progress);
+                progress.LastUpdateTime = DateTime.UtcNow;
             }
+            await NotifyObserversAsync(taskId, progress);
         }
     }
     
@@ -165,7 +175,9 @@ public class TaskProgressService
     {
         if (_observersMap.TryGetValue(taskId, out var observers))
         {
-            var tasks = observers.Select(observer => Task.Run(async () =>
+            ITaskProgressObserver[] snapshot;
+            lock (_lockObject) snapshot = observers.ToArray();
+            var tasks = snapshot.Select(observer => Task.Run(async () =>
             {
                 try
                 {
@@ -196,7 +208,6 @@ public class TaskProgressService
         {
             _taskProgressMap.TryRemove(taskId, out _);
             _observersMap.TryRemove(taskId, out _);
-            _reportersMap.TryRemove(taskId, out _);
         }
         
         Log.Debug("清理了 {Count} 个已完成的任务进度", toRemove.Count);
@@ -247,8 +258,7 @@ public class TaskProgressService
     {
         var children = byParent[task.TaskId].OrderBy(p => p.StartTime).ToList();
 
-        task.ChildTasks.Clear();
-        task.ChildTasks.AddRange(children);
+        task.ChildTasks = children;
 
         foreach (var child in children)
         {
@@ -279,91 +289,6 @@ public class TaskProgressService
         return roots;
     }
 
-    /// <summary>
-    /// 更新父任务的聚合进度
-    /// 当子任务进度更新时，自动触发父任务进度的聚合计算
-    /// </summary>
-    /// <param name="taskId">子任务ID</param>
-    public async Task UpdateParentAggregatedProgressAsync(string taskId)
-    {
-        var task = GetProgress(taskId);
-        if (task == null || string.IsNullOrEmpty(task.ParentTaskId)) return;
-
-        var parentTask = GetProgress(task.ParentTaskId);
-        if (parentTask == null) return;
-
-        // 重新加载所有子任务并计算聚合进度
-        var siblings = _taskProgressMap.Values
-            .Where(p => p.ParentTaskId == task.ParentTaskId)
-            .ToList();
-
-        if (siblings.Count == 0) return;
-
-        // 计算聚合进度（所有子任务的平均进度）
-        var aggregatedProgress = siblings.Average(s => s.ProgressPercentage);
-
-        // 计算总处理项数和失败项数
-        var totalProcessed = siblings.Sum(s => s.ProcessedItems);
-        var totalFailed = siblings.Sum(s => s.FailedItems);
-
-        await UpdateProgressAsync(task.ParentTaskId, p =>
-        {
-            p.ProgressPercentage = aggregatedProgress;
-            p.ProcessedItems = totalProcessed;
-            p.FailedItems = totalFailed;
-
-            // 计算各状态的子任务数量
-            var successCount = siblings.Count(s => s.Status == TaskExecutionStatus.Succeeded);
-            var failedCount = siblings.Count(s => s.Status == TaskExecutionStatus.Failed);
-            var runningCount = siblings.Count(s => s.Status == TaskExecutionStatus.Running);
-            var completedCount = successCount + failedCount;
-
-            // 更新父任务状态
-            // 如果所有子任务都完成，父任务也标记为完成
-            var allSucceeded = siblings.All(s => s.Status == TaskExecutionStatus.Succeeded);
-            var allCompleted = siblings.All(s =>
-                s.Status == TaskExecutionStatus.Succeeded ||
-                s.Status == TaskExecutionStatus.Failed ||
-                s.Status == TaskExecutionStatus.Cancelled);
-
-            if (allCompleted)
-            {
-                p.Status = allSucceeded ? TaskExecutionStatus.Succeeded : TaskExecutionStatus.Failed;
-                p.EndTime = DateTime.UtcNow;
-
-                // 更新完成消息
-                p.CurrentMessage = $"所有子任务已完成: 成功 {successCount}/{siblings.Count}";
-                if (failedCount > 0)
-                {
-                    p.CurrentMessage += $", 失败 {failedCount}";
-                }
-            }
-            else if (siblings.Any(s => s.Status == TaskExecutionStatus.Running))
-            {
-                p.Status = TaskExecutionStatus.Running;
-
-                // 更新运行中的进度消息
-                p.CurrentMessage = $"正在执行: {completedCount}/{siblings.Count} 个子任务已完成 (运行中: {runningCount})";
-            }
-        });
-
-        // 递归更新祖父任务
-        if (!string.IsNullOrEmpty(parentTask.ParentTaskId))
-        {
-            await UpdateParentAggregatedProgressAsync(task.ParentTaskId);
-        }
-    }
-
-    /// <summary>
-    /// 设置任务的父任务ID（用于建立父子关系）
-    /// </summary>
-    /// <param name="taskId">任务ID</param>
-    /// <param name="parentTaskId">父任务ID</param>
-    public async Task SetParentTaskAsync(string taskId, string? parentTaskId)
-    {
-        await UpdateProgressAsync(taskId, p => p.ParentTaskId = parentTaskId);
-    }
-
     #endregion
 
     /// <summary>
@@ -375,11 +300,13 @@ public class TaskProgressService
         private readonly string _taskName;
         private readonly TaskProgressService _service;
 
-        public TaskProgressReporter(string taskId, string taskName, TaskProgressService service)
+        private readonly bool _attempt;
+        public TaskProgressReporter(string taskId, string taskName, TaskProgressService service, bool attempt)
         {
             _taskId = taskId;
             _taskName = taskName;
             _service = service;
+            _attempt = attempt;
         }
 
         #region 核心统一方法实现
@@ -464,7 +391,7 @@ public class TaskProgressService
             await _service.UpdateProgressAsync(_taskId, p =>
             {
                 p.Status = TaskExecutionStatus.Running;
-                p.StartTime = DateTime.UtcNow;
+                p.StartTime ??= DateTime.UtcNow;
                 if (totalItems.HasValue)
                 {
                     p.TotalItems = totalItems.Value;
@@ -504,6 +431,7 @@ public class TaskProgressService
 
         public async Task CompleteAsync(string message, int? processedItems = null, int? failedItems = null)
         {
+            if (_attempt) return;
             await _service.UpdateProgressAsync(_taskId, p =>
             {
                 p.Status = TaskExecutionStatus.Succeeded;
@@ -536,6 +464,7 @@ public class TaskProgressService
 
         public async Task FailAsync(string error, Exception? exception = null)
         {
+            if (_attempt) return;
             await _service.UpdateProgressAsync(_taskId, p =>
             {
                 p.Status = TaskExecutionStatus.Failed;
