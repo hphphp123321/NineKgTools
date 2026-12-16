@@ -1,4 +1,5 @@
 ﻿using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Services.Media;
@@ -35,12 +36,16 @@ public class SourceService
             .Select(s => new
             {
                 Source = s, Media = s.MediaBase,
+                HasPoster = s.MediaBase != null && s.MediaBase.Poster != null,
+                HasPictures = s.MediaBase != null && s.MediaBase.Pictures.Any(),
                 Pending = _dbContext.PendingIdentifications.FirstOrDefault(p => p.MediaSourceId == s.Id)
             }).SingleOrDefaultAsync(ct);
         if (row?.Pending != null) PendingIdentificationService.EnsureReadable(row.Pending);
         var source = row?.Source ?? candidate;
         source.MediaBase = row?.Media;
         source.Revision = SourceRevision.Read(source, row?.Pending);
+        if (row?.Media != null)
+            source.FieldsAtRead = MediaRefresh.Present(row.Media, row.HasPoster, row.HasPictures);
         return source;
     }
 
@@ -56,6 +61,8 @@ public class SourceService
             if (expected != version)
                 throw new MediaConflictException("来源或待入库结果已变更，请刷新后重试。");
         }
+        else if (pending != null)
+            throw new MediaConflictException("已有待入库结果，请刷新后重新确认。");
         else if (snapshot.Id != 0 && (current == null || current.Id != snapshot.Id ||
             (snapshot.Identified && !current.Identified)))
             throw new MediaConflictException("来源已移除或状态已变更，请刷新后重试。");
@@ -91,9 +98,19 @@ public class SourceService
         return found.ToDictionary(x => x.FullPath, x => x.Id);
     }
     
-    public Task<MediaSource?> GetDetailsAsync(int id) =>
-        _dbContext.MediaSources.AsNoTracking().Include(s => s.MediaBase).ThenInclude(m => m!.Poster)
-            .SingleOrDefaultAsync(s => s.Id == id);
+    public async Task<MediaSource?> GetDetailsAsync(int id)
+    {
+        var row = await _dbContext.MediaSources.AsNoTracking()
+            .Include(s => s.MediaBase).ThenInclude(m => m!.Poster)
+            .Where(s => s.Id == id)
+            .Select(s => new
+            {
+                Source = s, Pending = _dbContext.PendingIdentifications.FirstOrDefault(p => p.MediaSourceId == s.Id)
+            }).SingleOrDefaultAsync();
+        if (row == null) return null;
+        row.Source.Revision = SourceRevision.Read(row.Source, row.Pending);
+        return row.Source;
+    }
 
     // 查询和条件删除共用完全相同的条件。即使标志被旧版本写错也不能级联删除关联。
     internal static IQueryable<MediaSource> Unidentified(MediaDbContext db) =>

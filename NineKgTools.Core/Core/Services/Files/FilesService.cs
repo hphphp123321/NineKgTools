@@ -133,13 +133,25 @@ public class FilesService
         return task.TaskId;
     }
 
+    public async Task<ManualAddTarget> BeginManualAddAsync(string path, int? expectedUnidentifiedId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        cancellationToken.ThrowIfCancellationRequested();
+        var source = await _sourceService.ReadForIdentificationAsync(MediaSourceFactory.Create(path), cancellationToken);
+        if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
+            throw new MediaConflictException("来源已移除或已处理，请刷新后核对。");
+        return new ManualAddTarget(source);
+    }
+
     /// <summary>只识别，不写媒体库。后台和交互预览共用同一次站点查询。</summary>
     public Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options = null,
         IProgressReporter? reporter = null, CancellationToken cancellationToken = default) =>
         IdentifyAsync(path, options, reporter, cancellationToken, null);
 
     internal async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options,
-        IProgressReporter? reporter, CancellationToken cancellationToken, int? expectedUnidentifiedId)
+        IProgressReporter? reporter, CancellationToken cancellationToken, int? expectedUnidentifiedId,
+        MediaSource? expectedSource = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path) || options?.Strategy != IdentificationStrategy.Manual && !IsValidMediaSource(path))
@@ -157,6 +169,11 @@ public class FilesService
 
         if (source.Revision?.IsConsistent(source) != true)
             return new IdentificationOutcome.Unavailable("来源和正式记录状态不一致，请核对。", false);
+        if (expectedSource != null && (source.Id != expectedSource.Id ||
+            source.Identified != expectedSource.Identified || source.InDatabase != expectedSource.InDatabase ||
+            expectedSource.Revision != null && source.Revision != expectedSource.Revision))
+            return new IdentificationOutcome.Unavailable("来源或待入库结果已变更，请刷新后重试。", false);
+
         // 仅从待识别列表排队的任务有这个前置条件。读取后到写入前的变化由同一快照保护。
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
             return new IdentificationOutcome.Unavailable("排队期间来源已移除或已处理，请刷新后核对。", false);
@@ -186,27 +203,34 @@ public class FilesService
     internal Task RememberUnmatchedAsync(IdentificationOutcome.NoMatch miss, CancellationToken ct) =>
         miss.SourceId == 0 ? _sourceService.RememberUnmatchedAsync(miss.Path, ct) : Task.CompletedTask;
 
-    /// <summary>供现有交互预览使用。兼容入口仅在明确未匹配时登记新来源。</summary>
+    /// <summary>兼容旧调用方。新界面应保留预览中的原始草稿用于确认。</summary>
     public async Task<MediaBase?> GetMediaByPath(string path, IdentificationOptions? options,
-        IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+        IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default) =>
+        (await IdentifyForPreviewAsync(path, options, progressReporter, cancellationToken)).Media;
+
+    public async Task<IdentificationPreview> IdentifyForPreviewAsync(string path, IdentificationOptions? options,
+        IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default,
+        MediaSource? expectedSource = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (progressReporter != null) await progressReporter.StartAsync($"识别媒体: {Path.GetFileName(path)}", 1);
-        var outcome = await IdentifyAsync(path, options, progressReporter, cancellationToken);
+        var outcome = await IdentifyAsync(path, options, progressReporter, cancellationToken, null, expectedSource);
+        cancellationToken.ThrowIfCancellationRequested();
         switch (outcome)
         {
             case IdentificationOutcome.Existing existing:
                 var media = await ReadExistingAsync(existing, options?.Strategy == IdentificationStrategy.CacheOnly, cancellationToken);
                 if (progressReporter != null) await progressReporter.CompleteAsync($"已入库: {existing.Title}", 1, 0);
-                return media;
+                return new IdentificationPreview(outcome, media);
             case IdentificationOutcome.Matched matched:
                 if (progressReporter != null) await progressReporter.CompleteAsync($"识别成功: {matched.Draft.Preview.Title}", 1, 0);
-                return matched.Draft.Preview;
+                return new IdentificationPreview(outcome);
             case IdentificationOutcome.NoMatch miss when options?.Strategy != IdentificationStrategy.Manual:
                 await RememberUnmatchedAsync(miss, cancellationToken);
                 break;
         }
         if (progressReporter != null) await progressReporter.FailAsync(outcome.FailureReason!);
-        return null;
+        return new IdentificationPreview(outcome);
     }
 
     /// <summary>在独立写事务中提交，成功后才把稳定 ID 和当前来源返回给界面。</summary>

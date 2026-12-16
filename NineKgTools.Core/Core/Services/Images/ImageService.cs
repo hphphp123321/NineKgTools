@@ -84,7 +84,10 @@ public class ImageService(MediaDbContext dbContext, Config config, HttpService h
     /// <param name="image">要插入的图片</param>
     /// <param name="parentDirName">图片所在父文件夹名字，通常为媒体名、社团名、人名</param>
     /// <returns>返回数据库中存在的图片实体</returns>
-    public async Task<Image?> AddOrFindImageAsync(Image? image, string parentDirName)
+    public Task<Image?> AddOrFindImageAsync(Image? image, string parentDirName) =>
+        AddOrFindImageAsync(image, parentDirName, forGallery: false);
+
+    private async Task<Image?> AddOrFindImageAsync(Image? image, string parentDirName, bool forGallery)
     {
         if (image == null)
             return null;
@@ -99,6 +102,15 @@ public class ImageService(MediaDbContext dbContext, Config config, HttpService h
 
         // 使用单独的方法查找现有图片
         var dbImage = await FindExistingImageAsync(image, imageName);
+        if (forGallery && dbImage != null && dbContext.Entry(dbImage).Property<int?>("MediaId").CurrentValue != null)
+        {
+            // 附图只有一个所有者。复用已有行会修改外键，把图片从另一条媒体的图库移走。
+            image = image.Copy();
+            image.Media = null;
+            if (imageName == dbImage.Name)
+                imageName = $"{Guid.NewGuid():N}{Path.GetExtension(imageName)}";
+            dbImage = null;
+        }
         if (dbImage != null)
         {
             // dbImage 存在但 cache 文件可能丢失（旧版每次启动清 .cache 留下的烂摊子，
@@ -127,7 +139,7 @@ public class ImageService(MediaDbContext dbContext, Config config, HttpService h
 
     /// <summary>
     /// 扫描媒体的 Poster + Pictures，按需从 BLOB / URL 重建 cache 文件。
-    /// 在 GetMediaByPath 短路点（媒体已入库直接返回）调用，确保用户重启后图片不丢。
+    /// 在读取已入库媒体时调用，确保用户重启后图片不丢。
     /// </summary>
     public async Task EnsureMediaImagesAsync(MediaBase media)
     {
@@ -359,8 +371,8 @@ public class ImageService(MediaDbContext dbContext, Config config, HttpService h
         var dbImages = new List<Image>();
         foreach (var image in images)
         {
-            var dbImage = await AddOrFindImageAsync(image, mediaTitle);
-            if (dbImage != null)
+            var dbImage = await AddOrFindImageAsync(image, mediaTitle, forGallery: true);
+            if (dbImage != null && !dbImages.Contains(dbImage))
                 dbImages.Add(dbImage);
         }
 

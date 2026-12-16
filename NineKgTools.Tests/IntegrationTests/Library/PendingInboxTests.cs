@@ -132,7 +132,9 @@ public class PendingInboxTests : LibraryFixture
         var stale = await StageAsync("changed.mp3", "Before");
         var current = await StageAsync("removed.mp3", "Candidate");
         var another = await StageAsync("queued.mp3", "Candidate");
-        var replacement = await StageAsync("changed.mp3", "After");
+        var replacement = (await Pending.RunAsync(s => s.LoadDraftAsync(stale.Source.Id)))!;
+        replacement.Preview.Title = "After";
+        await Use<FilesService>().RunAsync(s => s.SavePendingAsync(replacement));
         var discarded = await Batch.DiscardAsync([stale, current, another]);
         Assert.Equal(2, discarded.Succeeded);
         Assert.False(discarded.Items[0].Success);

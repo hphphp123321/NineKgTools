@@ -280,10 +280,10 @@ public class WebsiteService
         if (!string.IsNullOrEmpty(source.FullPath)) preview.Size = source.GetSize();
         preview.StoreDate = DateTime.Now;
         preview.CacheOnly = options?.Strategy == IdentificationStrategy.CacheOnly;
-        if (options?.Strategy == IdentificationStrategy.Manual && !string.IsNullOrWhiteSpace(options.CustomIdentificationName))
-            preview.Title = options.CustomIdentificationName;
         if (cached) IdentificationDiagnosticsContext.RecordCacheHit(work.Website, work.ExternalId!, preview);
-        return new IdentificationOutcome.Matched(work, new MediaDraft(preview));
+        var draft = new MediaDraft(preview);
+        draft.PrepareRefresh(options?.Strategy == IdentificationStrategy.Manual ? options.CustomIdentificationName : null);
+        return new IdentificationOutcome.Matched(work, draft);
     }
 
     public async Task<IEnumerable<MediaBase>> GetMediaInfoAsync(IEnumerable<MediaSource> mediaSources)

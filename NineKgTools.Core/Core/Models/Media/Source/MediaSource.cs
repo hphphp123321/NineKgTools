@@ -15,6 +15,7 @@ public class MediaSource
 
     // 旧预览组件传递 MediaSource 时也要保留读取版本。内部属性不参与 EF 映射和旧 JSON。
     internal SourceRevision? Revision { get; set; }
+    internal RefreshFields? FieldsAtRead { get; set; }
 
     /// <summary>
     /// 文件或者文件夹的全路径
@@ -123,6 +124,7 @@ public class MediaSource
         {
             Id = Id,
             Revision = Revision,
+            FieldsAtRead = FieldsAtRead,
             FullPath = FullPath,
             IsFolder = IsFolder,
             PossibleTopCategory = PossibleTopCategory,

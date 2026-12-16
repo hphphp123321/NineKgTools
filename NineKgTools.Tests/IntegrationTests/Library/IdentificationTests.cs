@@ -199,6 +199,8 @@ public class IdentificationTests : LibraryFixture
         using var scope = Root.CreateScope();
         var files = scope.ServiceProvider.GetRequiredService<FilesService>();
         await files.SaveIdentifiedButPendingAsync(late);
+        await Assert.ThrowsAsync<MediaConflictException>(() => SaveAsync(approved));
+        approved.Source = late.Source!.Copy();
         await SaveAsync(approved);
         await files.SaveIdentifiedButPendingAsync(late);
         var refreshed = await files.GetMediaByPath(approved.Source!.FullPath, new IdentificationOptions());

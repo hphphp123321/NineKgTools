@@ -1,4 +1,5 @@
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media;
 
 namespace NineKgTools.Core.Services.Media;
 
@@ -21,4 +22,20 @@ public abstract record IdentificationOutcome
         Unavailable failure => failure.Reason,
         _ => null
     };
+}
+
+/// <summary>已入库的结果只供查阅。仅新匹配的结果带有可提交的草稿。</summary>
+public sealed class IdentificationPreview
+{
+    public IdentificationOutcome Outcome { get; }
+    public MediaDraft? Draft => (Outcome as IdentificationOutcome.Matched)?.Draft;
+    public MediaBase? Media { get; }
+    public string? FailureMessage => Outcome is IdentificationOutcome.Unavailable { CanRetry: true }
+        ? "站点暂时不可用，请稍后重试。" : Outcome.FailureReason;
+
+    internal IdentificationPreview(IdentificationOutcome outcome, MediaBase? existing = null)
+    {
+        Outcome = outcome;
+        Media = Draft?.Preview ?? existing;
+    }
 }

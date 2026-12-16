@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Favorites;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Game;
 using NineKgTools.Core.Models.Media.Picture;
@@ -93,9 +94,14 @@ public class MediaWriteTests : LibraryFixture
             time = (await db.MediaFavorites.SingleAsync()).CreatedTime;
         }
 
-        var draft = Audio("A.mp3", "New");
-        await SaveAsync(draft);
-        Assert.Equal(original.Id, draft.Id);
+        await Assert.ThrowsAsync<MediaConflictException>(() => SaveAsync(Audio("A.mp3", "New")));
+        var files = Root.GetRequiredService<ScopedOperation<FilesService>>();
+        var preview = await files.RunAsync(s => s.IdentifyForPreviewAsync(original.Source.FullPath,
+            new IdentificationOptions { Strategy = IdentificationStrategy.ForceRefresh }));
+        var draft = Assert.IsType<MediaDraft>(preview.Draft);
+        Assert.Equal("Original", draft.Preview.Title);
+        draft.Preview.Title = "New";
+        Assert.Equal(original.Id, await files.RunAsync(s => s.CommitAsync(draft)));
         using var verify = Root.CreateScope();
         var read = verify.ServiceProvider.GetRequiredService<MediaDbContext>();
         var media = await read.Medias.Include(x => x.Source).SingleAsync();
@@ -104,6 +110,33 @@ public class MediaWriteTests : LibraryFixture
         Assert.Equal(original.Source.Id, media.Source!.Id);
         Assert.Equal("custom", media.Source.EntryFilePath);
         Assert.Equal(time, (await read.MediaFavorites.SingleAsync()).CreatedTime);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImportOrRefresh_SameImageContentCannotMoveAnExistingGalleryPicture(bool refresh)
+    {
+        var original = Audio("first.mp3", "First");
+        original.Pictures.Add(new Image([1, 2, 3], "same.jpg") { Width = 1, Height = 1 });
+        await SaveAsync(original);
+        var second = Audio("second.mp3", "Second");
+        if (refresh) await SaveAsync(second);
+        var files = Root.GetRequiredService<ScopedOperation<FilesService>>();
+        var preview = await files.RunAsync(s => s.IdentifyForPreviewAsync(second.Source!.FullPath,
+            new IdentificationOptions { Strategy = IdentificationStrategy.ForceRefresh }));
+        var draft = Assert.IsType<MediaDraft>(preview.Draft);
+        draft.Preview.Pictures.Add(new Image([1, 2, 3], "same.jpg") { Width = 1, Height = 1 });
+        var secondId = await files.RunAsync(s => s.CommitAsync(draft));
+        using var verify = Root.CreateScope();
+        var db = verify.ServiceProvider.GetRequiredService<MediaDbContext>();
+        var records = await db.Medias.Include(m => m.Pictures).ToDictionaryAsync(m => m.Id);
+        var firstPicture = Assert.Single(records[original.Id].Pictures);
+        var secondPicture = Assert.Single(records[secondId].Pictures);
+        Assert.NotEqual(firstPicture.Id, secondPicture.Id);
+        Assert.NotEqual(firstPicture.Name, secondPicture.Name);
+        Assert.NotNull(firstPicture.Hash);
+        Assert.Equal(firstPicture.Hash, secondPicture.Hash);
     }
 
     [Fact]

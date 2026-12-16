@@ -248,28 +248,32 @@ public partial class MediaService
             if (existing.GetType() != media.GetType())
                 throw new MediaConflictException("来源已关联其他类型的媒体，已保留原记录。");
 
-            if (source is { Id: > 0, InDatabase: false })
+            if (source.Revision == null || source is { Id: > 0, InDatabase: false })
             {
                 // 旧预览的重复确认不能按重新识别处理。
                 if (existing.Title == media.Title) return existing;
                 throw new MediaConflictException("该来源已由其他操作入库，请刷新后查看。");
             }
 
-            // 重新识别保留主键、用户维护的关联和入口路径。不能确认归属的字段只填空值。
+            // 只补齐预览和提交时都为空的字段。其他窗口新填入或刚清空的值均保留。
             var current = (await GetMediaAsync(existing.Id))!;
+            if (source.FieldsAtRead is not { } original)
+                throw new MediaConflictException("缺少原始资料，请重新识别后确认。");
+            var fill = MediaRefresh.Present(media) & ~original & ~MediaRefresh.Present(current);
             current.Title = media.Title;
-            current.ReleaseDate ??= media.ReleaseDate;
-            current.SummaryTranslated ??= media.SummaryTranslated;
-            current.DescriptionTranslated ??= media.DescriptionTranslated;
-            if (current.Summary is "" or "暂无简介") current.Summary = media.Summary;
-            if (current.Description is "" or "暂无描述") current.Description = media.Description;
-            if (current.Size == 0) current.Size = media.Size;
-            if (current.Rating == 0) current.Rating = media.Rating;
-            if (current.Links.Count == 0) current.Links = media.Links;
-            if (current.AliasTitles.Count == 0) current.AliasTitles = media.AliasTitles;
-            if (current.Infos.Count == 0) current.Infos = media.Infos;
-            current.Poster ??= await _imageService.AddOrFindImageAsync(media.Poster, current.Title);
-            if (current.Pictures.Count == 0)
+            if (fill.HasFlag(RefreshFields.ReleaseDate)) current.ReleaseDate = media.ReleaseDate;
+            if (fill.HasFlag(RefreshFields.Summary)) current.Summary = media.Summary;
+            if (fill.HasFlag(RefreshFields.SummaryTranslated)) current.SummaryTranslated = media.SummaryTranslated;
+            if (fill.HasFlag(RefreshFields.Description)) current.Description = media.Description;
+            if (fill.HasFlag(RefreshFields.DescriptionTranslated)) current.DescriptionTranslated = media.DescriptionTranslated;
+            if (fill.HasFlag(RefreshFields.Size)) current.Size = media.Size;
+            if (fill.HasFlag(RefreshFields.Rating)) current.Rating = media.Rating;
+            if (fill.HasFlag(RefreshFields.Links)) current.Links = media.Links;
+            if (fill.HasFlag(RefreshFields.AliasTitles)) current.AliasTitles = media.AliasTitles;
+            if (fill.HasFlag(RefreshFields.Infos)) current.Infos = media.Infos;
+            if (fill.HasFlag(RefreshFields.Poster))
+                current.Poster = await _imageService.AddOrFindImageAsync(media.Poster, current.Title);
+            if (fill.HasFlag(RefreshFields.Pictures))
                 current.Pictures = await _imageService.AddOrFindImagesAsync(media.Pictures, current.Title);
             dbSource!.MarkImported();
             await _dbContext.SaveChangesAsync();
@@ -533,6 +537,7 @@ public partial class MediaService
 
     private async Task CheckTitleAsync(string title, int mediaId)
     {
+        if (string.IsNullOrWhiteSpace(title)) throw new MediaConflictException("请填写标题。");
         if (await _dbContext.Medias.AnyAsync(m => m.Title == title && m.Id != mediaId))
             throw new MediaConflictException($"标题“{title}”已被其他媒体使用，请修改标题后重试。");
     }

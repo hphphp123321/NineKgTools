@@ -35,10 +35,8 @@ public partial class PendingIdentificationService(MediaDbContext db)
             source.Id = 0;
             db.MediaSources.Add(source);
         }
+        // 新来源已从候选复制。已有来源使用事务内读到的分类和入口，避免回写过期值。
         source.MarkPending();
-        source.PossibleTopCategory = candidate.PossibleTopCategory;
-        source.IsFolder = candidate.IsFolder;
-        source.EntryFilePath ??= candidate.EntryFilePath;
 
         if (pending == null)
         {

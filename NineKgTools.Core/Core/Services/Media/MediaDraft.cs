@@ -22,6 +22,28 @@ public sealed class MediaDraft
     public MediaSource Source => _source.Copy();
     private MediaSource _source;
 
+    public string? OriginalTitle => _source.Revision?.Title;
+    public string? SuggestedTitle { get; private set; }
+    public string? RefreshNotice
+    {
+        get
+        {
+            if (OriginalTitle == null || _source.FieldsAtRead is not { } present) return null;
+            var fields = MediaRefresh.Present(Preview) & ~present;
+            var changes = fields == RefreshFields.None ? "没有其他空缺可补齐。" :
+                $"将补齐{string.Join("、", MediaRefresh.Describe(fields))}中仍为空的项目。";
+            return $"当前标题“{OriginalTitle}”，识别标题“{SuggestedTitle}”。确认后使用下方标题。" +
+                   changes + "收藏、关联和入口文件保持不变。";
+        }
+    }
+
+    internal void PrepareRefresh(string? customTitle)
+    {
+        SuggestedTitle = Preview.Title;
+        if (!string.IsNullOrWhiteSpace(customTitle)) Preview.Title = customTitle.Trim();
+        else if (OriginalTitle != null) Preview.Title = OriginalTitle;
+    }
+
     internal MediaDraft(MediaBase preview)
     {
         ArgumentNullException.ThrowIfNull(preview.Source);
