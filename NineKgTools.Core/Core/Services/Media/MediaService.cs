@@ -197,7 +197,40 @@ public class MediaService
     /// </summary>
     /// <param name="media"></param>
     /// <returns></returns>
-    public async Task<MediaBase?> AddOrUpdateMediaAsync(MediaBase media)
+    public async Task<MediaBase?> AddOrUpdateMediaAsync(MediaBase media, CancellationToken cancellationToken = default)
+    {
+        MediaBase saved;
+        // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
+        await using (var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken))
+        {
+            try
+            {
+                saved = await SaveMediaAsync(media);
+                var pending = await _dbContext.PendingIdentifications
+                    .SingleOrDefaultAsync(p => p.MediaSourceId == saved.Source!.Id, cancellationToken);
+                if (pending != null)
+                {
+                    _dbContext.PendingIdentifications.Remove(pending);
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch
+            {
+                _imageService.DiscardDeferredImages();
+                _dbContext.ChangeTracker.Clear();
+                throw;
+            }
+        }
+
+        // 派生资源失败不能重试已经提交的入库操作。
+        await _imageService.StoreDeferredImagesAsync();
+        await StoreOrUpdateMediaVectorAsync(saved);
+        return saved;
+    }
+
+    private async Task<MediaBase> SaveMediaAsync(MediaBase media)
     {
         var source = media.Source ?? throw new ArgumentException("媒体缺少来源", nameof(media));
         var dbSource = await _sourceService.FindMediaSourceAsync(source);
@@ -237,23 +270,15 @@ public class MediaService
         media.Source.Identified = media.Source.InDatabase = true;
         await UpdateMediaBaseInfoAsync(media);
 
-        var result = media.Category.TopCategory switch
+        return media.Category.TopCategory switch
         {
             TopCategory.Picture => await _pictureMediaService.AddOrUpdatePictureAsync((PictureMedia)media),
             TopCategory.Video => await _videoMediaService.AddOrUpdateVideoAsync((VideoMedia)media),
             TopCategory.Audio => await _audioMediaService.AddOrUpdateAudioAsync((AudioMedia)media),
             TopCategory.Game => await _gameMediaService.AddOrUpdateGameAsync((GameMedia)media),
             TopCategory.Text => await _textMediaService.AddOrUpdateTextAsync((TextMedia)media),
-            _ => media
+            _ => throw new MediaConflictException("请选择有效的媒体分类。")
         };
-        
-        // 添加或更新向量数据库
-        if (result != null)
-        {
-            await StoreOrUpdateMediaVectorAsync(result);
-        }
-        
-        return result;
     }
 
     /// <summary>

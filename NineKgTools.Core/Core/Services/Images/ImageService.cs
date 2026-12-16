@@ -13,6 +13,18 @@ namespace NineKgTools.Core.Services.Images;
 public class ImageService(MediaDbContext dbContext, Config config, HttpService http)
 {
     private static string ImgCacheName = "Images";
+    private readonly Dictionary<Image, string> _deferredImages = new();
+
+    internal void DiscardDeferredImages() => _deferredImages.Clear();
+
+    internal async Task StoreDeferredImagesAsync()
+    {
+        foreach (var (image, directory) in _deferredImages)
+        {
+            await EnsureImageCacheFileAsync(image, directory);
+        }
+        _deferredImages.Clear();
+    }
 
     /// <summary>
     /// 根据图片ID获取图片对象并返回相应的文件流
@@ -76,8 +88,10 @@ public class ImageService(MediaDbContext dbContext, Config config, HttpService h
         if (image == null)
             return null;
 
-        // 确保图片有hash值，无论它是通过哪种构造方法创建的
-        await EnsureImageHashAsync(image);
+        // 数据库事务内不下载图片、不写磁盘。远程图片在提交后从缓存文件补算哈希。
+        var defer = dbContext.Database.CurrentTransaction != null;
+        if (!defer || image.Content != null || image.File != null)
+            await EnsureImageHashAsync(image);
 
         parentDirName = parentDirName.ReplaceInvalidChars();
         var imageName = GenerateImageFileName(image, parentDirName);
@@ -88,7 +102,8 @@ public class ImageService(MediaDbContext dbContext, Config config, HttpService h
         {
             // dbImage 存在但 cache 文件可能丢失（旧版每次启动清 .cache 留下的烂摊子，
             // 或用户手动 rm -rf）。这里检查并按需重建 cache 文件，用 BLOB / URL 兜底。
-            await EnsureImageCacheFileAsync(dbImage, parentDirName);
+            if (defer) _deferredImages[dbImage] = parentDirName;
+            else await EnsureImageCacheFileAsync(dbImage, parentDirName);
             return dbImage;
         }
 
@@ -96,7 +111,12 @@ public class ImageService(MediaDbContext dbContext, Config config, HttpService h
         await dbContext.Images.AddAsync(image);
         await dbContext.SaveChangesAsync(); // 更新image的ID
 
-        // 缓存图片
+        if (defer)
+        {
+            _deferredImages[image] = parentDirName;
+            return image;
+        }
+
         var file = await StoreImage(image, parentDirName);
         image.File = file;
         await dbContext.SaveChangesAsync();
@@ -159,6 +179,7 @@ public class ImageService(MediaDbContext dbContext, Config config, HttpService h
 
             var file = await StoreImage(image, parentDirName);
             image.File = file;
+            await EnsureImageHashAsync(image);
             await dbContext.SaveChangesAsync();
             Log.Debug("已重建 cache 文件: {Path}", file.FullName);
         }
@@ -353,7 +374,7 @@ public class ImageService(MediaDbContext dbContext, Config config, HttpService h
     /// <param name="parentDirName">图片所在父文件夹名字，通常为媒体名、社团名、人名</param>
     private async Task<FileInfo> StoreImage(Image image, string parentDirName)
     {
-        if (image.File != null)
+        if (image.File != null && File.Exists(image.File.FullName))
             return image.File;
 
         var imageCachePath = Path.Combine(config.Cache.Path, ImgCacheName, parentDirName);
@@ -364,21 +385,11 @@ public class ImageService(MediaDbContext dbContext, Config config, HttpService h
         if (File.Exists(filePath))
             return new FileInfo(filePath);
 
-        var fileStream = File.Create(filePath);
-
-        if (image.Content != null)
-        {
-            // 如果有图片内容，直接写入文件
-            await fileStream.WriteAsync(image.Content);
-        }
-        else if (image.Url != null)
-        {
-            // 如果有URL，下载并写入文件
-            var imageBytes = await http.GetBytes(image.Url.ToString());
-            await fileStream.WriteAsync(imageBytes);
-        }
-
-        fileStream.Close();
+        // 下载完成再创建文件，网络失败时不能留下空文件。
+        var content = image.Content ?? (image.Url == null ? null : await http.GetBytes(image.Url.ToString()));
+        if (content == null || content.Length == 0)
+            throw new InvalidOperationException("图片内容为空");
+        await File.WriteAllBytesAsync(filePath, content);
 
         // 保留 image.Content（BLOB）作为 cache 丢失时的重建兜底——
         // 之前为了节省 SQLite 体积清空 BLOB，但 .cache 一旦被清空（启动期清理 / 用户手动 rm /

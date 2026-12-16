@@ -285,12 +285,10 @@ public class FilesService
         // 独立于页面和识别作用域，避免提交其他预览的未保存编辑。
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<MediaService>();
-        var saved = await writer.AddOrUpdateMediaAsync(media);
+        var saved = await writer.AddOrUpdateMediaAsync(MediaDraft.ForImport(media), cancellationToken);
         if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
         media.Id = saved.Id;
         media.Source = saved.Source.Copy();
-        await scope.ServiceProvider.GetRequiredService<PendingIdentificationService>()
-            .RemoveBySourceIdAsync(media.Source.Id, cancellationToken);
     }
 
     /// <summary>
