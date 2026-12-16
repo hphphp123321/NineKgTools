@@ -1,6 +1,5 @@
 @using NineKgTools.Core.Models.Categories
 @using NineKgTools.Utils
-@using NineKgTools.Core.Services.Categories
 @using Microsoft.AspNetCore.Components.Web
 
 <div class="d-flex align-center">
@@ -27,24 +26,10 @@
             
             <MudDivider Class="mb-3" />
 
-            <!-- 顶层分类 -->
-            <div class="d-flex flex-wrap gap-2 mb-4">
-                @foreach (var topCategory in Enum.GetValues<TopCategory>())
-                {
-                    if (topCategory != TopCategory.Unknown)
-                    {
-                        <MudChip T="string"
-                                Variant="@(_selectedTopCategory == topCategory ? Variant.Filled : Variant.Outlined)"
-                                Color="@MediaUIHelper.GetMediaColor(topCategory)"
-                                OnClick="@(() => SelectTopCategory(topCategory))"
-                                Size="Size.Medium"
-                                Label="true">
-                            @GetMediaTypeName(topCategory)
-                        </MudChip>
-                    }
-                }
-            </div>
-            
+            <MudText Typo="Typo.body2" Class="mb-3">
+                这里只修改当前类型的分类。要更换媒体类型，请退出编辑后点“转换类型”。
+            </MudText>
+
             <!-- 子分类 -->
             @if (_selectedTopCategory != TopCategory.Unknown)
             {
@@ -124,22 +109,11 @@
         _isCategoryMenuOpen = false;
     }
     
-    private void SelectTopCategory(TopCategory topCategory)
-    {
-        _selectedTopCategory = topCategory;
-        FilterCategoriesByTopCategory();
-    }
-    
     private void FilterCategoriesByTopCategory()
     {
         _categoriesByTopCategory = StaticCategories.CategoryList
             .Where(c => c.TopCategory == _selectedTopCategory)
             .ToList();
-    }
-    
-    private void SelectCategory(Category category)
-    {
-        _selectedCategory = category;
     }
     
     private async Task SelectCategoryAndNotify(Category category)
@@ -157,16 +131,6 @@
             await SelectCategoryAndNotify(category);
         }
     }
-    
-    private string GetMediaTypeName(TopCategory category) => category switch
-    {
-        TopCategory.Video => "视频",
-        TopCategory.Audio => "音频",
-        TopCategory.Picture => "图片",
-        TopCategory.Text => "文本",
-        TopCategory.Game => "游戏",
-        _ => "未知"
-    };
     
     private string GetColorClass(TopCategory category) => category switch
     {

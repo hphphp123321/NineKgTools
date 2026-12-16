@@ -1,0 +1,36 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="NineKgTools.Desktop.Views.Dialogs.MediaConversionDialog"
+             MinWidth="410" MaxWidth="560">
+    <ScrollViewer MaxHeight="490" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="12">
+            <StackPanel Spacing="4">
+                <TextBlock x:Name="MediaTitle" Theme="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                <TextBlock x:Name="CurrentCategory" Opacity="0.75" TextWrapping="Wrap" />
+            </StackPanel>
+            <StackPanel Spacing="6">
+                <TextBlock Text="目标分类" />
+                <ComboBox x:Name="Target" HorizontalAlignment="Stretch" PlaceholderText="请选择目标分类"
+                          AutomationProperties.Name="目标分类" />
+            </StackPanel>
+            <StackPanel x:Name="AuthorPanel" Spacing="6" IsVisible="False">
+                <TextBlock Text="文本只能保留一名作者，请选择" />
+                <ComboBox x:Name="Author" HorizontalAlignment="Stretch" PlaceholderText="请选择保留的作者"
+                          AutomationProperties.Name="保留的作者" />
+            </StackPanel>
+            <TextBlock Text="保留媒体编号、通用资料、来源、入口文件、收藏和关联作品。磁盘文件保持原样。"
+                       TextWrapping="Wrap" />
+            <TextBlock x:Name="Kept" IsVisible="False" TextWrapping="Wrap" />
+            <Border x:Name="Warning" IsVisible="False" Padding="12" CornerRadius="6"
+                    Background="{DynamicResource SystemFillColorCautionBackgroundBrush}">
+                <StackPanel Spacing="6">
+                    <TextBlock Text="转换后将移除以下资料和职责，转回原类型也无法恢复"
+                               FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock x:Name="Losses" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+            <TextBlock x:Name="NoLoss" Text="没有需要移除的专有资料或职责。" IsVisible="False" />
+            <CheckBox x:Name="Acknowledge" Content="我已核对并同意移除以上内容" IsVisible="False" />
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

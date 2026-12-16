@@ -163,7 +163,7 @@ else
                                 }
                                 else
                                 {
-                                    <MudButton OnClick="EnterEditMode"
+                                    <MudButton OnClick="EnterEditMode" Disabled="@_saveProcessing"
                                                StartIcon="@Icons.Material.Filled.Edit"
                                                Color="Color.Primary"
                                                Variant="Variant.Filled"
@@ -396,7 +396,7 @@ else
                                      Class="mr-2 mt-1"/>
                             <div class="flex-grow-1 min-w-0">
                                 <MudText Typo="Typo.subtitle2">分类:</MudText>
-                                <div class="d-flex align-center gap-2">
+                                <div class="d-flex flex-wrap align-center gap-2">
                                     @if (_isEditMode)
                                     {
                                         <CategorySelector SelectedCategory="_media.Category" SelectedCategoryChanged="CategoryChanged" />
@@ -406,6 +406,11 @@ else
                                         <MudChip T="string" Size="Size.Small" Color="@GetMediaColor(_media.Category.TopCategory)" Variant="Variant.Filled">
                                             @_media.Category.Name
                                         </MudChip>
+                                        <MudButton OnClick="ConvertTypeAsync" Disabled="@_saveProcessing"
+                                                   Size="Size.Small" Color="Color.Primary"
+                                                   StartIcon="@Icons.Material.Filled.SwapHoriz">
+                                            转换类型
+                                        </MudButton>
                                     }
                                 </div>
                             </div>

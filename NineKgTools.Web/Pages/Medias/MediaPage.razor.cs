@@ -136,6 +136,40 @@ public partial class MediaPage : ComponentBase
         }
     }
 
+    private async Task ConvertTypeAsync()
+    {
+        if (_isEditMode || _saveProcessing || _edit is not { } edit) return;
+        _saveProcessing = true;
+        try
+        {
+            var conversion = await MediaService.BeginConversionAsync(edit);
+            var parameters = new DialogParameters { { nameof(MediaConversionDialog.Conversion), conversion } };
+            var dialog = await DialogService.ShowAsync<MediaConversionDialog>("转换媒体类型", parameters,
+                new DialogOptions { FullWidth = true, MaxWidth = MaxWidth.Small, CloseOnEscapeKey = true });
+            if (await dialog.Result is not { Canceled: false, Data: MediaConversionPreview preview } ||
+                _edit != edit || Id != conversion.MediaId || _isEditMode) return;
+
+            var saved = await MediaService.ConfirmConversionAsync(preview);
+            if (_edit != edit || Id != conversion.MediaId) return;
+            _edit = saved;
+            _rating = (int)saved.Draft.Rating;
+            Snackbar.Add($"已转换为{preview.Target}", Severity.Success);
+        }
+        catch (MediaConflictException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "转换媒体类型失败，媒体编号 {Id}", edit.Draft.Id);
+            Snackbar.Add("未能完成转换，请刷新详情后核对。", Severity.Error);
+        }
+        finally
+        {
+            _saveProcessing = false;
+        }
+    }
+
     private async Task SaveMedia()
     {
         if (_edit == null || _media == null || _saveProcessing) return;
@@ -725,7 +759,7 @@ public partial class MediaPage : ComponentBase
         if (_media == null) return;
         if (_media.Category.TopCategory != newCategory.TopCategory)
         {
-            Snackbar.Add("暂不支持跨顶层分类转换。", Severity.Warning);
+            Snackbar.Add("请退出编辑后，使用分类旁的“转换类型”。", Severity.Warning);
             return;
         }
         _media.Category = newCategory;

@@ -1,0 +1,98 @@
+@using NineKgTools.Core.Services.Media
+
+<MudDialog>
+    <DialogContent>
+        <MudStack Spacing="3">
+            <div>
+                <MudText Typo="Typo.h6" Style="overflow-wrap:anywhere">@Conversion.Title</MudText>
+                <MudText Typo="Typo.body2" Color="Color.Secondary">当前分类　@Conversion.From</MudText>
+            </div>
+            <MudSelect T="ConversionCategory" Label="目标分类" Variant="Variant.Outlined"
+                       Value="_target" ValueChanged="SelectTarget" MaxHeight="310">
+                @foreach (var target in Conversion.Targets)
+                {
+                    <MudSelectItem T="ConversionCategory" Value="target">@target</MudSelectItem>
+                }
+            </MudSelect>
+            @if (_preview is { AuthorChoices.Length: > 0 })
+            {
+                <MudSelect @key="_target" T="ConversionAuthor" Label="文本只能保留一名作者，请选择"
+                           Variant="Variant.Outlined" Value="_author" ValueChanged="SelectAuthor">
+                    @foreach (var author in _preview.AuthorChoices)
+                    {
+                        <MudSelectItem T="ConversionAuthor" Value="author">@author</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+            @if (_preview is { } preview)
+            {
+                <MudText Typo="Typo.body2">保留媒体编号、通用资料、来源、入口文件、收藏和关联作品。磁盘文件保持原样。</MudText>
+                @if (!preview.RetainedRoles.IsEmpty)
+                {
+                    <MudText Typo="Typo.subtitle2">保留的创作者职责</MudText>
+                    <MudText Typo="Typo.body2" Style="overflow-wrap:anywhere">@string.Join("，", preview.RetainedRoles)</MudText>
+                }
+                @if (!preview.Losses.IsEmpty)
+                {
+                    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined">
+                        <MudText Typo="Typo.subtitle2">转换后将移除以下资料和职责，转回原类型也无法恢复</MudText>
+                        <ul class="ml-4 mt-1" style="overflow-wrap:anywhere">
+                            @foreach (var loss in preview.Losses)
+                            {
+                                <li>@loss</li>
+                            }
+                        </ul>
+                    </MudAlert>
+                    @if (!preview.NeedsAuthor)
+                    {
+                        <MudCheckBox T="bool" @bind-Value="_acknowledged" Label="我已核对并同意移除以上内容" />
+                    }
+                }
+                else if (!preview.NeedsAuthor)
+                {
+                    <MudAlert Severity="Severity.Success">没有需要移除的专有资料或职责。</MudAlert>
+                }
+            }
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!CanConfirm)" OnClick="Confirm">
+            确认转换
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    [Parameter, EditorRequired] public MediaConversion Conversion { get; set; } = null!;
+
+    private ConversionCategory? _target;
+    private ConversionAuthor? _author;
+    private MediaConversionPreview? _preview;
+    private bool _acknowledged;
+    private bool CanConfirm => _preview is { NeedsAuthor: false } && (_preview.Losses.IsEmpty || _acknowledged);
+
+    private void SelectTarget(ConversionCategory? target)
+    {
+        _target = target;
+        _author = null;
+        _acknowledged = false;
+        _preview = target == null ? null : Conversion.Preview(target.Id);
+    }
+
+    private void SelectAuthor(ConversionAuthor? author)
+    {
+        if (_target == null) return;
+        _author = author;
+        _acknowledged = false;
+        _preview = Conversion.Preview(_target.Id, author?.Id);
+    }
+
+    private void Cancel() => Dialog.Cancel();
+
+    private void Confirm()
+    {
+        if (CanConfirm) Dialog.Close(DialogResult.Ok(_preview));
+    }
+}

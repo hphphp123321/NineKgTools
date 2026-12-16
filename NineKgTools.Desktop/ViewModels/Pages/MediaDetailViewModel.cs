@@ -1762,6 +1762,33 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     }
 
     [RelayCommand]
+    private async Task ConvertTypeAsync(Avalonia.Visual? owner)
+    {
+        if (_edit is not { } edit || IsEditMode || IsSaving || IsLoading) return;
+        IsSaving = true;
+        SaveError = null;
+        try
+        {
+            var conversion = await _mediaService.BeginConversionAsync(edit);
+            var preview = await MediaConversionDialog.ShowAsync(owner, conversion);
+            if (preview == null || _edit != edit || IsEditMode) return;
+            var saved = await _mediaService.ConfirmConversionAsync(preview);
+            if (_edit != edit) return;
+            _edit = saved;
+            ApplyToProperties(saved.Draft);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "转换媒体类型失败，媒体编号 {Id}", edit.Draft.Id);
+            SaveError = ex is MediaConflictException ? ex.Message : "未能完成转换，请刷新详情后核对。";
+        }
+        finally
+        {
+            IsSaving = false;
+        }
+    }
+
+    [RelayCommand]
     private async Task EditCategoryAsync()
     {
         if (!IsEditMode) return;
@@ -1771,7 +1798,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
                 ? new[] { _editingCategory }
                 : Array.Empty<Category>();
             var result = await CategorySelectorDialog.ShowAsync(
-                filterTopCategory: TopCategory.Unknown,
+                filterTopCategory: TopCategory,
                 initialSelected: initialCats,
                 initialOnlyTop: false,
                 initialSelectedTop: _editingCategory?.TopCategory);
@@ -1796,6 +1823,11 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
                 };
             }
             if (picked is null) return;
+            if (picked.TopCategory != _media?.Category.TopCategory)
+            {
+                SaveError = "请退出编辑后，使用分类旁的“转换类型”。";
+                return;
+            }
 
             _editingCategory = picked;
             // 同步 UI 显示（顶级 brush + 子分类名）；TopCategory 字段上有 NotifyPropertyChangedFor

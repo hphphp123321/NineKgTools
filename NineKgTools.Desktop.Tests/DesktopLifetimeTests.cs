@@ -18,6 +18,7 @@ using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Cache;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Favorites;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
@@ -216,6 +217,98 @@ public class DesktopLifetimeTests(DesktopSession desktop) : IClassFixture<Deskto
                 Assert.Equal("Notes", saved.Summary);
             }
             finally { window.Close(); }
+        });
+
+    [Fact]
+    public Task TypeConversion_RequiresAuthorAndAcknowledgmentThenReloadsTheSameDetail() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            var factory = root.GetRequiredService<IDbContextFactory<MediaDbContext>>();
+            await using (var seed = await factory.CreateDbContextAsync(ct))
+            {
+                await seed.Database.ExecuteSqlRawAsync(
+                    "INSERT INTO AudioAuthor (AudioMediaId, AuthorId) VALUES (1, 1), (1, 2)", ct);
+            }
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var manager = root.GetRequiredService<WindowManager>();
+            var window = manager.OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                while (page.IsLoading) await Task.Delay(10, ct);
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background, ct);
+                Assert.Null(page.LoadError);
+                var button = Assert.Single(window.GetVisualDescendants().OfType<Button>(),
+                    b => b.Content as string == "转换类型");
+                Assert.Same(button, button.CommandParameter);
+                var cancel = page.ConvertTypeCommand.ExecuteAsync(button.CommandParameter);
+                var dialog = await WaitForDialogAsync(window, cancel, ct);
+                Assert.False(dialog.IsPrimaryButtonEnabled);
+                dialog.Hide();
+                await cancel.WaitAsync(ct);
+                Assert.Equal(TopCategory.Audio, page.TopCategory);
+
+                var submit = page.ConvertTypeCommand.ExecuteAsync(button);
+                dialog = await WaitForDialogAsync(window, submit, ct);
+                var view = Assert.IsType<MediaConversionDialog>(dialog.Content);
+                var target = view.FindControl<ComboBox>("Target")!;
+                var author = view.FindControl<ComboBox>("Author")!;
+                var check = view.FindControl<CheckBox>("Acknowledge")!;
+                target.SelectedItem = target.Items.OfType<ConversionCategory>().Single(c => c.Id == StaticCategories.Novel.Id);
+                Assert.Equal(2, author.ItemCount);
+                Assert.False(dialog.IsPrimaryButtonEnabled);
+                author.SelectedIndex = 0;
+                Assert.True(check.IsVisible);
+                Assert.False(dialog.IsPrimaryButtonEnabled);
+                check.IsChecked = true;
+                Assert.True(dialog.IsPrimaryButtonEnabled);
+                author.SelectedIndex = 1;
+                Assert.False(dialog.IsPrimaryButtonEnabled);
+                Assert.False(check.IsChecked);
+                var chosen = Assert.IsType<ConversionAuthor>(author.SelectedItem);
+                check.IsChecked = true;
+                Assert.True(dialog.IsPrimaryButtonEnabled);
+                dialog.Hide(FAContentDialogResult.Primary);
+                await submit.WaitAsync(ct);
+                Assert.Null(page.SaveError);
+                Assert.Equal(TopCategory.Text, page.TopCategory);
+                Assert.Equal(chosen.Name, Assert.Single(page.Authors));
+                Assert.Empty(page.VoiceActors);
+                await using var verify = await factory.CreateDbContextAsync(ct);
+                var saved = await verify.Texts.Include(m => m.Author).SingleAsync(m => m.Id == 1, ct);
+                Assert.Equal(chosen.Id, saved.Author!.Id);
+                Assert.False(await verify.Audios.AnyAsync(m => m.Id == 1, ct));
+            }
+            finally { manager.CloseAll(); }
+        });
+
+    [Fact]
+    public Task TypeConversion_ClosingWindowDuringReviewCannotCommit() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var manager = root.GetRequiredService<WindowManager>();
+            var window = manager.OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                while (page.IsLoading) await Task.Delay(10, ct);
+                var action = page.ConvertTypeCommand.ExecuteAsync(window);
+                var dialog = await WaitForDialogAsync(window, action, ct);
+                var view = Assert.IsType<MediaConversionDialog>(dialog.Content);
+                var target = view.FindControl<ComboBox>("Target")!;
+                target.SelectedItem = target.Items.OfType<ConversionCategory>().Single(c => c.Id == StaticCategories.OtherGame.Id);
+                Assert.True(dialog.IsPrimaryButtonEnabled);
+                window.Close();
+                await action.WaitAsync(TimeSpan.FromSeconds(4), ct);
+                Assert.Null(page.SaveError);
+                Assert.False(page.IsSaving);
+                var factory = root.GetRequiredService<IDbContextFactory<MediaDbContext>>();
+                await using var db = await factory.CreateDbContextAsync(ct);
+                Assert.True(await db.Audios.AnyAsync(m => m.Id == 1, ct));
+                Assert.False(await db.Games.AnyAsync(m => m.Id == 1, ct));
+            }
+            finally { manager.CloseAll(); }
         });
 
     private static async Task<FAContentDialog> WaitForDialogAsync(Window window, Task action, CancellationToken ct)

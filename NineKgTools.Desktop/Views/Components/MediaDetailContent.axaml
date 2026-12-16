@@ -170,6 +170,9 @@
                                                Opacity="0.7"
                                                VerticalAlignment="Center"
                                                IsVisible="{Binding CategorySubName, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                    <Button Command="{Binding ConvertTypeCommand}" CommandParameter="{Binding $self}"
+                                            IsVisible="{Binding !IsEditMode}" IsEnabled="{Binding !IsSaving}"
+                                            Content="转换类型" Padding="8,2" VerticalAlignment="Center" />
                                     <Button Command="{Binding EditCategoryCommand}"
                                             IsVisible="{Binding IsEditMode}"
                                             Padding="8,2"
@@ -402,7 +405,7 @@
                                     </Button>
                                 </StackPanel>
 
-                                <Button Command="{Binding EnterEditCommand}" Classes="accent">
+                                <Button Command="{Binding EnterEditCommand}" IsEnabled="{Binding !IsSaving}" Classes="accent">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
                                         <TextBlock Text="✏️" FontSize="13" />
                                         <TextBlock Text="编辑" />
