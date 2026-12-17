@@ -166,6 +166,8 @@ using (var scope = app.Services.CreateScope())
 
 app.Lifetime.ApplicationStarted.Register(async void () =>
 {
+    // 停机回调按注册的逆序执行。等队列启动后再登记，让监控先停止投递。
+    app.Lifetime.ApplicationStopping.Register(() => AppBootstrap.StopFolderMonitors(app.Services));
     try
     {
         await AppBootstrap.RunAfterStartupAsync(app.Services);
@@ -179,7 +181,6 @@ app.Lifetime.ApplicationStarted.Register(async void () =>
     }
 });
 
-app.Lifetime.ApplicationStopping.Register(() => AppBootstrap.ShutdownCleanup(app.Services));
-
+app.Lifetime.ApplicationStopped.Register(Log.CloseAndFlush);
 
 app.Run();

@@ -15,7 +15,7 @@ using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
-public class BatchSchedulingTests : LibraryFixture
+public partial class BatchSchedulingTests : LibraryFixture
 {
     private UnifiedTaskService Tasks => Root.GetRequiredService<UnifiedTaskService>();
     private TaskProgressService Progress => Root.GetRequiredService<TaskProgressService>();

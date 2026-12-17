@@ -125,20 +125,22 @@ public static class AppBootstrap
     /// </summary>
     public static void ShutdownCleanup(IServiceProvider services)
     {
+        StopFolderMonitors(services);
+        Log.CloseAndFlush();
+    }
+
+    public static void StopFolderMonitors(IServiceProvider services)
+    {
         Log.Information("应用正在停止...");
 
         try
         {
-            using var scope = services.CreateScope();
-            var monitorService = scope.ServiceProvider.GetRequiredService<MonitorService>();
-            monitorService.StopAllMonitoring();
+            services.GetRequiredService<MonitorService>().Dispose();
             Log.Information("已停止所有文件夹监控");
         }
         catch (Exception ex)
         {
             Log.Error(ex, "停止文件夹监控时发生错误");
         }
-
-        Log.CloseAndFlush();
     }
 }

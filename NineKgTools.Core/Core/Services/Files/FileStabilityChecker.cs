@@ -17,7 +17,7 @@ public class FileStabilityChecker
     /// <summary>
     /// 防止同一路径重复检测
     /// </summary>
-    private readonly ConcurrentDictionary<string, byte> _pendingPaths = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _pendingPaths = new(SourceDiscovery.PathComparer);
 
     /// <summary>
     /// 等待文件或文件夹稳定（完全写入）
@@ -100,7 +100,7 @@ public class FileStabilityChecker
 
                 if (isDirectory)
                 {
-                    var (size, count) = GetDirectoryMetrics(path);
+                    var (size, count) = GetDirectoryMetrics(path, cancellationToken);
                     currentSize = size;
                     currentFileCount = count;
                 }
@@ -158,33 +158,18 @@ public class FileStabilityChecker
     /// <summary>
     /// 获取目录的总大小和文件数
     /// </summary>
-    private static (long totalSize, int fileCount) GetDirectoryMetrics(string directoryPath)
+    private static (long totalSize, int fileCount) GetDirectoryMetrics(string directoryPath, CancellationToken ct)
     {
-        var dirInfo = new DirectoryInfo(directoryPath);
-        if (!dirInfo.Exists) return (0, 0);
-
-        try
+        long totalSize = 0;
+        var count = 0;
+        // 读取失败交给外层轮询重置计数，不能让连续三次不可读被当作稳定。
+        foreach (var file in new DirectoryInfo(directoryPath).EnumerateFiles("*", SearchOption.AllDirectories))
         {
-            var files = dirInfo.GetFiles("*", SearchOption.AllDirectories);
-            long totalSize = 0;
-            foreach (var file in files)
-            {
-                try
-                {
-                    totalSize += file.Length;
-                }
-                catch (IOException)
-                {
-                    // 文件正在被写入，忽略
-                }
-            }
-
-            return (totalSize, files.Length);
+            ct.ThrowIfCancellationRequested();
+            totalSize += file.Length;
+            count++;
         }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-        {
-            return (-1, -1); // 返回特殊值，表示无法读取，会导致稳定计数重置
-        }
+        return (totalSize, count);
     }
 
     /// <summary>

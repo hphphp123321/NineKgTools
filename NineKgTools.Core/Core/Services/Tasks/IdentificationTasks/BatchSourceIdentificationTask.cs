@@ -115,10 +115,7 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
                 filePath,
                 _options,
                 Priority // 子任务继承父任务的优先级
-            );
-
-            // 设置父任务关系
-            childTask.ParentTaskId = TaskId;
+            ) { ParentTaskId = TaskId, IsDiscovery = true };
 
             childTasks.Add(childTask);
         }

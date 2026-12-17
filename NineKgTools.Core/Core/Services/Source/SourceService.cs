@@ -30,7 +30,7 @@ public class SourceService
     }
 
     // 同一条 SQL 取得来源、正式关联和待入库版本。快照不持有 EF 导航。
-    internal async Task<MediaSource> ReadForIdentificationAsync(MediaSource candidate, CancellationToken ct)
+    internal async Task<(MediaSource Source, MediaBase? Pending)> ReadForIdentificationAsync(MediaSource candidate, CancellationToken ct)
     {
         var row = await _dbContext.MediaSources.AsNoTracking().Where(s => s.FullPath == candidate.FullPath)
             .Select(s => new
@@ -40,13 +40,14 @@ public class SourceService
                 HasPictures = s.MediaBase != null && s.MediaBase.Pictures.Any(),
                 Pending = _dbContext.PendingIdentifications.FirstOrDefault(p => p.MediaSourceId == s.Id)
             }).SingleOrDefaultAsync(ct);
-        if (row?.Pending != null) PendingIdentificationService.EnsureReadable(row.Pending);
+        var pending = row?.Pending == null ? null : PendingIdentificationService.EnsureReadable(row.Pending);
         var source = row?.Source ?? candidate;
         source.MediaBase = row?.Media;
         source.Revision = SourceRevision.Read(source, row?.Pending);
         if (row?.Media != null)
             source.FieldsAtRead = MediaRefresh.Present(row.Media, row.HasPoster, row.HasPictures);
-        return source;
+        if (pending != null) pending.Source = source.Copy();
+        return (source, pending);
     }
 
     // 在写事务中验证。旧预览不能消费后来替换的草稿，也不能在删除后复活来源。
@@ -84,7 +85,10 @@ public class SourceService
     /// 用于 SourcesPage 等场景判断哪些路径已经被识别过，决定是否显示"查看详情"按钮。
     /// 不在数据库的路径不会出现在结果字典中。
     /// </summary>
-    public async Task<Dictionary<string, int>> GetIdsForPathsAsync(IEnumerable<string> paths)
+    public Task<Dictionary<string, int>> GetIdsForPathsAsync(IEnumerable<string> paths) =>
+        GetIdsForPathsAsync(paths, CancellationToken.None);
+
+    internal async Task<Dictionary<string, int>> GetIdsForPathsAsync(IEnumerable<string> paths, CancellationToken ct)
     {
         var pathList = paths.ToList();
         if (pathList.Count == 0)
@@ -93,7 +97,7 @@ public class SourceService
         var found = await _dbContext.MediaSources
             .Where(m => pathList.Contains(m.FullPath))
             .Select(m => new { m.FullPath, m.Id })
-            .ToListAsync();
+            .ToListAsync(ct);
 
         return found.ToDictionary(x => x.FullPath, x => x.Id);
     }

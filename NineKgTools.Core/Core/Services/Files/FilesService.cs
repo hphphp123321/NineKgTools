@@ -107,7 +107,11 @@ public class FilesService
         return await SubmitSingleAsync(source.FullPath, null, source.Id);
     }
 
-    private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId)
+    internal Task<string> IdentifyDiscoveredAsync(string path, IdentificationOptions? options) =>
+        SubmitSingleAsync(path, options, null, isDiscovery: true);
+
+    private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId,
+        bool isDiscovery = false)
     {
         if (!IsValidMediaSource(path))
         {
@@ -122,7 +126,7 @@ public class FilesService
             path,
             options ?? _config.Identification.ToIdentificationOptions(),
             TaskPriority.High  // 用户手动触发的任务优先级更高
-        ) { ExpectedUnidentifiedId = expectedUnidentifiedId };
+        ) { ExpectedUnidentifiedId = expectedUnidentifiedId, IsDiscovery = isDiscovery };
 
         // SubmitTaskAsync 返回 Hangfire JobId（仅 Hangfire 内部用），调用方需要的是
         // 能查 TaskProgressService 的 TaskId——直接用 task.TaskId。
@@ -138,7 +142,7 @@ public class FilesService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         cancellationToken.ThrowIfCancellationRequested();
-        var source = await _sourceService.ReadForIdentificationAsync(MediaSourceFactory.Create(path), cancellationToken);
+        var (source, _) = await _sourceService.ReadForIdentificationAsync(MediaSourceFactory.Create(path), cancellationToken);
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
             throw new MediaConflictException("来源已移除或已处理，请刷新后核对。");
         return new ManualAddTarget(source);
@@ -151,16 +155,17 @@ public class FilesService
 
     internal async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options,
         IProgressReporter? reporter, CancellationToken cancellationToken, int? expectedUnidentifiedId,
-        MediaSource? expectedSource = null)
+        MediaSource? expectedSource = null, bool preservePending = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path) || options?.Strategy != IdentificationStrategy.Manual && !IsValidMediaSource(path))
             return new IdentificationOutcome.Unavailable("文件名不合法或已被过滤。", false);
 
         MediaSource source;
+        MediaBase? pending;
         try
         {
-            source = await _sourceService.ReadForIdentificationAsync(MediaSourceFactory.Create(path), cancellationToken);
+            (source, pending) = await _sourceService.ReadForIdentificationAsync(MediaSourceFactory.Create(path), cancellationToken);
         }
         catch (MediaConflictException ex)
         {
@@ -177,6 +182,10 @@ public class FilesService
         // 仅从待识别列表排队的任务有这个前置条件。读取后到写入前的变化由同一快照保护。
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
             return new IdentificationOutcome.Unavailable("排队期间来源已移除或已处理，请刷新后核对。", false);
+
+        // 目录选项可能继承自动入库或强制刷新。只有显式操作才能替换或消费待确认版本。
+        if (preservePending && pending != null)
+            return new IdentificationOutcome.Pending(pending);
 
         var refresh = options?.SkipCache == true ||
             options?.Strategy is IdentificationStrategy.ForceRefresh or IdentificationStrategy.Manual;

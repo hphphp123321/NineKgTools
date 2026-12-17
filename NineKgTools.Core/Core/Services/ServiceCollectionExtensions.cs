@@ -44,6 +44,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<UnifiedTaskService>();
         services.AddSingleton<TaskMetadataStore>();
         services.AddSingleton<ScheduledTaskFactory>();
+        services.AddSingleton<SourceDiscovery>();
         services.AddSingleton<MonitorService>();  // 添加文件夹监控服务
         services.AddScoped<HttpService>();
         

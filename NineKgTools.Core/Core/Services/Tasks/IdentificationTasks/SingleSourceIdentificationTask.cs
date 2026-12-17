@@ -40,6 +40,7 @@ public class SingleSourceIdentificationTask : IIdentificationTask
     public List<string> ChildTaskIds { get; } = new();
     public string? HangfireBatchId { get; set; }
 
+    internal bool IsDiscovery { get; init; }
     internal int? ExpectedUnidentifiedId { get; init; }
     public string TargetPath => _filePath;
     public IdentificationOptions? Options => _options;
@@ -87,8 +88,7 @@ public class SingleSourceIdentificationTask : IIdentificationTask
         try
         {
             await using var scope = _serviceScopeFactory.CreateAsyncScope();
-            var files = scope.ServiceProvider.GetRequiredService<FilesService>();
-            var outcome = await ProcessAsync(files, progressReporter, cancellationToken);
+            var outcome = await ProcessAsync(scope.ServiceProvider, progressReporter, cancellationToken);
             diagnostics.EndTime = DateTime.UtcNow;
             var data = new Dictionary<string, object>
             {
@@ -116,6 +116,15 @@ public class SingleSourceIdentificationTask : IIdentificationTask
                     data["title"] = existing.Title;
                     data["mediaType"] = existing.MediaType;
                     message = $"已入库，保留原记录: {existing.Title}";
+                }
+                else if (outcome is IdentificationOutcome.Pending pending)
+                {
+                    var preview = pending.Preview;
+                    data["sourceId"] = preview.Source!.Id;
+                    data["mediaId"] = 0;
+                    data["title"] = preview.Title;
+                    data["mediaType"] = preview.GetType().Name;
+                    message = $"已保留待确认结果: {preview.Title}";
                 }
                 else
                 {
@@ -201,21 +210,31 @@ public class SingleSourceIdentificationTask : IIdentificationTask
     public async Task<MediaBase?> IdentifyAsync(IProgressReporter progressReporter, CancellationToken cancellationToken = default)
     {
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
-        var files = scope.ServiceProvider.GetRequiredService<FilesService>();
-        var outcome = await ProcessAsync(files, progressReporter, cancellationToken);
+        var outcome = await ProcessAsync(scope.ServiceProvider, progressReporter, cancellationToken);
         return outcome switch
         {
+            IdentificationOutcome.Pending pending => pending.Preview,
             IdentificationOutcome.Matched match => match.Draft.Preview,
             IdentificationOutcome.Existing existing =>
-                await files.ReadExistingAsync(existing, _options?.Strategy == IdentificationStrategy.CacheOnly, cancellationToken),
+                await scope.ServiceProvider.GetRequiredService<FilesService>().ReadExistingAsync(
+                    existing, _options?.Strategy == IdentificationStrategy.CacheOnly, cancellationToken),
             _ => null
         };
     }
 
-    private async Task<IdentificationOutcome> ProcessAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)
+    private async Task<IdentificationOutcome> ProcessAsync(IServiceProvider services, IProgressReporter reporter, CancellationToken ct)
     {
         await reporter.StartAsync($"识别媒体: {Path.GetFileName(_filePath)}", 1);
-        var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId);
+        var files = services.GetRequiredService<FilesService>();
+        if (!IsDiscovery) return await IdentifyAndSaveAsync(files, reporter, ct);
+        return await services.GetRequiredService<SourceDiscovery>()
+            .RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct);
+    }
+
+    private async Task<IdentificationOutcome> IdentifyAndSaveAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)
+    {
+        var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
+            preservePending: IsDiscovery);
         ct.ThrowIfCancellationRequested();
         if (outcome is IdentificationOutcome.NoMatch miss && _options?.Strategy != IdentificationStrategy.Manual)
             await files.RememberUnmatchedAsync(miss, ct);

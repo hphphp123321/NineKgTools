@@ -81,10 +81,10 @@ internal static class Program
 
             var exitCode = BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
 
-            // 先停止后台服务器，再清理监控和日志。
+            // 先阻止监控继续投递，再停后台服务器，最后刷新日志。
+            AppBootstrap.StopFolderMonitors(Services);
             StopHostedServices();
-
-            AppBootstrap.ShutdownCleanup(Services);
+            Log.CloseAndFlush();
             return exitCode;
         }
         catch (Exception ex)
