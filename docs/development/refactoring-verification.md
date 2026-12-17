@@ -342,12 +342,54 @@ dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~SteamWebsi
 
 **覆盖边界**　以上实验未连接真实 Steam，不覆盖上游响应变化、地区限制或线上图片下载。桌面窗口使用第四个模拟站点验证通用流程，尚未在 Windows 和 macOS 原生客户端实测 Steam。未迁移的站点继续走旧接口，仍可能在内部把网络异常转换为空结果。
 
+### 阶段 E1 第三批分支验证
+
+**V05、V10、V16**　Bangumi 迁移及与 Steam 共用的处理逻辑见 `bdf915b`，离线回归用例见 `fd6afe2`。环境为 Linux x64、.NET SDK 10.0.405、Release。使用临时 SQLite 数据库和手写 JSON 样本。
+
+| 验证 | 结果 |
+|---|---|
+| UTC 全量 | 416 项通过，0 失败。原有 `TestVectorMatching_ShouldFindSimilarTags` 依赖外部 OpenAI，仍跳过 1 项 |
+| 上海、洛杉矶时区 | 各通过 146 项，包含 CI 的 100 项时间与数据库用例、23 项 Steam 和 23 项 Bangumi 用例 |
+| 站点与路由 | Bangumi、Steam 和路由测试合跑 62 项通过，已计入全量 |
+| 桌面端 | Avalonia Headless 13 项通过，覆盖通用站点设置和识别流程。另在隔离副本中通过 1 项 Bangumi 窗口检查 |
+| Web | 正式项目 Release 发布成功，仍有既有警告。另在隔离副本完成 Chromium 验收 |
+| EF Core | 模型无待迁移变更。空库可应用原有两条迁移 |
+
+#### Bangumi 离线用例
+
+从仓库根目录运行以下命令。[离线 HTTP 客户端](../../NineKgTools.Tests/IntegrationTests/Library/OfflineWebsiteHttp.cs)只在测试容器中替代网络传输。站点解析、路由、评分、缓存、预览、暂存与确认入库均调用生产代码。
+
+```bash
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~BangumiWebsiteTests|FullyQualifiedName~SteamWebsiteTests|FullyQualifiedName~WebsiteRoutingTests'
+```
+
+[BangumiWebsiteTests](../../NineKgTools.Tests/IntegrationTests/Library/BangumiWebsiteTests.cs) 的首批 7 项在 `c7228c5` 上只有动画基础资料和集数通过。另 6 项复现了漫画搜索漏选、条目编号不符仍命中、人物多重职责丢失，以及游戏、漫画、小说的专有字段读取错误。修复后扩展到 23 项，全部通过。
+
+- **书籍查找**　让同一小说重复出现且分数高于漫画。图片来源先查小说详情，再选择漫画。核对小说详情只请求一次，未查其人物，缓存和诊断最终选择均指向漫画。
+- **身份与异常**　核对条目与人物编号、损坏的响应、缺失的列表、空结果、相似度过滤及不支持的条目类型。加载人物时取消，后续人员和角色请求停止，缓存保持为空。
+- **字段和职责**　混合字符串、数字、数组、重复键和带 `v` 的对象。用同一人物兼任导演、编剧及配音，核对各自职责和配音署名，人物详情只请求一次。未知职业不影响作品名单中的职责。
+- **确认与重读**　四类作品均先修改首次预览，再换来源、给 ID 增加前导零并仅查缓存。核对独立预览、待入库 JSON、批准后来源和各类专有字段。暂存、确认和重新打开不增加网络请求。
+
+#### Web 手动识别验收
+
+在临时 Web 项目副本中替换 `HttpService` 的客户端，使用演示库副本与本地 Chromium。关闭 AI 和定时任务，屏蔽外部请求。以下步骤使用临时 Playwright 脚本，未加入 CI。
+
+1. 在 `/website` 只启用 Bangumi 并保存。在 `/source/pending?tab=unidentified` 为临时来源 `Orbit.exe` 选择重新识别。
+2. 选择手动模式，输入错误 ID。确认显示校验提示且保留输入，再改为带首尾空格的 `22905`。核对预览标题 `Orbit` 并确认入库。
+3. 离线处理器共收到条目、人员名单、两份人物详情和角色名单五次请求。原画和配音共用同一人物编号。库中来源关联正确，游戏平台为 `Windows` 与 `Linux`，发行商为 `Publisher A`。SQLite 外键检查无异常，完整性检查返回 `ok`。
+
+#### 桌面手动识别验收
+
+在桌面测试项目临时副本中使用相同的离线游戏样本和正式桌面项目。Avalonia Headless 打开首次引导第三步，核对令牌可选提示。启用 Bangumi 后打开识别选项窗口，验证示例编号、无效输入和带空格及前导零的 `0022905`。通过窗口生成的选项获取作品资料，核对编号为 `22905`，再调用确认服务入库。重新打开后，平台、发行商、开发方、原画与配音署名均与样本一致。这项临时检查未加入 CI。
+
+**覆盖边界**　未使用真实 Bangumi 账号或访问线上接口，未验证访问权限、限流、真实图片下载和原生桌面客户端的 Bangumi 操作。样本只覆盖已列出的响应格式。书籍详情缺少漫画标记时仍归为小说，动画沿用现有分类。音乐与三次元条目暂不支持。
+
 ### 改动会触及哪些入口
 
 | 场景 | 应一起检查的现有文件 |
 |---|---|
 | 扫描或监控 | [FilesService](../../NineKgTools.Core/Core/Services/Files/FilesService.cs)、[MonitorService](../../NineKgTools.Core/Core/Services/Files/MonitorService.cs)、[批量任务](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/BatchSourceIdentificationTask.cs)、[单项任务](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/SingleSourceIdentificationTask.cs) |
-| 站点作品资料 | [查询与兼容入口](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)、[作品资料](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)、[预览转换](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs)、[Steam 游戏字段](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamService.Game.cs) |
+| 站点作品资料 | [查询与兼容入口](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)、[作品资料](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)、[预览转换](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs)、[Steam 游戏字段](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamService.Game.cs)、[Bangumi 作品分类](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiService.Base.cs)、[人物职责](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiCredits.cs) |
 | 指定站点识别 | [WebsiteDefinition](../../NineKgTools.Core/Core/Services/Websites/WebsiteDefinition.cs)、[WebsiteCatalog](../../NineKgTools.Core/Core/Services/Websites/WebsiteCatalog.cs)、[IdentificationOptions](../../NineKgTools.Core/Core/Models/Identification/IdentificationOptions.cs)、[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs)、[识别缓存](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs)、[识别设置](../../NineKgTools.Core/Core/Services/Configs/IdentificationConfig.cs) |
 | Web 识别、暂存与确认 | [来源列表](../../NineKgTools.Web/Pages/Sources/SourcesPage.razor.cs)、[来源详情](../../NineKgTools.Web/Pages/Sources/SourceDetailPage.razor.cs)、[待处理](../../NineKgTools.Web/Pages/Sources/UnknownPage.razor.cs)、[任务历史](../../NineKgTools.Web/Pages/Tasks/TaskExecutionHistoryPage.razor.cs)、[手动添加](../../NineKgTools.Web/Components/Medias/ManualAddMediaDialog.razor.cs) |
 | 桌面识别、暂存与确认 | [交互识别](../../NineKgTools.Desktop/Services/IdentificationFlowService.cs)、[待处理](../../NineKgTools.Desktop/ViewModels/Pages/PendingMediaViewModel.cs)、[手动添加](../../NineKgTools.Desktop/Views/Dialogs/ManualAddMediaDialog.axaml.cs)、[拖放](../../NineKgTools.Desktop/Services/DragDropDispatcher.cs) |

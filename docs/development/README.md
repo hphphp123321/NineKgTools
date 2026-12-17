@@ -67,7 +67,7 @@ ai:
     api_key: sk-...           # 或留空走 OPENAI_API_KEY 环境变量
 website:
   bangumi:
-    api_key:                  # 留空就不能用 Bangumi 识别（DLsite/Steam 不需要 key）
+    api_key:                  # 留空时不发送授权头，受限条目可能无法访问
 ```
 
 或用环境变量替代（推荐）：
@@ -222,7 +222,7 @@ edit = await media.SaveEditAsync(edit);
 1. 参考测试用的 [ExampleWebsite](../../NineKgTools.Desktop.Tests/ExampleWebsite.cs)，继承 [MetadataWebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)。在站点类中声明 `WebsiteDefinition`，填写稳定且唯一的名称、支持的分类和 ID 校验器。示例 ID 应通过该校验器。声明会在作用域结束后留在界面中，不要在其中保存凭证或作用域服务。
 2. 实现 `GetWorkAsync(WebsiteQuery, …)`。有 `ExternalId` 时直接查作品，否则使用 `FileName` 和 `Category` 搜索。返回 [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)，仅携带经核对的作品编号和资料。由上层处理用户标题、来源、收藏和入库时间。未匹配时返回 `null`，将取消令牌传给网络和解析操作，让错误和取消传给上层。
 3. 在[共享注册入口](../../NineKgTools.Core/Core/Services/ServiceCollectionExtensions.cs)增加 `services.AddScoped<IWebsite, MyWebsite>();`。启用站点，将其加入所需分类的优先级。设置卡片、ID 提示和识别选项会使用同一份声明。需要凭证或专属选项的站点再提供类型化配置和两端对应的编辑控件。
-4. 用[路由测试](../../NineKgTools.Tests/IntegrationTests/Library/WebsiteRoutingTests.cs)核对禁用、ID 格式、回退和取消。参考 [Steam 测试](../../NineKgTools.Tests/IntegrationTests/Library/SteamWebsiteTests.cs)在测试容器内替换 HTTP 响应，验证直查、搜索与缓存。参考[桌面测试](../../NineKgTools.Desktop.Tests/DesktopLifetimeTests.Websites.cs)在隔离宿主内验证识别、预览、确认与重新读取。切勿将测试站点注册进正式宿主。
+4. 用[路由测试](../../NineKgTools.Tests/IntegrationTests/Library/WebsiteRoutingTests.cs)核对禁用、ID 格式、回退和取消。参考 [Steam 测试](../../NineKgTools.Tests/IntegrationTests/Library/SteamWebsiteTests.cs)在测试容器内替换 HTTP 响应，验证直查、搜索与缓存。参考 [Bangumi 测试](../../NineKgTools.Tests/IntegrationTests/Library/BangumiWebsiteTests.cs)核对多种条目分类、人物职责和确认入库后的字段。参考[桌面测试](../../NineKgTools.Desktop.Tests/DesktopLifetimeTests.Websites.cs)在隔离宿主内验证识别、预览、确认与重新读取。切勿将测试站点注册进正式宿主。
 
 已有 `IWebsite` 实现仍可使用旧接口。新代码通过 `WebsiteService.Catalog` 读取全部定义，通过 `EnabledCatalog` 读取可选站点。无需再往全局 `WebsiteIdValidatorManager` 添加条目。详见[网站层与策略](../architecture/media-identification-flow.md#网站层)。
 
@@ -232,7 +232,7 @@ edit = await media.SaveEditAsync(edit);
 
 ```bash
 dotnet test NineKgTools.Tests -c Release
-dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~BatchSchedulingTests|FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests|FullyQualifiedName~ManualAddTests|FullyQualifiedName~MediaConversionTests|FullyQualifiedName~ImageRecoveryTests|FullyQualifiedName~MediaVectorRecoveryTests|FullyQualifiedName~MediaSearchCacheTests|FullyQualifiedName~WebsiteRoutingTests|FullyQualifiedName~SteamWebsiteTests'
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~BatchSchedulingTests|FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests|FullyQualifiedName~ManualAddTests|FullyQualifiedName~MediaConversionTests|FullyQualifiedName~ImageRecoveryTests|FullyQualifiedName~MediaVectorRecoveryTests|FullyQualifiedName~MediaSearchCacheTests|FullyQualifiedName~WebsiteRoutingTests|FullyQualifiedName~SteamWebsiteTests|FullyQualifiedName~BangumiWebsiteTests'
 dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
 ```
 
@@ -240,7 +240,7 @@ dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
 
 桌面端用 Avalonia Headless 创建窗口，在演示库副本中验证五类媒体的缓存识别、待确认入库、收藏、手动创建和详情编辑。关闭窗口的用例在事务提交前暂停写入，通过独立连接核对可见数据。桌面测试直接执行单项任务，不启动识别工作线程。
 
-媒体向量恢复测试使用临时 sqlite-vec 库和本机模拟嵌入服务，不需要 API 密钥。图片恢复测试使用临时文件和独立数据库。外部 OpenAI 的向量匹配用例仍标为跳过。更多检查见[重构验证记录](refactoring-verification.md#阶段-e1-第二批分支验证)。
+媒体向量恢复测试使用临时 sqlite-vec 库和本机模拟嵌入服务，不需要 API 密钥。图片恢复测试使用临时文件和独立数据库。外部 OpenAI 的向量匹配用例仍标为跳过。更多检查见[重构验证记录](refactoring-verification.md#阶段-e1-第三批分支验证)。
 
 ## 常见坑
 

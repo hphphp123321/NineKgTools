@@ -58,7 +58,7 @@
 │                                                                  │
 │  具体网站：                                                      │
 │  ├─ DLsiteService   → DLsite 音声/游戏识别                      │
-│  ├─ BangumiService  → Bangumi 动画/游戏识别                     │
+│  ├─ BangumiService  → Bangumi 动画、游戏、漫画和小说识别         │
 │  └─ SteamService    → Steam 游戏识别                             │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -202,6 +202,24 @@
 2. `appdetails` 明确返回 `success=false` 或条目为非游戏时，按未匹配处理。缺少成功标识、响应无法解析、详情编号与请求不符或游戏没有名称时，记录站点异常，不写缓存。只有识别策略允许时才回退到后续站点。
 3. [游戏资料映射](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamService.Game.cs) 将平台、开发商、发行商、评分、发售日期、标签和图片地址放入作品资料。首个开发商作为社团，全部开发商、发行商和 AppID 仍写入 `Infos`。待入库 JSON 继续保存 `GameMedia` 预览。
 4. 搜索命中的 AppID 来自详情本身，无需开启任务诊断。`00730` 和 `730` 对应同一缓存键。请求期间修改语言或地区时，原结果只进入原配置的缓存。后续仅缓存查询可按 AppID 读取，文件名本身不作为作品键。
+
+### Bangumi 动画、游戏、漫画和小说识别
+
+[BangumiService](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiService.cs) 在每次识别开始时读取一次凭证。[BangumiApi](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiApi.cs) 在本次搜索、详情和人物请求中沿用该凭证。未设置时不发送授权头。凭证不进入作品资料和待入库记录。
+
+1. 直查只接受正整数编号，按详情确定分类。按文件名查询时，[BangumiSearch](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiSearch.cs) 提取一次关键词，过滤不适用的条目类型，再与 Steam 共用[按编号去重、评分和记录候选的逻辑](../../NineKgTools.Core/Core/Services/Websites/Search/RelevanceScorer.cs)。
+2. 搜索列表中的书籍可能是漫画或小说。图片和文本都保留书籍候选。详情中标签、元标签或平台标明“漫画”时归为漫画，其他书籍归为小说。推测分类已知且与详情不符时继续检查下一项，只为匹配项加载人物。未指定来源分类时接受四类中的任意一种。
+3. [人物关系](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiCredits.cs) 取自作品名单。人物详情提供姓名、头像和简介。每次识别按人物编号复用详情，按编号与职责去重，角色名单中的配音署名可以单独保留。未知职责跳过。
+4. [字段读取](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiFields.cs) 支持标量、数组和带 `v` 的对象。同名字段按返回顺序合并。未解析的数量保留在 `Infos` 中，集数可回退到 `total_episodes` 或 `eps`，册数可回退到 `volumes`。
+
+| 条目 | 预览类型 | 专有资料 |
+|---|---|---|
+| 动画 | `VideoMedia` | 集数、企画、制作方、导演、编剧、配音、美术、音乐 |
+| 游戏 | `GameMedia` | 子分类、平台、开发方、作者、剧本、配音、原画、音乐 |
+| 漫画 | `PictureMedia` | 页数、出版社、作者、插画 |
+| 小说 | `TextMedia` | 册数、字数、出版社、作者、插画 |
+
+条目详情返回 HTTP 404 或类型为音乐、三次元时按未匹配处理。响应损坏、缺少必需字段、条目或人物编号不符时报告异常，不写缓存。搜索和直查共用经核对的条目编号，`0022905` 与 `22905` 命中同一份资料。验证步骤见[第三批分支验证](../development/refactoring-verification.md#阶段-e1-第三批分支验证)。
 
 ### DLsiteService 示例
 

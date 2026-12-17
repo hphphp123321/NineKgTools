@@ -1,8 +1,8 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并、五类媒体转换、保存后恢复和扫描与监控并发保护。E1 已统一站点注册、ID 校验、识别策略和两端通用选项，并将 Steam 迁移到作品资料接口。E2 的搜索缓存、图片恢复与向量同步已提前实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-e1-第二批分支验证)。
+**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并、五类媒体转换、保存后恢复和扫描与监控并发保护。E1 已统一站点注册、ID 校验、识别策略和两端通用选项，并将 Steam 和 Bangumi 迁移到作品资料接口。E2 的搜索缓存、图片恢复与向量同步已提前实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-e1-第三批分支验证)。
 
-**接下来**　E1 第三批迁移 Bangumi。先用离线样本锁定条目类型、关联人物、制作方和各类媒体的专有字段，再切换到 `GetWorkAsync`。最后单独处理 DLsite 的 HTML 解析，沿用当前的配置键、数据库和待入库 JSON。
+**接下来**　E1 第四批迁移 DLsite。先用离线 HTML 样本核对从文件名提取编号、按 ID 直查和按标题搜索三条路径。覆盖音频、游戏、视频和图片，分别检查声优、开发商、制作方、作者及平台等字段，再把解析结果切换到 `GetWorkAsync`。保留已有配置键、数据库和待入库 JSON。
 
 **发布前**　仍需处理 ImageSharp 的安全公告，并补测真实挂载故障、文件监控缓冲区溢出、原生安装包及整个桌面应用在保存期间退出等场景。完成后再按照第 8 节安排发布。
 
@@ -262,7 +262,9 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 **第二批已完成**　[Steam](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamService.cs)和第四个测试站点继承 [MetadataWebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)。按文件名搜索和按 ID 直查共用一份不可变作品资料契约。Steam 详情必须和请求的 AppID 一致。搜索结果可以按 AppID 复用，缓存使用请求时的语言和地区。清空缓存后，之前发出的请求无法回填新版本。参见 [Steam 离线回归用例](../../NineKgTools.Tests/IntegrationTests/Library/SteamWebsiteTests.cs)。
 
-**后续工作**　迁移其余站点时保留分类优先级、首个成功即停止和每站诊断。同步 `GetMediaInfo` 和公开 `PriorityQueue` 的 `SearchMediaAsync` 在生产代码中未找到消费者，现有测试覆盖旧候选入口。删除前核对外部调用，必要时保留一个兼容版本并标明迁移方式。
+**第三批已完成**　[Bangumi](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiService.cs) 将条目请求、字段读取和人物关系分别处理。按文件名识别书籍时先从详情区分漫画与小说，再加载匹配条目的人物。每位参与者只查一次详情，同一作品中的多项职责分别保存。Steam 和 Bangumi 共用候选评分、标签解析和数字 ID 校验。[离线测试](../../NineKgTools.Tests/IntegrationTests/Library/BangumiWebsiteTests.cs)覆盖四类作品的缓存复用、暂存、确认入库与重读。
+
+**后续工作**　迁移 DLsite 时保留分类优先级、首个成功即停止和每站诊断。同步 `GetMediaInfo` 和公开 `PriorityQueue` 的 `SearchMediaAsync` 在生产代码中未找到消费者，现有测试覆盖旧候选入口。删除前核对外部调用，必要时保留一个兼容版本并标明迁移方式。
 
 | 现有识别选项 | 第一批已验证的行为 |
 |---|---|
