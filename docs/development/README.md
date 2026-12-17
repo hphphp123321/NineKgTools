@@ -217,6 +217,15 @@ edit = await media.SaveEditAsync(edit);
 
 仅在本地排查数据库问题时同时设置 `DOTNET_ENVIRONMENT=Development` 和 `NINEKG_EF_SENSITIVE_LOGGING=true` 才会记录 EF 参数值。参数可能包含路径和媒体信息，排查后请关闭选项并注意日志的保存和分享范围。
 
+### 接入识别站点
+
+1. 参考测试用的 [ExampleWebsite](../../NineKgTools.Desktop.Tests/ExampleWebsite.cs)，继承 [WebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/WebsiteProvider.cs)。在站点类中声明 `WebsiteDefinition`，填写稳定且唯一的名称、支持的分类和 ID 校验器。示例 ID 应通过该校验器。声明会在作用域结束后留在界面中，不要在其中保存凭证或作用域服务。
+2. 实现按来源和按 ID 查询的两个 `GetMediaInfoAsync`。把取消令牌传给网络和解析操作。返回未匹配时用 `null`，让异常和取消传回调用方。需要展示候选队列时再重写 `SearchMediaAsync`。
+3. 在[共享注册入口](../../NineKgTools.Core/Core/Services/ServiceCollectionExtensions.cs)增加 `services.AddScoped<IWebsite, MyWebsite>();`。启用站点，将其加入所需分类的优先级。设置卡片、ID 提示和识别选项会使用同一份声明。需要凭证或专属选项的站点再提供类型化配置和两端对应的编辑控件。
+4. 用[路由测试](../../NineKgTools.Tests/IntegrationTests/Library/WebsiteRoutingTests.cs)核对禁用、ID 格式、回退和取消。参考[桌面测试](../../NineKgTools.Desktop.Tests/DesktopLifetimeTests.Websites.cs)在隔离宿主内验证识别、预览、确认与重新读取。切勿将测试站点注册进正式宿主。
+
+已有 `IWebsite` 实现仍可使用旧接口。新代码通过 `WebsiteService.Catalog` 读取全部定义，通过 `EnabledCatalog` 读取可选站点。无需再往全局 `WebsiteIdValidatorManager` 添加条目。详见[网站层与策略](../architecture/media-identification-flow.md#网站层)。
+
 ### 测试
 
 从仓库根目录运行。桌面端命令以 Linux x64 为例。
@@ -231,7 +240,7 @@ dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
 
 桌面端用 Avalonia Headless 创建窗口，在演示库副本中验证五类媒体的缓存识别、待确认入库、收藏、手动创建和详情编辑。关闭窗口的用例在事务提交前暂停写入，通过独立连接核对可见数据。桌面测试直接执行单项任务，不启动识别工作线程。
 
-媒体向量恢复测试使用临时 sqlite-vec 库和本机模拟嵌入服务，不需要 API 密钥。图片恢复测试使用临时文件和独立数据库。外部 OpenAI 的向量匹配用例仍标为跳过。更多检查见[重构验证记录](refactoring-verification.md#阶段-c3-第四批分支验证)。
+媒体向量恢复测试使用临时 sqlite-vec 库和本机模拟嵌入服务，不需要 API 密钥。图片恢复测试使用临时文件和独立数据库。外部 OpenAI 的向量匹配用例仍标为跳过。更多检查见[重构验证记录](refactoring-verification.md#阶段-e1-第一批分支验证)。
 
 ## 常见坑
 

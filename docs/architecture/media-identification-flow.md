@@ -190,7 +190,11 @@
 
 ### IWebsite 接口
 
-站点提供名称、支持的类型与启用状态。两个 `GetMediaInfoAsync` 重载分别按来源和明确的外部 ID 查询，接收进度报告器和取消令牌。`SearchMediaAsync` 返回按相关度排序的候选队列。
+每个站点通过 [WebsiteDefinition](../../NineKgTools.Core/Core/Services/Websites/WebsiteDefinition.cs) 声明唯一名称、适用分类、ID 规则和配置开关。名称匹配忽略大小写，重复注册会在创建服务时失败。内置站点保留原有配置，扩展站点默认关闭。`Unknown` 作为通用分类可容纳所有站点。
+
+[WebsiteCatalog](../../NineKgTools.Core/Core/Services/Websites/WebsiteCatalog.cs) 按依赖注入顺序收集这些声明。设置页读取完整目录，识别对话框读取已启用目录。两端只保留声明，不持有作用域内的站点服务。单个 ID 和多站点映射使用相同的示例与校验器，执行时再次校验。校验失败不发请求。手动任务在入队前要求所选站点有对应的 ID。
+
+[WebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/WebsiteProvider.cs) 实现旧接口中的通用成员。站点实现两个 `GetMediaInfoAsync` 重载，分别按来源和外部 ID 查询，并传递进度报告器及取消令牌。同步 `GetMediaInfo` 和候选队列 `SearchMediaAsync` 暂留给旧调用方。原有 `IWebsite` 实现可继续通过默认声明使用旧校验器。新站点可参考[开发指南](../development/README.md#接入识别站点)。
 
 ### DLsiteService 示例
 
@@ -206,10 +210,16 @@
 
 | 策略 | 行为 |
 |---|---|
-| `Auto` | 优先尝试指定站点，再按覆盖列表或分类优先级查找。每站最多按 ID 查询一次、搜索一次。 |
-| `Manual` | 校验指定站点和 ID，只访问该站点。自定义标题仅写入操作中的预览。 |
-| `CacheOnly` | 只检查已入库记录和缓存。策略随草稿暂存，入库时也会限制下载和向量写入。 |
-| `ForceRefresh` | 跳过已有记录的普通短路和缓存读取，重新生成预览。 |
+| `Auto` | 指定站点后只查询该站。留空时按覆盖列表或分类优先级查找。 |
+| `Manual` | 仅按指定站点和对应 ID 直查，不做名称搜索。自定义标题只写入本次预览。 |
+| `Hybrid` | 先查指定站点，未命中时再按覆盖列表或分类优先级回退。 |
+| `CacheOnly` | 仅使用已有记录和有效缓存。没有键、未命中或同时跳过缓存时不联网。入库时也限制下载和向量写入。 |
+| `ForceRefresh` | 绕过已有记录和匹配缓存，重新生成预览。指定站点后也只查该站。 |
+| `Quick` | 顺序与自动模式相同。`CreateQuick()` 的单站超时为 10 秒，界面和 YAML 使用各自设置的秒数。 |
+
+未指定站点也未覆盖顺序时，先读本分类，再按未知、音频、视频、游戏、文本、图片补充配置中的其他站点。跳过禁用站点，自动选择时还会过滤不支持该分类的站点。显式指定可覆盖推测的分类。按名称去重，每站最多直查一次、按来源查一次，首个匹配即结束。
+
+同一站点的直查与搜索共用超时。超时后忽略迟到结果，不写入缓存，若策略允许则继续下一站。调用方取消会停止整个请求。取消依赖站点主动响应令牌，阻塞的第三方代码可能晚于设定时间返回。
 
 ## 流程图
 
@@ -292,14 +302,16 @@ graph TD
     B -->|是| C{缓存命中}
     C -->|是| D[Matched]
     C -->|否| E[CacheMiss]
-    B -->|否| F{手动模式}
-    F -->|是| G[校验站点与 ID 后直查]
-    F -->|否| H[按优先级去重并依次尝试缓存、直查和搜索]
+    B -->|否| M{选项和 ID 有效}
+    M -->|否| K[Unavailable]
+    M -->|是| F{手动模式}
+    F -->|是| G[仅按所选站点与 ID 直查]
+    F -->|否| H[在策略允许的站点中依次尝试缓存、直查和搜索]
     H --> I{匹配成功}
     G --> I
     I -->|是| D
     I -->|否| J{有上报的异常或参数错误}
-    J -->|是| K[Unavailable]
+    J -->|是| K
     J -->|否| L[NoMatch]
 ```
 
@@ -307,7 +319,7 @@ graph TD
 
 ### CancellationToken 传递链
 
-任务或界面 → `FilesService.IdentifyAsync` → `WebsiteService.IdentifyAsync` → `IWebsite.GetMediaInfoAsync`。单项任务将同一取消令牌传入暂存和入库服务。
+任务或界面 → `FilesService.IdentifyAsync` → `WebsiteService.IdentifyAsync` → 链接调用方取消与单站超时 → `IWebsite.GetMediaInfoAsync`。单项任务将同一取消令牌传入暂存和入库服务。
 
 ### 取消检查点
 

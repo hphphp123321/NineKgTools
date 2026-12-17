@@ -267,12 +267,51 @@ dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~WatcherAnd
 
 **覆盖边界**　站点匹配、桌面缓存和 Web 旧格式候选分层验证。浏览器与停机演练使用临时脚本，未纳入 CI。路径协调仅在同一宿主内生效，首次未匹配或失败时后续任务仍可重新查询。未测多进程共享库、真实断开挂载、监控缓冲区溢出、原生安装包及保存时退出整个桌面应用。
 
+### 阶段 E1 第一批分支验证
+
+**V16 站点注册与策略**　Core `174b9aa`，Web、桌面及模拟站点 `76917c3`。环境为 Linux x64、.NET SDK 10.0.405、Release。测试使用临时配置、独立数据库和离线站点，未启用外部 AI。
+
+| 验证 | 结果 |
+|---|---|
+| UTC 全量 | 370 通过，0 失败，1 跳过。跳过的是原有的 `TestVectorMatching_ShouldFindSimilarTags` |
+| 上海、洛杉矶时区 | CI 选取的时间与数据库回归测试各 100 项通过 |
+| Avalonia Headless | 13 项全部通过，含第四站点的窗口和入库测试 |
+| EF Core | 未发现待迁移的模型变更。空库顺利应用原有两条迁移 |
+| Web Release | 发布成功。正常构建仍有既有警告。以下两组浏览器检查均在本机回环地址运行 |
+
+单独复测本阶段新增的测试可运行以下命令。
+
+```bash
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~WebsiteRoutingTests'
+dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64 --filter 'FullyQualifiedName~FourthWebsite'
+```
+
+#### 路由与配置
+
+[WebsiteRoutingTests](../../NineKgTools.Tests/IntegrationTests/Library/WebsiteRoutingTests.cs) 中先加入的四项在原实现上均失败。指定站点时仍访问其他站点，自动或直接查询未拦截无效 ID，混合模式对大小写不同的名称和映射匹配不一致，迟到结果仍被采用。上述四项及随后增加的用例共 16 项均通过。
+
+- 旧 YAML 可读写，内置开关、Bangumi 密钥字段、Steam 语言和地区、DLsite 评分选项及优先级保持独立。配置副本中的修改不会提前作用到原对象。对扩展站点开关的查找忽略大小写。
+- 同一站点至多按 ID 和按来源各查一次，命中后停止。未启用和分类不支持的站点有跳过记录。超时后即使站点吞掉取消异常并给出结果，也不写缓存。调用方取消则停止整个查询。
+- 手动任务缺少所选站点 ID 时不能排队。通过直接查询入口单独传入站点和 ID 时，无需在选项中重复填写。
+
+#### 第四个站点和双端检查
+
+[ExampleWebsite](../../NineKgTools.Desktop.Tests/ExampleWebsite.cs) 仅支持音频，接受 `EA-` 加三位数字，默认关闭。[桌面用例](../../NineKgTools.Desktop.Tests/DesktopLifetimeTests.Websites.cs) 额外注册 `services.AddScoped<IWebsite, ExampleWebsite>()`。检查站点卡片、三个内置站点的专属控件、分类限制和 ID 提示。无效的单个 ID 和映射均被拦截。用有效映射识别、确认后按编号重读标题，禁用站点后原选项无法再访问它。优先级覆盖中失效的站点保留为不可用，避免自动放宽范围。
+
+浏览器使用临时 Playwright 脚本和 Chromium，未纳入 CI。复测时关闭真实站点与 AI，使用演示库副本和临时音频来源。
+
+1. 在独立的 Web 副本中加入同一份测试站点代码，并在共享服务注册之后追加同一行注册。进入 `/website`，检查四张卡片及三个内置设置对话框。开启扩展站点，拖入音频优先级并保存。刷新后仍已启用，YAML 中音频顺序为 `ExampleAudio`、`DLsite`。
+2. 在 `/source/pending?tab=unidentified` 重新识别音频。选项中只显示已启用的模拟站点。输入无效值后保留输入并提示示例。改为 `EA-123` 后确认入库，按来源联查得到标题 `Example album EA-123`。`integrity_check` 返回 `ok`，`foreign_key_check` 无结果。
+3. 单独发布未注册模拟站点的 Web 项目。检查 `/healthz`、三张内置卡片和各自的设置对话框。保存配置后没有 `website.extensions`。
+
+**覆盖边界**　未验证真实站点、浏览器抓取、Windows 或 macOS 原生界面。超时依赖站点配合取消，无法保证同步阻塞的代码准时退出。后续逐站核对作品资料返回值和真实响应样本。配置回退步骤见[扩展站点开关](../reference/config.md#extensions)。
+
 ### 改动会触及哪些入口
 
 | 场景 | 应一起检查的现有文件 |
 |---|---|
 | 扫描或监控 | [FilesService](../../NineKgTools.Core/Core/Services/Files/FilesService.cs)、[MonitorService](../../NineKgTools.Core/Core/Services/Files/MonitorService.cs)、[批量任务](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/BatchSourceIdentificationTask.cs)、[单项任务](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/SingleSourceIdentificationTask.cs) |
-| 指定站点识别 | [IdentificationOptions](../../NineKgTools.Core/Core/Models/Identification/IdentificationOptions.cs)、[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs)、[识别缓存](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs)、[识别设置](../../NineKgTools.Core/Core/Services/Configs/IdentificationConfig.cs) |
+| 指定站点识别 | [WebsiteDefinition](../../NineKgTools.Core/Core/Services/Websites/WebsiteDefinition.cs)、[WebsiteCatalog](../../NineKgTools.Core/Core/Services/Websites/WebsiteCatalog.cs)、[IdentificationOptions](../../NineKgTools.Core/Core/Models/Identification/IdentificationOptions.cs)、[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs)、[识别缓存](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs)、[识别设置](../../NineKgTools.Core/Core/Services/Configs/IdentificationConfig.cs) |
 | Web 识别、暂存与确认 | [来源列表](../../NineKgTools.Web/Pages/Sources/SourcesPage.razor.cs)、[来源详情](../../NineKgTools.Web/Pages/Sources/SourceDetailPage.razor.cs)、[待处理](../../NineKgTools.Web/Pages/Sources/UnknownPage.razor.cs)、[任务历史](../../NineKgTools.Web/Pages/Tasks/TaskExecutionHistoryPage.razor.cs)、[手动添加](../../NineKgTools.Web/Components/Medias/ManualAddMediaDialog.razor.cs) |
 | 桌面识别、暂存与确认 | [交互识别](../../NineKgTools.Desktop/Services/IdentificationFlowService.cs)、[待处理](../../NineKgTools.Desktop/ViewModels/Pages/PendingMediaViewModel.cs)、[手动添加](../../NineKgTools.Desktop/Views/Dialogs/ManualAddMediaDialog.axaml.cs)、[拖放](../../NineKgTools.Desktop/Services/DragDropDispatcher.cs) |
 | 详情、关联与派生资源 | [Web 详情](../../NineKgTools.Web/Pages/Medias/MediaPage.razor.cs)、[桌面详情](../../NineKgTools.Desktop/ViewModels/Pages/MediaDetailViewModel.cs)、[MediaService](../../NineKgTools.Core/Core/Services/Media/MediaService.cs)、[图片](../../NineKgTools.Core/Core/Services/Images/ImageService.cs)、[媒体向量同步](../../NineKgTools.Core/Core/Services/Tasks/ScheduledTasks/MediaVectorSyncTask.cs) |

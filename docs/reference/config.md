@@ -536,7 +536,21 @@ OpenAI API 配置。
 
 ## website - 网站配置
 
-网站识别优先级和各网站的具体配置。
+网站识别优先级和各网站的具体配置。内置站点继续使用 `dlsite.enable`、`bangumi.enable` 和 `steam.enable`。站点名忽略大小写，查询顺序取决于优先级列表。
+
+### extensions
+
+可选的扩展站点开关，键为代码中已注册的站点名，值为布尔值。只使用内置站点时无需此项。仅在 YAML 里写入名称无法安装新站点。以下示例只用于[模拟站点](../../NineKgTools.Desktop.Tests/ExampleWebsite.cs)测试。
+
+```yaml
+website:
+  extensions:
+    ExampleAudio: true
+  priority:
+    audio: [ExampleAudio, DLsite]
+```
+
+回退到不支持扩展的旧版本时，恢复先前的配置备份，或移除 `website.extensions` 和优先级中的扩展站点名。
 
 ### priority
 
@@ -1189,12 +1203,12 @@ if (Math.Abs(options.MinRelevanceScore - 0.3) < 0.001)
 - **说明**: 识别策略
 - **使用位置**: 媒体识别服务
 - **策略说明**:
-  - `Auto`: 自动选择最佳策略
-  - `Manual`: 仅手动识别
-  - `Hybrid`: 混合策略
-  - `ForceRefresh`: 强制刷新，忽略缓存
-  - `CacheOnly`: 仅使用缓存
-  - `Quick`: 快速识别
+  - `Auto` 按配置顺序尝试。显式指定站点时仅查该站。
+  - `Manual` 要求站点和对应的 ID，适用于单项识别。
+  - `Hybrid` 优先尝试指定站点，失败时按覆盖列表或分类优先级继续。
+  - `ForceRefresh` 绕过已有记录和缓存读取。
+  - `CacheOnly` 仅查本地，未命中也不联网。
+  - `Quick` 依次查询各站点，使用配置的 `timeout_seconds`。
 - **示例**:
   ```yaml
   strategy: Auto

@@ -1,8 +1,8 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并、五类媒体转换、保存后恢复和扫描与监控并发保护。E2 的搜索缓存、图片恢复与向量同步已提前实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-c3-第四批分支验证)。
+**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并、五类媒体转换、保存后恢复和扫描与监控并发保护。E1 已统一站点注册、ID 校验、识别策略和两端通用选项。E2 的搜索缓存、图片恢复与向量同步已提前实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-e1-第一批分支验证)。
 
-**接下来**　按 E1 的计划整理站点名称、支持分类、ID 示例与验证规则。先接入第四个模拟站点，验证识别与两端通用选项能共用注册信息。保留现有 YAML、数据库和待入库 JSON。
+**接下来**　E1 第二批先迁移 Steam 的 JSON 返回值。用离线样本核对按 ID 查询、文件名搜索、语言地区、缓存与预览，随后再迁移 Bangumi 和 DLsite。保留已有的配置键、数据库和待入库 JSON。
 
 **发布前**　仍需处理 ImageSharp 的安全公告，并补测真实挂载故障、文件监控缓冲区溢出、原生安装包及整个桌面应用在保存期间退出等场景。完成后再按照第 8 节安排发布。
 
@@ -258,20 +258,20 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 ### E1　新增站点只改必要文件
 
-把站点名称、支持分类、ID 示例、验证规则和启用状态随站点一起注册。让 [ID 校验器](../../NineKgTools.Core/Core/Models/Identification/IWebsiteIdValidator.cs)、[Web 设置](../../NineKgTools.Web/Pages/Websites/WebsitePage.razor.cs)和[桌面设置](../../NineKgTools.Desktop/Views/Pages/WebsitesPage.axaml)共享通用元数据。站点特有凭证仍由宿主按需展示。
+**第一批已完成**　[站点声明](../../NineKgTools.Core/Core/Services/Websites/WebsiteDefinition.cs)提供名称、分类、ID 示例、验证规则和开关。每个宿主从自己的依赖注入容器生成[站点目录](../../NineKgTools.Core/Core/Services/Websites/WebsiteCatalog.cs)。[Web](../../NineKgTools.Web/Pages/Websites/WebsitePage.razor)和[桌面](../../NineKgTools.Desktop/Views/Pages/WebsitesPage.axaml)据此显示卡片、可用分类和识别选项，凭证与品牌素材留在各自的专属控件中。[第四个模拟站点](../../NineKgTools.Desktop.Tests/ExampleWebsite.cs)只在测试中注册。
 
-按站点替换返回值，保留分类优先级、首个成功即停止和每站诊断。先迁一个 JSON 站点，再迁另一个，最后处理 DLsite 的 HTML 特有逻辑。同步 `GetMediaInfo` 和公开 `PriorityQueue` 的 `SearchMediaAsync` 在仓库中未找到消费者。删除前核对外部调用，必要时保留一个兼容版本并标明迁移方式。
+**后续工作**　按站点替换返回值，保留分类优先级、首个成功即停止和每站诊断。先迁一个 JSON 站点，再迁另一个，最后处理 DLsite 的 HTML 特有逻辑。同步 `GetMediaInfo` 和公开 `PriorityQueue` 的 `SearchMediaAsync` 在仓库中未找到消费者。删除前核对外部调用，必要时保留一个兼容版本并标明迁移方式。
 
-| 现有识别选项 | 应明确的行为 |
+| 现有识别选项 | 第一批已验证的行为 |
 |---|---|
-| `Auto` | 按类型和配置顺序尝试，尊重禁用项与指定站点限制 |
+| `Auto` | 有指定站点时只查该站。未指定时按分类和配置顺序查询，跳过停用项 |
 | `Manual` | 限定用户选择的目标。ID 不合法时直接反馈，确认前不入库 |
 | `Hybrid` | 先按指定信息尝试，失败后按明示的允许范围回退，记录原因 |
 | `ForceRefresh / SkipCache` | 绕过旧匹配结果，保留本地身份与原记录，确认后更新 |
 | `CacheOnly` | 命中才返回，无键、未命中或与跳过缓存配置冲突时均不联网 |
-| `Quick` | 先用测试固定实际行为和超时配置。未实现的并行语义不写入承诺 |
+| `Quick` | 按设置的单站超时顺序查询。快速构造方法默认 10 秒 |
 
-以上为目标行为。保留 YAML 名称、枚举兼容、站点开关和优先级。识别策略决定如何获取资料，调用来源与用户决定如何保存。引入第四个模拟站点，自动发现、校验和两端通用选项通过即可验收。
+现有站点保留 YAML 名称、枚举、开关和优先级。只有切换扩展站点才需要 `website.extensions`。回退旧版本前恢复备份的配置，或删除该键和优先级里旧版不认识的站点名。识别策略决定如何获取资料，调用来源与用户决定如何保存。
 
 ### E2　查找、图片与向量
 
