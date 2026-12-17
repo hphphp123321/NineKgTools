@@ -39,28 +39,11 @@ public sealed class SteamWebsiteTests : LibraryFixture
         }}}
         """;
 
-    private sealed class Responses : HttpMessageHandler
+    private readonly WebsiteResponses _responses = new()
     {
-        public List<Uri> Requests { get; } = [];
-        public Func<Uri, CancellationToken, Task<string>> Reply { get; set; } = (url, _) =>
-            Task.FromResult(url.Host == "steamcommunity.com" ? Search : Game);
+        Reply = (url, _) => Task.FromResult(url.Host == "steamcommunity.com" ? Search : Game)
+    };
 
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-        {
-            var uri = request.RequestUri!;
-            Requests.Add(uri);
-            return new HttpResponseMessage { Content = new StringContent(await Reply(uri, ct)) };
-        }
-    }
-
-    private sealed class OfflineHttp(Config config, Responses responses) : HttpService(config), IDisposable
-    {
-        private readonly HttpClient _client = new(responses);
-        public override HttpClient GetDefaultHttpClient() => _client;
-        public void Dispose() => _client.Dispose();
-    }
-
-    private readonly Responses _responses = new();
     private Config Config => Root.GetRequiredService<Config>();
     private IdentificationCacheService Cache => Root.GetRequiredService<IdentificationCacheService>();
 
@@ -69,7 +52,7 @@ public sealed class SteamWebsiteTests : LibraryFixture
         config.Website.Priority.Game = ["Steam"];
         config.TagMatching.EnableFuzzyMatching = false;
         services.RemoveAll<HttpService>();
-        services.AddSingleton<HttpService>(_ => new OfflineHttp(config, _responses));
+        services.AddSingleton<HttpService>(_ => new OfflineWebsiteHttp(config, _responses));
         services.AddScoped<IWebsite, SteamService>();
     }
 
