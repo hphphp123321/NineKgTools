@@ -196,7 +196,7 @@ public class FilesService
         var media = await services.GetRequiredService<MediaService>().GetMediaAsync(existing.MediaId)
             ?? throw new MediaConflictException("媒体已被删除，请刷新后重试。");
         media.CacheOnly = cacheOnly;
-        if (!cacheOnly) await services.GetRequiredService<ImageService>().EnsureMediaImagesAsync(media);
+        if (!cacheOnly) await services.GetRequiredService<ImageService>().EnsureMediaImagesAsync(media, ct);
         return media;
     }
 

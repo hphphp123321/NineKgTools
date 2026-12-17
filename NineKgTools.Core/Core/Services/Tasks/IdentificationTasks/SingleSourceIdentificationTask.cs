@@ -10,6 +10,7 @@ using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Models.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Images;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Tasks.Diagnostics;
@@ -109,6 +110,8 @@ public class SingleSourceIdentificationTask : IIdentificationTask
                 string message;
                 if (outcome is IdentificationOutcome.Existing existing)
                 {
+                    await scope.ServiceProvider.GetRequiredService<ImageService>()
+                        .RestoreLocalImagesAsync(existing.MediaId, cancellationToken);
                     data["mediaId"] = existing.MediaId;
                     data["title"] = existing.Title;
                     data["mediaType"] = existing.MediaType;
