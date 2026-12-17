@@ -1,8 +1,5 @@
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
-using NineKgTools.Core.Models.Media;
-using NineKgTools.Core.Models.Media.Audio;
-using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Tasks.Interfaces;
 using NineKgTools.Core.Services.Websites;
@@ -10,7 +7,7 @@ using NineKgTools.Core.Services.Websites;
 namespace NineKgTools.Desktop.Tests;
 
 /// <summary>只注册在测试宿主中，不访问网络。</summary>
-public sealed class ExampleWebsite(Config config) : WebsiteProvider(config, ExampleWebsite.Site)
+public sealed class ExampleWebsite(Config config) : MetadataWebsiteProvider(config, ExampleWebsite.Site)
 {
     public static WebsiteDefinition Site { get; } = new("ExampleAudio", [TopCategory.Audio], new ExampleId());
 
@@ -22,16 +19,17 @@ public sealed class ExampleWebsite(Config config) : WebsiteProvider(config, Exam
         public string GetIdExample() => "EA-123";
     }
 
-    public override Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? mediaSource,
+    public override Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult<MediaBase?>(new AudioMedia
+        if (!Site.IsValidId(query.ExternalId)) return Task.FromResult<WorkMetadata?>(null);
+        var category = StaticCategories.OtherAudio;
+        var audio = new WorkDetails.Audio([], [], [], [], []);
+        return Task.FromResult<WorkMetadata?>(new WorkMetadata(Name, query.ExternalId, $"Example album {query.ExternalId}", audio)
         {
-            Source = mediaSource, Title = $"Example album {id}", Category = StaticCategories.OtherAudio
+            CategoryId = category.Id, CategoryName = category.Name, Category = category.TopCategory,
+            Summary = "", Description = ""
         });
     }
-
-    public override Task<MediaBase?> GetMediaInfoAsync(MediaSource mediaSource, IProgressReporter? progressReporter = null,
-        CancellationToken cancellationToken = default) => Task.FromResult<MediaBase?>(null);
 }

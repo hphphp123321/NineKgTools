@@ -8,6 +8,8 @@ namespace NineKgTools.Core.Models.Identification;
 /// <summary>站点可共享的作品资料。路径、入口、收藏、入库时间和跟踪实体只属于本次操作。</summary>
 public sealed record WorkMetadata(string Website, string? ExternalId, string Title, WorkDetails Details)
 {
+    // 固定本次请求使用的地区和语言，避免请求结束时配置已变更。
+    public WebsiteLocale? Locale { get; init; }
     public required int CategoryId { get; init; }
     public required string CategoryName { get; init; }
     public required TopCategory Category { get; init; }
@@ -27,6 +29,8 @@ public sealed record WorkMetadata(string Website, string? ExternalId, string Tit
     public ImmutableArray<string> RelatedTitles { get; init; } = [];
     public ImmutableDictionary<string, string> Infos { get; init; } = ImmutableDictionary<string, string>.Empty;
 }
+
+public sealed record WebsiteLocale(string CountryCode, string Language);
 
 public sealed record WorkImage(string Name, Uri? Url, ImmutableArray<byte>? Content, string? Hash, int Width, int Height);
 public sealed record WorkTag(string Name, string? Description, string? Group);

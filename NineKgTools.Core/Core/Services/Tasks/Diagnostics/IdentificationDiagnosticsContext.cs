@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Models.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.Interfaces;
@@ -87,16 +88,22 @@ public static class IdentificationDiagnosticsContext
         return attempt;
     }
 
-    /// <summary>
-    /// 在 SafeInvokeWebsiteAsync 调用结束后调用：根据返回媒体 / 异常 / null，定型 attempt。
-    /// 注意：网站特定 ID / 得分应由实现类通过 <see cref="MarkChosen"/> 显式上报；
-    /// 本方法只在调用方未上报、且 media 非 null 时退化用 media.Title 作为 ResultTitle。
-    /// </summary>
+    internal static void EndLookup(WebsiteAttemptDiagnostic? attempt, WorkMetadata? work)
+    {
+        if (attempt == null) return;
+        attempt.ResultId ??= work?.ExternalId;
+        CompleteAttempt(attempt, work?.Title, null, null);
+    }
+
     public static void EndAttempt(
         WebsiteAttemptDiagnostic? attempt,
         Models.Media.MediaBase? media,
         Exception? exception,
-        string? noMatchReason = null)
+        string? noMatchReason = null) =>
+        CompleteAttempt(attempt, media?.Title, exception, noMatchReason);
+
+    private static void CompleteAttempt(WebsiteAttemptDiagnostic? attempt, string? title,
+        Exception? exception, string? noMatchReason)
     {
         if (attempt == null) return;
         var ctx = Current;
@@ -107,12 +114,12 @@ public static class IdentificationDiagnosticsContext
             attempt.Status = WebsiteAttemptStatus.Exception;
             attempt.Reason = exception.Message;
         }
-        else if (media != null)
+        else if (title != null)
         {
             attempt.Status = WebsiteAttemptStatus.Success;
             // 若 IWebsite 实现没显式调 MarkChosen，则至少把命中标题填上
             if (string.IsNullOrEmpty(attempt.ResultTitle))
-                attempt.ResultTitle = media.Title;
+                attempt.ResultTitle = title;
             // 注意：FinalChoice 是计算属性（找 Status==Success/CacheHit 的第一条），无需在此手动赋值
         }
         else

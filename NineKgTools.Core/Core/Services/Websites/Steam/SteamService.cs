@@ -1,7 +1,7 @@
+using System.Globalization;
 using System.Text.Json;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
-using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Http;
@@ -9,7 +9,6 @@ using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Core.Services.Tasks.Interfaces;
 using NineKgTools.Core.Services.Websites.Steam.Models;
-using Serilog;
 
 namespace NineKgTools.Core.Services.Websites.Steam;
 
@@ -17,10 +16,9 @@ namespace NineKgTools.Core.Services.Websites.Steam;
 /// Steam网站服务，通过公开Storefront API获取游戏数据
 /// </summary>
 public partial class SteamService(Config config, HttpService http, TagService tagService, MediaNameSplitterService splitterService)
-    : WebsiteProvider(config, SteamService.Site)
+    : MetadataWebsiteProvider(config, SteamService.Site)
 {
     private readonly SteamSearch _steamSearch = new(config, http, splitterService);
-    private readonly MediaNameSplitterService _splitterService = splitterService;
 
     private const string StorefrontBaseUrl = "https://store.steampowered.com/api";
 
@@ -28,178 +26,63 @@ public partial class SteamService(Config config, HttpService http, TagService ta
         [TopCategory.Game, TopCategory.Unknown],
         new SteamIdValidator(), Settings: static website => website.Steam);
 
-    private string Language => string.IsNullOrWhiteSpace(Settings.Steam.Language)
-        ? "schinese"
-        : Settings.Steam.Language;
-
-    private string CountryCode => string.IsNullOrWhiteSpace(Settings.Steam.CountryCode)
-        ? "us"
-        : Settings.Steam.CountryCode;
-
-    public override async Task<MediaBase?> GetMediaInfoAsync(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    public override async Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query,
+        IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
-        if (progressReporter != null)
+        var locale = Settings.Steam.GetLocale();
+        int appId;
+        if (query.ExternalId is { } id)
         {
-            await progressReporter.DebugAsync($"[Steam] 开始解析: {Path.GetFileName(mediaSource.FullPath)}");
-        }
-
-        var appId = await SearchAppIdBySourceAsync(mediaSource, progressReporter, cancellationToken);
-        if (appId == 0)
-        {
-            if (progressReporter != null)
+            if (!SteamIdValidator.TryParse(id.Trim(), out appId))
             {
-                await progressReporter.DebugAsync("[Steam] 未搜索到匹配的AppID");
+                if (progressReporter != null) await progressReporter.WarningAsync("[Steam] AppID 格式无效");
+                return null;
             }
-            return null;
         }
-
-        return await GetMediaInfoByAppIdAsync(appId, mediaSource, progressReporter, cancellationToken);
-    }
-
-    public override async Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (progressReporter != null)
+        else
         {
-            await progressReporter.DebugAsync($"[Steam] 通过AppID获取: {id}");
+            if (progressReporter != null) await progressReporter.DebugAsync($"[Steam] 开始解析: {query.FileName}");
+            var candidates = await _steamSearch.SearchCandidatesAsync(query.FileName, cancellationToken);
+            appId = await SteamSearch.ChooseAppIdAsync(candidates);
+            if (appId == 0) return null;
         }
 
-        if (!int.TryParse(id, out var appId) || appId <= 0)
-        {
-            Log.Warning("Steam AppID 格式无效: {Id}", id);
-            if (progressReporter != null)
-            {
-                await progressReporter.WarningAsync($"[Steam] AppID格式无效: {id}");
-            }
-            return null;
-        }
-
-        mediaSource ??= MediaSourceFactory.Create();
-        return await GetMediaInfoByAppIdAsync(appId, mediaSource, progressReporter, cancellationToken);
-    }
-
-    public override async Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var results = await _steamSearch.SearchAppsAsync(mediaSource, cancellationToken);
-        if (results == null || results.Count == 0) return new PriorityQueue<MediaSearchResult, double>();
-
-        var name = Path.GetFileNameWithoutExtension(mediaSource.FullPath);
-        var keywords = await _splitterService.ExtractKeywordsAsync(name, cancellationToken);
-        return _steamSearch.GeneratePriorityQueueWithRelevanceScoring(results, keywords);
-    }
-
-    #region 私有方法
-
-    /// <summary>
-    /// 根据媒体源搜索并返回最佳匹配的 AppID
-    /// </summary>
-    private async Task<int> SearchAppIdBySourceAsync(MediaSource mediaSource, IProgressReporter? progressReporter, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var results = await _steamSearch.SearchAppsAsync(mediaSource, cancellationToken);
-        if (results == null || results.Count == 0)
-        {
-            if (progressReporter != null)
-            {
-                await progressReporter.DebugAsync("[Steam] 搜索无结果");
-            }
-            return 0;
-        }
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[Steam] 搜索到 {results.Count} 条结果");
-        }
-
-        var appId = await _steamSearch.MatchAppIdByName(results, mediaSource.GetFileName(), cancellationToken);
-        if (appId != 0 && progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[Steam] 匹配到AppID: {appId}");
-        }
-
-        return appId;
-    }
-
-    /// <summary>
-    /// 通过 AppID 调用 Steam Storefront appdetails 接口并映射为 GameMedia
-    /// </summary>
-    private async Task<MediaBase?> GetMediaInfoByAppIdAsync(int appId, MediaSource mediaSource, IProgressReporter? progressReporter, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var data = await FetchAppDetailsAsync(appId, cancellationToken);
+        if (progressReporter != null) await progressReporter.DebugAsync($"[Steam] 获取 AppID {appId} 的详情");
+        var data = await FetchAppDetailsAsync(appId, locale, cancellationToken);
         if (data == null)
         {
-            Log.Warning("Steam appdetails 返回为空, appId={AppId}", appId);
-            if (progressReporter != null)
-            {
-                await progressReporter.WarningAsync($"[Steam] 未获取到AppID {appId} 的详情");
-            }
+            if (progressReporter != null) await progressReporter.DebugAsync($"[Steam] AppID {appId} 没有可用的游戏详情");
             return null;
         }
 
-        if (!string.Equals(data.Type, "game", StringComparison.OrdinalIgnoreCase))
-        {
-            Log.Debug("Steam AppID {AppId} 的类型为 {Type}，不是游戏，跳过", appId, data.Type);
-            if (progressReporter != null)
-            {
-                await progressReporter.DebugAsync($"[Steam] AppID {appId} 类型为 {data.Type}，非游戏，跳过");
-            }
-            return null;
-        }
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[Steam] 获取到条目: {data.Name}");
-        }
-
-        return await ConvertAppDataToGameMediaAsync(data, mediaSource, progressReporter, cancellationToken);
+        return await CreateGameAsync(data, locale, progressReporter, cancellationToken);
     }
 
-    /// <summary>
-    /// 调用 Steam appdetails 接口获取单个 app 的详情
-    /// </summary>
-    private async Task<SteamAppData?> FetchAppDetailsAsync(int appId, CancellationToken cancellationToken)
+    public override Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource,
+        CancellationToken cancellationToken = default) =>
+        _steamSearch.SearchCandidatesAsync(mediaSource.GetFileName(), cancellationToken);
+
+    private async Task<SteamAppData?> FetchAppDetailsAsync(int appId, WebsiteLocale locale, CancellationToken ct)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var url = $"{StorefrontBaseUrl}/appdetails?appids={appId}&cc={CountryCode}&l={Language}";
-        var response = await http.Get(url, cancellationToken: cancellationToken);
+        ct.ThrowIfCancellationRequested();
+        var key = appId.ToString(CultureInfo.InvariantCulture);
+        var url = $"{StorefrontBaseUrl}/appdetails?appids={key}&cc={Uri.EscapeDataString(locale.CountryCode)}&l={Uri.EscapeDataString(locale.Language)}";
+        var response = await http.Get(url, cancellationToken: ct);
+        ct.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(response))
-        {
-            Log.Warning("Steam appdetails 无响应: {Url}", url);
-            return null;
-        }
+            throw new InvalidDataException($"Steam AppID {key} 的详情响应为空");
 
-        try
-        {
-            var envelope = JsonSerializer.Deserialize<Dictionary<string, SteamAppDetailsEntry>>(response);
-            if (envelope == null || !envelope.TryGetValue(appId.ToString(), out var entry))
-            {
-                Log.Warning("Steam appdetails 响应中未找到 AppID {AppId}", appId);
-                return null;
-            }
+        var envelope = JsonSerializer.Deserialize<Dictionary<string, SteamAppDetailsEntry>>(response);
+        if (envelope?.GetValueOrDefault(key) is not { } entry)
+            throw new JsonException($"Steam 详情缺少 AppID {key} 对应的条目");
 
-            if (!entry.Success || entry.Data == null)
-            {
-                Log.Warning("Steam appdetails 返回 success=false, AppID={AppId} (可能当前区域不可见，尝试更换 country_code)", appId);
-                return null;
-            }
-
-            return entry.Data;
-        }
-        catch (Exception e)
-        {
-            Log.Error(e, "解析Steam appdetails 响应失败, url: {Url}", url);
-            return null;
-        }
+        // 明确的不可用和非游戏按未命中处理。损坏的响应不能形成候选或污染其他作品的缓存。
+        if (!entry.Success) return null;
+        if (entry.Data is not { } data || data.SteamAppid != appId || string.IsNullOrWhiteSpace(data.Type))
+            throw new JsonException($"Steam AppID {key} 的详情缺失或编号不一致");
+        if (!string.Equals(data.Type, "game", StringComparison.OrdinalIgnoreCase)) return null;
+        if (string.IsNullOrWhiteSpace(data.Name)) throw new JsonException($"Steam AppID {key} 缺少游戏名称");
+        return data;
     }
-
-    #endregion
 }

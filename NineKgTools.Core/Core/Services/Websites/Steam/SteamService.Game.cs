@@ -1,11 +1,10 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using HtmlAgilityPack;
 using NineKgTools.Core.Models.Categories;
-using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Game;
-using NineKgTools.Core.Models.Media.Source;
-using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Services.Tasks.Interfaces;
 using NineKgTools.Core.Services.Websites.Steam.Models;
 using Serilog;
@@ -14,181 +13,83 @@ namespace NineKgTools.Core.Services.Websites.Steam;
 
 public partial class SteamService
 {
-    /// <summary>
-    /// 将 Steam appdetails 返回的数据映射为 GameMedia
-    /// </summary>
-    private async Task<GameMedia> ConvertAppDataToGameMediaAsync(
-        SteamAppData data,
-        MediaSource mediaSource,
-        IProgressReporter? progressReporter,
-        CancellationToken cancellationToken)
+    private async Task<WorkMetadata> CreateGameAsync(SteamAppData data, WebsiteLocale locale,
+        IProgressReporter? reporter, CancellationToken ct)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[Steam/Game] 转换游戏: {data.Name}");
-        }
-
-        // Summary / Description（去 HTML 标签）
-        var summary = CleanHtml(data.ShortDescription) ?? "暂无简介";
-        var description = CleanHtml(data.DetailedDescription ?? data.AboutTheGame) ?? "暂无描述";
-
-        // 发售日期
-        DateTime? releaseDate = ParseReleaseDate(data.ReleaseDate?.Date);
-        if (progressReporter != null && releaseDate != null)
-        {
-            await progressReporter.DebugAsync($"[Steam/Game] 发售日期: {releaseDate:yyyy-MM-dd}");
-        }
-
-        // 海报（header_image）
-        Image? poster = null;
-        if (!string.IsNullOrWhiteSpace(data.HeaderImage) && Uri.TryCreate(data.HeaderImage, UriKind.Absolute, out var headerUri))
-        {
-            poster = new Image(headerUri);
-        }
-
-        // 截图
-        var pictures = new List<Image>();
-        if (data.Screenshots != null)
-        {
-            foreach (var ss in data.Screenshots)
-            {
-                var url = ss.PathFull ?? ss.PathThumbnail;
-                if (!string.IsNullOrWhiteSpace(url) && Uri.TryCreate(url, UriKind.Absolute, out var picUri))
-                {
-                    pictures.Add(new Image(picUri));
-                }
-            }
-        }
-
-        // 链接
-        var storeUrl = $"https://store.steampowered.com/app/{data.SteamAppid}";
-        var links = new List<Uri> { new(storeUrl) };
-        if (!string.IsNullOrWhiteSpace(data.Website) && Uri.TryCreate(data.Website, UriKind.Absolute, out var siteUri))
-        {
-            links.Add(siteUri);
-        }
-
-        // 标签（genres + categories 合并走 TagService）
-        var tags = await ParseTagsAsync(data, progressReporter, cancellationToken);
-
-        // 评分（metacritic 0-100 → 0-5）
-        var rating = 0f;
-        if (data.Metacritic != null && data.Metacritic.Score > 0)
-        {
-            rating = data.Metacritic.Score / 20f;
-        }
-
-        // Category
+        ct.ThrowIfCancellationRequested();
+        var appId = data.SteamAppid.ToString(CultureInfo.InvariantCulture);
         var category = data.Categories is { Count: > 0 }
             ? InferGameCategory(data.Genres, data.Categories)
             : StaticCategories.OtherGame;
 
-        var gameMedia = new GameMedia
-        {
-            Title = data.Name,
-            Category = category,
-            Source = mediaSource,
-            Summary = summary,
-            Description = description,
-            Poster = poster,
-            Pictures = pictures,
-            Links = links,
-            Tags = tags,
-            Rating = rating,
-            StoreDate = DateTime.Now,
-            ReleaseDate = releaseDate,
-            Size = mediaSource.GetSize()
-        };
+        var platforms = ImmutableArray.CreateBuilder<Platform>();
+        if (data.Platforms?.Windows == true) platforms.Add(Platform.Windows);
+        if (data.Platforms?.Mac == true) platforms.Add(Platform.Mac);
+        if (data.Platforms?.Linux == true) platforms.Add(Platform.Linux);
+        var game = new WorkDetails.Game(platforms.ToImmutable(), [], [], [], [], []);
 
-        // Developers → Circle（首位作开发商），其余落 Infos
+        var links = ImmutableArray.CreateBuilder<Uri>();
+        links.Add(new Uri($"https://store.steampowered.com/app/{appId}"));
+        if (Uri.TryCreate(data.Website, UriKind.Absolute, out var website)) links.Add(website);
+
+        var infos = ImmutableDictionary.CreateBuilder<string, string>();
+        infos["SteamAppId"] = appId;
+        WorkCircle? developer = null;
         if (data.Developers is { Count: > 0 })
         {
-            gameMedia.Circle = new Circle { Name = data.Developers[0] };
-            gameMedia.Infos["Developers"] = string.Join(", ", data.Developers);
-            if (progressReporter != null)
-            {
-                await progressReporter.DebugAsync($"[Steam/Game] 开发商: {gameMedia.Circle.Name}");
-            }
+            developer = new WorkCircle(data.Developers[0], [], null, null, null);
+            infos["Developers"] = string.Join(", ", data.Developers);
         }
-
-        // Publishers → Infos
-        if (data.Publishers is { Count: > 0 })
+        if (data.Publishers is { Count: > 0 }) infos["Publishers"] = string.Join(", ", data.Publishers);
+        var rating = 0f;
+        if (data.Metacritic is { Score: > 0 } review)
         {
-            gameMedia.Infos["Publishers"] = string.Join(", ", data.Publishers);
+            infos["Metacritic"] = review.Score.ToString(CultureInfo.InvariantCulture);
+            rating = review.Score / 20f;
         }
 
-        // SteamAppId 落 Infos 便于后续反查
-        gameMedia.Infos["SteamAppId"] = data.SteamAppid.ToString();
+        var tags = await ParseTagsAsync(data, ct);
+        if (reporter != null)
+            await reporter.DebugAsync($"[Steam/Game] {data.Name}，平台 {string.Join(", ", game.Platforms)}，标签 {tags.Length} 个");
 
-        // Metacritic 评分
-        if (data.Metacritic != null && data.Metacritic.Score > 0)
+        ct.ThrowIfCancellationRequested();
+        return new WorkMetadata(Name, appId, data.Name, game)
         {
-            gameMedia.Infos["Metacritic"] = data.Metacritic.Score.ToString();
-        }
-
-        // 支持平台
-        if (data.Platforms != null)
-        {
-            if (data.Platforms.Windows) gameMedia.Platforms.Add(Platform.Windows);
-            if (data.Platforms.Mac) gameMedia.Platforms.Add(Platform.Mac);
-            if (data.Platforms.Linux) gameMedia.Platforms.Add(Platform.Linux);
-            if (progressReporter != null)
-            {
-                await progressReporter.DebugAsync($"[Steam/Game] 平台: {string.Join(", ", gameMedia.Platforms)}");
-            }
-        }
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[Steam/Game] 标签: {string.Join(", ", tags.Select(t => t.Name))}");
-        }
-
-        return gameMedia;
+            Locale = locale,
+            CategoryId = category.Id,
+            CategoryName = category.Name,
+            Category = category.TopCategory,
+            Summary = CleanHtml(data.ShortDescription) ?? "暂无简介",
+            Description = CleanHtml(data.DetailedDescription ?? data.AboutTheGame) ?? "暂无描述",
+            ReleaseDate = ParseReleaseDate(data.ReleaseDate?.Date),
+            Poster = ImageFromUrl(data.HeaderImage),
+            Pictures = [.. (data.Screenshots ?? []).Select(s => ImageFromUrl(s.PathFull) ?? ImageFromUrl(s.PathThumbnail))
+                .OfType<WorkImage>()],
+            Links = links.ToImmutable(),
+            Tags = tags,
+            Circle = developer,
+            Infos = infos.ToImmutable(),
+            Rating = rating
+        };
     }
 
-    /// <summary>
-    /// 解析 genres + categories → Tag 列表
-    /// </summary>
-    private async Task<List<Tag>> ParseTagsAsync(SteamAppData data, IProgressReporter? progressReporter, CancellationToken cancellationToken)
+    private static WorkImage? ImageFromUrl(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) ? new WorkImage("", uri, null, null, 0, 0) : null;
+
+    private async Task<ImmutableArray<WorkTag>> ParseTagsAsync(SteamAppData data, CancellationToken ct)
     {
-        var tags = new List<Tag>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        async Task TryAdd(string name)
+        var names = (data.Genres ?? []).Select(g => g.Description)
+            .Concat((data.Categories ?? []).Select(c => c.Description))
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        var tags = ImmutableArray.CreateBuilder<WorkTag>();
+        foreach (var name in names)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (string.IsNullOrWhiteSpace(name) || !seen.Add(name)) return;
+            ct.ThrowIfCancellationRequested();
             var tag = await tagService.GetTagByNameAsync(name);
-            if (tag != null)
-            {
-                tags.Add(tag);
-            }
+            if (tag != null) tags.Add(new WorkTag(tag.Name, tag.Description, tag.TopTag?.Name));
         }
-
-        if (data.Genres != null)
-        {
-            foreach (var g in data.Genres)
-            {
-                await TryAdd(g.Description);
-            }
-        }
-
-        if (data.Categories != null)
-        {
-            foreach (var c in data.Categories)
-            {
-                await TryAdd(c.Description);
-            }
-        }
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[Steam/Game] 解析标签 {tags.Count} 个");
-        }
-
-        return tags;
+        return tags.ToImmutable();
     }
 
     /// <summary>
@@ -286,7 +187,7 @@ public partial class SteamService
         }
 
         // 仅有年份 "2024"
-        if (Regex.IsMatch(date, @"^\d{4}$") && int.TryParse(date, out var year))
+        if (Regex.IsMatch(date, @"^\d{4}$") && int.TryParse(date, out var year) && year > 0)
         {
             return new DateTime(year, 1, 1);
         }

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
@@ -37,9 +38,26 @@ public class SteamSearch
     public async Task<List<MediaSearchResult>?> SearchAppsAsync(MediaSource mediaSource, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
         var name = Path.GetFileNameWithoutExtension(mediaSource.FullPath);
         var keywords = await _splitterService.ExtractKeywordsAsync(name, cancellationToken);
+        return await SearchAppsAsync(name, keywords, cancellationToken);
+    }
+
+    internal async Task<PriorityQueue<MediaSearchResult, double>> SearchCandidatesAsync(
+        string fileName, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var name = Path.GetFileNameWithoutExtension(fileName);
+        // 搜索和评分复用同一份关键词，避免重复分词或请求 AI。
+        var keywords = await _splitterService.ExtractKeywordsAsync(name, cancellationToken);
+        var results = await SearchAppsAsync(name, keywords, cancellationToken);
+        return GeneratePriorityQueueWithRelevanceScoring(results ?? [], keywords);
+    }
+
+    private async Task<List<MediaSearchResult>?> SearchAppsAsync(
+        string name, MediaKeywords keywords, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         IdentificationDiagnosticsContext.RecordKeywords(keywords);
         await IdentificationDiagnosticsContext.DebugAsync(
             $"[Steam] 关键词解析: 主={keywords.PrimaryKeyword}" +
@@ -105,6 +123,7 @@ public class SteamSearch
 
         // 去重 + 转为 MediaSearchResult
         var mediaResults = allResults
+            .Where(r => SteamIdValidator.TryParse(r.Appid, out _) && !string.IsNullOrWhiteSpace(r.Name))
             .GroupBy(r => r.Appid)
             .Select(g => g.First())
             .Select(r => ToMediaSearchResult(r, bestSearchKey))
@@ -122,22 +141,12 @@ public class SteamSearch
 
         var url = SearchEndpoint + Uri.EscapeDataString(query);
         var response = await _http.Get(url, cancellationToken: cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(response))
-        {
-            Log.Warning("Steam搜索请求无响应: {Url}", url);
-            return null;
-        }
+            throw new InvalidDataException("Steam 搜索返回空响应");
 
-        try
-        {
-            var results = JsonSerializer.Deserialize<List<SteamSearchAppResult>>(response);
-            return results;
-        }
-        catch (Exception e)
-        {
-            Log.Error(e, "解析Steam搜索结果失败, url: {Url}", url);
-            return null;
-        }
+        return JsonSerializer.Deserialize<List<SteamSearchAppResult>>(response)
+            ?? throw new JsonException("Steam 搜索缺少结果列表");
     }
 
     /// <summary>
@@ -201,7 +210,11 @@ public class SteamSearch
 
         var keywords = await _splitterService.ExtractKeywordsAsync(name, cancellationToken);
         var pq = GeneratePriorityQueueWithRelevanceScoring(searchResultList, keywords);
+        return await ChooseAppIdAsync(pq);
+    }
 
+    internal static async Task<int> ChooseAppIdAsync(PriorityQueue<MediaSearchResult, double> pq)
+    {
         if (!pq.TryPeek(out var top, out var negPriority))
         {
             await IdentificationDiagnosticsContext.DebugAsync("[Steam] 评分后无候选可选");
@@ -210,7 +223,7 @@ public class SteamSearch
         IdentificationDiagnosticsContext.MarkChosen(top.Id, top.Title, -negPriority);
         await IdentificationDiagnosticsContext.DebugAsync(
             $"[Steam] 选中候选: AppID={top.Id} (得分 {(-negPriority):F3}) {top.Title}");
-        return int.TryParse(top.Id, out var appId) ? appId : 0;
+        return SteamIdValidator.TryParse(top.Id, out var appId) ? appId : 0;
     }
 
     private static MediaSearchResult ToMediaSearchResult(SteamSearchAppResult src, string searchKey)
@@ -222,7 +235,7 @@ public class SteamSearch
             Title = src.Name,
             Url = $"https://store.steampowered.com/app/{src.Appid}",
             Category = StaticCategories.OtherGame,
-            Poster = string.IsNullOrEmpty(src.Logo) ? null : new Image(new Uri(src.Logo))
+            Poster = Uri.TryCreate(src.Logo, UriKind.Absolute, out var logo) ? new Image(logo) : null
         };
     }
 }

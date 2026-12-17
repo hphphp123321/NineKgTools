@@ -1,4 +1,5 @@
 ﻿using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using YamlDotNet.Serialization;
 
 namespace NineKgTools.Core.Services.Configs;
@@ -135,6 +136,10 @@ public class SteamConfig : IWebsiteSettings
 
     [YamlMember(Alias = "country_code", Description = "国家代码，影响价格/发行区域。禁用cn（部分游戏对CN区未开放），推荐us")]
     public string CountryCode { get; set; } = "us";
+
+    public WebsiteLocale GetLocale() => new(
+        string.IsNullOrWhiteSpace(CountryCode) ? "us" : CountryCode.Trim().ToLowerInvariant(),
+        string.IsNullOrWhiteSpace(Language) ? "schinese" : Language.Trim().ToLowerInvariant());
 
     public SteamConfig Copy()
     {

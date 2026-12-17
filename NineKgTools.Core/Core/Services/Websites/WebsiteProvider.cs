@@ -6,7 +6,7 @@ using NineKgTools.Core.Services.Tasks.Interfaces;
 
 namespace NineKgTools.Core.Services.Websites;
 
-/// <summary>从同一份站点声明提供旧接口属性。新站点只需实现异步识别。</summary>
+/// <summary>从站点声明提供旧接口属性。返回作品资料的新站点请继承 <see cref="MetadataWebsiteProvider"/>。</summary>
 public abstract class WebsiteProvider(Config config, WebsiteDefinition definition) : IWebsite
 {
     protected WebsiteConfig Settings => config.Website;

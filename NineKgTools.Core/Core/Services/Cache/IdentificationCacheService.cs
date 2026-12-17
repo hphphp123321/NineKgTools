@@ -17,6 +17,7 @@ public class IdentificationCacheService
     private readonly TimeSpan _defaultExpiration;
     private readonly Config _config;
     private long _generation;
+    internal long Generation => Interlocked.Read(ref _generation);
     
     // 统计信息
     private long _totalHits = 0;
@@ -75,14 +76,16 @@ public class IdentificationCacheService
     public Task SetAsync(string websiteName, string websiteId, MediaBase media,
         CacheSource source = CacheSource.Automatic, TimeSpan? expiration = null)
     {
-        Store(WebsiteMetadata.Capture(websiteName, websiteId, media), source, expiration);
+        var generation = Generation;
+        Store(WebsiteMetadata.Capture(websiteName, websiteId, media), source, generation, expiration);
         return Task.CompletedTask;
     }
 
-    internal void Store(WorkMetadata work, CacheSource source, TimeSpan? expiration = null)
+    internal void Store(WorkMetadata work, CacheSource source, long generation, TimeSpan? expiration = null)
     {
-        if (string.IsNullOrWhiteSpace(work.ExternalId)) return;
-        var key = GenerateCacheKey(work.Website, work.ExternalId, null);
+        if (generation != Generation || string.IsNullOrWhiteSpace(work.ExternalId)) return;
+        // 即使 Clear 恰好发生在检查与写入之间，迟到结果也只会落入旧版本。
+        var key = BuildKey(work.Website, work.ExternalId, work.Locale, generation);
         var settings = new MemoryCacheEntryOptions
         {
             SlidingExpiration = expiration ?? _defaultExpiration,
@@ -116,16 +119,23 @@ public class IdentificationCacheService
     /// <summary>
     /// 生成缓存键
     /// </summary>
-    public string GenerateCacheKey(string websiteName, string websiteId, IdentificationOptions? options)
+    public string GenerateCacheKey(string websiteName, string websiteId, IdentificationOptions? options) =>
+        BuildKey(websiteName, websiteId, null, Generation);
+
+    private string BuildKey(string websiteName, string websiteId, WebsiteLocale? requestLocale, long generation)
     {
-        // 指定 ID 的查询不受本地文件名和自定义标题影响。Steam 的请求还包含地区和语言。
+        // 作品键不包含本地文件名和自定义标题。写入时优先使用这次请求的语言地区。
         var site = websiteName.Trim().ToLowerInvariant();
-        var id = Uri.EscapeDataString(websiteId.Trim().ToLowerInvariant());
-        var steam = _config.Website?.Steam;
-        var region = string.IsNullOrWhiteSpace(steam?.CountryCode) ? "us" : steam.CountryCode;
-        var language = string.IsNullOrWhiteSpace(steam?.Language) ? "schinese" : steam.Language;
-        var variant = site == "steam" ? $":{region}:{language}".ToLowerInvariant() : "";
-        return $"identification:{Interlocked.Read(ref _generation)}:{Uri.EscapeDataString(site)}:{id}{variant}";
+        var id = websiteId.Trim().ToLowerInvariant();
+        var variant = "";
+        if (string.Equals(site, SteamIdValidator.WebsiteName, StringComparison.OrdinalIgnoreCase))
+        {
+            var locale = requestLocale ?? (_config.Website?.Steam ?? new SteamConfig()).GetLocale();
+            variant = $":{Uri.EscapeDataString(locale.CountryCode)}:{Uri.EscapeDataString(locale.Language)}";
+            if (SteamIdValidator.TryParse(id, out var appId))
+                id = appId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        return $"identification:{generation}:{Uri.EscapeDataString(site)}:{Uri.EscapeDataString(id)}{variant}";
     }
 
     public async Task WarmupAsync(Dictionary<(string website, string id), MediaBase> items)

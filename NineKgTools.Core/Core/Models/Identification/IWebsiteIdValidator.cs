@@ -73,13 +73,11 @@ public class SteamIdValidator : IWebsiteIdValidator
 {
     public const string WebsiteName = "Steam";
 
-    public bool IsValidId(string id)
-    {
-        if (string.IsNullOrWhiteSpace(id))
-            return false;
+    internal static bool TryParse(string id, out int appId) =>
+        int.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out appId)
+        && appId > 0;
 
-        return int.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var numId) && numId > 0;
-    }
+    public bool IsValidId(string id) => TryParse(id, out _);
 
     public string GetIdFormat() => "Steam AppID（纯数字）";
 

@@ -155,17 +155,30 @@ public class WebsiteService
         ct.ThrowIfCancellationRequested();
         var attempt = IdentificationDiagnosticsContext.BeginAttempt(site.Name,
             id == null ? WebsiteAttemptSource.Search : WebsiteAttemptSource.ById, id);
-        MediaBase? media;
+        var generation = _cacheService.Generation;
+        var provider = site as MetadataWebsiteProvider;
+        WorkMetadata? work;
         try
         {
             siteToken.ThrowIfCancellationRequested();
-            // 旧站点可以修改传入来源。禁止把这些修改带入后续站点或入库事务。
-            media = id == null
-                ? await site.GetMediaInfoAsync(source.Copy(), reporter, siteToken)
-                : await site.GetMediaInfoAsync(id, source.Copy(), reporter, siteToken);
-            // 有的旧站点会吞掉取消异常。提交到缓存前再次检查本次预算。
+            if (provider != null)
+            {
+                work = await provider.GetWorkAsync(WebsiteQuery.From(source, id), reporter, siteToken);
+                if (work != null && (work.Website != site.Name ||
+                    work.ExternalId != null && !site.Definition.IsValidId(work.ExternalId)))
+                    throw new InvalidDataException($"{site.Name} 返回的站点名称或作品 ID 无效");
+            }
+            else
+            {
+                // 旧接口允许修改来源。副本和实体只在兼容路径中使用。
+                var media = id == null
+                    ? await site.GetMediaInfoAsync(source.Copy(), reporter, siteToken)
+                    : await site.GetMediaInfoAsync(id, source.Copy(), reporter, siteToken);
+                siteToken.ThrowIfCancellationRequested();
+                work = media == null ? null : WebsiteMetadata.Capture(site.Name, id ?? attempt?.ResultId, media);
+            }
             siteToken.ThrowIfCancellationRequested();
-            IdentificationDiagnosticsContext.EndAttempt(attempt, media, null);
+            IdentificationDiagnosticsContext.EndLookup(attempt, work);
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
@@ -188,20 +201,20 @@ public class WebsiteService
             return new IdentificationOutcome.Unavailable($"{site.Name} 识别异常: {ex.Message}", true);
         }
 
-        if (media == null) return new IdentificationOutcome.NoMatch(source.FullPath, source.Id);
-        var work = WebsiteMetadata.Capture(site.Name, id ?? attempt?.ResultId, media);
-        if (id != null)
-            _cacheService.Store(work, options?.Strategy == IdentificationStrategy.Manual ? CacheSource.Manual : CacheSource.Automatic);
+        if (work == null) return new IdentificationOutcome.NoMatch(source.FullPath, source.Id);
+        // 新站点的搜索结果携带已核对的作品 ID。旧站点的候选诊断不能作为缓存依据。
+        if (id != null || provider != null)
+        {
+            var origin = options?.Strategy == IdentificationStrategy.Manual ? CacheSource.Manual : CacheSource.Automatic;
+            _cacheService.Store(work, origin, generation);
+        }
         return Match(work, source, options, cached: false);
     }
 
     private static IdentificationOutcome.Matched Match(WorkMetadata work, MediaSource source,
         IdentificationOptions? options, bool cached)
     {
-        var preview = work.CreatePreview();
-        preview.Source = source.Copy();
-        if (!string.IsNullOrEmpty(source.FullPath)) preview.Size = source.GetSize();
-        preview.StoreDate = DateTime.Now;
+        var preview = work.CreatePreview(source);
         preview.CacheOnly = options?.Strategy == IdentificationStrategy.CacheOnly;
         if (cached) IdentificationDiagnosticsContext.RecordCacheHit(work.Website, work.ExternalId!, preview);
         var draft = new MediaDraft(preview);

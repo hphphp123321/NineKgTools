@@ -5,6 +5,7 @@ using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Audio;
 using NineKgTools.Core.Models.Media.Game;
 using NineKgTools.Core.Models.Media.Picture;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Models.Tags;
@@ -42,6 +43,15 @@ internal static class WebsiteMetadata
             Links = [.. media.Links], RelatedTitles = [.. media.RelatedMedias.Select(m => m.Title)],
             Infos = media.Infos.ToImmutableDictionary()
         };
+    }
+
+    internal static MediaBase CreatePreview(this WorkMetadata work, MediaSource? source)
+    {
+        var preview = work.CreatePreview();
+        preview.Source = source?.Copy();
+        if (!string.IsNullOrEmpty(source?.FullPath)) preview.Size = source.GetSize();
+        preview.StoreDate = DateTime.Now;
+        return preview;
     }
 
     internal static MediaBase CreatePreview(this WorkMetadata work)

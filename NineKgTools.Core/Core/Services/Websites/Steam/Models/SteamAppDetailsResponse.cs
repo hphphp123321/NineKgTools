@@ -7,7 +7,7 @@ namespace NineKgTools.Core.Services.Websites.Steam.Models;
 /// </summary>
 public class SteamAppDetailsEntry
 {
-    [JsonPropertyName("success")]
+    [JsonRequired, JsonPropertyName("success")]
     public bool Success { get; set; }
 
     [JsonPropertyName("data")]
@@ -29,6 +29,7 @@ public class SteamAppData
     public int SteamAppid { get; set; }
 
     [JsonPropertyName("required_age")]
+    [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
     public int RequiredAge { get; set; }
 
     [JsonPropertyName("is_free")]
