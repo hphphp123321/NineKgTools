@@ -6,7 +6,11 @@ using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Audio;
+using NineKgTools.Core.Models.Media.Game;
+using NineKgTools.Core.Models.Media.Picture;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Models.Media.Text;
+using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services;
@@ -106,6 +110,86 @@ public class IdentificationWorkflowTests : LibraryFixture
         Assert.Equal(path, staged.Source.FullPath);
         Assert.True(staged.CacheOnly);
         Assert.Equal(0, Website.Calls);
+    }
+
+    [Theory]
+    [InlineData(TopCategory.Audio, "album.mp3")]
+    [InlineData(TopCategory.Game, "game.exe")]
+    [InlineData(TopCategory.Picture, "comic.jpg")]
+    [InlineData(TopCategory.Text, "book.txt")]
+    [InlineData(TopCategory.Video, "series.mp4")]
+    public async Task WebsiteMatch_PreservesTypedFieldsThroughApprovalAndReopening(TopCategory type, string filename)
+    {
+        var path = Source(filename).FullPath;
+        MediaBase metadata = type switch
+        {
+            TopCategory.Audio => new AudioMedia
+            {
+                Category = StaticCategories.Asmr, VoiceActors = [new Creator { Name = "Voice", Types = [] }]
+            },
+            TopCategory.Game => new GameMedia { Category = StaticCategories.RpgGame, Platforms = [Platform.Linux] },
+            TopCategory.Picture => new PictureMedia { Category = StaticCategories.Manga, PageNum = 43 },
+            TopCategory.Text => new TextMedia
+            {
+                Category = StaticCategories.Novel, Author = new Creator { Name = "Writer", Types = [] },
+                BookNum = 3, WordCount = 12345
+            },
+            TopCategory.Video => new VideoMedia
+            {
+                Category = StaticCategories.OtherVideo, Episodes = 12, Makers = [new Circle { Name = "Studio" }]
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(type))
+        };
+        metadata.Title = "Website title";
+        Website.RespondAsync = (source, _) =>
+        {
+            metadata.Source = source;
+            return Task.FromResult<MediaBase?>(metadata);
+        };
+
+        void Check(MediaBase item, string title)
+        {
+            Assert.Equal(title, item.Title);
+            Assert.Equal(type, item.Category.TopCategory);
+            Assert.Equal(path, item.Source?.FullPath);
+            switch (type)
+            {
+                case TopCategory.Audio:
+                    Assert.Equal("Voice", Assert.Single(Assert.IsType<AudioMedia>(item).VoiceActors!).Name);
+                    break;
+                case TopCategory.Game:
+                    Assert.Equal(Platform.Linux, Assert.Single(Assert.IsType<GameMedia>(item).Platforms!));
+                    break;
+                case TopCategory.Picture:
+                    Assert.Equal(43, Assert.IsType<PictureMedia>(item).PageNum);
+                    break;
+                case TopCategory.Text:
+                    var text = Assert.IsType<TextMedia>(item);
+                    Assert.Equal(("Writer", 3, 12345), (text.Author?.Name, text.BookNum, text.WordCount));
+                    break;
+                case TopCategory.Video:
+                    var video = Assert.IsType<VideoMedia>(item);
+                    Assert.Equal(12, video.Episodes);
+                    Assert.Equal("Studio", Assert.Single(video.Makers!).Name);
+                    break;
+            }
+        }
+
+        var result = await RunAsync(path, ById());
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal("Pending", result.ResultData!["outcome"]);
+        var pending = Assert.Single(await Pending.RunAsync(s => s.GetDraftsAsync()));
+        Check(pending.Preview, "Website title");
+        pending.Preview.Title = "Approved";
+        var id = await Files.RunAsync(s => s.CommitAsync(pending));
+        var media = Use<MediaService>();
+        var edit = (await media.LoadEditAsync(id))!;
+        Check(edit.Draft, "Approved");
+        edit.Draft.Title = "Edited";
+        await media.SaveEditAsync(edit);
+        Check((await media.LoadEditAsync(id))!.Draft, "Edited");
+        Assert.Empty(await Pending.RunAsync(s => s.GetDraftsAsync()));
+        Assert.Equal(1, Website.Calls);
     }
 
     [Fact]

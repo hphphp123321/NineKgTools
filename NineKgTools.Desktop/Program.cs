@@ -211,13 +211,14 @@ internal static class Program
     internal static ServiceProvider BuildServices(
         NineKgTools.Core.Services.Configs.Config config,
         NineKgTools.Core.Services.Logger.LoggerService logger,
-        DesktopPreferences preferences)
+        DesktopPreferences preferences, Action<IServiceCollection>? configure = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         AppBootstrap.ConfigureCoreServices(services, config, logger);
         ConfigureHangfire(services, config);
         ConfigureDesktopServices(services, preferences);
+        configure?.Invoke(services);
 
         return services.BuildServiceProvider(new ServiceProviderOptions
         {
