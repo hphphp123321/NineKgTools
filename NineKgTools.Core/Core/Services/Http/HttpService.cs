@@ -31,7 +31,7 @@ public class HttpService
 {
     private readonly HttpClientOptions _options;
     
-    public HttpClient GetDefaultHttpClient() => CreateHttpClient(_options);
+    public virtual HttpClient GetDefaultHttpClient() => CreateHttpClient(_options);
 
     public HttpService(Config config)
     {

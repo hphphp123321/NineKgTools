@@ -45,6 +45,8 @@ public abstract class LibraryFixture : IAsyncLifetime
     protected MemoryStorage Storage { get; } = new();
     protected ServiceProvider Root { get; private set; } = null!;
 
+    protected virtual void ConfigureServices(IServiceCollection services, Config config) { }
+
     public async Task InitializeAsync()
     {
         Directory.CreateDirectory(Folder);
@@ -68,6 +70,7 @@ public abstract class LibraryFixture : IAsyncLifetime
         services.AddSingleton<IWebsite>(Website);
         services.AddSingleton<IBackgroundJobClient>(new BackgroundJobClient(Storage));
         services.AddSingleton<IRecurringJobManager>(new RecurringJobManager(Storage));
+        ConfigureServices(services, config);
         Root = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
 
         using var scope = Root.CreateScope();
