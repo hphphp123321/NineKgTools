@@ -34,7 +34,7 @@ public partial class SteamService(Config config, HttpService http, TagService ta
         int appId;
         if (query.ExternalId is { } id)
         {
-            if (!SteamIdValidator.TryParse(id.Trim(), out appId))
+            if (!PositiveWebsiteId.TryParse(id.Trim(), out appId))
             {
                 if (progressReporter != null) await progressReporter.WarningAsync("[Steam] AppID 格式无效");
                 return null;

@@ -123,7 +123,7 @@ public class SteamSearch
 
         // 去重 + 转为 MediaSearchResult
         var mediaResults = allResults
-            .Where(r => SteamIdValidator.TryParse(r.Appid, out _) && !string.IsNullOrWhiteSpace(r.Name))
+            .Where(r => PositiveWebsiteId.TryParse(r.Appid, out _) && !string.IsNullOrWhiteSpace(r.Name))
             .GroupBy(r => r.Appid)
             .Select(g => g.First())
             .Select(r => ToMediaSearchResult(r, bestSearchKey))
@@ -154,52 +154,8 @@ public class SteamSearch
     /// </summary>
     public PriorityQueue<MediaSearchResult, double> GeneratePriorityQueueWithRelevanceScoring(
         List<MediaSearchResult> searchResults,
-        MediaKeywords keywords)
-    {
-        var scorer = new RelevanceScorer();
-        var resultQueue = new PriorityQueue<MediaSearchResult, double>();
-
-        var uniqueResults = searchResults
-            .GroupBy(r => r.Id)
-            .Select(g => g.First())
-            .ToList();
-
-        var skippedCount = 0;
-        foreach (var result in uniqueResults)
-        {
-            var relevanceScore = scorer.CalculateRelevance(result, keywords);
-
-            if (relevanceScore < _config.Identification.MinSimilarity)
-            {
-                skippedCount++;
-                Log.Debug("Steam搜索结果相关性过低，跳过: {Title} (得分: {Score})", result.Title, relevanceScore);
-                continue;
-            }
-
-            // PriorityQueue 是最小堆，用负分让高分优先出队
-            resultQueue.Enqueue(result, -relevanceScore);
-            Log.Debug("Steam搜索结果入队: {Title}, 得分: {Score:F3}", result.Title, relevanceScore);
-        }
-
-        // 同步把汇总写到任务日志
-        _ = IdentificationDiagnosticsContext.DebugAsync(
-            $"[Steam] 相关性过滤完成: 唯一候选 {uniqueResults.Count}，过滤（< {_config.Identification.MinSimilarity}）{skippedCount}，入队 {resultQueue.Count}");
-
-        if (resultQueue.Count > 0)
-        {
-            var preview = resultQueue.UnorderedItems
-                .OrderBy(p => p.Priority)
-                .Take(3)
-                .Select(p => $"{-p.Priority:F3}→{p.Element.Title}")
-                .ToList();
-            _ = IdentificationDiagnosticsContext.DebugAsync(
-                $"[Steam] 入队 Top {preview.Count}: {string.Join(" | ", preview)}");
-        }
-
-        IdentificationDiagnosticsContext.RecordCandidates(resultQueue, uniqueResults.Count, skippedCount);
-
-        return resultQueue;
-    }
+        MediaKeywords keywords) =>
+        RelevanceScorer.RankById(SteamIdValidator.WebsiteName, searchResults, keywords, _config.Identification.MinSimilarity);
 
     /// <summary>
     /// 匹配最佳的 appid
@@ -223,7 +179,7 @@ public class SteamSearch
         IdentificationDiagnosticsContext.MarkChosen(top.Id, top.Title, -negPriority);
         await IdentificationDiagnosticsContext.DebugAsync(
             $"[Steam] 选中候选: AppID={top.Id} (得分 {(-negPriority):F3}) {top.Title}");
-        return SteamIdValidator.TryParse(top.Id, out var appId) ? appId : 0;
+        return PositiveWebsiteId.TryParse(top.Id, out var appId) ? appId : 0;
     }
 
     private static MediaSearchResult ToMediaSearchResult(SteamSearchAppResult src, string searchKey)

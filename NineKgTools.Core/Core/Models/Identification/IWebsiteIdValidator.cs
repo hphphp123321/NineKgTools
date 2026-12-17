@@ -46,6 +46,13 @@ public class DLsiteIdValidator : IWebsiteIdValidator
     public string GetIdExample() => "RJ01081508";
 }
 
+internal static class PositiveWebsiteId
+{
+    public static bool TryParse(string id, out int number) =>
+        int.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out number)
+        && number > 0;
+}
+
 /// <summary>
 /// Bangumi ID验证器
 /// </summary>
@@ -53,13 +60,7 @@ public class BangumiIdValidator : IWebsiteIdValidator
 {
     public const string WebsiteName = "Bangumi";
 
-    public bool IsValidId(string id)
-    {
-        if (string.IsNullOrWhiteSpace(id))
-            return false;
-
-        return int.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var numId) && numId > 0;
-    }
+    public bool IsValidId(string id) => PositiveWebsiteId.TryParse(id, out _);
 
     public string GetIdFormat() => "纯数字ID";
 
@@ -73,11 +74,7 @@ public class SteamIdValidator : IWebsiteIdValidator
 {
     public const string WebsiteName = "Steam";
 
-    internal static bool TryParse(string id, out int appId) =>
-        int.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out appId)
-        && appId > 0;
-
-    public bool IsValidId(string id) => TryParse(id, out _);
+    public bool IsValidId(string id) => PositiveWebsiteId.TryParse(id, out _);
 
     public string GetIdFormat() => "Steam AppID（纯数字）";
 

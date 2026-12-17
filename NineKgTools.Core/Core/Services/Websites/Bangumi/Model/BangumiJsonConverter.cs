@@ -7,57 +7,33 @@ public class InfoBoxJsonConverter : JsonConverter<Dictionary<string, object>>
 {
     public override Dictionary<string, object> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
-        if (reader.TokenType != JsonTokenType.StartArray)
+        var rows = JsonSerializer.Deserialize<List<Field>>(ref reader, options)
+            ?? throw new JsonException("Bangumi infobox 应为列表");
+        var result = new Dictionary<string, object>();
+        foreach (var field in rows)
         {
-            throw new JsonException("Expected StartArray token");
-        }
+            if (string.IsNullOrWhiteSpace(field.Key) ||
+                field.Value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined) continue;
 
-        var dictionary = new Dictionary<string, object>();
-        while (reader.Read())
-        {
-            if (reader.TokenType == JsonTokenType.EndArray)
+            // 保持原有的标量和数组结构。重复键按响应顺序合并，避免丢失别名或链接。
+            if (!result.TryGetValue(field.Key, out var existing) && field.Value.ValueKind != JsonValueKind.Array)
             {
-                return dictionary;
+                result[field.Key] = field.Value;
+                continue;
             }
-
-            if (reader.TokenType == JsonTokenType.StartObject)
-            {
-                string key = null;
-                object value = null;
-                while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
-                {
-                    if (reader.TokenType == JsonTokenType.PropertyName)
-                    {
-                        string propertyName = reader.GetString();
-                        reader.Read();
-                        if (propertyName == "key")
-                        {
-                            key = reader.GetString();
-                        }
-                        else if (propertyName == "value")
-                        {
-                            // Check the type of value
-                            if (reader.TokenType == JsonTokenType.StartArray)
-                            {
-                                value = JsonSerializer.Deserialize<List<object>>(ref reader, options);
-                            }
-                            else
-                            {
-                                value = JsonSerializer.Deserialize<object>(ref reader, options);
-                            }
-                        }
-                    }
-                }
-
-                if (!string.IsNullOrEmpty(key))
-                {
-                    dictionary.Add(key, value);
-                }
-            }
+            var values = existing as List<object> ?? [];
+            if (existing is JsonElement previous) values.Add(previous);
+            if (field.Value.ValueKind == JsonValueKind.Array)
+                values.AddRange(field.Value.EnumerateArray().Cast<object>());
+            else
+                values.Add(field.Value);
+            result[field.Key] = values;
         }
-
-        throw new JsonException("Expected EndArray token");
+        return result;
     }
+
+    private sealed record Field([property: JsonPropertyName("key")] string? Key,
+        [property: JsonPropertyName("value")] JsonElement Value);
 
     public override void Write(Utf8JsonWriter writer, Dictionary<string, object> value, JsonSerializerOptions options)
     {
@@ -69,31 +45,14 @@ public class PersonCareerConverter : JsonConverter<List<PersonCareer>>
 {
     public override List<PersonCareer> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
-        if (reader.TokenType != JsonTokenType.StartArray)
-            throw new JsonException("Expected StartArray token");
-
+        // 职业列表会随上游扩展，作品中实际承担的职责来自 relation。
+        var values = JsonSerializer.Deserialize<List<string>>(ref reader, options)
+            ?? throw new JsonException("Bangumi career 应为列表");
         var careers = new List<PersonCareer>();
-        
-        while (reader.Read())
-        {
-            if (reader.TokenType == JsonTokenType.EndArray)
-                return careers;
-            
-            if (reader.TokenType == JsonTokenType.String)
-            {
-                var enumString = reader.GetString();
-                if (Enum.TryParse(enumString, true, out PersonCareer career))
-                {
-                    careers.Add(career);
-                }
-                else
-                {
-                    throw new JsonException($"Unable to convert '{enumString}' to PersonCareer enum.");
-                }
-            }
-        }
-
-        throw new JsonException("Expected EndArray token");
+        foreach (var value in values)
+            if (Enum.TryParse<PersonCareer>(value, true, out var career) && Enum.IsDefined(career))
+                careers.Add(career);
+        return careers;
     }
 
     public override void Write(Utf8JsonWriter writer, List<PersonCareer> value, JsonSerializerOptions options)

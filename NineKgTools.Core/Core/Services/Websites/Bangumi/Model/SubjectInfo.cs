@@ -5,38 +5,38 @@ namespace NineKgTools.Core.Services.Websites.Bangumi.Model;
 public class SubjectInfo
 {
     [JsonPropertyName("date")]
-    public string Date { get; set; }
+    public string? Date { get; set; }
     
     [JsonPropertyName("platform")]
-    public string Platform { get; set; }
+    public string? Platform { get; set; }
     
     [JsonPropertyName("images")]
-    public BangumiImage Images { get; set; }
+    public BangumiImage? Images { get; set; }
     
     [JsonPropertyName("summary")]
-    public string Summary { get; set; }
+    public string? Summary { get; set; }
     
     [JsonPropertyName("name")]
-    public string Name { get; set; }
+    public string Name { get; set; } = string.Empty;
     
     [JsonPropertyName("name_cn")]
-    public string Name_Cn { get; set; }
+    public string? Name_Cn { get; set; }
     
     [JsonPropertyName("tags")]
-    public List<BangumiTag> Tags { get; set; }
+    public List<BangumiTag>? Tags { get; set; }
     
     [JsonPropertyName("infobox")]
     [JsonConverter(typeof(InfoBoxJsonConverter))]
     public Dictionary<string, object> Infobox { get; set; } = [];
     
     [JsonPropertyName("rating")]
-    public Rating Rating { get; set; }
+    public Rating? Rating { get; set; }
     
     [JsonPropertyName("total_episodes")]
     public int Episodes { get; set; }
     
     [JsonPropertyName("collection")]
-    public Collection Collection { get; set; }
+    public Collection? Collection { get; set; }
     
     [JsonPropertyName("id")]
     public int Id { get; set; }
@@ -58,13 +58,13 @@ public class SubjectInfo
     public SubjectType Type { get; set; }
     
     [JsonPropertyName("meta_tags")]
-    public List<string> MetaTags { get; set; }
+    public List<string>? MetaTags { get; set; }
 }
 
 public class BangumiTag
 {
     [JsonPropertyName("name")]
-    public string Name { get; set; }
+    public string Name { get; set; } = string.Empty;
     
     [JsonPropertyName("count")]
     public int Count { get; set; }
@@ -80,7 +80,7 @@ public class Rating
     public int Total { get; set; }
     
     [JsonPropertyName("count")]
-    public Dictionary<string, int> Count { get; set; } // 使用字典来表示评分的计数
+    public Dictionary<string, int>? Count { get; set; } // 使用字典来表示评分的计数
     
     [JsonPropertyName("score")]
     public double Score { get; set; }

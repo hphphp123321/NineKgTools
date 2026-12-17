@@ -1,6 +1,7 @@
 ﻿using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Utils;
 using Serilog;
 
@@ -11,6 +12,37 @@ namespace NineKgTools.Core.Services.Websites.Search;
 /// </summary>
 public class RelevanceScorer
 {
+    /// <summary>按条目编号去重、评分、过滤并记录候选。队列中负分越小，相关度越高。</summary>
+    internal static PriorityQueue<MediaSearchResult, double> RankById(string site,
+        IEnumerable<MediaSearchResult> results, MediaKeywords keywords, double minSimilarity)
+    {
+        var scorer = new RelevanceScorer();
+        var queue = new PriorityQueue<MediaSearchResult, double>();
+        var filtered = 0;
+        foreach (var item in results.DistinctBy(result => result.Id))
+        {
+            var score = scorer.CalculateRelevance(item, keywords);
+            if (score < minSimilarity)
+            {
+                filtered++;
+                continue;
+            }
+            queue.Enqueue(item, -score);
+        }
+
+        var total = filtered + queue.Count;
+        IdentificationDiagnosticsContext.RecordCandidates(queue, total, filtered);
+        _ = IdentificationDiagnosticsContext.DebugAsync(
+            $"[{site}] 相关性过滤完成: 唯一候选 {total}，过滤（< {minSimilarity}）{filtered}，入队 {queue.Count}");
+        if (queue.Count > 0)
+        {
+            var preview = queue.UnorderedItems.OrderBy(p => p.Priority).Take(3)
+                .Select(p => $"{-p.Priority:F3}→{p.Element.Title}");
+            _ = IdentificationDiagnosticsContext.DebugAsync($"[{site}] 入队候选: {string.Join(" | ", preview)}");
+        }
+        return queue;
+    }
+
     /// <summary>
     /// 计算搜索结果的相关性评分
     /// </summary>

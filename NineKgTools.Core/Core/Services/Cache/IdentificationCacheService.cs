@@ -128,12 +128,16 @@ public class IdentificationCacheService
         var site = websiteName.Trim().ToLowerInvariant();
         var id = websiteId.Trim().ToLowerInvariant();
         var variant = "";
-        if (string.Equals(site, SteamIdValidator.WebsiteName, StringComparison.OrdinalIgnoreCase))
+        var isSteam = string.Equals(site, SteamIdValidator.WebsiteName, StringComparison.OrdinalIgnoreCase);
+        if (isSteam)
         {
             var locale = requestLocale ?? (_config.Website?.Steam ?? new SteamConfig()).GetLocale();
             variant = $":{Uri.EscapeDataString(locale.CountryCode)}:{Uri.EscapeDataString(locale.Language)}";
-            if (SteamIdValidator.TryParse(id, out var appId))
-                id = appId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        if ((isSteam || string.Equals(site, BangumiIdValidator.WebsiteName, StringComparison.OrdinalIgnoreCase))
+            && PositiveWebsiteId.TryParse(id, out var number))
+        {
+            id = number.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
         return $"identification:{generation}:{Uri.EscapeDataString(site)}:{Uri.EscapeDataString(id)}{variant}";
     }

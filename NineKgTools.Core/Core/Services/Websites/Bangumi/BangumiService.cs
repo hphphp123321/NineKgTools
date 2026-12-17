@@ -1,238 +1,90 @@
-﻿using System.Net.Http.Headers;
+using System.Globalization;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
-using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Http;
-using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tags;
+using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.Interfaces;
 using NineKgTools.Core.Services.Websites.Bangumi.Model;
-using NineKgTools.Core.Services.Websites.Search;
-using NineKgTools.Utils;
-using Serilog;
 
 namespace NineKgTools.Core.Services.Websites.Bangumi;
 
-/// <summary>
-/// Bangumi网站服务，通过api调用获取数据
-/// </summary>
-/// <param name="config"></param>
-/// <param name="http"></param>
-public partial class BangumiService(Config config, HttpService http, TagService tagService, MediaNameSplitterService splitterService)
-    : WebsiteProvider(config, BangumiService.Site)
+public partial class BangumiService(Config config, HttpService http, TagService tagService,
+    MediaNameSplitterService splitterService) : MetadataWebsiteProvider(config, BangumiService.Site)
 {
-    private readonly BangumiSearch _bangumiSearch = new(config, http, splitterService);
-    private readonly MediaNameSplitterService _splitterService = splitterService;
-    
+    private readonly Config _config = config;
+
     public static WebsiteDefinition Site { get; } = new(BangumiIdValidator.WebsiteName,
         [TopCategory.Video, TopCategory.Game, TopCategory.Text, TopCategory.Picture],
         new BangumiIdValidator(), Settings: static website => website.Bangumi);
 
-    private static string _bangumiApiUrl = "https://api.bgm.tv";
-
-    private string apiKey => Settings.Bangumi.ApiKey;
-    private AuthenticationHeaderValue authorization => new("Bearer", apiKey);
-
-    public override async Task<MediaBase?> GetMediaInfoAsync(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    public override async Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query,
+        IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
+        var api = new BangumiApi(http, Settings.Bangumi.ApiKey);
+        SubjectInfo? subject;
+        if (query.ExternalId is { } id)
+        {
+            if (!PositiveWebsiteId.TryParse(id.Trim(), out var number)) return null;
+            subject = await api.SubjectAsync(number, cancellationToken);
+        }
+        else
+        {
+            subject = await FindSubjectAsync(api, query, cancellationToken);
+        }
+        if (subject == null || CategoryOf(subject) is not { } category) return null;
+        var fields = new BangumiFields(subject.Infobox);
+        if (subject.Type == SubjectType.Game)
+            category = ParseCategory(fields.Take("游戏类型").FirstOrDefault());
         if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[Bangumi] 开始解析: {Path.GetFileName(mediaSource.FullPath)}");
-        }
+            await progressReporter.DebugAsync($"[Bangumi] 条目 {subject.Id} {subject.Name}，分类 {category.Name}");
 
-        var subjectInfo = await GetSubjectInfoBySource(mediaSource, progressReporter, cancellationToken);
-        if (subjectInfo == null)
+        var credits = await BangumiCredits.LoadAsync(api, subject.Id, category.TopCategory, cancellationToken);
+        var tags = await ResolveTagsAsync(tagService, (subject.Tags ?? []).Select(t => t.Name), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var details = CreateDetails(subject, category.TopCategory, fields, credits);
+        return new WorkMetadata(Name, subject.Id.ToString(CultureInfo.InvariantCulture), subject.Name, details)
         {
-            if (progressReporter != null)
-            {
-                await progressReporter.DebugAsync("[Bangumi] 未找到匹配条目");
-            }
-            return null;
-        }
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[Bangumi] 获取到条目: {subjectInfo.Name}");
-        }
-
-        return await GetMediaBySubjectInfo(subjectInfo, mediaSource, progressReporter, cancellationToken);
+            CategoryId = category.Id, CategoryName = category.Name, Category = category.TopCategory,
+            AliasTitles = fields.Aliases(subject.Name_Cn, subject.Name),
+            Summary = string.IsNullOrWhiteSpace(subject.Summary) ? "暂无简介" : subject.Summary,
+            Description = "暂无描述",
+            ReleaseDate = DateTime.TryParseExact(subject.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var date) ? date : null,
+            Rating = (float)(subject.Rating?.Score ?? 0) / 2,
+            Poster = subject.Images.ToWorkImage(),
+            Links = fields.Links(subject.Id),
+            Tags = tags, Circle = credits.Circle,
+            Infos = fields.Remaining()
+        };
     }
 
-    public override async Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    public override Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource,
+        CancellationToken cancellationToken = default) =>
+        new BangumiSearch(_config, http, splitterService)
+            .SearchCandidatesAsync(mediaSource.GetFileName(), TopCategory.Unknown, cancellationToken);
+
+    private async Task<SubjectInfo?> FindSubjectAsync(BangumiApi api, WebsiteQuery query, CancellationToken ct)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (progressReporter != null)
+        var search = new BangumiSearch(_config, api, splitterService);
+        var queue = await search.SearchCandidatesAsync(query.FileName, query.Category, ct);
+        while (queue.TryDequeue(out var item, out var priority))
         {
-            await progressReporter.DebugAsync($"[Bangumi] 通过ID获取: {id}");
-        }
-
-        if (!int.TryParse(id, out var subjectId))
-        {
-            if (progressReporter != null)
+            ct.ThrowIfCancellationRequested();
+            if (!PositiveWebsiteId.TryParse(item.Id, out var id)) continue;
+            var subject = await api.SubjectAsync(id, ct);
+            if (subject == null || CategoryOf(subject) is not { } category) continue;
+            if (query.Category != TopCategory.Unknown && category.TopCategory != query.Category)
             {
-                await progressReporter.WarningAsync($"[Bangumi] ID格式无效: {id}");
+                await IdentificationDiagnosticsContext.DebugAsync($"[Bangumi] 跳过 {id}，详情分类为 {category.Name}");
+                continue;
             }
-            return null;
-        }
-
-        var subjectInfo = await GetSubjectInfoById(subjectId, progressReporter, cancellationToken);
-        if (subjectInfo == null)
-        {
-            if (progressReporter != null)
-            {
-                await progressReporter.WarningAsync($"[Bangumi] 未找到ID: {id}");
-            }
-            return null;
-        }
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[Bangumi] 获取到条目: {subjectInfo.Name}");
-        }
-
-        mediaSource ??= MediaSourceFactory.Create();
-        return await GetMediaBySubjectInfo(subjectInfo, mediaSource, progressReporter, cancellationToken);
-    }
-
-    public override async Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var searchResultList = await _bangumiSearch.SearchSubjects(mediaSource, cancellationToken);
-        if (searchResultList == null) return new();
-
-        // 提取关键词用于评分
-        var name = Path.GetFileNameWithoutExtension(mediaSource.FullPath);
-        var keywords = await _splitterService.ExtractKeywordsAsync(name, cancellationToken);
-
-        // 使用新的相关性评分系统
-        return _bangumiSearch.GeneratePriorityQueueWithRelevanceScoring(searchResultList, keywords);
-    }
-    
-
-    #region 私有方法
-
-    private async Task<MediaBase?> GetMediaBySubjectInfo(SubjectInfo subjectInfo, MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[Bangumi] 转换条目信息: {subjectInfo.Name}");
-        }
-
-        var mediaBase = await ConvertSubjectInfoToMediaBaseAsync(subjectInfo, mediaSource, progressReporter, cancellationToken);
-
-        switch (subjectInfo.Type)
-        {
-            case SubjectType.Animation:
-                if (progressReporter != null)
-                {
-                    await progressReporter.DebugAsync("[Bangumi] 类型: 动画");
-                }
-                return await ConvertSubjectInfoToVideoMedia(mediaBase, subjectInfo, progressReporter, cancellationToken);
-            case SubjectType.Book:
-                if (IsManga(subjectInfo))
-                {
-                    if (progressReporter != null)
-                    {
-                        await progressReporter.DebugAsync("[Bangumi] 类型: 漫画");
-                    }
-                    return await ConvertSubjectInfoToPictureMedia(mediaBase, subjectInfo, progressReporter, cancellationToken);
-                }
-
-                if (progressReporter != null)
-                {
-                    await progressReporter.DebugAsync("[Bangumi] 类型: 书籍");
-                }
-                return await ConvertSubjectInfoToTextMedia(mediaBase, subjectInfo, progressReporter, cancellationToken);
-            case SubjectType.Game:
-                if (progressReporter != null)
-                {
-                    await progressReporter.DebugAsync("[Bangumi] 类型: 游戏");
-                }
-                return await ConvertSubjectInfoToGameMedia(mediaBase, subjectInfo, progressReporter, cancellationToken);
-            case SubjectType.Music:
-                // Bangumi 未实现音乐类型的子类包装：返回 null 让调度层 fallback 到其他网站，
-                // 避免下游 MediaService 按 TopCategory.Audio 强转到 AudioMedia 时 InvalidCastException。
-                Log.Warning("Bangumi 匹配到 Music 条目但不支持音乐识别，返回 null 让调度继续 fallback");
-                if (progressReporter != null)
-                {
-                    await progressReporter.WarningAsync("[Bangumi] 匹配到音乐条目，跳过");
-                }
-                return null;
-            case SubjectType.Real:
-                // 三次元条目映射到 Unknown 类别，同样缺乏子类包装，返回 null 让上层继续 fallback。
-                Log.Warning("Bangumi 匹配到 Real（三次元）条目但未实现子类包装，返回 null");
-                if (progressReporter != null)
-                {
-                    await progressReporter.WarningAsync("[Bangumi] 匹配到三次元条目，跳过");
-                }
-                return null;
-        }
-
-        return mediaBase;
-    }
-
-    private async Task<SubjectInfo?> GetSubjectInfoBySource(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync("[Bangumi] 开始搜索条目");
-        }
-
-        var searchResultList = await _bangumiSearch.SearchSubjects(mediaSource, cancellationToken);
-        if (searchResultList == null)
-        {
-            if (progressReporter != null)
-            {
-                await progressReporter.DebugAsync("[Bangumi] 搜索无结果");
-            }
-            return null;
-        }
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[Bangumi] 搜索到 {searchResultList.Count} 条结果");
-        }
-
-        // TODO 这里强制卡分类，后续可以通过配置来选择
-        foreach (var searchResult in searchResultList.ToList())
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            var mediaCategory = searchResult.Category;
-            if (mediaCategory.TopCategory != mediaSource.PossibleTopCategory)
-            {
-                searchResultList.Remove(searchResult);
-            }
-        }
-
-        // 选取相似度最高的项目
-        var subjectId = await _bangumiSearch.MatchSubjectIdByName(searchResultList, mediaSource.GetFileName(), cancellationToken);
-        if (subjectId != 0)
-        {
-            if (progressReporter != null)
-            {
-                await progressReporter.DebugAsync($"[Bangumi] 匹配到条目ID: {subjectId}");
-            }
-            return await GetSubjectInfoById(subjectId, progressReporter, cancellationToken);
-        }
-
-        Log.Warning("Bangumi搜索结果为空");
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync("[Bangumi] 未匹配到合适条目");
+            IdentificationDiagnosticsContext.MarkChosen(item.Id, item.Title, -priority);
+            return subject;
         }
         return null;
     }
-
-    #endregion
 }

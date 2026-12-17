@@ -1,8 +1,10 @@
+using System.Collections.Immutable;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Tags;
 using NineKgTools.Core.Services.Tasks.Interfaces;
 
 namespace NineKgTools.Core.Services.Websites;
@@ -20,6 +22,20 @@ public abstract class MetadataWebsiteProvider(Config config, WebsiteDefinition d
 {
     public abstract Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default);
+
+    protected static async Task<ImmutableArray<WorkTag>> ResolveTagsAsync(TagService tagService,
+        IEnumerable<string?> names, CancellationToken ct)
+    {
+        var tags = ImmutableArray.CreateBuilder<WorkTag>();
+        foreach (var name in names.OfType<string>().Where(n => !string.IsNullOrWhiteSpace(n))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            ct.ThrowIfCancellationRequested();
+            var tag = await tagService.GetTagByNameAsync(name);
+            if (tag != null) tags.Add(new WorkTag(tag.Name, tag.Description, tag.TopTag?.Name));
+        }
+        return tags.ToImmutable();
+    }
 
     public sealed override Task<MediaBase?> GetMediaInfoAsync(MediaSource mediaSource,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default) =>

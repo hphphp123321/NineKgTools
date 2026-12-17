@@ -19,17 +19,17 @@ public enum SubjectType
 public class BangumiImage
 {
     [JsonPropertyName("small")]
-    public string Small { get; set; }
+    public string? Small { get; set; }
     
     [JsonPropertyName("grid")]
-    public string Grid { get; set; }
+    public string? Grid { get; set; }
     
     [JsonPropertyName("large")]
-    public string Large { get; set; }
+    public string? Large { get; set; }
     
     [JsonPropertyName("medium")]
-    public string Medium { get; set; }
+    public string? Medium { get; set; }
     
     [JsonPropertyName("common")]
-    public string Common { get; set; }
+    public string? Common { get; set; }
 }

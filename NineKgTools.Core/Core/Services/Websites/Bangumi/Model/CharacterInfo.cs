@@ -8,16 +8,16 @@ public class CharacterInfo
     public int Id { get; set; }
     
     [JsonPropertyName("name")]
-    public string Name { get; set; }
+    public string Name { get; set; } = string.Empty;
     
     [JsonPropertyName("images")]
-    public BangumiImage Images { get; set; }
+    public BangumiImage? Images { get; set; }
     
     [JsonPropertyName("relation")]
-    public string Relation { get; set; }
+    public string Relation { get; set; } = string.Empty;
     
     [JsonPropertyName("actors")]
-    public List<ActorInfo> Actors { get; set; }
+    public List<ActorInfo>? Actors { get; set; }
 }
 
 public class ActorInfo
@@ -26,7 +26,7 @@ public class ActorInfo
     public int Id { get; set; }
     
     [JsonPropertyName("name")]
-    public string Name { get; set; }
+    public string Name { get; set; } = string.Empty;
     
     [JsonPropertyName("type")]
     [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -34,13 +34,13 @@ public class ActorInfo
     
     [JsonPropertyName("career")]
     [JsonConverter(typeof(PersonCareerConverter))]
-    public List<PersonCareer> Career { get; set; }
+    public List<PersonCareer>? Career { get; set; }
     
     [JsonPropertyName("images")]
-    public BangumiImage Images { get; set; }
+    public BangumiImage? Images { get; set; }
     
     [JsonPropertyName("short_summary")]
-    public string ShortSummary { get; set; }
+    public string? ShortSummary { get; set; }
     
     [JsonPropertyName("locked")]
     public bool Locked { get; set; }

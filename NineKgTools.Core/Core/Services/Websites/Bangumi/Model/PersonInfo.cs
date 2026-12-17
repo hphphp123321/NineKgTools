@@ -34,7 +34,7 @@ public class PersonInfo
     public int Id { get; set; }
     
     [JsonPropertyName("name")]
-    public string Name { get; set; }
+    public string Name { get; set; } = string.Empty;
     
     [JsonPropertyName("type")]
     [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -42,22 +42,22 @@ public class PersonInfo
     
     [JsonPropertyName("career")]
     [JsonConverter(typeof(PersonCareerConverter))]
-    public List<PersonCareer> Career { get; set; }
+    public List<PersonCareer>? Career { get; set; }
     
     [JsonPropertyName("images")]
-    public BangumiImage Images { get; set; }
+    public BangumiImage? Images { get; set; }
     
     [JsonPropertyName("relation")]
-    public string Relation { get; set; } // 在作品中担任的职责
+    public string Relation { get; set; } = string.Empty; // 在作品中担任的职责
     
     [JsonPropertyName("eps")]
-    public string Eps { get; set; }
+    public string? Eps { get; set; }
 }
 
 public class PersonDetail : PersonInfo
 {
     [JsonPropertyName("summary")]
-    public string Summary { get; set; }
+    public string? Summary { get; set; }
     
     [JsonPropertyName("infobox")]
     [JsonConverter(typeof(InfoBoxJsonConverter))]

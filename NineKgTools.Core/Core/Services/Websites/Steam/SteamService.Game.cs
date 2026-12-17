@@ -48,7 +48,9 @@ public partial class SteamService
             rating = review.Score / 20f;
         }
 
-        var tags = await ParseTagsAsync(data, ct);
+        var tagNames = (data.Genres ?? []).Select(g => g.Description)
+            .Concat((data.Categories ?? []).Select(c => c.Description));
+        var tags = await ResolveTagsAsync(tagService, tagNames, ct);
         if (reporter != null)
             await reporter.DebugAsync($"[Steam/Game] {data.Name}，平台 {string.Join(", ", game.Platforms)}，标签 {tags.Length} 个");
 
@@ -75,22 +77,6 @@ public partial class SteamService
 
     private static WorkImage? ImageFromUrl(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri) ? new WorkImage("", uri, null, null, 0, 0) : null;
-
-    private async Task<ImmutableArray<WorkTag>> ParseTagsAsync(SteamAppData data, CancellationToken ct)
-    {
-        var names = (data.Genres ?? []).Select(g => g.Description)
-            .Concat((data.Categories ?? []).Select(c => c.Description))
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(StringComparer.OrdinalIgnoreCase);
-        var tags = ImmutableArray.CreateBuilder<WorkTag>();
-        foreach (var name in names)
-        {
-            ct.ThrowIfCancellationRequested();
-            var tag = await tagService.GetTagByNameAsync(name);
-            if (tag != null) tags.Add(new WorkTag(tag.Name, tag.Description, tag.TopTag?.Name));
-        }
-        return tags.ToImmutable();
-    }
 
     /// <summary>
     /// 推断游戏子分类：根据 genres / categories 中常见关键词映射
