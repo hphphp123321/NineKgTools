@@ -1,8 +1,8 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并、五类媒体转换、保存后恢复和扫描与监控并发保护。E1 已统一站点注册、ID 校验、识别策略和两端通用选项。E2 的搜索缓存、图片恢复与向量同步已提前实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-e1-第一批分支验证)。
+**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并、五类媒体转换、保存后恢复和扫描与监控并发保护。E1 已统一站点注册、ID 校验、识别策略和两端通用选项，并将 Steam 迁移到作品资料接口。E2 的搜索缓存、图片恢复与向量同步已提前实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-e1-第二批分支验证)。
 
-**接下来**　E1 第二批先迁移 Steam 的 JSON 返回值。用离线样本核对按 ID 查询、文件名搜索、语言地区、缓存与预览，随后再迁移 Bangumi 和 DLsite。保留已有的配置键、数据库和待入库 JSON。
+**接下来**　E1 第三批迁移 Bangumi。先用离线样本锁定条目类型、关联人物、制作方和各类媒体的专有字段，再切换到 `GetWorkAsync`。最后单独处理 DLsite 的 HTML 解析，沿用当前的配置键、数据库和待入库 JSON。
 
 **发布前**　仍需处理 ImageSharp 的安全公告，并补测真实挂载故障、文件监控缓冲区溢出、原生安装包及整个桌面应用在保存期间退出等场景。完成后再按照第 8 节安排发布。
 
@@ -161,7 +161,7 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 | 边界 | 实现与约束 |
 |---|---|
 | [FilesService.IdentifyAsync](../../NineKgTools.Core/Core/Services/Files/FilesService.cs) | 只读媒体库，返回 [IdentificationOutcome](../../NineKgTools.Core/Core/Services/Media/IdentificationOutcome.cs)。区分已入库、匹配、未匹配、缓存未命中和不可用。取消向上传播。 |
-| [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs) | [站点适配器](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs)复制五类作品的专有字段、角色、标签和图片。缓存共享不可变资料，排除来源、本地文件、用户标题和收藏。Steam 键包含地区、语言。 |
+| [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs) | Steam 直接返回不可变资料。[站点适配器](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs)从旧接口复制五类作品的专有字段、角色、标签和图片。缓存共享不可变资料，排除来源、本地文件、用户标题和收藏。Steam 键包含地区、语言。 |
 | [MediaDraft](../../NineKgTools.Core/Core/Services/Media/MediaDraft.cs) | 每次识别或打开待入库列表时创建独立草稿。预览组件继续使用脱离跟踪的 `MediaBase`，写入使用独立保存的来源和联网策略。 |
 | [SingleSourceIdentificationTask](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/SingleSourceIdentificationTask.cs) | 后台按结果决定登记来源、暂存或正式入库。手动模式需要确认。已入库来源的后台刷新不覆盖人工编辑。保存成功后才报告已入库或待确认。 |
 | [PendingIdentificationService](../../NineKgTools.Core/Core/Services/Media/PendingIdentificationService.cs) | 事务中比较[来源及草稿版本](../../NineKgTools.Core/Core/Models/Media/Source/SourceRevision.cs)。批准、替换、丢弃、过期清理不能消费后来生成的草稿。损坏记录保留原文，C2 将其列入待核对。 |
@@ -260,7 +260,9 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 **第一批已完成**　[站点声明](../../NineKgTools.Core/Core/Services/Websites/WebsiteDefinition.cs)提供名称、分类、ID 示例、验证规则和开关。每个宿主从自己的依赖注入容器生成[站点目录](../../NineKgTools.Core/Core/Services/Websites/WebsiteCatalog.cs)。[Web](../../NineKgTools.Web/Pages/Websites/WebsitePage.razor)和[桌面](../../NineKgTools.Desktop/Views/Pages/WebsitesPage.axaml)据此显示卡片、可用分类和识别选项，凭证与品牌素材留在各自的专属控件中。[第四个模拟站点](../../NineKgTools.Desktop.Tests/ExampleWebsite.cs)只在测试中注册。
 
-**后续工作**　按站点替换返回值，保留分类优先级、首个成功即停止和每站诊断。先迁一个 JSON 站点，再迁另一个，最后处理 DLsite 的 HTML 特有逻辑。同步 `GetMediaInfo` 和公开 `PriorityQueue` 的 `SearchMediaAsync` 在仓库中未找到消费者。删除前核对外部调用，必要时保留一个兼容版本并标明迁移方式。
+**第二批已完成**　[Steam](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamService.cs)和第四个测试站点继承 [MetadataWebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)。按文件名搜索和按 ID 直查共用一份不可变作品资料契约。Steam 详情必须和请求的 AppID 一致。搜索结果可以按 AppID 复用，缓存使用请求时的语言和地区。清空缓存后，之前发出的请求无法回填新版本。参见 [Steam 离线回归用例](../../NineKgTools.Tests/IntegrationTests/Library/SteamWebsiteTests.cs)。
+
+**后续工作**　迁移其余站点时保留分类优先级、首个成功即停止和每站诊断。同步 `GetMediaInfo` 和公开 `PriorityQueue` 的 `SearchMediaAsync` 在生产代码中未找到消费者，现有测试覆盖旧候选入口。删除前核对外部调用，必要时保留一个兼容版本并标明迁移方式。
 
 | 现有识别选项 | 第一批已验证的行为 |
 |---|---|

@@ -59,7 +59,7 @@
 │  具体网站：                                                      │
 │  ├─ DLsiteService   → DLsite 音声/游戏识别                      │
 │  ├─ BangumiService  → Bangumi 动画/游戏识别                     │
-│  └─ ...                                                         │
+│  └─ SteamService    → Steam 游戏识别                             │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -184,9 +184,9 @@
 
 ### WebsiteService
 
-[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs) 对接现有 [IWebsite](../../NineKgTools.Core/Core/Services/Websites/IWebsite.cs)。每次查询向站点传入独立的来源副本。[WebsiteMetadata](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs) 将站点返回的对象转换成不可变作品资料，创建预览时才绑定本地路径、大小和自定义标题。
+[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs) 负责站点顺序、取消、超时、诊断及缓存。站点逐步迁移到 [MetadataWebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)。新接口只接收文件名、推测的顶层分类和可选的外部 ID，返回 [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)。旧站点收到独立的来源副本，其返回的媒体对象由 [WebsiteMetadata](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs) 提取为作品资料。两条路径在创建预览时才绑定本地来源、大小、入库时间和用户标题。
 
-有明确 ID 时可使用[识别缓存](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs)。键包含规范化的站点和 ID，Steam 额外区分地区与语言。来自缓存的两次预览拥有独立的标签、作者、图片和来源。
+[识别缓存](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs) 以站点和编号为键。直查成功或新接口搜索返回可靠编号时可写入。旧接口的搜索诊断不作为缓存键。缓存中的作品资料可以共享，每次预览重新创建标签、作者、图片、平台列表和来源。清空缓存会更换版本，查询期间发生清空时仍可向调用方返回结果，但不会回填新版本。
 
 ### IWebsite 接口
 
@@ -194,7 +194,14 @@
 
 [WebsiteCatalog](../../NineKgTools.Core/Core/Services/Websites/WebsiteCatalog.cs) 按依赖注入顺序收集这些声明。设置页读取完整目录，识别对话框读取已启用目录。两端只保留声明，不持有作用域内的站点服务。单个 ID 和多站点映射使用相同的示例与校验器，执行时再次校验。校验失败不发请求。手动任务在入队前要求所选站点有对应的 ID。
 
-[WebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/WebsiteProvider.cs) 实现旧接口中的通用成员。站点实现两个 `GetMediaInfoAsync` 重载，分别按来源和外部 ID 查询，并传递进度报告器及取消令牌。同步 `GetMediaInfo` 和候选队列 `SearchMediaAsync` 暂留给旧调用方。原有 `IWebsite` 实现可继续通过默认声明使用旧校验器。新站点可参考[开发指南](../development/README.md#接入识别站点)。
+[WebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/WebsiteProvider.cs) 实现旧接口中的通用成员。基于作品资料的新站点只需实现 `GetWorkAsync`。旧客户端仍能通过两个 `GetMediaInfoAsync` 重载读取媒体预览，同步 `GetMediaInfo` 和候选队列 `SearchMediaAsync` 暂时保留。新站点可参考[开发指南](../development/README.md#接入识别站点)。
+
+### Steam 游戏识别
+
+1. [SteamService](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamService.cs) 在请求开始时读取语言和地区。直查使用正整数 AppID。文件名查询通过 [SteamSearch](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamSearch.cs) 提取一次关键词，供多次搜索和候选评分复用。诊断记录关键词、排序、分值和选择结果。
+2. `appdetails` 明确返回 `success=false` 或条目为非游戏时，按未匹配处理。缺少成功标识、响应无法解析、详情编号与请求不符或游戏没有名称时，记录站点异常，不写缓存。只有识别策略允许时才回退到后续站点。
+3. [游戏资料映射](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamService.Game.cs) 将平台、开发商、发行商、评分、发售日期、标签和图片地址放入作品资料。首个开发商作为社团，全部开发商、发行商和 AppID 仍写入 `Infos`。待入库 JSON 继续保存 `GameMedia` 预览。
+4. 搜索命中的 AppID 来自详情本身，无需开启任务诊断。`00730` 和 `730` 对应同一缓存键。请求期间修改语言或地区时，原结果只进入原配置的缓存。后续仅缓存查询可按 AppID 读取，文件名本身不作为作品键。
 
 ### DLsiteService 示例
 
@@ -319,7 +326,7 @@ graph TD
 
 ### CancellationToken 传递链
 
-任务或界面 → `FilesService.IdentifyAsync` → `WebsiteService.IdentifyAsync` → 链接调用方取消与单站超时 → `IWebsite.GetMediaInfoAsync`。单项任务将同一取消令牌传入暂存和入库服务。
+任务或界面 → `FilesService.IdentifyAsync` → `WebsiteService.IdentifyAsync` → 链接调用方取消与单站超时 → `MetadataWebsiteProvider.GetWorkAsync` 或旧版 `IWebsite.GetMediaInfoAsync`。单项任务将同一取消令牌传入暂存和入库服务。
 
 ### 取消检查点
 

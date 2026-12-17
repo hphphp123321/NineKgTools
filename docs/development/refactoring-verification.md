@@ -306,11 +306,48 @@ dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
 
 **覆盖边界**　未验证真实站点、浏览器抓取、Windows 或 macOS 原生界面。超时依赖站点配合取消，无法保证同步阻塞的代码准时退出。后续逐站核对作品资料返回值和真实响应样本。配置回退步骤见[扩展站点开关](../reference/config.md#extensions)。
 
+### 阶段 E1 第二批分支验证
+
+**V05、V10、V16**　Steam 和第四个模拟站点迁移到作品资料接口的提交为 `3eeec43`，离线测试为 `e5846cb`。Linux x64，.NET SDK 10.0.405，Release。使用临时 SQLite 文件、手写的 Steam JSON 样本和本地 HTTP 消息处理器。测试不需要 Steam 账号或外部 AI。
+
+| 验证 | 结果 |
+|---|---|
+| UTC 全量 | 393 项通过，0 失败，1 跳过。跳过项仍为依赖外部 OpenAI 的 `TestVectorMatching_ShouldFindSimilarTags` |
+| 上海、洛杉矶时区 | 各通过 123 项，包括 CI 的 100 项时间与数据库回归和本批新增的 23 项 Steam 回归 |
+| 桌面端 | Avalonia Headless 13 项通过。第四个测试站点改用新接口后，原有窗口、ID 映射、确认入库和禁用检查均通过 |
+| Web | 正式项目 Release 发布成功，仍有既有警告。另用隔离副本运行下方 Chromium 检查 |
+| EF Core | 未发现待迁移的模型变更。空库可应用原有两条迁移 |
+
+#### Steam 离线用例
+
+从仓库根目录执行以下命令。测试保留真实的 `SteamService`、关键词提取、候选评分、标签查找、识别路由和缓存，只替换测试宿主的 HTTP 客户端。
+
+```bash
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~SteamWebsiteTests'
+```
+
+[SteamWebsiteTests](../../NineKgTools.Tests/IntegrationTests/Library/SteamWebsiteTests.cs) 首先在旧代码上运行四个用例。按 ID 读取正常游戏字段通过。其余三项分别复现未开启任务诊断时搜索结果缺失 AppID、请求中途切换语言地区后缓存串用、详情编号错误时仍接受结果。后续测试又复现了清空缓存后旧请求回填、缺少 `success` 时被判定为未匹配。修复后 23 项均通过。
+
+- **搜索与诊断**　核对重复候选去重、相似度过滤、选中项与得分、按 AppID 命中缓存、混合模式保留失败记录并回退。调用方取消会传给 HTTP，不重试下一站。
+- **详情与缓存**　覆盖中文、日文、英文日期和配置空值，核对 `00730` 和 `730` 共用缓存、强制刷新只影响当前地区和语言、清空后迟到的响应不能回填。合法的负响应和非游戏条目返回未匹配，损坏响应、错误编号和空游戏名返回站点错误。
+- **预览与入库**　第一次识别后修改标题、社团和标签，再用另一个来源仅从缓存读取。待确认 JSON 保留 `GameMedia` 格式，未写入作品资料对象的 `ExternalId` 和 `Locale`。批准后重新读取平台、社团、标签、来源和 `SteamAppId`。直接调用旧接口且未提供来源时，预览不带虚构的文件路径。
+
+#### Web 浏览器复测
+
+隔离副本使用演示库副本和临时音频、游戏来源，关闭定时任务、AI 及真实外站访问。只替换 `HttpService` 的客户端，保留内置 Steam 注册，详情使用同一份手写样本并去掉远程图片和官网。临时 Playwright 脚本未加入 CI。
+
+1. 进入 `/website`，只启用 Steam 并保存。打开 `/source/pending?tab=unidentified`，为临时游戏来源 `Orbit.exe` 选择重新识别。
+2. 选 Steam 和手动模式。错误 ID 保留在表单中并显示示例。更正为 `730` 后，预览标题为 `Orbit`。确认入库，消息处理器只收到一次请求，参数为 `appids=730&cc=us&l=schinese`。
+3. 按来源编号联查 `MediaSources`、`Medias` 和 `Games`。核对 Windows、Linux 两个平台及 `Infos` 中的 AppID、开发商、发行商和 Metacritic 分数。`integrity_check` 返回 `ok`，`foreign_key_check` 无结果。
+
+**覆盖边界**　以上实验未连接真实 Steam，不覆盖上游响应变化、地区限制或线上图片下载。桌面窗口使用第四个模拟站点验证通用流程，尚未在 Windows 和 macOS 原生客户端实测 Steam。未迁移的站点继续走旧接口，仍可能在内部把网络异常转换为空结果。
+
 ### 改动会触及哪些入口
 
 | 场景 | 应一起检查的现有文件 |
 |---|---|
 | 扫描或监控 | [FilesService](../../NineKgTools.Core/Core/Services/Files/FilesService.cs)、[MonitorService](../../NineKgTools.Core/Core/Services/Files/MonitorService.cs)、[批量任务](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/BatchSourceIdentificationTask.cs)、[单项任务](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/SingleSourceIdentificationTask.cs) |
+| 站点作品资料 | [查询与兼容入口](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)、[作品资料](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)、[预览转换](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs)、[Steam 游戏字段](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamService.Game.cs) |
 | 指定站点识别 | [WebsiteDefinition](../../NineKgTools.Core/Core/Services/Websites/WebsiteDefinition.cs)、[WebsiteCatalog](../../NineKgTools.Core/Core/Services/Websites/WebsiteCatalog.cs)、[IdentificationOptions](../../NineKgTools.Core/Core/Models/Identification/IdentificationOptions.cs)、[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs)、[识别缓存](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs)、[识别设置](../../NineKgTools.Core/Core/Services/Configs/IdentificationConfig.cs) |
 | Web 识别、暂存与确认 | [来源列表](../../NineKgTools.Web/Pages/Sources/SourcesPage.razor.cs)、[来源详情](../../NineKgTools.Web/Pages/Sources/SourceDetailPage.razor.cs)、[待处理](../../NineKgTools.Web/Pages/Sources/UnknownPage.razor.cs)、[任务历史](../../NineKgTools.Web/Pages/Tasks/TaskExecutionHistoryPage.razor.cs)、[手动添加](../../NineKgTools.Web/Components/Medias/ManualAddMediaDialog.razor.cs) |
 | 桌面识别、暂存与确认 | [交互识别](../../NineKgTools.Desktop/Services/IdentificationFlowService.cs)、[待处理](../../NineKgTools.Desktop/ViewModels/Pages/PendingMediaViewModel.cs)、[手动添加](../../NineKgTools.Desktop/Views/Dialogs/ManualAddMediaDialog.axaml.cs)、[拖放](../../NineKgTools.Desktop/Services/DragDropDispatcher.cs) |
