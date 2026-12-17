@@ -99,16 +99,16 @@
                     <StackPanel Spacing="6">
                         <Grid ColumnDefinitions="Auto,*">
                             <TextBlock Grid.Column="0" Text="Bangumi" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="1" Text="需要 ApiKey" FontSize="12" Opacity="0.6"
+                            <TextBlock Grid.Column="1" Text="访问令牌（可选）" FontSize="12" Opacity="0.6"
                                        HorizontalAlignment="Right" VerticalAlignment="Center" />
                         </Grid>
                         <TextBox Text="{Binding BangumiApiKey, Mode=TwoWay}"
-                                 PlaceholderText="粘贴 Bangumi ApiKey（可留空，之后在「网站」页配）" />
+                                 PlaceholderText="粘贴 Bangumi API Key" />
                     </StackPanel>
                 </StackPanel>
             </Border>
 
-            <TextBlock Text="ⓘ Bangumi 需要 ApiKey 才能用，可先用 DLsite + Steam 跑起来，之后再配。填入并完成会自动启用 Bangumi。"
+            <TextBlock Text="ⓘ 首次填入令牌并完成设置后会自动启用 Bangumi。也可以稍后在「网站」页启用。访问受限条目可能需要令牌。"
                        FontSize="12" Opacity="0.6" TextWrapping="Wrap" />
         </StackPanel>
 

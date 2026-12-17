@@ -136,7 +136,7 @@ website:
   bangumi:
     # 是否启用Bangumi
     enable: true
-    # Bangumi API Key, 从 https://next.bgm.tv/demo/access-token 申请。留空将无法使用 Bangumi 识别
+    # Bangumi API Key, 从 https://next.bgm.tv/demo/access-token 申请。留空时请求不携带令牌，受限条目可能无法访问
     api_key:
   # Steam配置
   steam:

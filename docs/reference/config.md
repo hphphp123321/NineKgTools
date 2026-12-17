@@ -680,7 +680,7 @@ Bangumi 网站配置。
 
 - **类型**: `string`
 - **默认值**: 空字符串
-- **说明**: Bangumi API Key，从 https://next.bgm.tv/demo/access-token 申请
+- **说明**: Bangumi API Key，从 https://next.bgm.tv/demo/access-token 申请。启用站点但留空时，请求不携带令牌。访问受限条目可能需要令牌。
 - **使用位置**: Bangumi API 请求
 - **示例**:
   ```yaml

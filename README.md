@@ -292,7 +292,7 @@ dotnet run --project NineKgTools.Web
 |---|---|---|
 | `ai.open_ai.api_key` | `OPENAI_API_KEY` | 必填（启用 AI 时） |
 | `ai.open_ai.base_domain` | — | 可选（自定义 OpenAI 代理） |
-| `website.bangumi.api_key` | — | 可选（启用 Bangumi 识别时需要） |
+| `website.bangumi.api_key` | — | 可选，访问受限条目可能需要令牌 |
 
 完整字段说明见 **[配置参考文档](docs/reference/config.md)**（33 KB，每个字段都有详细注释）。
 
