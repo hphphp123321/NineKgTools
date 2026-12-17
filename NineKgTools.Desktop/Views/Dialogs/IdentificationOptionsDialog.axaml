@@ -45,15 +45,15 @@
                                   SelectedItem="{Binding PreferredWebsite, Mode=TwoWay}"
                                   PlaceholderText="（自动选择）"
                                   HorizontalAlignment="Stretch" />
-                        <TextBlock Text="留空则按优先级自动选择"
+                        <TextBlock Text="留空时自动选择。指定后仅混合模式会尝试其他网站。"
                                    FontSize="11" Opacity="0.55"
                                    TextWrapping="Wrap" />
                     </StackPanel>
                     <StackPanel Grid.Column="2" Spacing="4">
                         <TextBlock Text="网站 ID" FontSize="12" Opacity="0.8" />
                         <TextBox Text="{Binding WebsiteSpecificId, Mode=TwoWay}"
-                                 PlaceholderText="例如：RJ123456 / 22905 / 730" />
-                        <TextBlock Text="指定的网站特定 ID（DLsite 用 RJ 号、Bangumi/Steam 用数字）"
+                                 PlaceholderText="{Binding IdExample}" />
+                        <TextBlock Text="{Binding IdFormat}"
                                    FontSize="11" Opacity="0.55"
                                    TextWrapping="Wrap" />
                     </StackPanel>
@@ -160,7 +160,7 @@
                               HorizontalAlignment="Stretch" />
                     <TextBox Grid.Column="2"
                              Text="{Binding NewWebsiteId, Mode=TwoWay}"
-                             PlaceholderText="ID（如 RJ123456）" />
+                             PlaceholderText="{Binding MappingExample}" />
                     <Button Grid.Column="4"
                             Command="{Binding AddWebsiteIdCommand}"
                             Classes="accent"
@@ -237,7 +237,7 @@
                                           Margin="0,0,8,8"
                                           Padding="14,6"
                                           CornerRadius="14">
-                                <TextBlock Text="{Binding WebsiteName}" FontSize="12" />
+                                <TextBlock Text="{Binding DisplayName}" FontSize="12" />
                             </ToggleButton>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>

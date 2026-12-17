@@ -4,6 +4,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using FluentAvalonia.UI.Controls;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Services.Websites;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Dialogs;
 
@@ -20,15 +21,15 @@ public partial class IdentificationOptionsDialog : UserControl
     /// <param name="sourcePath">要识别的路径（仅展示，最终也会写入返回的 Options.SourcePath）</param>
     /// <param name="initialOptions">默认值（通常来自 <c>Config.Identification.ToIdentificationOptions()</c>，
     /// 调用方按需调整 SkipCache / AutoAddToDatabase）</param>
-    /// <param name="availableWebsites">下拉框里展示的站点名（来自 <c>WebsiteService.WebsiteNameMap.Keys</c>）</param>
+    /// <param name="catalog">本次可用的站点和 ID 规则</param>
     /// <param name="isReidentify">true = 重新识别（标题"重新识别选项"）；false = 首次手动识别（标题"手动识别选项"）</param>
     public static async Task<IdentificationOptions?> ShowAsync(
         string sourcePath,
         IdentificationOptions initialOptions,
-        IReadOnlyList<string> availableWebsites,
+        WebsiteCatalog catalog,
         bool isReidentify)
     {
-        var ctx = new IdentificationOptionsDialogContext(sourcePath, initialOptions, availableWebsites, isReidentify);
+        var ctx = new IdentificationOptionsDialogContext(sourcePath, initialOptions, catalog, isReidentify);
         var view = new IdentificationOptionsDialog { DataContext = ctx };
 
         IdentificationOptions? confirmed = null;

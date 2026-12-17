@@ -11,10 +11,10 @@ namespace NineKgTools.Pages.Websites;
 
 public partial class WebsitePage : ComponentBase
 {
-    [Inject] private Config Config { get; set; }
-    [Inject] private ScopedOperation<WebsiteService> WebsiteService { get; set; }
+    [Inject] private Config Config { get; set; } = null!;
+    [Inject] private ScopedOperation<WebsiteService> WebsiteService { get; set; } = null!;
 
-    private IReadOnlyDictionary<string, TopCategory[]> _supportedCategories = null!;
+    private WebsiteCatalog _catalog = null!;
     private WebsiteConfig _websiteConfig = new();
 
     #region 拖拽标识符常量
@@ -42,18 +42,8 @@ public partial class WebsitePage : ComponentBase
         new("图片", Icons.Material.Filled.Image, Color.Warning, PictureIdentifier, TopCategory.Picture, "card-bordered-warning"),
         new("文字", Icons.Material.Filled.TextFields, Color.Tertiary, TextIdentifier, TopCategory.Text, "card-bordered-tertiary"),
         new("游戏", Icons.Material.Filled.SportsEsports, Color.Info, GameIdentifier, TopCategory.Game, "card-bordered-info"),
-        new("未知", Icons.Material.Filled.Help, Color.Surface, UnknownIdentifier, TopCategory.Unknown, "card-bordered-default"),
+        new("未知", Icons.Material.Filled.Help, Color.Default, UnknownIdentifier, TopCategory.Unknown, "card-bordered-default"),
     ];
-
-    private readonly Dictionary<string, Color> _categoryColors = new()
-    {
-        { VideoIdentifier, Color.Primary },
-        { AudioIdentifier, Color.Secondary },
-        { PictureIdentifier, Color.Warning },
-        { TextIdentifier, Color.Tertiary },
-        { GameIdentifier, Color.Info },
-        { UnknownIdentifier, Color.Default },
-    };
 
     #endregion
 
@@ -61,8 +51,8 @@ public partial class WebsitePage : ComponentBase
 
     private class SiteDropItem
     {
-        public string Name { get; init; }
-        public string Identifier { get; set; }
+        public required string Name { get; init; }
+        public required string Identifier { get; set; }
         public int Order { get; set; }
         public Color Color { get; set; }
 
@@ -75,12 +65,22 @@ public partial class WebsitePage : ComponentBase
         };
     }
 
-    private readonly List<SiteDropItem> _sitesItems =
-    [
-        new() { Name = "DLsite", Identifier = SitesIdentifier, Order = 0, Color = Color.Primary },
-        new() { Name = "Bangumi", Identifier = SitesIdentifier, Order = 1, Color = Color.Secondary },
-        new() { Name = "Steam", Identifier = SitesIdentifier, Order = 2, Color = Color.Info },
-    ];
+    private readonly List<SiteDropItem> _sitesItems = [];
+
+    // 只在这里定制内置站点的品牌素材和专属设置。新站点默认使用通用卡片。
+    private record SitePresentation(Color Color, string Theme, string? Logo = null, string? Url = null,
+        string? Description = null, Action? OpenSettings = null);
+
+    private SitePresentation Presentation(string name) => name switch
+    {
+        "DLsite" => new(Color.Primary, "primary", "data/images/logo-dlsite.webp",
+            "https://www.dlsite.com/maniax/", "可选用浏览器获取评分。", () => _dlsiteSettingsVisible = true),
+        "Bangumi" => new(Color.Secondary, "secondary", "data/images/logo-bangumi.png",
+            "https://bangumi.tv/", "使用个人 API Key 查询条目。", () => _bangumiSettingsVisible = true),
+        "Steam" => new(Color.Info, "info", "https://store.akamai.steamstatic.com/public/shared/images/header/logo_steam.svg",
+            "https://store.steampowered.com/", "使用公开 Storefront API，可设置语言和地区。", () => _steamSettingsVisible = true),
+        _ => new(Color.Primary, "primary")
+    };
 
     #endregion
 
@@ -88,57 +88,36 @@ public partial class WebsitePage : ComponentBase
     {
         base.OnInitialized();
         _websiteConfig = Config.Website.Copy();
-        _supportedCategories = WebsiteService.Run(service => service.WebsiteNameMap
-            .ToDictionary(pair => pair.Key, pair => pair.Value.TopCategories.ToArray()));
+        _catalog = WebsiteService.Run(service => service.Catalog);
         InitSitesItems();
     }
 
     private void InitSitesItems()
     {
-        var priorityMap = new (string Identifier, Color Color, List<string> Sites)[]
-        {
-            (VideoIdentifier, Color.Primary, _websiteConfig.Priority.Video),
-            (AudioIdentifier, Color.Secondary, _websiteConfig.Priority.Audio),
-            (PictureIdentifier, Color.Warning, _websiteConfig.Priority.Picture),
-            (TextIdentifier, Color.Tertiary, _websiteConfig.Priority.Text),
-            (GameIdentifier, Color.Info, _websiteConfig.Priority.Game),
-            (UnknownIdentifier, Color.Default, _websiteConfig.Priority.Unknown),
-        };
-
-        var indexOffset = _sitesItems.Count(x => x.Identifier == SitesIdentifier);
-
-        foreach (var (identifier, color, sites) in priorityMap)
-        {
-            for (var i = 0; i < sites.Count; i++)
+        foreach (var site in _catalog.Sites)
+            _sitesItems.Add(new SiteDropItem
             {
-                _sitesItems.Add(new SiteDropItem
-                {
-                    Name = sites[i],
-                    Identifier = identifier,
-                    Order = i + indexOffset,
-                    Color = color,
-                });
-            }
+                Name = site.Name, Identifier = SitesIdentifier, Color = Presentation(site.Name).Color, Order = _sitesItems.Count
+            });
 
-            indexOffset += sites.Count;
-        }
+        foreach (var zone in CategoryZones)
+        foreach (var name in _websiteConfig.Priority.For(zone.Category))
+            _sitesItems.Add(new SiteDropItem
+            {
+                Name = _catalog.Find(name)?.Name ?? name, Identifier = zone.Identifier,
+                Color = zone.Color, Order = _sitesItems.Count
+            });
     }
 
     private void SaveSitePriority()
     {
-        List<string> GetOrderedNames(string identifier) =>
-            _sitesItems
-                .Where(x => x.Identifier == identifier)
-                .OrderBy(x => x.Order)
-                .Select(x => x.Name)
-                .ToList();
-
-        _websiteConfig.Priority.Video = GetOrderedNames(VideoIdentifier);
-        _websiteConfig.Priority.Audio = GetOrderedNames(AudioIdentifier);
-        _websiteConfig.Priority.Picture = GetOrderedNames(PictureIdentifier);
-        _websiteConfig.Priority.Text = GetOrderedNames(TextIdentifier);
-        _websiteConfig.Priority.Game = GetOrderedNames(GameIdentifier);
-        _websiteConfig.Priority.Unknown = GetOrderedNames(UnknownIdentifier);
+        foreach (var zone in CategoryZones)
+        {
+            var priority = _websiteConfig.Priority.For(zone.Category);
+            priority.Clear();
+            priority.AddRange(_sitesItems.Where(item => item.Identifier == zone.Identifier)
+                .OrderBy(item => item.Order).Select(item => item.Name));
+        }
     }
 
     private async Task _saveConfig()
@@ -168,6 +147,7 @@ public partial class WebsitePage : ComponentBase
 
     private void ItemUpdated(MudItemDropInfo<SiteDropItem> dropItem)
     {
+        if (dropItem.Item == null) return;
         var newZone = dropItem.DropzoneIdentifier;
         var oldZone = dropItem.Item.Identifier;
 
@@ -184,30 +164,11 @@ public partial class WebsitePage : ComponentBase
 
         if (newZone != SitesIdentifier)
         {
-            var identifiersOrder = new[]
-            {
-                SitesIdentifier,
-                VideoIdentifier,
-                AudioIdentifier,
-                PictureIdentifier,
-                TextIdentifier,
-                GameIdentifier,
-                UnknownIdentifier,
-            };
+            var preceding = CategoryZones.TakeWhile(z => z.Identifier != newZone)
+                .Select(z => z.Identifier).Prepend(SitesIdentifier).ToHashSet();
+            indexOffset = _sitesItems.Count(item => preceding.Contains(item.Identifier));
 
-            var counts = identifiersOrder
-                .ToDictionary(id => id, id => _sitesItems.Count(x => x.Identifier == id));
-
-            var index = Array.IndexOf(identifiersOrder, newZone);
-
-            indexOffset = identifiersOrder
-                .Take(index)
-                .Sum(id => counts[id]);
-
-            if (_categoryColors.TryGetValue(newZone, out var color))
-            {
-                dropItem.Item.Color = color;
-            }
+            dropItem.Item.Color = CategoryZones.First(zone => zone.Identifier == newZone).Color;
         }
 
         _sitesItems.UpdateOrder(dropItem, item => item.Order, indexOffset);
@@ -225,16 +186,10 @@ public partial class WebsitePage : ComponentBase
         if (siteItem.Identifier != SitesIdentifier && siteItem.Identifier != identifier)
             return false;
 
-        var alreadyExists = _sitesItems.Any(x => x.Identifier == identifier && x.Name == siteItem.Name);
+        var alreadyExists = _sitesItems.Any(x => x.Identifier == identifier && string.Equals(x.Name, siteItem.Name, StringComparison.OrdinalIgnoreCase));
         if (alreadyExists && siteItem.Identifier == SitesIdentifier)
             return false;
 
-        if (category == TopCategory.Unknown)
-            return true;
-
-        if (!_supportedCategories.TryGetValue(siteItem.Name, out var categories))
-            return false;
-
-        return categories.Contains(category);
+        return _catalog.Find(siteItem.Name)?.Supports(category) == true;
     }
 }

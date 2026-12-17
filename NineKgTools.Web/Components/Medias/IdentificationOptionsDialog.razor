@@ -7,7 +7,7 @@
         <MudExpansionPanels MultiExpansion="true">
 
             <!-- 面板1：基础选项 -->
-            <MudExpansionPanel IsInitiallyExpanded="true">
+            <MudExpansionPanel @bind-Expanded="_basicExpanded">
                 <TitleContent>
                     <div class="d-flex align-center gap-2">
                         <MudIcon Icon="@Icons.Material.Filled.Settings" Color="Color.Warning" />
@@ -21,9 +21,9 @@
                             <MudSelect T="string" @bind-Value="_preferredWebsite"
                                        Label="指定网站" Variant="Variant.Outlined"
                                        Clearable="true"
-                                       HelperText="指定仅使用此网站进行识别，不查询其他网站（留空则自动选择）"
+                                       HelperText="留空时按优先级选择。指定后仅混合模式会尝试其他网站。"
                                        Margin="Margin.Dense">
-                                @foreach (var website in _availableWebsites)
+                                @foreach (var website in _catalog.Names)
                                 {
                                     <MudSelectItem Value="@website">@website</MudSelectItem>
                                 }
@@ -35,9 +35,9 @@
                             <MudTextField T="string" @bind-Value="_websiteSpecificId"
                                           Label="网站ID" Variant="Variant.Outlined"
                                           Clearable="true"
-                                          HelperText="指定网站特定的媒体ID（如DLsite的RJ号）"
+                                          HelperText="@(_catalog.Find(_preferredWebsite)?.IdFormat ?? "选择网站后查看 ID 格式")"
                                           Margin="Margin.Dense"
-                                          Placeholder="例如：RJ123456" />
+                                          Placeholder="@_catalog.Find(_preferredWebsite)?.IdExample" />
                         </MudItem>
 
                         <!-- 自定义名称 -->
@@ -135,7 +135,7 @@
                             <MudSelect T="string" @bind-Value="_newWebsiteName"
                                        Label="网站名称" Variant="Variant.Outlined"
                                        Margin="Margin.Dense">
-                                @foreach (var website in _availableWebsites)
+                                @foreach (var website in _catalog.Names)
                                 {
                                     <MudSelectItem Value="@website">@website</MudSelectItem>
                                 }
@@ -145,7 +145,8 @@
                             <MudTextField T="string" @bind-Value="_newWebsiteId"
                                           Label="网站ID" Variant="Variant.Outlined"
                                           Margin="Margin.Dense"
-                                          Placeholder="例如：RJ123456" />
+                                          HelperText="@_catalog.Find(_newWebsiteName)?.IdFormat"
+                                          Placeholder="@_catalog.Find(_newWebsiteName)?.IdExample" />
                         </MudItem>
                         <MudItem xs="12" sm="2" Class="d-flex align-center">
                             <MudButton OnClick="AddWebsiteId"
@@ -216,7 +217,7 @@
                                        Clearable="true"
                                        HelperText="按顺序指定网站优先级，留空则使用默认优先级"
                                        Margin="Margin.Dense">
-                                @foreach (var website in _availableWebsites)
+                                @foreach (var website in _catalog.Names)
                                 {
                                     <MudSelectItem Value="@website">@website</MudSelectItem>
                                 }

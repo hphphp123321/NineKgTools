@@ -41,149 +41,73 @@
                          Subtitle="启用或禁用用于查询媒体信息的网站"
                          Class="mt-4">
                 <MudGrid Spacing="3">
-                    <!-- DLsite -->
-                    <MudItem xs="12" sm="6" md="4">
-                        <MudCard Elevation="3" Class="website-card website-card-primary">
-                            <div class="website-card-logo website-card-logo-primary">
-                                <MudImage Src="data/images/logo-dlsite.webp"
-                                          Alt="DLsite Logo"
-                                          ObjectFit="ObjectFit.Contain"
-                                          Class="website-card-logo-img"/>
-                            </div>
-                            <MudCardContent Class="pa-4">
-                                <div class="d-flex align-center mb-2">
-                                    <MudLink Typo="Typo.h6" Href="https://www.dlsite.com/maniax/" Target="_blank" Class="mr-2">
-                                        <b>DLsite</b>
-                                    </MudLink>
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
-                                             Color="@(_websiteConfig.DLsite.Enable ? Color.Success : Color.Error)" Class="ml-auto"
-                                             aria-label="@(_websiteConfig.DLsite.Enable ? "DLsite已启用" : "DLsite已禁用")">
-                                        @(_websiteConfig.DLsite.Enable ? "已启用" : "已禁用")
-                                    </MudChip>
+                    @foreach (var site in _catalog.Sites)
+                    {
+                        var card = Presentation(site.Name);
+                        var enabled = site.IsEnabled(_websiteConfig);
+                        <MudItem xs="12" sm="6" md="4" @key="site.Name">
+                            <MudCard Elevation="3" Class="@($"website-card website-card-{card.Theme}")">
+                                <div class="@($"website-card-logo website-card-logo-{card.Theme}")">
+                                    @if (card.Logo != null)
+                                    {
+                                        <MudImage Src="@card.Logo" Alt="@($"{site.Name} Logo")"
+                                                  ObjectFit="ObjectFit.Contain" Class="website-card-logo-img"/>
+                                    }
+                                    else
+                                    {
+                                        <MudIcon Icon="@Icons.Material.Filled.Web" Size="Size.Large" Color="@card.Color"/>
+                                    }
                                 </div>
-
-                                <div class="d-flex flex-wrap gap-1 mt-2">
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Icon="@Icons.Material.Filled.SmartDisplay">视频</MudChip>
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Secondary" Icon="@Icons.Material.Filled.HeadsetMic">音频</MudChip>
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning" Icon="@Icons.Material.Filled.PhotoLibrary">图片</MudChip>
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info" Icon="@Icons.Material.Filled.SportsEsports">游戏</MudChip>
-                                </div>
-
-                                <MudText Typo="Typo.body2" Class="mt-3 mud-text-secondary">
-                                    DLsite是一家专注于数字内容分发的平台，提供包括游戏、漫画、音声、动画等多种类型的优质作品，致力于为用户提供便捷的下载和购买服务。
-                                </MudText>
-                            </MudCardContent>
-                            <MudDivider/>
-                            <MudCardActions Class="d-flex justify-space-between align-center pa-3">
-                                <MudSwitch T="bool" @bind-Value="@_websiteConfig.DLsite.Enable"
-                                           Label="@(_websiteConfig.DLsite.Enable ? "启用" : "禁用")"
-                                           Color="Color.Primary" UncheckedColor="Color.Error"
-                                           LabelPosition="LabelPosition.Start"/>
-                                <MudTooltip Text="网站设置" Arrow="true" Placement="Placement.Top">
-                                    <MudIconButton Icon="@Icons.Material.Filled.Settings"
-                                                   Color="Color.Primary" Size="Size.Medium"
-                                                   Class="pa-2 mud-elevation-1"
-                                                   aria-label="DLsite设置"
-                                                   OnClick="() => _dlsiteSettingsVisible = true"/>
-                                </MudTooltip>
-                            </MudCardActions>
-                        </MudCard>
-                    </MudItem>
-
-                    <!-- Steam -->
-                    <MudItem xs="12" sm="6" md="4">
-                        <MudCard Elevation="3" Class="website-card website-card-info">
-                            <div class="website-card-logo website-card-logo-info">
-                                <MudImage Src="https://store.akamai.steamstatic.com/public/shared/images/header/logo_steam.svg"
-                                          Alt="Steam Logo"
-                                          ObjectFit="ObjectFit.Contain"
-                                          Class="website-card-logo-img"/>
-                            </div>
-                            <MudCardContent Class="pa-4">
-                                <div class="d-flex align-center mb-2">
-                                    <MudLink Typo="Typo.h6" Href="https://store.steampowered.com/" Target="_blank" Class="mr-2">
-                                        <b>Steam</b>
-                                    </MudLink>
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
-                                             Color="@(_websiteConfig.Steam.Enable ? Color.Success : Color.Error)" Class="ml-auto"
-                                             aria-label="@(_websiteConfig.Steam.Enable ? "Steam已启用" : "Steam已禁用")">
-                                        @(_websiteConfig.Steam.Enable ? "已启用" : "已禁用")
-                                    </MudChip>
-                                </div>
-
-                                <div class="d-flex flex-wrap gap-1 mt-2">
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info" Icon="@Icons.Material.Filled.SportsEsports">游戏</MudChip>
-                                </div>
-
-                                <MudText Typo="Typo.body2" Class="mt-3 mud-text-secondary">
-                                    Steam 是 Valve 旗下的全球最大 PC 游戏数字发行平台，提供海量游戏的元数据、截图、评分及社区内容。默认通过公开 Storefront API 抓取，无需密钥。
-                                </MudText>
-                            </MudCardContent>
-                            <MudDivider/>
-                            <MudCardActions Class="d-flex justify-space-between align-center pa-3">
-                                <MudSwitch T="bool" @bind-Value="@_websiteConfig.Steam.Enable"
-                                           Label="@(_websiteConfig.Steam.Enable ? "启用" : "禁用")"
-                                           Color="Color.Info" UncheckedColor="Color.Error"
-                                           LabelPosition="LabelPosition.Start"/>
-                                <MudTooltip Text="网站设置" Arrow="true" Placement="Placement.Top">
-                                    <MudIconButton Icon="@Icons.Material.Filled.Settings"
-                                                   Color="Color.Info" Size="Size.Medium"
-                                                   Class="pa-2 mud-elevation-1"
-                                                   aria-label="Steam设置"
-                                                   OnClick="() => _steamSettingsVisible = true"/>
-                                </MudTooltip>
-                            </MudCardActions>
-                        </MudCard>
-                    </MudItem>
-
-                    <!-- Bangumi -->
-                    <MudItem xs="12" sm="6" md="4">
-                        <MudCard Elevation="3" Class="website-card website-card-secondary">
-                            <div class="website-card-logo website-card-logo-secondary">
-                                <MudImage Src="data/images/logo-bangumi.png"
-                                          Alt="Bangumi Logo"
-                                          ObjectFit="ObjectFit.Contain"
-                                          Class="website-card-logo-img"/>
-                            </div>
-                            <MudCardContent Class="pa-4">
-                                <div class="d-flex align-center mb-2">
-                                    <MudLink Typo="Typo.h6" Href="https://bangumi.tv/" Target="_blank" Class="mr-2">
-                                        <b>Bangumi</b>
-                                    </MudLink>
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
-                                             Color="@(_websiteConfig.Bangumi.Enable ? Color.Success : Color.Error)" Class="ml-auto"
-                                             aria-label="@(_websiteConfig.Bangumi.Enable ? "Bangumi已启用" : "Bangumi已禁用")">
-                                        @(_websiteConfig.Bangumi.Enable ? "已启用" : "已禁用")
-                                    </MudChip>
-                                </div>
-
-                                <div class="d-flex flex-wrap gap-1 mt-2">
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Icon="@Icons.Material.Filled.SmartDisplay">视频</MudChip>
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning" Icon="@Icons.Material.Filled.PhotoLibrary">图片</MudChip>
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Tertiary" Icon="@Icons.Material.Filled.MenuBook">文字</MudChip>
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info" Icon="@Icons.Material.Filled.SportsEsports">游戏</MudChip>
-                                </div>
-
-                                <MudText Typo="Typo.body2" Class="mt-3 mud-text-secondary">
-                                    Bangumi是由Sai于桂林发起的ACG分享与交流项目，设有动画、游戏、书籍、音乐和三次元五大分区，致力于让阿宅们在欣赏ACG作品之余拥有轻松便捷独特的交流环境。
-                                </MudText>
-                            </MudCardContent>
-                            <MudDivider/>
-                            <MudCardActions Class="d-flex justify-space-between align-center pa-3">
-                                <MudSwitch T="bool" @bind-Value="@_websiteConfig.Bangumi.Enable"
-                                           Label="@(_websiteConfig.Bangumi.Enable ? "启用" : "禁用")"
-                                           Color="Color.Secondary" UncheckedColor="Color.Error"
-                                           LabelPosition="LabelPosition.Start"/>
-                                <MudTooltip Text="网站设置" Arrow="true" Placement="Placement.Top">
-                                    <MudIconButton Icon="@Icons.Material.Filled.Settings"
-                                                   Color="Color.Secondary" Size="Size.Medium"
-                                                   Class="pa-2 mud-elevation-1"
-                                                   aria-label="Bangumi设置"
-                                                   OnClick="() => _bangumiSettingsVisible = true"/>
-                                </MudTooltip>
-                            </MudCardActions>
-                        </MudCard>
-                    </MudItem>
+                                <MudCardContent Class="pa-4">
+                                    <div class="d-flex align-center mb-2">
+                                        @if (card.Url != null)
+                                        {
+                                            <MudLink Typo="Typo.h6" Href="@card.Url" Target="_blank" Class="mr-2">
+                                                <b>@site.Name</b>
+                                            </MudLink>
+                                        }
+                                        else
+                                        {
+                                            <MudText Typo="Typo.h6"><b>@site.Name</b></MudText>
+                                        }
+                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Class="ml-auto"
+                                                 Color="@(enabled ? Color.Success : Color.Error)"
+                                                 aria-label="@(site.Name + (enabled ? "已启用" : "已禁用"))">
+                                            @(enabled ? "已启用" : "已禁用")
+                                        </MudChip>
+                                    </div>
+                                    <div class="d-flex flex-wrap gap-1 mt-2">
+                                        @foreach (var zone in CategoryZones.Where(z => site.Categories.Contains(z.Category)))
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                                     Color="@zone.Color" Icon="@zone.Icon">@zone.Label</MudChip>
+                                        }
+                                    </div>
+                                    <MudText Typo="Typo.body2" Class="mt-3 mud-text-secondary">
+                                        @card.Description @site.IdFormat
+                                        @if (site.IdExample.Length > 0)
+                                        {
+                                            <span>（如 @site.IdExample）</span>
+                                        }
+                                    </MudText>
+                                </MudCardContent>
+                                <MudDivider/>
+                                <MudCardActions Class="d-flex justify-space-between align-center pa-3">
+                                    <MudSwitch T="bool" Value="@enabled" ValueChanged="@((bool value) => site.SetEnabled(_websiteConfig, value))"
+                                               Label="@(enabled ? "启用" : "禁用")" aria-label="@($"启用{site.Name}")"
+                                               Color="@card.Color" UncheckedColor="Color.Error" LabelPosition="LabelPosition.Start"/>
+                                    @if (card.OpenSettings != null)
+                                    {
+                                        <MudTooltip Text="网站设置" Arrow="true" Placement="Placement.Top">
+                                            <MudIconButton Icon="@Icons.Material.Filled.Settings"
+                                                           Color="@card.Color" Size="Size.Medium" Class="pa-2 mud-elevation-1"
+                                                           aria-label="@($"{site.Name}设置")" OnClick="@(() => card.OpenSettings())"/>
+                                        </MudTooltip>
+                                    }
+                                </MudCardActions>
+                            </MudCard>
+                        </MudItem>
+                    }
                 </MudGrid>
             </SectionCard>
         </MudItem>

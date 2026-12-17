@@ -21,6 +21,7 @@ public partial class IdentificationOptionsDialog
     [Parameter] public IdentificationOptions? InitialOptions { get; set; }
 
     // UI状态字段（用于双向绑定）
+    private bool _basicExpanded = true;
     private string? _preferredWebsite;
     private string? _websiteSpecificId;
     private string? _customIdentificationName;
@@ -33,7 +34,7 @@ public partial class IdentificationOptionsDialog
 
     // 辅助字段
     private IdentificationOptions _currentOptions = new();
-    private List<string> _availableWebsites = new();
+    private WebsiteCatalog _catalog = new([]);
     private string _newWebsiteName = "";
     private string _newWebsiteId = "";
 
@@ -47,14 +48,14 @@ public partial class IdentificationOptionsDialog
             // 2. 如果有InitialOptions，覆盖默认值
             if (InitialOptions != null)
             {
-                _currentOptions = InitialOptions;
+                _currentOptions = InitialOptions.Clone();
             }
 
             // 3. 设置SourcePath
             _currentOptions.SourcePath = SourcePath;
 
             // 4. 获取可用网站列表
-            _availableWebsites = WebsiteService.Run(service => service.WebsiteNameMap.Keys.ToList());
+            _catalog = WebsiteService.Run(service => service.EnabledCatalog);
 
             // 5. 从CurrentOptions恢复UI状态
             RestoreUIFromOptions();
@@ -71,7 +72,7 @@ public partial class IdentificationOptionsDialog
     /// </summary>
     private void RestoreUIFromOptions()
     {
-        _preferredWebsite = _currentOptions.PreferredWebsite;
+        _preferredWebsite = _catalog.Find(_currentOptions.PreferredWebsite)?.Name ?? _currentOptions.PreferredWebsite;
         _websiteSpecificId = _currentOptions.WebsiteSpecificId;
         _customIdentificationName = _currentOptions.CustomIdentificationName;
         _websiteIds = _currentOptions.WebsiteIds?.ToDictionary(x => x.Key, x => x.Value) ?? new();
@@ -88,7 +89,7 @@ public partial class IdentificationOptionsDialog
     private void BuildOptionsFromUI()
     {
         _currentOptions.PreferredWebsite = string.IsNullOrWhiteSpace(_preferredWebsite) ? null : _preferredWebsite;
-        _currentOptions.WebsiteSpecificId = string.IsNullOrWhiteSpace(_websiteSpecificId) ? null : _websiteSpecificId;
+        _currentOptions.WebsiteSpecificId = string.IsNullOrWhiteSpace(_websiteSpecificId) ? null : _websiteSpecificId.Trim();
         _currentOptions.CustomIdentificationName = string.IsNullOrWhiteSpace(_customIdentificationName) ? null : _customIdentificationName;
         _currentOptions.WebsiteIds = _websiteIds.Count > 0 ? new Dictionary<string, string>(_websiteIds) : null;
         _currentOptions.SkipCache = _skipCache;
@@ -108,10 +109,9 @@ public partial class IdentificationOptionsDialog
     {
         BuildOptionsFromUI();
 
-        var validationResult = _currentOptions.Validate();
-        if (!validationResult.IsValid)
+        if (_catalog.Validate(_currentOptions) is { } error)
         {
-            Snackbar.Add(validationResult.GetErrorMessage(), Severity.Error);
+            Snackbar.Add(error, Severity.Error);
             return false;
         }
 
@@ -126,7 +126,7 @@ public partial class IdentificationOptionsDialog
         try
         {
             // 重新从Config加载默认值
-            _currentOptions = Config.Identification.ToIdentificationOptions();
+            _currentOptions = InitialOptions?.Clone() ?? Config.Identification.ToIdentificationOptions();
             _currentOptions.SourcePath = SourcePath;
 
             // 恢复UI状态
@@ -165,13 +165,19 @@ public partial class IdentificationOptionsDialog
                 return;
             }
 
-            if (_websiteIds.ContainsKey(_newWebsiteName))
+            if (_catalog.ValidateId(_newWebsiteName, _newWebsiteId) is { } error)
+            {
+                Snackbar.Add(error, Severity.Warning);
+                return;
+            }
+
+            if (_websiteIds.Keys.Contains(_newWebsiteName, StringComparer.OrdinalIgnoreCase))
             {
                 Snackbar.Add($"网站 {_newWebsiteName} 已存在，请先删除旧的映射", Severity.Warning);
                 return;
             }
 
-            _websiteIds[_newWebsiteName] = _newWebsiteId;
+            _websiteIds[_newWebsiteName] = _newWebsiteId.Trim();
 
             // 清空输入
             _newWebsiteName = "";
@@ -250,7 +256,7 @@ public partial class IdentificationOptionsDialog
             IdentificationStrategy.Hybrid => "混合模式，先尝试手动指定，失败后自动识别",
             IdentificationStrategy.ForceRefresh => "强制刷新，忽略缓存，重新识别",
             IdentificationStrategy.CacheOnly => "仅缓存，只从缓存获取，不进行网络请求",
-            IdentificationStrategy.Quick => "快速模式，使用更激进的超时和并行策略",
+            IdentificationStrategy.Quick => "快速模式，按设置的单站超时顺序查询",
             _ => "未知策略"
         };
     }

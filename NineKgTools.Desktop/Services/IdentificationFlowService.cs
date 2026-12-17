@@ -64,7 +64,7 @@ public class IdentificationFlowService
             initOpts.SkipCache = true;            // 重识别强制跳缓存（与 Web SourceDetailPage 一致）
         }
 
-        var availableWebsites = _websiteService.Run(service => service.WebsiteNameMap.Keys.ToList());
+        var catalog = _websiteService.Run(service => service.EnabledCatalog);
 
         IdentificationOptions? options;
         try
@@ -72,7 +72,7 @@ public class IdentificationFlowService
             options = await IdentificationOptionsDialog.ShowAsync(
                 path,
                 initOpts,
-                availableWebsites,
+                catalog,
                 isReidentify: kind == IdentificationFlowKind.Reidentify);
         }
         catch (Exception ex)

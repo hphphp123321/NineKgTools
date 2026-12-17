@@ -14,13 +14,12 @@ using Serilog;
 namespace NineKgTools.Desktop.ViewModels.Pages;
 
 /// <summary>
-/// 识别网站配置页。Phase 2.2：三张站点配置卡 + 识别优先级 6 行卡（与 Web 对齐：
-/// 全部分类一屏展示 / chip 可单独删除 / + 添加 走 Flyout，按"已添加""不兼容"过滤）。
+/// 识别网站配置页。按注册顺序展示站点，再按分类维护识别顺序。
 /// </summary>
 public partial class WebsitesViewModel : PageViewModelBase
 {
     private readonly Config _config;
-    private readonly ScopedOperation<WebsiteService> _websiteService;
+    public IReadOnlyList<WebsiteCardViewModel> Sites { get; }
     private bool _suppressSave;
     private CancellationTokenSource? _saveDebounceCts;
 
@@ -28,17 +27,9 @@ public partial class WebsitesViewModel : PageViewModelBase
 
     // ========== DLsite ==========
     [ObservableProperty]
-    private bool _dLsiteEnable;
-
-    [ObservableProperty]
     private bool _dLsiteUseSelenium;
 
     // ========== Bangumi ==========
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(BangumiApiKeyMasked))]
-    [NotifyPropertyChangedFor(nameof(HasBangumiApiKey))]
-    private bool _bangumiEnable;
-
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(BangumiApiKeyMasked))]
     [NotifyPropertyChangedFor(nameof(HasBangumiApiKey))]
@@ -50,9 +41,6 @@ public partial class WebsitesViewModel : PageViewModelBase
         : "未配置 ApiKey";
 
     // ========== Steam ==========
-    [ObservableProperty]
-    private bool _steamEnable;
-
     [ObservableProperty]
     private string _steamLanguage = "schinese";
 
@@ -91,9 +79,10 @@ public partial class WebsitesViewModel : PageViewModelBase
     public WebsitesViewModel(Config config, ScopedOperation<WebsiteService> websiteService)
     {
         _config = config;
-        _websiteService = websiteService;
+        var catalog = websiteService.Run(service => service.Catalog);
+        Sites = catalog.Sites.Select(site => new WebsiteCardViewModel(site, config.Website, DebouncedSave)).ToList();
         LoadFromConfig();
-        PriorityRows = BuildPriorityRows();
+        PriorityRows = BuildPriorityRows(catalog);
     }
 
     private void LoadFromConfig()
@@ -104,17 +93,14 @@ public partial class WebsitesViewModel : PageViewModelBase
             var w = _config.Website;
             if (w?.DLsite is not null)
             {
-                DLsiteEnable = w.DLsite.Enable;
                 DLsiteUseSelenium = w.DLsite.UseSeleniumForRating;
             }
             if (w?.Bangumi is not null)
             {
-                BangumiEnable = w.Bangumi.Enable;
                 BangumiApiKey = w.Bangumi.ApiKey ?? "";
             }
             if (w?.Steam is not null)
             {
-                SteamEnable = w.Steam.Enable;
                 SteamLanguage = string.IsNullOrWhiteSpace(w.Steam.Language) ? "schinese" : w.Steam.Language;
                 SteamCountryCode = string.Equals(w.Steam.CountryCode, "cn", StringComparison.OrdinalIgnoreCase)
                     ? "us"
@@ -127,39 +113,26 @@ public partial class WebsitesViewModel : PageViewModelBase
         }
     }
 
-    private IReadOnlyList<PriorityRowViewModel> BuildPriorityRows()
+    private IReadOnlyList<PriorityRowViewModel> BuildPriorityRows(WebsiteCatalog catalog)
     {
-        var priority = _config.Website?.Priority;
-        var map = _websiteService.Run(service => service.WebsiteNameMap
-            .ToDictionary(pair => pair.Key, pair => pair.Value.TopCategories.ToArray()));
-
         // 顺序按 Web 端 CategoryZones 一致：视频/音频/图片/文字/游戏/未知
         return new[]
         {
-            CreateRow("Video", "视频", "IconCategoryVideo", "BrandCategoryVideoBrush", "BrandCategoryVideoFillBrush", TopCategory.Video, priority?.Video, map),
-            CreateRow("Audio", "音频", "IconCategoryAudio", "BrandCategoryAudioBrush", "BrandCategoryAudioFillBrush", TopCategory.Audio, priority?.Audio, map),
-            CreateRow("Picture", "图片", "IconCategoryPicture", "BrandCategoryPictureBrush", "BrandCategoryPictureFillBrush", TopCategory.Picture, priority?.Picture, map),
-            CreateRow("Text", "文字", "IconCategoryText", "BrandCategoryTextBrush", "BrandCategoryTextFillBrush", TopCategory.Text, priority?.Text, map),
-            CreateRow("Game", "游戏", "IconCategoryGame", "BrandCategoryGameBrush", "BrandCategoryGameFillBrush", TopCategory.Game, priority?.Game, map),
-            CreateRow("Unknown", "未知", "IconCategoryUnknown", "BrandCategoryAllBrush", "BrandCategoryAllFillBrush", TopCategory.Unknown, priority?.Unknown, map),
+            CreateRow("Video", "视频", "IconCategoryVideo", "BrandCategoryVideoBrush", "BrandCategoryVideoFillBrush", TopCategory.Video, catalog),
+            CreateRow("Audio", "音频", "IconCategoryAudio", "BrandCategoryAudioBrush", "BrandCategoryAudioFillBrush", TopCategory.Audio, catalog),
+            CreateRow("Picture", "图片", "IconCategoryPicture", "BrandCategoryPictureBrush", "BrandCategoryPictureFillBrush", TopCategory.Picture, catalog),
+            CreateRow("Text", "文字", "IconCategoryText", "BrandCategoryTextBrush", "BrandCategoryTextFillBrush", TopCategory.Text, catalog),
+            CreateRow("Game", "游戏", "IconCategoryGame", "BrandCategoryGameBrush", "BrandCategoryGameFillBrush", TopCategory.Game, catalog),
+            CreateRow("Unknown", "未知", "IconCategoryUnknown", "BrandCategoryAllBrush", "BrandCategoryAllFillBrush", TopCategory.Unknown, catalog),
         };
     }
 
     private PriorityRowViewModel CreateRow(
         string key, string displayName, string iconKey, string accentKey, string fillKey,
-        TopCategory category, List<string>? configList, IReadOnlyDictionary<string, TopCategory[]> map)
+        TopCategory category, WebsiteCatalog catalog)
     {
-        configList ??= new List<string>();
-        return new PriorityRowViewModel(key, displayName, iconKey, accentKey, fillKey, category, configList, map, OnPriorityDirty);
-    }
-
-    private void OnPriorityDirty() => DebouncedSave();
-
-    partial void OnDLsiteEnableChanged(bool value)
-    {
-        if (_suppressSave || _config.Website?.DLsite is null) return;
-        _config.Website.DLsite.Enable = value;
-        DebouncedSave();
+        return new PriorityRowViewModel(key, displayName, iconKey, accentKey, fillKey, category,
+            _config.Website.Priority.For(category), catalog, DebouncedSave);
     }
 
     partial void OnDLsiteUseSeleniumChanged(bool value)
@@ -169,24 +142,10 @@ public partial class WebsitesViewModel : PageViewModelBase
         DebouncedSave();
     }
 
-    partial void OnBangumiEnableChanged(bool value)
-    {
-        if (_suppressSave || _config.Website?.Bangumi is null) return;
-        _config.Website.Bangumi.Enable = value;
-        DebouncedSave();
-    }
-
     partial void OnBangumiApiKeyChanged(string value)
     {
         if (_suppressSave || _config.Website?.Bangumi is null) return;
         _config.Website.Bangumi.ApiKey = value ?? "";
-        DebouncedSave();
-    }
-
-    partial void OnSteamEnableChanged(bool value)
-    {
-        if (_suppressSave || _config.Website?.Steam is null) return;
-        _config.Website.Steam.Enable = value;
         DebouncedSave();
     }
 
@@ -257,6 +216,40 @@ public partial class WebsitesViewModel : PageViewModelBase
     }
 }
 
+public partial class WebsiteCardViewModel : ObservableObject
+{
+    private readonly WebsiteDefinition _site;
+    private readonly WebsiteConfig _config;
+    private readonly Action _save;
+    public string Name => _site.Name;
+    public string Badge => Name == "Steam" ? "STM" : Name[..Math.Min(3, Name.Length)];
+    public bool IsDLsite => Name == "DLsite";
+    public bool IsBangumi => Name == "Bangumi";
+    public bool UseBadge => !IsDLsite && !IsBangumi;
+    public string Description => string.Join(" / ", _site.Categories.Select(c => c.GetCnName())) +
+        $" · {_site.IdFormat}" + (_site.IdExample.Length > 0 ? $"（如 {_site.IdExample}）" : "");
+    public IWebsiteSettings? Details => _site.Settings?.Invoke(_config);
+
+    public bool Enabled
+    {
+        get => _site.IsEnabled(_config);
+        set
+        {
+            if (Enabled == value) return;
+            _site.SetEnabled(_config, value);
+            OnPropertyChanged();
+            _save();
+        }
+    }
+
+    public WebsiteCardViewModel(WebsiteDefinition site, WebsiteConfig config, Action save)
+    {
+        _site = site;
+        _config = config;
+        _save = save;
+    }
+}
+
 /// <summary>
 /// 优先级单行 VM——承载某个分类的 chip 列表 + "+ 添加"可选项。Chips.CollectionChanged 触发回写 Config。
 /// 不持 brush 引用：chip 颜色由 Row 持 AccentBrush/FillBrush（一次性 lookup），chip VM 通过 Row 引用拿色，
@@ -265,7 +258,7 @@ public partial class WebsitesViewModel : PageViewModelBase
 public partial class PriorityRowViewModel : ObservableObject
 {
     private readonly List<string> _configList;
-    private readonly IReadOnlyDictionary<string, TopCategory[]> _websiteMap;
+    private readonly WebsiteCatalog _catalog;
     private readonly Action _onDirty;
     private bool _suppressWriteback;
 
@@ -321,14 +314,14 @@ public partial class PriorityRowViewModel : ObservableObject
 
     public PriorityRowViewModel(
         string key, string displayName, string iconKey, string accentKey, string fillKey,
-        TopCategory category, List<string> configList, IReadOnlyDictionary<string, TopCategory[]> websiteMap,
+        TopCategory category, List<string> configList, WebsiteCatalog catalog,
         Action onDirty)
     {
         Key = key;
         DisplayName = displayName;
         Category = category;
         _configList = configList;
-        _websiteMap = websiteMap;
+        _catalog = catalog;
         _onDirty = onDirty;
 
         AccentBrush = ResolveBrush(accentKey);
@@ -340,7 +333,7 @@ public partial class PriorityRowViewModel : ObservableObject
         {
             foreach (var siteName in configList)
             {
-                Chips.Add(new PriorityChipViewModel(this, siteName));
+                Chips.Add(new PriorityChipViewModel(this, catalog.Find(siteName)?.Name ?? siteName));
             }
         }
         finally { _suppressWriteback = false; }
@@ -369,16 +362,15 @@ public partial class PriorityRowViewModel : ObservableObject
     {
         AddableSites.Clear();
         OtherSites.Clear();
-        foreach (var pair in _websiteMap)
+        foreach (var site in _catalog.Sites)
         {
-            var name = pair.Key;
-            var categories = pair.Value;
-            var alreadyAdded = Chips.Any(c => string.Equals(c.SiteName, name, StringComparison.Ordinal));
-            var compatible = Category == TopCategory.Unknown || categories.Contains(Category);
+            var name = site.Name;
+            var alreadyAdded = Chips.Any(c => string.Equals(c.SiteName, name, StringComparison.OrdinalIgnoreCase));
+            var compatible = site.Supports(Category);
+            var supports = string.Join("/", site.Categories.Select(TopCategoryDisplayName));
             if (!alreadyAdded && compatible)
             {
                 // 可添加项：副标用"支持：xxx"指明此站点擅长哪些分类
-                var supports = string.Join("/", categories.Select(TopCategoryDisplayName));
                 var subtitle = string.IsNullOrEmpty(supports) ? "通用识别源" : $"支持：{supports}";
                 AddableSites.Add(new AddableSiteOption(name, true, subtitle));
             }
@@ -388,7 +380,6 @@ public partial class PriorityRowViewModel : ObservableObject
                 if (alreadyAdded) reason = "已添加";
                 else
                 {
-                    var supports = string.Join("/", categories.Select(TopCategoryDisplayName));
                     reason = string.IsNullOrEmpty(supports) ? "不支持此分类" : $"仅支持：{supports}";
                 }
                 OtherSites.Add(new AddableSiteOption(name, false, reason));

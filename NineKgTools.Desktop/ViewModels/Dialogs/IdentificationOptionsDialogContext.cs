@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Services.Websites;
 
 namespace NineKgTools.Desktop.ViewModels.Dialogs;
 
@@ -27,7 +28,11 @@ public partial class IdentificationOptionsDialogContext : ObservableObject
         ? "指定网站、ID 与策略后开始重新识别"
         : "指定网站、ID 与策略后开始识别此路径";
 
-    public IReadOnlyList<string> AvailableWebsites { get; }
+    private readonly WebsiteCatalog _catalog;
+    public IReadOnlyList<string> AvailableWebsites => _catalog.Names;
+    public string IdFormat => _catalog.Find(PreferredWebsite)?.IdFormat ?? "选择网站后查看 ID 格式";
+    public string IdExample => _catalog.Find(PreferredWebsite)?.IdExample ?? "作品 ID";
+    public string MappingExample => _catalog.Find(NewWebsiteName)?.IdExample ?? "作品 ID";
     public IReadOnlyList<StrategyOption> StrategyOptions { get; }
     public IReadOnlyList<TopCategoryOption> CategoryOptions { get; }
 
@@ -35,7 +40,9 @@ public partial class IdentificationOptionsDialogContext : ObservableObject
 
     // ---------- 基础选项 ----------
 
-    [ObservableProperty] private string? _preferredWebsite;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IdFormat), nameof(IdExample))]
+    private string? _preferredWebsite;
     [ObservableProperty] private string? _websiteSpecificId;
     [ObservableProperty] private string? _customIdentificationName;
     [ObservableProperty] private StrategyOption? _strategy;
@@ -44,7 +51,9 @@ public partial class IdentificationOptionsDialogContext : ObservableObject
     // ---------- 多网站 ID 映射 ----------
 
     public ObservableCollection<WebsiteIdEntryVm> WebsiteIds { get; } = new();
-    [ObservableProperty] private string? _newWebsiteName;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(MappingExample))]
+    private string? _newWebsiteName;
     [ObservableProperty] private string? _newWebsiteId;
 
     public bool HasWebsiteIds => WebsiteIds.Count > 0;
@@ -83,12 +92,12 @@ public partial class IdentificationOptionsDialogContext : ObservableObject
     public IdentificationOptionsDialogContext(
         string sourcePath,
         IdentificationOptions initialOptions,
-        IReadOnlyList<string> availableWebsites,
+        WebsiteCatalog catalog,
         bool isReidentify)
     {
         SourcePath = sourcePath;
         IsReidentify = isReidentify;
-        AvailableWebsites = availableWebsites;
+        _catalog = catalog;
         _initialOptions = initialOptions.Clone();
 
         StrategyOptions = System.Enum.GetValues<IdentificationStrategy>()
@@ -103,8 +112,9 @@ public partial class IdentificationOptionsDialogContext : ObservableObject
                 .Select(c => new TopCategoryOption(c, c.GetCnName()))
         ).ToList();
 
-        foreach (var w in AvailableWebsites)
-            PriorityChoices.Add(new WebsitePriorityChoiceVm(this, w));
+        // 保留初始范围中的停用站点。若整组都被过滤，空选择会意外放开到默认站点。
+        foreach (var name in AvailableWebsites.Union(initialOptions.WebsitePriorityOverride ?? [], StringComparer.OrdinalIgnoreCase))
+            PriorityChoices.Add(new WebsitePriorityChoiceVm(this, name, catalog.Find(name) != null));
 
         RestoreFromOptions(initialOptions);
     }
@@ -128,13 +138,19 @@ public partial class IdentificationOptionsDialogContext : ObservableObject
             return;
         }
 
+        if (_catalog.ValidateId(NewWebsiteName, NewWebsiteId) is { } error)
+        {
+            ErrorMessage = error;
+            return;
+        }
+
         if (WebsiteIds.Any(e => string.Equals(e.WebsiteName, NewWebsiteName, System.StringComparison.OrdinalIgnoreCase)))
         {
             ErrorMessage = $"网站 {NewWebsiteName} 已存在，请先删除旧映射";
             return;
         }
 
-        WebsiteIds.Add(new WebsiteIdEntryVm(NewWebsiteName!, NewWebsiteId!));
+        WebsiteIds.Add(new WebsiteIdEntryVm(NewWebsiteName, NewWebsiteId.Trim()));
         NewWebsiteName = null;
         NewWebsiteId = null;
         OnPropertyChanged(nameof(HasWebsiteIds));
@@ -161,7 +177,9 @@ public partial class IdentificationOptionsDialogContext : ObservableObject
 
     private void RestoreFromOptions(IdentificationOptions opt)
     {
-        PreferredWebsite = opt.PreferredWebsite;
+        NewWebsiteName = null;
+        NewWebsiteId = null;
+        PreferredWebsite = _catalog.Find(opt.PreferredWebsite)?.Name ?? opt.PreferredWebsite;
         WebsiteSpecificId = opt.WebsiteSpecificId;
         CustomIdentificationName = opt.CustomIdentificationName;
         Strategy = StrategyOptions.FirstOrDefault(s => s.Value == opt.Strategy);
@@ -186,7 +204,7 @@ public partial class IdentificationOptionsDialogContext : ObservableObject
             for (var i = 0; i < opt.WebsitePriorityOverride.Count; i++)
             {
                 var name = opt.WebsitePriorityOverride[i];
-                var match = PriorityChoices.FirstOrDefault(c => c.WebsiteName == name);
+                var match = PriorityChoices.FirstOrDefault(c => string.Equals(c.WebsiteName, name, System.StringComparison.OrdinalIgnoreCase));
                 if (match != null) match.MarkSelected(i);
             }
         }
@@ -200,7 +218,7 @@ public partial class IdentificationOptionsDialogContext : ObservableObject
     {
         var result = _initialOptions.Clone();
         result.PreferredWebsite = string.IsNullOrWhiteSpace(PreferredWebsite) ? null : PreferredWebsite;
-        result.WebsiteSpecificId = string.IsNullOrWhiteSpace(WebsiteSpecificId) ? null : WebsiteSpecificId;
+        result.WebsiteSpecificId = string.IsNullOrWhiteSpace(WebsiteSpecificId) ? null : WebsiteSpecificId.Trim();
         result.CustomIdentificationName = string.IsNullOrWhiteSpace(CustomIdentificationName) ? null : CustomIdentificationName;
         result.WebsiteIds = WebsiteIds.Count > 0
             ? WebsiteIds.ToDictionary(e => e.WebsiteName, e => e.WebsiteId)
@@ -220,14 +238,8 @@ public partial class IdentificationOptionsDialogContext : ObservableObject
         };
         result.SourcePath = SourcePath;
 
-        var validation = result.Validate();
-        if (!validation.IsValid)
-        {
-            ErrorMessage = validation.GetErrorMessage();
-            return null;
-        }
-
-        return result;
+        ErrorMessage = _catalog.Validate(result);
+        return ErrorMessage == null ? result : null;
     }
 
     /// <summary>子 VM（优先级选项）调用此通知主 VM 重算 PriorityDisplay。</summary>
@@ -251,7 +263,7 @@ public partial class IdentificationOptionsDialogContext : ObservableObject
         IdentificationStrategy.Hybrid => "先尝试手动指定，失败后自动识别",
         IdentificationStrategy.ForceRefresh => "忽略缓存重新识别",
         IdentificationStrategy.CacheOnly => "只从缓存获取",
-        IdentificationStrategy.Quick => "更激进的超时和并行策略",
+        IdentificationStrategy.Quick => "按设置的单站超时顺序查询",
         _ => string.Empty
     };
 }
@@ -276,24 +288,34 @@ public partial class WebsiteIdEntryVm : ObservableObject
     }
 }
 
-public partial class WebsitePriorityChoiceVm : ObservableObject
+public sealed class WebsitePriorityChoiceVm : ObservableObject
 {
     private readonly IdentificationOptionsDialogContext _parent;
 
     public string WebsiteName { get; }
 
-    [ObservableProperty] private bool _isSelected;
+    public string DisplayName { get; }
+    private bool _isSelected;
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (SetProperty(ref _isSelected, value)) OnIsSelectedChanged(value);
+        }
+    }
 
     /// <summary>用户选中先后顺序：第一个选中=0，第二个=1 等；未选中时为 -1。</summary>
     public int SelectionOrder { get; private set; } = -1;
 
-    public WebsitePriorityChoiceVm(IdentificationOptionsDialogContext parent, string websiteName)
+    public WebsitePriorityChoiceVm(IdentificationOptionsDialogContext parent, string websiteName, bool available)
     {
         _parent = parent;
         WebsiteName = websiteName;
+        DisplayName = available ? websiteName : $"{websiteName}（不可用）";
     }
 
-    partial void OnIsSelectedChanged(bool value)
+    private void OnIsSelectedChanged(bool value)
     {
         if (value)
         {
