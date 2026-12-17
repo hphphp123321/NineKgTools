@@ -150,7 +150,7 @@ public partial class MediaService
         }
 
         await _imageService.StoreDeferredImagesAsync(allowNetwork: false);
-        await StoreOrUpdateMediaVectorAsync(current);
+        await _index.AfterCommitAsync(current.Id);
         return new MediaEdit(_dbContext.Entry(current));
     }
 

@@ -14,29 +14,8 @@ public partial class VectorService
     /// </summary>
     public async Task<string> AddMediaVectorAsync(MediaVector mediaVector, CancellationToken cancellationToken = default)
     {
-        if (_mediaCollection == null)
-        {
-            await InitializeAsync(cancellationToken);
-        }
-
-        // 如果没有ID，生成一个
-        if (string.IsNullOrEmpty(mediaVector.Id))
-        {
-            mediaVector.Id = GenerateId("media");
-        }
-
-        await _writeLock.WaitAsync(cancellationToken);
-        try
-        {
-            await _mediaCollection!.UpsertAsync(mediaVector, cancellationToken: cancellationToken);
-        }
-        finally
-        {
-            _writeLock.Release();
-        }
-
-        Log.Debug("添加媒体向量记录: {Id} - {Title}", mediaVector.Id, mediaVector.MediaTitle);
-
+        if (string.IsNullOrEmpty(mediaVector.Id)) mediaVector.Id = GenerateId("media");
+        await PublishMediaAsync(mediaVector, null, cancellationToken);
         return mediaVector.Id;
     }
 
@@ -45,22 +24,24 @@ public partial class VectorService
     /// </summary>
     public async Task UpdateMediaVectorAsync(MediaVector mediaVector, CancellationToken cancellationToken = default)
     {
-        if (_mediaCollection == null)
-        {
-            await InitializeAsync(cancellationToken);
-        }
+        await PublishMediaAsync(mediaVector, null, cancellationToken);
+    }
 
-        await _writeLock.WaitAsync(cancellationToken);
+    // 只在发布阶段持有写锁。慢请求返回后重新核对主库，避免旧向量覆盖更晚的编辑或恢复已删除的记录。
+    internal async Task<bool> PublishMediaAsync(MediaVector record, Func<Task<bool>>? isCurrent, CancellationToken ct)
+    {
+        await InitializeAsync(ct);
+        await _writeLock.WaitAsync(ct);
         try
         {
-            await _mediaCollection!.UpsertAsync(mediaVector, cancellationToken: cancellationToken);
+            if (isCurrent != null && !await isCurrent()) return false;
+            await _mediaCollection!.UpsertAsync(record, cancellationToken: ct);
+            return true;
         }
         finally
         {
             _writeLock.Release();
         }
-
-        Log.Debug("更新媒体向量记录: {Id} - {Title}", mediaVector.Id, mediaVector.MediaTitle);
     }
 
     /// <summary>
@@ -68,10 +49,7 @@ public partial class VectorService
     /// </summary>
     public async Task DeleteMediaVectorAsync(string id, CancellationToken cancellationToken = default)
     {
-        if (_mediaCollection == null)
-        {
-            await InitializeAsync(cancellationToken);
-        }
+        await InitializeAsync(cancellationToken);
 
         await _writeLock.WaitAsync(cancellationToken);
         try
@@ -91,10 +69,7 @@ public partial class VectorService
     /// </summary>
     public async Task<bool> ExistsMediaAsync(string id, CancellationToken cancellationToken = default)
     {
-        if (_mediaCollection == null)
-        {
-            await InitializeAsync(cancellationToken);
-        }
+        await InitializeAsync(cancellationToken);
 
         try
         {
@@ -116,10 +91,7 @@ public partial class VectorService
         double threshold = 0.05,
         CancellationToken cancellationToken = default)
     {
-        if (_mediaCollection == null)
-        {
-            await InitializeAsync(cancellationToken);
-        }
+        await InitializeAsync(cancellationToken);
 
         var results = new List<Models.Vectors.VectorSearchResult<MediaVector>>();
 
@@ -175,10 +147,7 @@ public partial class VectorService
     /// </summary>
     public async Task<int> GetMediaCountAsync(CancellationToken cancellationToken = default)
     {
-        if (_mediaCollection == null)
-        {
-            await InitializeAsync(cancellationToken);
-        }
+        await InitializeAsync(cancellationToken);
 
         try
         {
@@ -201,10 +170,7 @@ public partial class VectorService
     /// </summary>
     public async Task<List<string>> AddBatchMediaVectorsAsync(List<MediaVector> records, CancellationToken cancellationToken = default)
     {
-        if (_mediaCollection == null)
-        {
-            await InitializeAsync(cancellationToken);
-        }
+        await InitializeAsync(cancellationToken);
 
         var ids = new List<string>();
 
@@ -244,25 +210,10 @@ public partial class VectorService
     /// </summary>
     public async Task<MediaVector?> GetMediaVectorByMediaIdAsync(int mediaId, CancellationToken cancellationToken = default)
     {
-        if (_mediaCollection == null)
-        {
-            await InitializeAsync(cancellationToken);
-        }
+        await InitializeAsync(cancellationToken);
 
-        var id = $"media_{mediaId}";
-
-        try
-        {
-            var record = await _mediaCollection!.GetAsync(id, cancellationToken: cancellationToken);
-            return record;
-        }
-        catch (Exception ex)
-        {
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                Log.Warning(ex, "获取媒体向量记录失败: MediaId={MediaId}", mediaId);
-            }
-            return null;
-        }
+        // 同步必须区分“没有记录”和“读取失败”，也要识别旧版本写入的空向量。
+        return await _mediaCollection!.GetAsync($"media_{mediaId}",
+            new RecordRetrievalOptions { IncludeVectors = true }, cancellationToken);
     }
 }

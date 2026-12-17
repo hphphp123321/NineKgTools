@@ -55,6 +55,9 @@ public class VectorEmbeddingService
             // 转换为 float 数组
             var floatArray = embedding.Select(d => (float)d).ToArray();
 
+            // 失败响应不能污染缓存，否则后续修复仍会反复读到同一个无效向量。
+            if (!IsUsable(floatArray, _config.Dimension)) return floatArray;
+
             // 缓存结果（24小时）
             var cacheOptions = new MemoryCacheEntryOptions
             {
@@ -204,6 +207,18 @@ public class VectorEmbeddingService
         {
             return false;
         }
+    }
+
+    internal static bool IsUsable(ReadOnlySpan<float> values, int dimension)
+    {
+        if (values.Length != dimension) return false;
+        var nonzero = false;
+        foreach (var value in values)
+        {
+            if (!float.IsFinite(value)) return false;
+            nonzero |= value != 0;
+        }
+        return nonzero;
     }
 
     private string GetHash(string text)

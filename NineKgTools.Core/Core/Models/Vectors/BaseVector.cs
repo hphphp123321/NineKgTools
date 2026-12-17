@@ -7,6 +7,8 @@ namespace NineKgTools.Core.Models.Vectors;
 /// </summary>
 public abstract class BaseVector
 {
+    internal const int Dimensions = 1536;
+
     /// <summary>
     /// 记录唯一标识
     /// </summary>
@@ -22,7 +24,7 @@ public abstract class BaseVector
     /// <summary>
     /// 向量嵌入（默认使用OpenAI的1536维度）
     /// </summary>
-    [VectorStoreVector(Dimensions: 1536)]
+    [VectorStoreVector(Dimensions: Dimensions)]
     public ReadOnlyMemory<float>? Embedding { get; set; }
 
     /// <summary>

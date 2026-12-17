@@ -79,6 +79,14 @@ public class MediaVector : BaseVector
     [VectorStoreData]
     public string? AliasesJson { get; set; }
 
+    internal bool HasSameData(MediaVector other) =>
+        Id == other.Id && RecordType == other.RecordType && MediaId == other.MediaId &&
+        MediaTitle == other.MediaTitle && MediaType == other.MediaType && Text == other.Text &&
+        CategoryName == other.CategoryName && CategoryId == other.CategoryId &&
+        CircleName == other.CircleName && CircleId == other.CircleId &&
+        Summary == other.Summary && ReleaseDateString == other.ReleaseDateString &&
+        Rating == other.Rating && TagsJson == other.TagsJson && AliasesJson == other.AliasesJson;
+
     public MediaVector()
     {
         RecordType = "Media";

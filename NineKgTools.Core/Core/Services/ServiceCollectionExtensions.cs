@@ -101,6 +101,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<GameMediaService>();
         services.AddScoped<AudioMediaService>();
         services.AddScoped<TextMediaService>();
+        services.AddScoped<MediaVectorIndex>();
         services.AddScoped<MediaService>();
         services.AddScoped<PendingIdentificationService>();
         services.AddSingleton<PendingBatchService>();

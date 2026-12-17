@@ -1,5 +1,4 @@
-﻿using System.Text.Json;
-using NineKgTools.Core.DbContexts;
+﻿using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Audio;
@@ -10,7 +9,6 @@ using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Models.Vectors;
 using NineKgTools.Core.Services.Categories;
-using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Images;
 using NineKgTools.Core.Services.Media.Audio;
@@ -32,7 +30,7 @@ namespace NineKgTools.Core.Services.Media;
 
 public partial class MediaService
 {
-    private readonly Config _config;
+    private readonly MediaVectorIndex _index;
     private readonly MediaDbContext _dbContext;
     private readonly SourceService _sourceService;
     private readonly TagService _tagService;
@@ -45,18 +43,15 @@ public partial class MediaService
     private readonly TextMediaService _textMediaService;
     private readonly ImageService _imageService;
     private readonly CreatorService _creatorService;
-    private readonly VectorService? _vectorService;
-    private readonly VectorEmbeddingService? _embeddingService;
 
-    public MediaService(Config config, MediaDbContext dbContext,
+    public MediaService(MediaVectorIndex index, MediaDbContext dbContext,
         SourceService sourceService, TagService tagService,
         CategoryService categoryService, FavoriteService favoriteService,
         GameMediaService gameMediaService, AudioMediaService audioMediaService,
         VideoMediaService videoMediaService, PictureMediaService pictureMediaService,
-        TextMediaService textMediaService, ImageService imageService, CreatorService creatorService,
-        VectorService? vectorService = null, VectorEmbeddingService? embeddingService = null)
+        TextMediaService textMediaService, ImageService imageService, CreatorService creatorService)
     {
-        _config = config;
+        _index = index;
         _dbContext = dbContext;
         _sourceService = sourceService;
         _tagService = tagService;
@@ -69,8 +64,6 @@ public partial class MediaService
         _textMediaService = textMediaService;
         _imageService = imageService;
         _creatorService = creatorService;
-        _vectorService = vectorService;
-        _embeddingService = embeddingService;
     }
 
     public async Task<MediaBase?> GetMediaAsync(int id)
@@ -234,7 +227,7 @@ public partial class MediaService
 
         // 派生资源失败不能重试已经提交的入库操作。
         await _imageService.StoreDeferredImagesAsync(allowNetwork: !media.CacheOnly);
-        if (!media.CacheOnly) await StoreOrUpdateMediaVectorAsync(saved);
+        if (!media.CacheOnly) await _index.AfterCommitAsync(saved.Id);
         return saved;
     }
 
@@ -343,9 +336,6 @@ public partial class MediaService
 
     private async Task RemoveMediaAsync(MediaBase media)
     {
-        // 删除向量数据库中的记录
-        await DeleteMediaVectorAsync(media.Id);
-        
         // 断开媒体和图片之间的循环引用
         if (media.Poster != null)
         {
@@ -369,6 +359,7 @@ public partial class MediaService
 
         _dbContext.Medias.Remove(media);
         await _dbContext.SaveChangesAsync();
+        await _index.AfterDeleteAsync(media.Id);
     }
 
     /// <summary>
@@ -617,164 +608,11 @@ public partial class MediaService
     }
 
     #endregion
-    
-    #region 向量数据库相关方法
-    
-    /// <summary>
-    /// 判断是否应该使用向量存储
-    /// </summary>
-    private bool ShouldUseVectorStorage()
-    {
-        return _config?.Ai?.UseAi == true &&
-               _config?.Ai?.Vector?.Enable == true &&
-               _config?.Ai?.Vector?.Media?.Enable == true &&
-               _vectorService != null &&
-               _embeddingService != null;
-    }
-    
-    /// <summary>
-    /// 存储或更新媒体向量
-    /// </summary>
-    private async Task StoreOrUpdateMediaVectorAsync(MediaBase media, CancellationToken cancellationToken = default)
-    {
-        if (!ShouldUseVectorStorage())
-            return;
 
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
+    public Task<MediaVector> CreateMediaVectorAsync(MediaBase media, CancellationToken cancellationToken = default) =>
+        _index.CreateAsync(media, cancellationToken);
 
-            var vectorId = $"media_{media.Id}";
+    public string BuildMediaTextForVector(MediaBase media) => MediaVectorIndex.BuildMediaTextForVector(media);
 
-            // 使用公共方法创建媒体向量
-            var mediaVector = await CreateMediaVectorAsync(media, cancellationToken);
-
-            // 检查是否已存在
-            if (await _vectorService!.ExistsMediaAsync(vectorId, cancellationToken))
-            {
-                await _vectorService.UpdateMediaVectorAsync(mediaVector, cancellationToken);
-                Log.Debug("更新媒体向量: {Id} - {Title}", media.Id, media.Title);
-            }
-            else
-            {
-                await _vectorService.AddMediaVectorAsync(mediaVector, cancellationToken);
-                Log.Debug("添加媒体向量: {Id} - {Title}", media.Id, media.Title);
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            Log.Information("存储媒体向量操作已被取消: {MediaId} - {MediaTitle}", media.Id, media.Title);
-            throw;
-        }
-        catch (Exception ex)
-        {
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                // 向量操作失败不应影响主流程
-                Log.Warning(ex, "存储媒体向量失败: {MediaId} - {MediaTitle}", media.Id, media.Title);
-            }
-        }
-    }
-    
-    /// <summary>
-    /// 删除媒体向量
-    /// </summary>
-    private async Task DeleteMediaVectorAsync(int mediaId)
-    {
-        if (!ShouldUseVectorStorage())
-            return;
-        
-        try
-        {
-            var vectorId = $"media_{mediaId}";
-            await _vectorService!.DeleteMediaVectorAsync(vectorId);
-            Log.Debug("删除媒体向量: {Id}", mediaId);
-        }
-        catch (Exception ex)
-        {
-            // 向量操作失败不应影响主流程
-            Log.Warning(ex, "删除媒体向量失败: {MediaId}", mediaId);
-        }
-    }
-    
-    /// <summary>
-    /// 创建媒体向量对象（包含嵌入向量）
-    /// </summary>
-    public async Task<MediaVector> CreateMediaVectorAsync(MediaBase media, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var text = BuildMediaTextForVector(media);
-        var embedding = await _embeddingService!.GenerateEmbeddingAsync(text, cancellationToken);
-
-        return new MediaVector
-        {
-            Id = $"media_{media.Id}",
-            MediaId = media.Id,
-            MediaTitle = media.Title,
-            Text = text,
-            Embedding = embedding,
-            MediaType = GetMediaType(media),
-            CategoryName = media.Category?.Name,
-            CategoryId = media.Category?.Id,
-            CircleName = media.Circle?.Name,
-            CircleId = media.Circle?.Id,
-            Summary = media.Summary,
-            ReleaseDateString = media.ReleaseDate?.ToString("yyyy-MM-dd"),
-            Rating = media.Rating,
-            TagsJson = JsonSerializer.Serialize(media.Tags.Select(t => t.Name).ToList()),
-            AliasesJson = JsonSerializer.Serialize(media.AliasTitles)
-        };
-    }
-    
-    /// <summary>
-    /// 构建媒体文本用于向量化
-    /// </summary>
-    public string BuildMediaTextForVector(MediaBase media)
-    {
-        var parts = new List<string> { media.Title };
-        
-        // 添加别名
-        if (media.AliasTitles.Any())
-        {
-            parts.AddRange(media.AliasTitles);
-        }
-        
-        // 添加简介
-        if (!string.IsNullOrWhiteSpace(media.Summary))
-        {
-            parts.Add(media.Summary);
-        }
-        
-        
-        // 添加分类
-        if (media.Category != null)
-        {
-            parts.Add($"分类:{media.Category.Name}");
-        }
-        
-        // 添加社团
-        if (media.Circle != null)
-        {
-            parts.Add($"社团:{media.Circle.Name}");
-        }
-        
-        // 添加标签
-        if (media.Tags.Any())
-        {
-            parts.Add($"标签:{string.Join(",", media.Tags.Select(t => t.Name))}");
-        }
-        
-        return string.Join(" ", parts);
-    }
-    
-    /// <summary>
-    /// 获取媒体类型
-    /// </summary>
-    public string GetMediaType(MediaBase media)
-    {
-        return media.GetType().Name.Replace("Media", "");
-    }
-    
-    #endregion
+    public string GetMediaType(MediaBase media) => MediaVectorIndex.GetMediaType(media);
 }
