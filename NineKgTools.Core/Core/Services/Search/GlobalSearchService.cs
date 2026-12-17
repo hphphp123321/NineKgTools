@@ -5,7 +5,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media;
@@ -41,7 +40,8 @@ public class GlobalSearchService
     public GlobalSearchService(
         IServiceScopeFactory serviceScopeFactory,
         Config config,
-        IMemoryCache memoryCache,
+        SearchCacheManager cacheManager,
+        CancellableSearchManager cancellableSearchManager,
         TagMatchingService tagMatchingService,
         TagMappingService tagMappingService,
         VectorService? vectorService = null,
@@ -56,8 +56,8 @@ public class GlobalSearchService
         _tagMappingService = tagMappingService;
         
         // 初始化管理器
-        _cancellableSearchManager = new CancellableSearchManager(_searchConfig);
-        _cacheManager = new SearchCacheManager(memoryCache, _searchConfig);
+        _cancellableSearchManager = cancellableSearchManager;
+        _cacheManager = cacheManager;
     }
     
     /// <summary>
@@ -114,6 +114,7 @@ public class GlobalSearchService
             {
                 linkedToken.ThrowIfCancellationRequested();
 
+                var revision = _cacheManager.Revision;
                 // 1. 检查缓存
                 GlobalSearchResult? cachedResult = null;
                 if (_searchConfig.EnableSearchCache)
@@ -137,7 +138,7 @@ public class GlobalSearchService
                     string.IsNullOrEmpty(result.ErrorMessage) &&
                     !result.WasCancelled)
                 {
-                    await _cacheManager.SetCachedResultAsync(options, result);
+                    await _cacheManager.SetCachedResultAsync(options, result, revision: revision);
                 }
 
                 Log.Information("搜索完成: {Query}, 耗时: {ElapsedMs}ms, 结果数: {Count}",

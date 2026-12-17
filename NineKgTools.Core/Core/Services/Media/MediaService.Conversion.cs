@@ -78,6 +78,7 @@ public partial class MediaService
             await tx.CommitAsync(ct);
         }
 
+        _searchCache.ClearAll();
         await _index.AfterCommitAsync(saved.Id);
         return new MediaEdit(_dbContext.Entry(saved));
     }

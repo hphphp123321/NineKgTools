@@ -3,6 +3,7 @@ using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Models.Vectors;
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Search;
 using NineKgTools.Core.Services.Vectors;
 using Serilog;
 using YamlDotNet.Serialization;
@@ -17,18 +18,27 @@ public class TagService
     private readonly VectorService? _vectorDb;
     private readonly VectorEmbeddingService? _embeddingService;
     private readonly Config? _config;
+    private readonly SearchCacheManager? _searchCache;
     
     public TagService(MediaDbContext context, TagMatchingService? matchingService = null,
         VectorService? vectorDb = null, VectorEmbeddingService? embeddingService = null,
-        Config? config = null)
+        Config? config = null, SearchCacheManager? searchCache = null)
     {
         _context = context;
         _matchingService = matchingService;
         _vectorDb = vectorDb;
         _embeddingService = embeddingService;
         _config = config;
+        _searchCache = searchCache;
     }
     
+    private async Task SaveChangesAsync()
+    {
+        // 媒体入库事务由外层在提交后统一失效。独立标签编辑在本次保存后生效。
+        if (await _context.SaveChangesAsync() > 0 && _context.Database.CurrentTransaction == null)
+            _searchCache?.ClearAll();
+    }
+
     public async Task<List<Tag>> GetByIdsAsync(IEnumerable<int> ids)
     {
         var keys = ids.ToArray();
@@ -145,7 +155,7 @@ public class TagService
     public async Task<TopTag> AddTopTagAsync(TopTag topTag)
     {
         await _context.TopTags.AddAsync(topTag);
-        await _context.SaveChangesAsync();
+        await SaveChangesAsync();
 
         Log.Information("添加新的顶层标签：{TopTagName}", topTag.Name);
         return topTag;
@@ -164,7 +174,7 @@ public class TagService
         }
 
         _context.TopTags.Remove(dbTopTag);
-        await _context.SaveChangesAsync();
+        await SaveChangesAsync();
         
         Log.Information("删除顶层标签：{TopTagName}", topTag.Name);
     }
@@ -183,7 +193,7 @@ public class TagService
 
         dbTopTag.Name = topTag.Name;
 
-        await _context.SaveChangesAsync();
+        await SaveChangesAsync();
 
         Log.Information("更新顶层标签：{TopTagName}", topTag.Name);
     }
@@ -205,7 +215,7 @@ public class TagService
         tag.TopTag = dbTopTag;
 
         await _context.Tags.AddAsync(tag);
-        await _context.SaveChangesAsync();
+        await SaveChangesAsync();
 
         // 生成并存储向量
         if (ShouldUseVectorStorage())
@@ -243,7 +253,7 @@ public class TagService
         }
 
         _context.Tags.Remove(dbTag);
-        await _context.SaveChangesAsync();
+        await SaveChangesAsync();
 
         Log.Information("删除标签：{TagName}", tag.Name);
     }
@@ -263,7 +273,7 @@ public class TagService
         dbTag.Description = tag.Description;
         dbTag.TopTag = parent;
 
-        await _context.SaveChangesAsync();
+        await SaveChangesAsync();
 
         // 更新向量
         if (ShouldUseVectorStorage())
@@ -382,7 +392,7 @@ public class TagService
             }
         }
 
-        await _context.SaveChangesAsync();
+        await SaveChangesAsync();
 
         // 如果启用了向量存储，初始化所有标签的向量
         if (ShouldUseVectorStorage())

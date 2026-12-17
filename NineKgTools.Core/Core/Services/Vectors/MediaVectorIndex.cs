@@ -4,6 +4,7 @@ using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Vectors;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Search;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Vectors;
@@ -11,7 +12,7 @@ namespace NineKgTools.Core.Services.Vectors;
 internal enum MediaSyncResult { Added, Updated, Current, Changed }
 
 /// <summary>主库是唯一数据源。保存后的即时更新和定时修复走同一路径，不重放入库请求。</summary>
-public sealed class MediaVectorIndex(MediaDbContext db, Config config, VectorService? store = null,
+public sealed class MediaVectorIndex(MediaDbContext db, Config config, SearchCacheManager searches, VectorService? store = null,
     VectorEmbeddingService? embeddings = null)
 {
     internal bool Enabled => config.Ai is { UseAi: true, Vector.Enable: true, Vector.Media.Enable: true };
@@ -70,6 +71,7 @@ public sealed class MediaVectorIndex(MediaDbContext db, Config config, VectorSer
         }
 
         if (!await store.PublishMediaAsync(next, IsCurrent, ct)) return MediaSyncResult.Changed;
+        searches.ClearAll();
         return previous == null ? MediaSyncResult.Added : MediaSyncResult.Updated;
     }
 

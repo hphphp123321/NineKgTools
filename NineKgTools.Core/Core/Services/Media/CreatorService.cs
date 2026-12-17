@@ -1,6 +1,7 @@
 ﻿using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services.Images;
+using NineKgTools.Core.Services.Search;
 using Microsoft.EntityFrameworkCore;
 using X.PagedList;
 using X.PagedList.Extensions;
@@ -11,11 +12,19 @@ public class CreatorService
 {
     private readonly MediaDbContext _dbContext;
     private readonly ImageService _imageService;
+    private readonly SearchCacheManager _searchCache;
 
-    public CreatorService(MediaDbContext dbContext, ImageService imageService)
+    public CreatorService(MediaDbContext dbContext, ImageService imageService, SearchCacheManager searchCache)
     {
         _dbContext = dbContext;
         _imageService = imageService;
+        _searchCache = searchCache;
+    }
+
+    private async Task SaveChangesAsync()
+    {
+        if (await _dbContext.SaveChangesAsync() > 0 && _dbContext.Database.CurrentTransaction == null)
+            _searchCache.ClearAll();
     }
 
     public async Task<Circle?> GetCircleAsync(int circleId)
@@ -42,7 +51,7 @@ public class CreatorService
         }
 
         dbCircle.Update(circle);
-        await _dbContext.SaveChangesAsync();
+        await SaveChangesAsync();
     }
 
     /// <summary>
@@ -92,7 +101,7 @@ public class CreatorService
             await _dbContext.Circles.AddAsync(circle);
         }
 
-        await _dbContext.SaveChangesAsync();
+        await SaveChangesAsync();
         return circle;
     }
 
@@ -155,7 +164,7 @@ public class CreatorService
             await _dbContext.Creators.AddAsync(creator);
         }
 
-        await _dbContext.SaveChangesAsync();
+        await SaveChangesAsync();
         return creator;
     }
 
@@ -202,7 +211,7 @@ public class CreatorService
         }
 
         dbCreator.Update(creator);
-        await _dbContext.SaveChangesAsync();
+        await SaveChangesAsync();
     }
 
     /// <summary>
@@ -288,7 +297,7 @@ public class CreatorService
         };
 
         await _dbContext.Creators.AddAsync(creator);
-        await _dbContext.SaveChangesAsync();
+        await SaveChangesAsync();
 
         return creator;
     }
@@ -319,7 +328,7 @@ public class CreatorService
             creator.Medias.Remove(media);
         }
 
-        await _dbContext.SaveChangesAsync();
+        await SaveChangesAsync();
     }
 
     /// <summary>
@@ -391,7 +400,7 @@ public class CreatorService
         if (creator != null)
         {
             _dbContext.Creators.Remove(creator);
-            await _dbContext.SaveChangesAsync();
+            await SaveChangesAsync();
         }
     }
 
@@ -439,7 +448,7 @@ public class CreatorService
     {
         var circle = new Circle { Name = name };
         await _dbContext.Circles.AddAsync(circle);
-        await _dbContext.SaveChangesAsync();
+        await SaveChangesAsync();
         return circle;
     }
 
@@ -484,7 +493,7 @@ public class CreatorService
         if (circle != null)
         {
             _dbContext.Circles.Remove(circle);
-            await _dbContext.SaveChangesAsync();
+            await SaveChangesAsync();
         }
     }
 
@@ -537,6 +546,6 @@ public class CreatorService
             circle.Medias.Remove(media);
         }
 
-        await _dbContext.SaveChangesAsync();
+        await SaveChangesAsync();
     }
 }

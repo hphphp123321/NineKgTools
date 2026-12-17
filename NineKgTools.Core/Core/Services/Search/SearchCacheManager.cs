@@ -1,10 +1,11 @@
 using System;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Caching.Memory;
 using NineKgTools.Core.Models.Search;
+using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Configs;
 
 namespace NineKgTools.Core.Services.Search;
@@ -25,74 +26,70 @@ public class SearchCacheManager
         _defaultExpiration = TimeSpan.FromMinutes(_searchConfig.CacheExpirationMinutes);
     }
     
-    /// <summary>
-    /// 获取缓存的搜索结果
-    /// </summary>
-    public async Task<GlobalSearchResult?> GetCachedResultAsync(GlobalSearchOptions options)
+    // 跨作用域共享版本号。即使旧查询在清除之后才结束，也只能写入旧版本的键。
+    private long _revision;
+    internal long Revision => Interlocked.Read(ref _revision);
+
+    public void ClearAll() => Interlocked.Increment(ref _revision);
+
+    public Task<GlobalSearchResult?> GetCachedResultAsync(GlobalSearchOptions options)
     {
-        // 如果缓存被禁用，直接返回null
-        if (!_searchConfig.EnableSearchCache)
-        {
-            return null;
-        }
-        
-        var key = GenerateCacheKey(options);
-        
-        if (_cache.TryGetValue<GlobalSearchResult>(key, out var cachedResult))
-        {
-            return cachedResult;
-        }
-        
-        return null;
+        if (_searchConfig.EnableSearchCache &&
+            _cache.TryGetValue<GlobalSearchResult>((Revision, GenerateCacheKey(options)), out var cached) && cached != null)
+            return Task.FromResult<GlobalSearchResult?>(Copy(cached, options.Query));
+        return Task.FromResult<GlobalSearchResult?>(null);
     }
-    
-    /// <summary>
-    /// 设置缓存的搜索结果
-    /// </summary>
-    public async Task SetCachedResultAsync(
-        GlobalSearchOptions options, 
-        GlobalSearchResult result,
-        TimeSpan? expiration = null)
+
+    public Task SetCachedResultAsync(GlobalSearchOptions options, GlobalSearchResult result,
+        TimeSpan? expiration = null, long? revision = null)
     {
-        // 如果缓存被禁用，不进行缓存操作
-        if (!_searchConfig.EnableSearchCache)
+        var version = revision ?? Revision;
+        if (!_searchConfig.EnableSearchCache || version != Revision || result.WasCancelled ||
+            !string.IsNullOrEmpty(result.ErrorMessage) || string.IsNullOrWhiteSpace(options.Query))
+            return Task.CompletedTask;
+
+        _cache.Set((version, GenerateCacheKey(options)), Copy(result, options.Query),
+            new MemoryCacheEntryOptions { SlidingExpiration = expiration ?? _defaultExpiration, Size = 1 });
+        return Task.CompletedTask;
+    }
+
+    private static GlobalSearchResult Copy(GlobalSearchResult result, string query)
+    {
+        var snapshot = MediaSnapshot.Search;
+        return new GlobalSearchResult
         {
-            return;
-        }
-        
-        // 不缓存被取消的搜索或错误结果
-        if (result.WasCancelled || !string.IsNullOrEmpty(result.ErrorMessage))
-            return;
-        
-        // 不缓存空查询的结果
-        if (string.IsNullOrWhiteSpace(options.Query))
-            return;
-        
-        var key = GenerateCacheKey(options);
-        var cacheExpiration = expiration ?? _defaultExpiration;
-        
-        var cacheOptions = new MemoryCacheEntryOptions
-        {
-            SlidingExpiration = cacheExpiration,
-            Priority = CacheItemPriority.Normal,
-            Size = 1 // 设置缓存条目大小
+            Query = query,
+            UsedVectorSearch = result.UsedVectorSearch,
+            MediaResults = Items(result.MediaResults, snapshot.Copy),
+            CreatorResults = Items(result.CreatorResults, snapshot.CreatorCopy),
+            CircleResults = Items(result.CircleResults, circle =>
+            {
+                var copy = snapshot.CircleCopy(circle);
+                copy.Medias = circle.Medias.Select(snapshot.Copy).ToList();
+                return copy;
+            }),
+            TagResults = Items(result.TagResults, tag => new Tag
+            {
+                Id = tag.Id, Name = tag.Name, Description = tag.Description,
+                TopTag = tag.TopTag == null ? null! : new TopTag { Id = tag.TopTag.Id, Name = tag.TopTag.Name },
+                Medias = tag.Medias.Select(snapshot.Copy).ToList()
+            })
         };
-        
-        _cache.Set(key, result, cacheOptions);
-        
-        await Task.CompletedTask;
     }
-    
-    /// <summary>
-    /// 清除所有搜索缓存
-    /// </summary>
-    public void ClearAll()
-    {
-        // IMemoryCache 不支持清除所有缓存
-        // 这里我们可以维护一个缓存键列表，或者使用其他策略
-        // 为简化起见，这里不实现具体逻辑
-    }
-    
+
+    private static List<SearchResultItem<T>> Items<T>(IEnumerable<SearchResultItem<T>> items, Func<T, T> copy) =>
+        items.Select(item => new SearchResultItem<T>
+        {
+            Entity = copy(item.Entity),
+            RelevanceScore = item.RelevanceScore,
+            MatchType = item.MatchType,
+            MatchDetails = item.MatchDetails,
+            Highlights = item.Highlights.Select(h => new HighlightSnippet
+            {
+                FieldName = h.FieldName, OriginalText = h.OriginalText, HighlightedText = h.HighlightedText
+            }).ToList()
+        }).ToList();
+
     /// <summary>
     /// 生成缓存键
     /// </summary>

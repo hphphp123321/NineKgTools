@@ -18,6 +18,7 @@ using NineKgTools.Core.Services.Media.QueryParameters;
 using NineKgTools.Core.Services.Media.Text;
 using NineKgTools.Core.Services.Media.Video;
 using NineKgTools.Core.Services.Source;
+using NineKgTools.Core.Services.Search;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Core.Services.Vectors;
 using NineKgTools.Utils;
@@ -31,6 +32,7 @@ namespace NineKgTools.Core.Services.Media;
 public partial class MediaService
 {
     private readonly MediaVectorIndex _index;
+    private readonly SearchCacheManager _searchCache;
     private readonly MediaDbContext _dbContext;
     private readonly SourceService _sourceService;
     private readonly TagService _tagService;
@@ -44,7 +46,7 @@ public partial class MediaService
     private readonly ImageService _imageService;
     private readonly CreatorService _creatorService;
 
-    public MediaService(MediaVectorIndex index, MediaDbContext dbContext,
+    public MediaService(MediaVectorIndex index, SearchCacheManager searchCache, MediaDbContext dbContext,
         SourceService sourceService, TagService tagService,
         CategoryService categoryService, FavoriteService favoriteService,
         GameMediaService gameMediaService, AudioMediaService audioMediaService,
@@ -52,6 +54,7 @@ public partial class MediaService
         TextMediaService textMediaService, ImageService imageService, CreatorService creatorService)
     {
         _index = index;
+        _searchCache = searchCache;
         _dbContext = dbContext;
         _sourceService = sourceService;
         _tagService = tagService;
@@ -226,6 +229,7 @@ public partial class MediaService
         }
 
         // 派生资源失败不能重试已经提交的入库操作。
+        _searchCache.ClearAll();
         await _imageService.StoreDeferredImagesAsync(allowNetwork: !media.CacheOnly);
         if (!media.CacheOnly) await _index.AfterCommitAsync(saved.Id);
         return saved;
@@ -359,6 +363,7 @@ public partial class MediaService
 
         _dbContext.Medias.Remove(media);
         await _dbContext.SaveChangesAsync();
+        _searchCache.ClearAll();
         await _index.AfterDeleteAsync(media.Id);
     }
 

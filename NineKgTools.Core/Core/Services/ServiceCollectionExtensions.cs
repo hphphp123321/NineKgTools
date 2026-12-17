@@ -130,8 +130,9 @@ public static class ServiceCollectionExtensions
         
         // 添加搜索服务
         services.AddScoped<GlobalSearchService>();
-        services.AddSingleton<CancellableSearchManager>();
-        services.AddScoped<SearchCacheManager>();
+        services.AddScoped(sp => new CancellableSearchManager(sp.GetRequiredService<Config>().Search));
+        services.AddSingleton(sp => new SearchCacheManager(
+            sp.GetRequiredService<IMemoryCache>(), sp.GetRequiredService<Config>().Search));
         
         // 添加识别缓存服务
         services.AddSingleton<IdentificationCacheService>();
