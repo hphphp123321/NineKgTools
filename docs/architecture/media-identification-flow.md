@@ -99,6 +99,7 @@
 | 结果 | 后台动作 |
 |---|---|
 | `Existing` | 返回正式媒体 ID、标题及类型。普通重扫无需联网。 |
+| `Pending` | 扫描和监控在库中找到可读取的待确认版本，沿用标题和来源编号，保留 JSON 与版本时间。 |
 | `Matched` | [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs) 保存可共享的作品资料，[MediaDraft](../../NineKgTools.Core/Core/Services/Media/MediaDraft.cs) 持有本次操作的来源、版本、联网策略和独立预览。 |
 | `NoMatch` | 非手动模式可以登记尚未出现的来源。现有记录保持不变。 |
 | `CacheMiss` | 返回仅缓存未命中，不发出网络请求，不新增来源。 |
@@ -170,6 +171,14 @@
 ### BatchSourceIdentificationTask
 
 [批量任务](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/BatchSourceIdentificationTask.cs) 枚举文件并创建单项任务。父任务派发结束后释放工作线程。每个子任务最终结束时更新计数，重试中的任务仍未结束。最后一个子任务结束后汇总结果，并按启动选项处理监控。
+
+### 扫描与文件监控重叠
+
+[SourceDiscovery](../../NineKgTools.Core/Core/Services/Files/SourceDiscovery.cs) 在同一宿主内按完整路径协调扫描子任务和监控提交的单项任务。两者各自报告进度。先执行的一项完成读取、识别和保存后，等待者再读库。普通重扫遇到已有媒体或待确认版本时无需查询站点。取消等待不会取消正在执行的识别，前一次失败也不会让路径永久占用。
+
+- 目录任务即使继承了自动入库或强制刷新选项，也不会替换或批准现有候选。用户仍可在单项入口重新识别、确认或丢弃。
+- 不同路径可以并行。路径去掉尾部分隔符，在 Windows 忽略大小写。软链接、挂载别名和多个进程不共用等待状态。跨窗口写入仍需事务内的来源版本检查。
+- [监控服务](../../NineKgTools.Core/Core/Services/Files/MonitorService.cs) 为每次启动分别跟踪创建、删除和补扫回调。停止时拒收新事件，取消稳定性检测和补扫，等已登记的回调结束后释放资源。已经入队的任务保留各自的取消入口。应用退出时同时禁止重新启动监控，内存队列不会跨进程恢复。
 
 ## 网站层
 
