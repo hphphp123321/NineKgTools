@@ -15,123 +15,34 @@ namespace NineKgTools.Core.Services.Websites;
 
 public class WebsiteService
 {
-    private readonly Config _config;
     private readonly IdentificationCacheService _cacheService;
+    private readonly Config _config;
+    private readonly TimeSpan _defaultTimeout;
+    public WebsiteCatalog Catalog { get; }
+    public WebsiteCatalog EnabledCatalog => new(WebsiteNameMap.Values.Select(w => w.Definition)
+        .Where(site => site.IsEnabled(_config.Website)));
 
-    public Dictionary<string, IWebsite> WebsiteNameMap { get; } = new();
+    public Dictionary<string, IWebsite> WebsiteNameMap { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<TopCategory, List<IWebsite>> Websites { get; } = [];
 
-    public Dictionary<TopCategory, List<IWebsite>> Websites { get; } = new()
-    {
-        { TopCategory.Unknown, new List<IWebsite>() },
-        { TopCategory.Audio, new List<IWebsite>() },
-        { TopCategory.Video, new List<IWebsite>() },
-        { TopCategory.Game, new List<IWebsite>() },
-        { TopCategory.Text, new List<IWebsite>() },
-        { TopCategory.Picture, new List<IWebsite>() },
-    };
+    // 旧配置的跨分类回退顺序与 TopCategory 的枚举顺序不同。
+    private static readonly TopCategory[] PriorityOrder =
+        [TopCategory.Unknown, TopCategory.Audio, TopCategory.Video, TopCategory.Game, TopCategory.Text, TopCategory.Picture];
 
     public WebsiteService(Config config, IEnumerable<IWebsite> websites, IdentificationCacheService cacheService)
     {
         _config = config;
         _cacheService = cacheService;
-
-        foreach (var website in websites)
+        _defaultTimeout = TimeSpan.FromSeconds(config.Identification?.TimeoutSeconds ?? 30);
+        foreach (var site in websites)
         {
-            // 将网站名和网站对象映射
-            WebsiteNameMap.TryAdd(website.Name, website);
+            if (site.Definition.Name != site.Name || !WebsiteNameMap.TryAdd(site.Name, site))
+                throw new InvalidOperationException($"识别网站重复注册或名称不一致，请检查 {site.Name}");
         }
 
-        // 按照设置给网站优先级排序
-        foreach (var websiteString in config.Website.Priority.Unknown)
-        {
-            if (!WebsiteNameMap.TryGetValue(websiteString, out var website))
-            {
-                Log.Warning("未找到网站：{WebsiteString}", websiteString);
-                continue;
-            }
-
-            Websites[TopCategory.Unknown].Add(website);
-        }
-
-        foreach (var websiteString in config.Website.Priority.Audio)
-        {
-            if (!WebsiteNameMap.TryGetValue(websiteString, out var website))
-            {
-                Log.Warning("未找到网站：{WebsiteString}", websiteString);
-                continue;
-            }
-
-            if (!website.TopCategories.Contains(TopCategory.Audio))
-            {
-                Log.Warning("网站{WebsiteName}不包含音频分类", website.Name);
-            }
-
-            Websites[TopCategory.Audio].Add(website);
-        }
-        
-        foreach (var websiteString in config.Website.Priority.Video)
-        {
-            if (!WebsiteNameMap.TryGetValue(websiteString, out var website))
-            {
-                Log.Warning("未找到网站：{WebsiteString}", websiteString);
-                continue;
-            }
-
-            if (!website.TopCategories.Contains(TopCategory.Video))
-            {
-                Log.Warning("网站{WebsiteName}不包含视频分类", website.Name);
-            }
-
-            Websites[TopCategory.Video].Add(website);
-        }
-        
-        foreach (var websiteString in config.Website.Priority.Game)
-        {
-            if (!WebsiteNameMap.TryGetValue(websiteString, out var website))
-            {
-                Log.Warning("未找到网站：{WebsiteString}", websiteString);
-                continue;
-            }
-
-            if (!website.TopCategories.Contains(TopCategory.Game))
-            {
-                Log.Warning("网站{WebsiteName}不包含游戏分类", website.Name);
-            }
-
-            Websites[TopCategory.Game].Add(website);
-        }
-        
-        foreach (var websiteString in config.Website.Priority.Text)
-        {
-            if (!WebsiteNameMap.TryGetValue(websiteString, out var website))
-            {
-                Log.Warning("未找到网站：{WebsiteString}", websiteString);
-                continue;
-            }
-
-            if (!website.TopCategories.Contains(TopCategory.Text))
-            {
-                Log.Warning("网站{WebsiteName}不包含文本分类", website.Name);
-            }
-
-            Websites[TopCategory.Text].Add(website);
-        }
-        
-        foreach (var websiteString in config.Website.Priority.Picture)
-        {
-            if (!WebsiteNameMap.TryGetValue(websiteString, out var website))
-            {
-                Log.Warning("未找到网站：{WebsiteString}", websiteString);
-                continue;
-            }
-
-            if (!website.TopCategories.Contains(TopCategory.Picture))
-            {
-                Log.Warning("网站{WebsiteName}不包含图片分类", website.Name);
-            }
-
-            Websites[TopCategory.Picture].Add(website);
-        }
+        Catalog = new WebsiteCatalog(WebsiteNameMap.Values.Select(w => w.Definition));
+        foreach (var category in PriorityOrder)
+            Websites[category] = [.. GetWebsitesByPriority(config.Website.Priority.For(category))];
     }
 
     public void LogWebsites()
@@ -164,49 +75,47 @@ public class WebsiteService
         IProgressReporter? reporter, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var preferred = options?.PreferredWebsite;
-        if (options?.Strategy == IdentificationStrategy.CacheOnly)
+        options ??= new IdentificationOptions { Timeout = _defaultTimeout };
+        var preferred = options.PreferredWebsite;
+        if (options.Strategy == IdentificationStrategy.CacheOnly)
         {
             IEnumerable<string> names = preferred != null ? [preferred] : options.WebsiteIds?.Keys.AsEnumerable() ?? [];
             foreach (var name in names)
             {
-                var id = options.GetWebsiteId(name);
-                if (string.IsNullOrWhiteSpace(id) || !WebsiteNameMap.TryGetValue(name, out var site) || !site.Enable)
-                    continue;
+                var id = options.GetWebsiteId(name)?.Trim();
+                if (id == null || !WebsiteNameMap.TryGetValue(name, out var site) || !site.Definition.IsEnabled(_config.Website) ||
+                    Catalog.ValidateId(name, id) != null) continue;
                 if (_cacheService.Find(site.Name, id, options) is { } hit)
                     return Match(hit, source, options, cached: true);
             }
             return new IdentificationOutcome.CacheMiss();
         }
 
-        var manual = options?.Strategy == IdentificationStrategy.Manual;
-        if (manual && (string.IsNullOrWhiteSpace(preferred) ||
-            options!.GetWebsiteId(preferred) is not { Length: > 0 } manualId ||
-            !WebsiteIdValidatorManager.ValidateId(preferred, manualId.Trim())))
-            return new IdentificationOutcome.Unavailable("手动识别需要有效的网站和 ID。", false);
+        if (Catalog.Validate(options) is { } errorMessage)
+            return new IdentificationOutcome.Unavailable(errorMessage, false);
 
-        // 首选站点也可能在默认优先级中。一次操作中每个站点最多直查一次、搜索一次。
-        var candidates = options?.WebsitePriorityOverride != null
+        var manual = options.Strategy == IdentificationStrategy.Manual;
+        var candidates = options.WebsitePriorityOverride != null
             ? GetWebsitesByPriority(options.WebsitePriorityOverride)
             : GetWebsitesByCategory(source.PossibleTopCategory);
-        if (preferred != null)
+        if (!string.IsNullOrEmpty(preferred))
         {
-            if (WebsiteNameMap.TryGetValue(preferred, out var first) && first.Enable)
-                candidates = manual ? [first] : candidates.Prepend(first);
-            else
-            {
-                IdentificationDiagnosticsContext.RecordSkippedWebsite(preferred, "未找到或未启用指定网站");
-                if (manual) return new IdentificationOutcome.Unavailable("指定网站不存在或未启用。", false);
-            }
+            var first = WebsiteNameMap[preferred];
+            candidates = options.Strategy == IdentificationStrategy.Hybrid ? candidates.Prepend(first) : [first];
         }
 
         IdentificationOutcome.Unavailable? failure = null;
         var attempted = false;
-        foreach (var site in candidates.Where(w => w.Enable).DistinctBy(w => w.Name))
+        foreach (var site in candidates.DistinctBy(w => w.Name, StringComparer.OrdinalIgnoreCase))
         {
             ct.ThrowIfCancellationRequested();
-            if (site.Name != preferred && source.PossibleTopCategory != TopCategory.Unknown &&
-                !site.TopCategories.Contains(source.PossibleTopCategory))
+            if (!site.Definition.IsEnabled(_config.Website))
+            {
+                IdentificationDiagnosticsContext.RecordSkippedWebsite(site.Name, "网站未启用");
+                continue;
+            }
+            if (!string.Equals(site.Name, preferred, StringComparison.OrdinalIgnoreCase) &&
+                !site.Definition.Supports(source.PossibleTopCategory))
             {
                 IdentificationDiagnosticsContext.RecordSkippedWebsite(site.Name, $"不支持分类 {source.PossibleTopCategory}");
                 continue;
@@ -214,29 +123,34 @@ public class WebsiteService
 
             attempted = true;
             if (reporter != null) await reporter.ReportAsync($"尝试网站: {site.Name}");
-            var id = options?.GetWebsiteId(site.Name)?.Trim();
+            ct.ThrowIfCancellationRequested();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(options.Timeout);
+            var id = options.GetWebsiteId(site.Name)?.Trim();
             if (!string.IsNullOrWhiteSpace(id))
             {
                 if (!manual && _cacheService.Find(site.Name, id, options) is { } hit)
                     return Match(hit, source, options, cached: true);
-                var direct = await QueryAsync(site, id, source, options, reporter, ct);
+                var direct = await QueryAsync(site, id, source, options, reporter, timeout.Token, ct);
                 if (direct is IdentificationOutcome.Matched || manual) return direct;
                 if (direct is IdentificationOutcome.Unavailable error) failure = error;
+                if (timeout.IsCancellationRequested) continue;
             }
 
-            var search = await QueryAsync(site, null, source, options, reporter, ct);
+            var search = await QueryAsync(site, null, source, options, reporter, timeout.Token, ct);
             if (search is IdentificationOutcome.Matched) return search;
             if (search is IdentificationOutcome.Unavailable unavailable) failure = unavailable;
         }
 
+        ct.ThrowIfCancellationRequested();
         if (failure != null) return failure;
-        if (!attempted && (preferred != null || options?.WebsitePriorityOverride != null))
+        if (!attempted && (preferred != null || options.WebsitePriorityOverride != null))
             return new IdentificationOutcome.Unavailable("没有可用的指定网站。", false);
         return new IdentificationOutcome.NoMatch(source.FullPath, source.Id);
     }
 
     private async Task<IdentificationOutcome> QueryAsync(IWebsite site, string? id, MediaSource source,
-        IdentificationOptions? options, IProgressReporter? reporter, CancellationToken ct)
+        IdentificationOptions? options, IProgressReporter? reporter, CancellationToken siteToken, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var attempt = IdentificationDiagnosticsContext.BeginAttempt(site.Name,
@@ -244,17 +158,26 @@ public class WebsiteService
         MediaBase? media;
         try
         {
+            siteToken.ThrowIfCancellationRequested();
             // 旧站点可以修改传入来源。禁止把这些修改带入后续站点或入库事务。
             media = id == null
-                ? await site.GetMediaInfoAsync(source.Copy(), reporter, ct)
-                : await site.GetMediaInfoAsync(id, source.Copy(), reporter, ct);
-            ct.ThrowIfCancellationRequested();
+                ? await site.GetMediaInfoAsync(source.Copy(), reporter, siteToken)
+                : await site.GetMediaInfoAsync(id, source.Copy(), reporter, siteToken);
+            // 有的旧站点会吞掉取消异常。提交到缓存前再次检查本次预算。
+            siteToken.ThrowIfCancellationRequested();
             IdentificationDiagnosticsContext.EndAttempt(attempt, media, null);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (Exception) when (ct.IsCancellationRequested)
         {
             IdentificationDiagnosticsContext.EndAttempt(attempt, null, null, "用户取消");
-            throw;
+            throw new OperationCanceledException(ct);
+        }
+        catch (Exception ex) when (siteToken.IsCancellationRequested)
+        {
+            var timeout = new TimeoutException($"{site.Name} 识别超时", ex);
+            IdentificationDiagnosticsContext.EndAttempt(attempt, null, timeout);
+            if (reporter != null) await reporter.WarningAsync(timeout.Message);
+            return new IdentificationOutcome.Unavailable(timeout.Message, true);
         }
         catch (Exception ex)
         {
@@ -320,7 +243,10 @@ public class WebsiteService
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!WebsiteNameMap.TryGetValue(websiteName, out var site) || !site.Enable) return null;
+        if (string.IsNullOrWhiteSpace(websiteName) || !WebsiteNameMap.TryGetValue(websiteName, out var site) ||
+            !site.Definition.IsEnabled(_config.Website) ||
+            Catalog.ValidateId(websiteName, websiteId) != null) return null;
+        websiteId = websiteId.Trim();
         var source = mediaSource ?? new MediaSource();
         IdentificationOutcome outcome;
         if (options?.Strategy == IdentificationStrategy.CacheOnly)
@@ -330,7 +256,14 @@ public class WebsiteService
             outcome = Match(hit, source, options, cached: true);
         }
         else
-            outcome = await QueryAsync(site, websiteId.Trim(), source, options, progressReporter, cancellationToken);
+        {
+            options ??= new IdentificationOptions { Timeout = _defaultTimeout };
+            // 此入口的站点与 ID 由参数提供，无需调用方在选项中重复填写。
+            if (!options.HasValidTimeout) return null;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(options.Timeout);
+            outcome = await QueryAsync(site, websiteId, source, options, progressReporter, timeout.Token, cancellationToken);
+        }
 
         if (outcome is not IdentificationOutcome.Matched matched) return null;
         var preview = matched.Draft.Preview;
@@ -344,55 +277,16 @@ public class WebsiteService
         return WebsiteNameMap.TryGetValue(websiteName, out var website) ? website : null;
     }
     
-    /// <summary>
-    /// 根据优先级列表获取网站
-    /// </summary>
-    /// <param name="priority">网站名称优先级列表</param>
-    /// <returns>网站列表</returns>
-    private IEnumerable<IWebsite> GetWebsitesByPriority(List<string> priority)
+    private IEnumerable<IWebsite> GetWebsitesByPriority(IEnumerable<string> priority)
     {
-        var websites = new List<IWebsite>();
-        
-        foreach (var websiteName in priority)
+        foreach (var name in priority)
         {
-            if (WebsiteNameMap.TryGetValue(websiteName, out var website))
-            {
-                websites.Add(website);
-            }
+            if (WebsiteNameMap.TryGetValue(name, out var website)) yield return website;
+            else Log.Warning("优先级中包含未注册的网站 {WebsiteName}", name);
         }
-        
-        return websites;
     }
-    
-    /// <summary>
-    /// 根据分类获取网站列表
-    /// </summary>
-    /// <param name="category">媒体分类</param>
-    /// <returns>网站列表</returns>
-    private IEnumerable<IWebsite> GetWebsitesByCategory(TopCategory category)
-    {
-        var websites = new List<IWebsite>();
 
-        // 优先添加该分类的网站
-        if (Websites.TryGetValue(category, out var categoryWebsites))
-        {
-            websites.AddRange(categoryWebsites);
-        }
-
-        // 然后添加其他分类的网站
-        foreach (var (topCategory, otherWebsites) in Websites)
-        {
-            if (topCategory == category) continue;
-
-            foreach (var website in otherWebsites)
-            {
-                if (!websites.Contains(website))
-                {
-                    websites.Add(website);
-                }
-            }
-        }
-
-        return websites;
-    }
+    private IEnumerable<IWebsite> GetWebsitesByCategory(TopCategory category) =>
+        Websites.GetValueOrDefault(category, [])
+            .Concat(PriorityOrder.Where(c => c != category).SelectMany(c => Websites[c]));
 }

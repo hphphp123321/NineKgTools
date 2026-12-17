@@ -1,5 +1,6 @@
 using System.Text.Json;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
@@ -15,37 +16,27 @@ namespace NineKgTools.Core.Services.Websites.Steam;
 /// <summary>
 /// Steam网站服务，通过公开Storefront API获取游戏数据
 /// </summary>
-public partial class SteamService(Config config, HttpService http, TagService tagService, MediaNameSplitterService splitterService) : IWebsite
+public partial class SteamService(Config config, HttpService http, TagService tagService, MediaNameSplitterService splitterService)
+    : WebsiteProvider(config, SteamService.Site)
 {
     private readonly SteamSearch _steamSearch = new(config, http, splitterService);
     private readonly MediaNameSplitterService _splitterService = splitterService;
 
     private const string StorefrontBaseUrl = "https://store.steampowered.com/api";
 
-    public string Name => "Steam";
+    public static WebsiteDefinition Site { get; } = new(SteamIdValidator.WebsiteName,
+        [TopCategory.Game, TopCategory.Unknown],
+        new SteamIdValidator(), Settings: static website => website.Steam);
 
-    public List<TopCategory> TopCategories =>
-    [
-        TopCategory.Game,
-        TopCategory.Unknown
-    ];
-
-    public bool Enable => config.Website.Steam.Enable;
-
-    private string Language => string.IsNullOrWhiteSpace(config.Website.Steam.Language)
+    private string Language => string.IsNullOrWhiteSpace(Settings.Steam.Language)
         ? "schinese"
-        : config.Website.Steam.Language;
+        : Settings.Steam.Language;
 
-    private string CountryCode => string.IsNullOrWhiteSpace(config.Website.Steam.CountryCode)
+    private string CountryCode => string.IsNullOrWhiteSpace(Settings.Steam.CountryCode)
         ? "us"
-        : config.Website.Steam.CountryCode;
+        : Settings.Steam.CountryCode;
 
-    public MediaBase? GetMediaInfo(MediaSource mediaSource)
-    {
-        return GetMediaInfoAsync(mediaSource).Result;
-    }
-
-    public async Task<MediaBase?> GetMediaInfoAsync(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    public override async Task<MediaBase?> GetMediaInfoAsync(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -67,7 +58,7 @@ public partial class SteamService(Config config, HttpService http, TagService ta
         return await GetMediaInfoByAppIdAsync(appId, mediaSource, progressReporter, cancellationToken);
     }
 
-    public async Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    public override async Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -90,7 +81,7 @@ public partial class SteamService(Config config, HttpService http, TagService ta
         return await GetMediaInfoByAppIdAsync(appId, mediaSource, progressReporter, cancellationToken);
     }
 
-    public async Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource, CancellationToken cancellationToken = default)
+    public override async Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 

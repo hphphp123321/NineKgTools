@@ -1,5 +1,6 @@
 ﻿using System.Net.Http.Headers;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
@@ -19,36 +20,22 @@ namespace NineKgTools.Core.Services.Websites.Bangumi;
 /// </summary>
 /// <param name="config"></param>
 /// <param name="http"></param>
-public partial class BangumiService(Config config, HttpService http, TagService tagService, MediaNameSplitterService splitterService) : IWebsite
+public partial class BangumiService(Config config, HttpService http, TagService tagService, MediaNameSplitterService splitterService)
+    : WebsiteProvider(config, BangumiService.Site)
 {
     private readonly BangumiSearch _bangumiSearch = new(config, http, splitterService);
     private readonly MediaNameSplitterService _splitterService = splitterService;
     
-    public string Name => "Bangumi";
-
-    public List<TopCategory> TopCategories =>
-    [
-        // TopCategory.Audio, Bangumi不支持音乐类型识别
-        TopCategory.Video,
-        TopCategory.Game,
-        TopCategory.Text,
-        TopCategory.Picture
-    ];
-
-    public bool Enable => config.Website.Bangumi.Enable;
-
+    public static WebsiteDefinition Site { get; } = new(BangumiIdValidator.WebsiteName,
+        [TopCategory.Video, TopCategory.Game, TopCategory.Text, TopCategory.Picture],
+        new BangumiIdValidator(), Settings: static website => website.Bangumi);
 
     private static string _bangumiApiUrl = "https://api.bgm.tv";
 
-    private string apiKey => config.Website.Bangumi.ApiKey;
+    private string apiKey => Settings.Bangumi.ApiKey;
     private AuthenticationHeaderValue authorization => new("Bearer", apiKey);
 
-    public MediaBase? GetMediaInfo(MediaSource mediaSource)
-    {
-        return GetMediaInfoAsync(mediaSource).Result;
-    }
-
-    public async Task<MediaBase?> GetMediaInfoAsync(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    public override async Task<MediaBase?> GetMediaInfoAsync(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -75,7 +62,7 @@ public partial class BangumiService(Config config, HttpService http, TagService 
         return await GetMediaBySubjectInfo(subjectInfo, mediaSource, progressReporter, cancellationToken);
     }
 
-    public async Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    public override async Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -112,7 +99,7 @@ public partial class BangumiService(Config config, HttpService http, TagService 
         return await GetMediaBySubjectInfo(subjectInfo, mediaSource, progressReporter, cancellationToken);
     }
 
-    public async Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource, CancellationToken cancellationToken = default)
+    public override async Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -192,7 +179,6 @@ public partial class BangumiService(Config config, HttpService http, TagService 
         return mediaBase;
     }
 
-
     private async Task<SubjectInfo?> GetSubjectInfoBySource(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -247,8 +233,6 @@ public partial class BangumiService(Config config, HttpService http, TagService 
         }
         return null;
     }
-
-
 
     #endregion
 }

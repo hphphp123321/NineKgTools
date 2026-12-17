@@ -1,4 +1,5 @@
 ﻿using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Tasks.Interfaces;
@@ -8,6 +9,9 @@ namespace NineKgTools.Core.Services.Websites;
 
 public interface IWebsite
 {
+    // 已实现旧接口的站点仍可使用原有校验器。新站点直接声明自己的规则。
+    WebsiteDefinition Definition => new(Name, [.. TopCategories], WebsiteIdValidatorManager.GetValidator(Name), Enable);
+
     /// <summary>
     /// 网站名
     /// </summary>

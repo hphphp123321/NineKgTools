@@ -1,4 +1,5 @@
-﻿using System.Text.RegularExpressions;
+﻿using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
 
 namespace NineKgTools.Core.Models.Identification;
 
@@ -28,7 +29,9 @@ public interface IWebsiteIdValidator
 /// </summary>
 public class DLsiteIdValidator : IWebsiteIdValidator
 {
-    private static readonly Regex IdPattern = new(@"^[RVB]J\d{6,8}$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    public const string WebsiteName = "DLsite";
+
+    private static readonly Regex IdPattern = new(@"\A[RVB]J[0-9]{6,8}\z", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     
     public bool IsValidId(string id)
     {
@@ -48,12 +51,14 @@ public class DLsiteIdValidator : IWebsiteIdValidator
 /// </summary>
 public class BangumiIdValidator : IWebsiteIdValidator
 {
+    public const string WebsiteName = "Bangumi";
+
     public bool IsValidId(string id)
     {
         if (string.IsNullOrWhiteSpace(id))
             return false;
 
-        return int.TryParse(id, out var numId) && numId > 0;
+        return int.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var numId) && numId > 0;
     }
 
     public string GetIdFormat() => "纯数字ID";
@@ -66,12 +71,14 @@ public class BangumiIdValidator : IWebsiteIdValidator
 /// </summary>
 public class SteamIdValidator : IWebsiteIdValidator
 {
+    public const string WebsiteName = "Steam";
+
     public bool IsValidId(string id)
     {
         if (string.IsNullOrWhiteSpace(id))
             return false;
 
-        return int.TryParse(id, out var numId) && numId > 0;
+        return int.TryParse(id, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var numId) && numId > 0;
     }
 
     public string GetIdFormat() => "Steam AppID（纯数字）";
@@ -84,13 +91,14 @@ public class SteamIdValidator : IWebsiteIdValidator
 /// </summary>
 public static class WebsiteIdValidatorManager
 {
-    private static readonly Dictionary<string, IWebsiteIdValidator> Validators = new(StringComparer.OrdinalIgnoreCase)
+    // 兼容旧调用方。运行中的识别和界面使用该宿主通过 DI 注册的目录。
+    private static readonly ConcurrentDictionary<string, IWebsiteIdValidator> Validators = new(StringComparer.OrdinalIgnoreCase)
     {
-        { "DLsite", new DLsiteIdValidator() },
-        { "Bangumi", new BangumiIdValidator() },
-        { "Steam", new SteamIdValidator() }
+        [DLsiteIdValidator.WebsiteName] = new DLsiteIdValidator(),
+        [BangumiIdValidator.WebsiteName] = new BangumiIdValidator(),
+        [SteamIdValidator.WebsiteName] = new SteamIdValidator()
     };
-    
+
     /// <summary>
     /// 获取指定网站的验证器
     /// </summary>

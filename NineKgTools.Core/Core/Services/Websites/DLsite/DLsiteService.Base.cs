@@ -266,7 +266,7 @@ public partial class DLsiteService : IBaseMediaScraper
     public float GetRating(HtmlDocument htmlDocument, IProgressReporter? progressReporter = null)
     {
         // 根据配置项决定是否用Selenium获取评分
-        if (!_config.Website.DLsite.UseSeleniumForRating)
+        if (!Settings.DLsite.UseSeleniumForRating)
         {
             progressReporter?.DebugAsync("[DLsite] 评分: 跳过（未启用Selenium）");
             return 0;

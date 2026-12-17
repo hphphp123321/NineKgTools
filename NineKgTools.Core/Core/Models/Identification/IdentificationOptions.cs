@@ -15,7 +15,7 @@ public class IdentificationOptions
     #region 基础选项
 
     /// <summary>
-    /// 指定网站名称（仅使用此网站进行识别，不查询其他网站）
+    /// 指定网站名称。仅混合模式可继续尝试其他网站
     /// </summary>
     public string? PreferredWebsite { get; set; }
     
@@ -91,6 +91,8 @@ public class IdentificationOptions
     
     #region 验证和辅助方法
     
+    internal bool HasValidTimeout => Timeout.TotalMilliseconds is >= 1 and <= uint.MaxValue - 1;
+
     /// <summary>
     /// 验证选项配置是否有效
     /// </summary>
@@ -99,21 +101,17 @@ public class IdentificationOptions
         var errors = new List<string>();
         
         // 验证超时时间
-        if (Timeout <= TimeSpan.Zero)
+        if (!HasValidTimeout)
         {
-            errors.Add("超时时间必须大于0");
+            errors.Add("请指定有效的超时时间（至少 1 毫秒）");
         }
         
-        // 验证策略特定的配置
-        if (Strategy == IdentificationStrategy.Manual)
-        {
-            if (string.IsNullOrEmpty(PreferredWebsite) && 
-                (WebsiteIds == null || WebsiteIds.Count == 0))
-            {
-                errors.Add("手动模式需要指定网站和ID");
-            }
-        }
-        
+        if (Strategy == IdentificationStrategy.Manual &&
+            (string.IsNullOrWhiteSpace(PreferredWebsite) || string.IsNullOrWhiteSpace(GetWebsiteId(PreferredWebsite))))
+            errors.Add("手动模式需要指定网站和对应的 ID");
+        else if (!string.IsNullOrWhiteSpace(WebsiteSpecificId) && string.IsNullOrWhiteSpace(PreferredWebsite))
+            errors.Add("填写网站 ID 后请选择对应的网站");
+
         return new ValidationResult
         {
             IsValid = errors.Count == 0,
@@ -138,18 +136,12 @@ public class IdentificationOptions
         // 如果指定了特定网站且网站名称匹配，返回其ID
         if (string.Equals(PreferredWebsite, websiteName, StringComparison.OrdinalIgnoreCase))
         {
-            if (!string.IsNullOrEmpty(WebsiteSpecificId))
+            if (!string.IsNullOrWhiteSpace(WebsiteSpecificId))
                 return WebsiteSpecificId;
         }
         
-        // 从字典中查找
-        if (WebsiteIds != null && 
-            WebsiteIds.TryGetValue(websiteName, out var id))
-        {
-            return id;
-        }
-        
-        return null;
+        return WebsiteIds?.FirstOrDefault(pair =>
+            string.Equals(pair.Key, websiteName, StringComparison.OrdinalIgnoreCase)).Value;
     }
     
     /// <summary>
@@ -176,13 +168,13 @@ public class IdentificationOptions
     }
     
     /// <summary>
-    /// 创建快速识别配置（跳过某些耗时操作）
+    /// 创建快速识别配置（每站默认 10 秒）
     /// </summary>
     public static IdentificationOptions CreateQuick()
     {
         return new IdentificationOptions
         {
-            Strategy = IdentificationStrategy.Auto,
+            Strategy = IdentificationStrategy.Quick,
             Timeout = TimeSpan.FromSeconds(10)
         };
     }
@@ -262,7 +254,7 @@ public enum IdentificationStrategy
     CacheOnly,
     
     /// <summary>
-    /// 快速模式：使用更激进的超时和并行策略
+    /// 快速模式：按优先级顺序识别，使用指定的单站超时
     /// </summary>
     Quick
 }

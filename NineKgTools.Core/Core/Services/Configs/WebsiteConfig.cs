@@ -1,20 +1,31 @@
-﻿using YamlDotNet.Serialization;
+﻿using NineKgTools.Core.Models.Categories;
+using YamlDotNet.Serialization;
 
 namespace NineKgTools.Core.Services.Configs;
 
 public class WebsiteConfig
 {
     [YamlMember(Alias = "priority", Description = "网站识别的优先级")]
-    public WebsitePriority Priority { get; set; } = null!;
+    public WebsitePriority Priority { get; set; } = new();
 
     [YamlMember(Alias = "dlsite", Description = "Dlsite配置")]
-    public DLsiteConfig DLsite { get; set; } = null!;
+    public DLsiteConfig DLsite { get; set; } = new();
 
     [YamlMember(Alias = "bangumi", Description = "Bangumi配置")]
-    public BangumiConfig Bangumi { get; set; } = null!;
+    public BangumiConfig Bangumi { get; set; } = new();
 
     [YamlMember(Alias = "steam", Description = "Steam配置")]
     public SteamConfig Steam { get; set; } = new();
+
+    private Dictionary<string, bool>? _extensions;
+
+    // 只有实际切换扩展站点时才写入。三个内置站点沿用各自的 enable。
+    [YamlMember(Alias = "extensions", DefaultValuesHandling = DefaultValuesHandling.OmitNull)]
+    public Dictionary<string, bool>? Extensions
+    {
+        get => _extensions;
+        set => _extensions = value == null ? null : new(value, StringComparer.OrdinalIgnoreCase);
+    }
 
     public WebsiteConfig Copy()
     {
@@ -23,6 +34,7 @@ public class WebsiteConfig
             DLsite = DLsite.Copy(),
             Bangumi = Bangumi.Copy(),
             Steam = Steam?.Copy() ?? new SteamConfig(),
+            Extensions = Extensions,
             Priority = Priority.Copy()
         };
     }
@@ -48,6 +60,16 @@ public class WebsitePriority
     [YamlMember(Alias = "unknown", Description = "未知媒体即默认的识别顺序")]
     public List<string> Unknown { get; set; } = new();
     
+    public List<string> For(TopCategory category) => category switch
+    {
+        TopCategory.Audio => Audio,
+        TopCategory.Video => Video,
+        TopCategory.Game => Game,
+        TopCategory.Text => Text,
+        TopCategory.Picture => Picture,
+        _ => Unknown
+    };
+
     public WebsitePriority Copy()
     {
         return new WebsitePriority
@@ -62,7 +84,12 @@ public class WebsitePriority
     }
 }
 
-public class DLsiteConfig
+public interface IWebsiteSettings
+{
+    bool Enable { get; set; }
+}
+
+public class DLsiteConfig : IWebsiteSettings
 {
     [YamlMember(Alias = "enable", Description = "是否启用DLsite")]
     public bool Enable { get; set; }
@@ -80,7 +107,7 @@ public class DLsiteConfig
     }
 }
 
-public class BangumiConfig
+public class BangumiConfig : IWebsiteSettings
 {
     [YamlMember(Alias = "enable", Description = "是否启用Bangumi")]
     public bool Enable { get; set; }
@@ -98,7 +125,7 @@ public class BangumiConfig
     }
 }
 
-public class SteamConfig
+public class SteamConfig : IWebsiteSettings
 {
     [YamlMember(Alias = "enable", Description = "是否启用Steam")]
     public bool Enable { get; set; } = true;

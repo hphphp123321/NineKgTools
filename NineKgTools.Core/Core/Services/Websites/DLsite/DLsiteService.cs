@@ -1,4 +1,5 @@
 ﻿using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
@@ -13,10 +14,8 @@ using Serilog;
 
 namespace NineKgTools.Core.Services.Websites.DLsite;
 
-public partial class DLsiteService
-    : IWebsite
+public partial class DLsiteService : WebsiteProvider
 {
-    private Config _config;
     private HttpService _http;
     private TagService _tagService;
     private DLsiteSearch _dlsiteSearch;
@@ -25,9 +24,8 @@ public partial class DLsiteService
         Config config,
         HttpService http,
         TagService tagService,
-        MediaNameSplitterService splitterService)
+        MediaNameSplitterService splitterService) : base(config, Site)
     {
-        _config = config;
         _http = http;
         _tagService = tagService;
         _dlsiteSearch = new DLsiteSearch(config, http, this, splitterService);
@@ -37,19 +35,11 @@ public partial class DLsiteService
     public const string CnLang = "zh-CN";
     private const string EnLang = "en-US";
 
-    public string Name => "DLsite";
+    public static WebsiteDefinition Site { get; } = new(DLsiteIdValidator.WebsiteName,
+        [TopCategory.Audio, TopCategory.Video, TopCategory.Game, TopCategory.Picture],
+        new DLsiteIdValidator(), Settings: static website => website.DLsite);
 
-    public List<TopCategory> TopCategories =>
-    [
-        TopCategory.Audio, // 音声
-        TopCategory.Video, // 视频
-        TopCategory.Game, // 游戏
-        TopCategory.Picture // 图片
-    ];
-
-    public bool Enable => _config.Website.DLsite.Enable;
-
-    public async Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource, CancellationToken cancellationToken = default)
+    public override async Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -61,12 +51,7 @@ public partial class DLsiteService
         return searchPq;
     }
 
-    public MediaBase? GetMediaInfo(MediaSource mediaSource)
-    {
-        return GetMediaInfoAsync(mediaSource).Result;
-    }
-
-    public async Task<MediaBase?> GetMediaInfoAsync(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    public override async Task<MediaBase?> GetMediaInfoAsync(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         if (progressReporter != null)
         {
@@ -92,7 +77,7 @@ public partial class DLsiteService
         return await this.ScrapeMediaFromHtmlAsync(mediaSource, htmlDocument, progressReporter, cancellationToken);
     }
 
-    public async Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    public override async Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 

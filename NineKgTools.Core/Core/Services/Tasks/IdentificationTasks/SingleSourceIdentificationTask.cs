@@ -286,13 +286,9 @@ public class SingleSourceIdentificationTask : IIdentificationTask
         if (string.IsNullOrEmpty(_filePath))
             return false;
 
-        // 如果是手动识别模式，需要验证必要的参数
+        // 手动模式可以识别被自动筛选排除的路径，但必须给出所选站点自己的 ID。
         if (_options?.Strategy == IdentificationStrategy.Manual)
-        {
-            return !string.IsNullOrEmpty(_options.PreferredWebsite) &&
-                   (!string.IsNullOrEmpty(_options.WebsiteSpecificId) ||
-                    _options.WebsiteIds?.Count > 0);
-        }
+            return _options.Validate().IsValid;
 
         // 检查文件/目录是否存在
         if (!File.Exists(_filePath) && !Directory.Exists(_filePath))
