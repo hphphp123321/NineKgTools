@@ -499,36 +499,7 @@ public class MediaVector : BaseVector
 
 #### 媒体向量文本
 
-**位置**: `MediaService.BuildMediaTextForVector()`
-
-```csharp
-public string BuildMediaTextForVector(MediaBase media)
-{
-    var parts = new List<string> { media.Title };
-
-    // 添加别名
-    if (media.AliasTitles.Any())
-        parts.AddRange(media.AliasTitles);
-
-    // 添加简介
-    if (!string.IsNullOrWhiteSpace(media.Summary))
-        parts.Add(media.Summary);
-
-    // 添加分类
-    if (media.Category != null)
-        parts.Add($"分类:{media.Category.Name}");
-
-    // 添加社团
-    if (media.Circle != null)
-        parts.Add($"社团:{media.Circle.Name}");
-
-    // 添加标签
-    if (media.Tags.Any())
-        parts.Add($"标签:{string.Join(",", media.Tags.Select(t => t.Name))}");
-
-    return string.Join(" ", parts);
-}
-```
+[MediaVectorIndex](../../NineKgTools.Core/Core/Services/Vectors/MediaVectorIndex.cs) 按标题、别名、简介、分类、社团和标签构造文本。标签按 ID 排序，避免相同成员以不同顺序返回时触发重复生成。`MediaService.BuildMediaTextForVector` 保留为兼容入口。
 
 #### 标签向量文本
 
@@ -557,9 +528,7 @@ private string BuildTagText(Tag tag)
 
 ### 5.1 MediaVectorSyncTask
 
-**文件位置**: `NineKgTools.Core/Core/Services/Tasks/ScheduledTasks/MediaVectorSyncTask.cs`
-
-定期同步媒体数据到向量数据库。
+[媒体同步任务](../../NineKgTools.Core/Core/Services/Tasks/ScheduledTasks/MediaVectorSyncTask.cs)和保存后的即时更新共用 [MediaVectorIndex](../../NineKgTools.Core/Core/Services/Vectors/MediaVectorIndex.cs)。两者只修复向量，不再执行媒体入库。
 
 #### 配置
 
@@ -568,27 +537,20 @@ tasks:
   scheduled_tasks:
     - name: MediaVectorSync
       type: MediaVectorSync
-      cron: "0 0 */6 * *"        # 每6小时执行一次
-      description: 同步媒体数据库和向量数据库中的媒体数据
+      cron: "0 6 */6 * *"
+      enabled: true
       parameters:
-        batch_size: 100           # 批处理大小
-        force_update: false       # 是否强制更新已有向量
-        cleanup_orphans: false    # 是否清理孤立向量
+        batch_size: 100
+        force_update: false
+        cleanup_orphans: false
 ```
 
 #### 执行流程
 
-```
-1. 检查向量存储是否启用
-2. 获取所有媒体数据（可按类型过滤）
-3. 分批处理（默认100条/批）
-4. 对每个媒体：
-   - 检查向量是否存在
-   - 不存在 → 新增
-   - 存在且 force_update=true → 更新
-5. 可选：清理孤立向量（媒体已删除但向量仍存在）
-6. 记录统计信息（新增/更新/删除计数）
-```
+1. 只有 `ai.use_ai`、`ai.vector.enable` 和 `ai.vector.media.enable` 都开启才运行。按主键递增分批读取，包含分类、社团和标签，跳过图片数据。可用 `media_type` 限定一种媒体。
+2. 读取 `media_{id}` 的资料和嵌入。默认跳过资料一致、维度正确且包含非零值的有限向量。仅评分、发布日期等非文本元数据变化时复用原嵌入。`force_update` 为真时强制走生成流程，嵌入服务仍可命中内存缓存。
+3. 新向量必须符合现有 1536 维模型，拒绝空值、全零和非有限值。生成失败时保留原向量。进入写锁后重新读取当前媒体，若已删除或资料变化则放弃本次发布，避免迟到结果覆盖较新的资料。
+4. 各项独立处理，失败会记录在任务结果中。主库删除成功后才尝试移除对应向量。`cleanup_orphans` 目前仅为兼容参数，未启用全库孤立向量清理。搜索与同步的缓存失效范围见[保存后的恢复](media-identification-flow.md#保存后的恢复)。
 
 ### 5.2 TagVectorSyncTask
 

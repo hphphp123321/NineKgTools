@@ -234,7 +234,7 @@ OpenAI 控制台看。NineKgTools 会用到的：
 - 媒体向量化（每条媒体 1 次 embedding）
 - 识别中的 AI fallback（`ai.use_ai_for_keyword_splitting = true` 时）
 
-绝大多数操作是**一次性的**——同一标签 / 媒体不会重复 embed。`MediaVectorSync` 定时任务用 `cleanup_orphans / force_update` 控制是否重新做。
+`MediaVectorSync` 默认跳过与媒体资料一致的有效向量。标题、简介、分类或标签变化后可能需要重新生成嵌入，产生新的调用费用。缺失或无效的向量也会在同步时重建。仅缓存识别和确认不会调用嵌入接口，后续单独运行的向量同步仍遵循 AI 配置。
 
 ---
 

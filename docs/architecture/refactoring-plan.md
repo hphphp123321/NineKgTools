@@ -1,8 +1,8 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并与五类媒体转换。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-c3-第二批分支验证)。
+**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并、五类媒体转换和保存后恢复。E2 的搜索缓存、图片恢复与向量同步已提前实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-c3-第三批分支验证)。
 
-**接下来**　C3 继续验证图片和向量更新失败后的恢复。按媒体 ID 重建失败的资源，确保重试不会重复提交媒体。再补测两个宿主在写入中断和重启后的行为，沿用现有数据库和待入库 JSON。
+**接下来**　补齐 V10 的五类媒体从站点匹配、手动录入到双端重新打开的验收。验证 V14 的扫描和监控重叠、正常关窗与停机。随后按 E1 的计划用第四个模拟站点验证扩展接口。沿用现有数据库和待入库 JSON。
 
 **发布前**　仍需处理 ImageSharp 的安全公告，并补测真实挂载故障、监控溢出、两端交互和写入时关闭窗口等场景。完成后再按照第 8 节安排发布。
 
@@ -196,7 +196,9 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 **第二批已实施**　[转换预览](../../NineKgTools.Core/Core/Services/Media/MediaConversion.cs)和[事务内转换](../../NineKgTools.Core/Core/Services/Media/MediaService.Conversion.cs)已接入两端详情页。普通编辑仅更换同类型下的分类，重新识别仍拒绝跨类型覆盖。见[用户操作指南](../user-guide/03-media-library.md#如何转换媒体类型)。
 
-**尚未完成**　派生资源失败后的专项恢复演练、写入时关闭实际宿主和重启验证，以及五类媒体从识别到重新打开的完整双端验证。
+**第三批已实施**　[保存后的恢复](media-identification-flow.md#保存后的恢复)按媒体编号处理图片与向量，正常重扫无需重新入库。Web 发布版和 Avalonia Headless 的详情转换均在写事务中断后重新打开，旧数据完整，可再次提交。详见[中断演练](../development/refactoring-verification.md#阶段-c3-第三批分支验证)。
+
+**尚未完成**　正常关闭窗口时的在途写入、扫描与监控重叠，以及五类媒体从识别到重新打开的完整双端验证。
 
 1. **字段归属。** 来源路径、入口文件、收藏及收藏时间、用户关联和人工修改默认保留。站点信息只填空白或覆盖本次明确选择的字段。没有历史字段来源时不得猜测哪些字段由用户编辑。无法安全合并时展示差异，后台不静默覆盖。
 2. **并发。** 用规范化来源与现有唯一索引保护首次写入。保存前在事务内比较数据库值与读取快照。发生并发写冲突时重新读库，已完成同一请求返回相同 ID，不同编辑则提示刷新。待入库批准、丢弃、超期清理须比较待入库 ID 及修改标记，旧请求不能消耗新草稿。若需要跨进程的显式版本列，另提迁移。
@@ -273,9 +275,9 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 ### E2　查找、图片与向量
 
-- [GlobalSearchService](../../NineKgTools.Core/Core/Services/Search/GlobalSearchService.cs) 直接构造取消和缓存管理器，DI 另有注册。统一所有权。避免直接注入当前注册的单例取消管理器，因为它只有一个当前请求令牌。取消只影响同一搜索会话。并行查询各自使用上下文。实现 [SearchCacheManager.ClearAll](../../NineKgTools.Core/Core/Services/Search/SearchCacheManager.cs) 的实际失效，可使用版本号或失效令牌。只使搜索项过期，避免清空同一内存缓存里的任务元数据。
-- 搜索缓存返回独立结果，耗时、用户选择和取消状态按请求计算。保存、改名、删除及相关标签修改后重新查询。禁用 AI 或向量服务故障时仍能使用关键字搜索。
-- [ImageService](../../NineKgTools.Core/Core/Services/Images/ImageService.cs) 的文件名涉及标题与原图名。同名并存前要提供稳定键并兼容旧路径。确认没有其他引用后再回收旧图。向量继续使用稳定媒体 ID，验证新增、覆盖、删除和同步补偿。
+- [搜索缓存](../../NineKgTools.Core/Core/Services/Search/SearchCacheManager.cs)由同一进程共享版本，取消管理器按作用域创建。入库、改名、类型转换、删除和独立修改标签、社团或创作者后，后续查询使用新版本。旧查询不能回填新版本。缓存读写分别复制资料和高亮，保留原编号。
+- [图片恢复](../../NineKgTools.Core/Core/Services/Images/ImageService.Cache.cs)兼容旧文件路径。恢复时按图片 ID 分目录，先写临时文件再替换。现有图片名仍可能来自标题与原图名，放开同名作品前还需考察同名原图与共享图片的去重和回收。
+- [媒体向量](../../NineKgTools.Core/Core/Services/Vectors/MediaVectorIndex.cs)继续使用 `media_{id}`，即时更新和分批同步都检查数据变化和向量有效性。已验证新增、过期修复、删除失败、迟到写入和转换。还需验证外部服务不可用时的关键字检索，评估跨进程缓存一致性和孤立向量清理。
 
 ### E3　部署与维护收尾
 

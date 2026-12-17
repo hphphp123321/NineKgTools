@@ -223,11 +223,11 @@ edit = await media.SaveEditAsync(edit);
 
 ```bash
 dotnet test NineKgTools.Tests -c Release
-dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests|FullyQualifiedName~ManualAddTests|FullyQualifiedName~MediaConversionTests'
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests|FullyQualifiedName~ManualAddTests|FullyQualifiedName~MediaConversionTests|FullyQualifiedName~ImageRecoveryTests|FullyQualifiedName~MediaVectorRecoveryTests|FullyQualifiedName~MediaSearchCacheTests'
 dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
 ```
 
-桌面端测试通过 Avalonia Headless 创建窗口，使用临时演示库副本和内存任务队列。音频用例预热缓存，直接执行单项识别任务，经过待入库命令后在收藏页验证结果。待处理窗口用例在批量确认框打开时替换一项，验证丢弃和冲突结果。桌面测试不启动识别工作线程。核心测试中调用外部 OpenAI 的向量匹配用例仍标为跳过，本地向量检索可离线验证。更多检查见[重构验证记录](refactoring-verification.md#阶段-c2-分支验证)。
+桌面端测试通过 Avalonia Headless 创建窗口，使用临时演示库副本和内存任务队列。音频用例预热缓存，直接执行单项识别任务，经过待入库命令后在收藏页验证结果。待处理窗口用例在批量确认框打开时替换一项，验证丢弃和冲突结果。桌面测试不启动识别工作线程。媒体向量恢复测试使用临时 sqlite-vec 库和本机模拟嵌入服务，不需要 API 密钥。图片恢复测试使用临时文件和独立数据库。外部 OpenAI 的向量匹配用例仍标为跳过。更多检查见[重构验证记录](refactoring-verification.md#阶段-c3-第三批分支验证)。
 
 ## 常见坑
 

@@ -122,6 +122,10 @@ public async Task<GlobalSearchResult> SearchAsync(GlobalSearchOptions options)
 - **滑动过期** - 缓存项在指定时间内未访问则过期
 - **智能键生成** - 基于搜索选项生成唯一缓存键
 
+[搜索缓存](../../NineKgTools.Core/Core/Services/Search/SearchCacheManager.cs)在同一个应用进程内共享。实际键由版本号和下方的查询键组成。每次查询在执行前记录版本，保存结果时只接受同一版本。媒体入库、编辑、转换、删除以及独立修改标签、社团和创作者后，旧版本失效。媒体向量更新成功后再次使搜索缓存失效。旧条目按原有过期策略回收，不清空任务信息和识别缓存。
+
+搜索结果写入和命中时分别复制，保留实体编号并断开 EF 反向导航。高亮、图片内容和集合按请求隔离，命中时重新计算本次耗时。取消管理器的生命周期与当前搜索服务作用域一致，另一窗口可以独立查询。
+
 #### 缓存键构成
 ```csharp
 private string GenerateCacheKey(GlobalSearchOptions options)
