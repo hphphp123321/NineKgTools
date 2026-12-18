@@ -40,6 +40,7 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageViewModelBase
 {
     private readonly ScopedOperation<MediaService> _mediaService;
+    private readonly DesktopMediaWriter _writer;
     private readonly ImageCacheService _imageCache;
     private readonly ScopedOperation<TagService> _tagService;
     private readonly ScopedOperation<CreatorService> _creatorService;
@@ -485,6 +486,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
     public MediaDetailViewModel(
         ScopedOperation<MediaService> mediaService,
+        DesktopMediaWriter writer,
         ImageCacheService imageCache,
         ScopedOperation<TagService> tagService,
         ScopedOperation<CreatorService> creatorService,
@@ -497,6 +499,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         DesktopPreferences preferences)
     {
         _mediaService = mediaService;
+        _writer = writer;
         _imageCache = imageCache;
         _tagService = tagService;
         _creatorService = creatorService;
@@ -1352,7 +1355,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             _media.ReleaseDate = EditingReleaseDate?.DateTime;
 
             _media.Pictures = _editingPictures.ToList();
-            _edit = await _mediaService.SaveEditAsync(_edit);
+            _edit = await _writer.SaveEditAsync(_edit);
             Log.Information("MediaDetail 保存成功：mediaId={Id}, title={Title}", _media.Id, _media.Title);
 
             IsEditMode = false;
@@ -1491,7 +1494,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
                 try
                 {
                     edit.Draft.Favorites = result;
-                    _edit = await _mediaService.SaveEditAsync(edit);
+                    _edit = await _writer.SaveEditAsync(edit);
                 }
                 catch
                 {
@@ -1766,7 +1769,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             var conversion = await _mediaService.BeginConversionAsync(edit);
             var preview = await MediaConversionDialog.ShowAsync(owner, conversion);
             if (preview == null || _edit != edit || IsEditMode) return;
-            var saved = await _mediaService.ConfirmConversionAsync(preview);
+            var saved = await _writer.ConfirmConversionAsync(preview);
             if (_edit != edit) return;
             _edit = saved;
             ApplyToProperties(saved.Draft);

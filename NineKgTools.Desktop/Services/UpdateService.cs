@@ -13,7 +13,7 @@ namespace NineKgTools.Desktop.Services;
 /// 用法：启动静默 <see cref="CheckAsync"/>；命中后调 <see cref="DownloadAndApplyAsync"/>
 /// （下载完成会立即退出并重启到新版，方法不会正常返回）。
 /// </summary>
-public class UpdateService
+public class UpdateService(DesktopShutdown shutdown)
 {
     /// <summary>更新源仓库——与 CI <c>vpk upload github --repoUrl</c> 一致。</summary>
     public const string RepoUrl = "https://github.com/hphphp123321/NineKgTools";
@@ -93,6 +93,7 @@ public class UpdateService
     {
         await Manager.DownloadUpdatesAsync(info, onProgress);
         // 退出当前进程 → Update.exe 接管落地新版 → 重启
-        Manager.ApplyUpdatesAndRestart(info.TargetFullRelease);
+        if (!await shutdown.TryExitAsync(() => Manager.ApplyUpdatesAndRestart(info.TargetFullRelease)))
+            throw new InvalidOperationException("未能安全退出，请检查保存结果后重试更新。");
     }
 }

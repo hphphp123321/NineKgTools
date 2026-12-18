@@ -167,7 +167,7 @@ public partial class DesktopLifetimeTests(DesktopSession desktop) : IClassFixtur
             window.Show();
             try
             {
-                var submit = ManualAddMediaDialog.ShowAsync(first, files, window);
+                var submit = ManualAddMediaDialog.ShowAsync(first, root.GetRequiredService<DesktopMediaWriter>(), window);
                 var dialog = await WaitForDialogAsync(window, submit, ct);
                 var view = Assert.IsType<ManualAddMediaDialog>(dialog.Content);
                 var fields = Assert.IsType<ManualAddMediaDialogContext>(view.DataContext);
@@ -180,7 +180,7 @@ public partial class DesktopLifetimeTests(DesktopSession desktop) : IClassFixtur
                 var result = Assert.IsType<ManualAddMediaDialog.Result>(await submit.WaitAsync(TimeSpan.FromSeconds(6), ct));
                 Assert.True(result.FullyFilled);
 
-                var retry = ManualAddMediaDialog.ShowAsync(stale, files, window);
+                var retry = ManualAddMediaDialog.ShowAsync(stale, root.GetRequiredService<DesktopMediaWriter>(), window);
                 dialog = await WaitForDialogAsync(window, retry, ct);
                 view = Assert.IsType<ManualAddMediaDialog>(dialog.Content);
                 fields = Assert.IsType<ManualAddMediaDialogContext>(view.DataContext);

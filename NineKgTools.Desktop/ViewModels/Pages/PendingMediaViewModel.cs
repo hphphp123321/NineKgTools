@@ -4,7 +4,6 @@ using Avalonia;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Services;
-using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Desktop.Services;
@@ -18,7 +17,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
     private readonly PendingBatchService _batches;
     private readonly ScopedOperation<SourceService> _sourceService;
     private readonly ScopedOperation<PendingIdentificationService> _pendingService;
-    private readonly ScopedOperation<FilesService> _filesService;
+    private readonly DesktopMediaWriter _writer;
     private readonly IdentificationFlowService _identificationFlow;
     private readonly ManualAddMediaHelper _manualAdd;
 
@@ -83,14 +82,14 @@ public partial class PendingMediaViewModel : PageViewModelBase
         PendingBatchService batches,
         ScopedOperation<SourceService> sourceService,
         ScopedOperation<PendingIdentificationService> pendingService,
-        ScopedOperation<FilesService> filesService,
+        DesktopMediaWriter writer,
         IdentificationFlowService identificationFlow,
         ManualAddMediaHelper manualAdd)
     {
         _batches = batches;
         _sourceService = sourceService;
         _pendingService = pendingService;
-        _filesService = filesService;
+        _writer = writer;
         _identificationFlow = identificationFlow;
         _manualAdd = manualAdd;
     }
@@ -188,7 +187,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
             var result = (pending, destructive) switch
             {
                 (true, true) => await _batches.DiscardAsync(selected.Select(row => row.Draft!)),
-                (true, false) => await _batches.ApproveAsync(selected.Select(row => row.Draft!)),
+                (true, false) => await _writer.ApproveAsync(selected.Select(row => row.Draft!)),
                 (false, true) => await _batches.RemoveAsync(selected.Select(row => row.Source)),
                 _ => await _batches.QueueAsync(selected.Select(row => row.Source))
             };
@@ -269,7 +268,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
         if (item?.Draft is not { } draft) return;
         try
         {
-            await _filesService.RunAsync(service => service.CommitAsync(draft));
+            await _writer.CommitAsync(draft);
             Log.Information("已入库：{Title}", draft.Preview.Title);
             await RefreshAsync();
         }

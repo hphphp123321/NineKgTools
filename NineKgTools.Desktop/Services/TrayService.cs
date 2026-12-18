@@ -18,15 +18,13 @@ namespace NineKgTools.Desktop.Services;
 /// 系统托盘服务。负责：
 /// - 创建 TrayIcon + 动态菜单（"打开主窗 / 任务状态 / 退出"）
 /// - 1s 轮询 TaskProgressService 更新菜单文案 + 图标颜色
-/// - 拦截"主窗关闭"——根据 <see cref="DesktopPreferences.CloseAction"/> 决定隐藏或真退出
-/// - "退出"通过 <see cref="IsExitRequested"/> 标记跳过 close-to-tray 拦截
+/// - 退出请求交给 DesktopShutdown，等待交互式保存完成
 /// 跨平台：Avalonia 内置 TrayIcon 在 Win11 / Win10 / macOS / Ubuntu (大多数桌面环境) 都能用。
 /// Linux 上 libappindicator 兼容性脆弱——失败时静默不显示托盘，应用仍能用。
 /// </summary>
 public class TrayService : IDisposable
 {
     private readonly TaskProgressService _progressService;
-    private readonly DesktopPreferences _preferences;
 
     private TrayIcon? _trayIcon;
     private NativeMenu? _menu;
@@ -40,15 +38,12 @@ public class TrayService : IDisposable
     /// <summary>项目品牌 logo（一次性加载缓存）。失败 → 用 IconLibrary geometry fallback。</summary>
     private Bitmap? _brandLogo;
 
-    /// <summary>
-    /// 用户从托盘"退出"或快捷键退出时置 true，让 MainWindow.Closing 跳过 close-to-tray 拦截。
-    /// </summary>
-    public bool IsExitRequested { get; private set; }
+    private readonly DesktopShutdown _shutdown;
 
-    public TrayService(TaskProgressService progressService, DesktopPreferences preferences)
+    public TrayService(TaskProgressService progressService, DesktopShutdown shutdown)
     {
+        _shutdown = shutdown;
         _progressService = progressService;
-        _preferences = preferences;
     }
 
     /// <summary>启动 TrayIcon + 轮询。在 App.OnFrameworkInitializationCompleted 调用一次。</summary>
@@ -84,23 +79,6 @@ public class TrayService : IDisposable
             // 某些 Linux 桌面环境上 TrayIcon 不可用——静默失败，主窗仍能用
             Log.Warning(ex, "TrayService 初始化失败（平台可能不支持托盘），跳过");
             _trayIcon = null;
-        }
-    }
-
-    /// <summary>用户从托盘"退出"——置标记 + 触发 lifetime.Shutdown()。</summary>
-    public void RequestExit()
-    {
-        IsExitRequested = true;
-        try
-        {
-            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime)
-            {
-                lifetime.Shutdown();
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Tray RequestExit 失败");
         }
     }
 
@@ -149,7 +127,7 @@ public class TrayService : IDisposable
         menu.Add(new NativeMenuItemSeparator());
 
         var quitItem = new NativeMenuItem("退出 NineKgTools");
-        quitItem.Click += (_, _) => RequestExit();
+        quitItem.Click += (_, _) => _shutdown.RequestExit();
         menu.Add(quitItem);
 
         return menu;

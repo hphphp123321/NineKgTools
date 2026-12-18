@@ -1,0 +1,85 @@
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Threading;
+using Serilog;
+
+namespace NineKgTools.Desktop.Services;
+
+/// <summary>在 UI 线程协调交互式写入与退出。等待时保留窗口、调度器及依赖注入容器。</summary>
+public sealed class DesktopShutdown
+{
+    private int _saving;
+    private bool _exitRequested;
+    private TaskCompletionSource<bool>? _drained;
+    private IClassicDesktopStyleApplicationLifetime? _lifetime;
+
+    internal void Attach(IClassicDesktopStyleApplicationLifetime lifetime)
+    {
+        _lifetime = lifetime;
+        lifetime.ShutdownRequested += (_, e) =>
+        {
+            if (_saving == 0 || e.Cancel) return;
+            e.Cancel = true;
+            RequestExit();
+        };
+    }
+
+    public void RequestExit()
+    {
+        if (_lifetime != null) _ = ExitAsync(_lifetime);
+    }
+
+    private async Task ExitAsync(IClassicDesktopStyleApplicationLifetime lifetime)
+    {
+        try { await TryExitAsync(() => lifetime.Shutdown()); }
+        catch (Exception ex) { Log.Error(ex, "退出桌面应用失败"); }
+    }
+
+    internal async Task<T> SaveAsync<T>(Func<Task<T>> save, Func<T, bool>? succeeded = null)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_exitRequested) throw new InvalidOperationException("应用正在退出，未开始新的保存。");
+        _saving++;
+        var completed = false;
+        try
+        {
+            var result = await save();
+            completed = succeeded?.Invoke(result) ?? true;
+            return result;
+        }
+        finally
+        {
+            _saving--;
+            // 失败要留在界面展示错误，用户修正后可重新保存、退出。
+            if (!completed) _drained?.TrySetResult(false);
+            else if (_saving == 0) _drained?.TrySetResult(true);
+        }
+    }
+
+    internal async Task<bool> TryExitAsync(Action exit)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_exitRequested) return false;
+        _exitRequested = true;
+        try
+        {
+            if (_saving > 0)
+            {
+                _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!await _drained.Task)
+                {
+                    _exitRequested = false;
+                    return false;
+                }
+            }
+            // 脱离 Closing / ShutdownRequested 的调用栈，先让保存命令处理返回结果。
+            await Dispatcher.UIThread.InvokeAsync(exit, DispatcherPriority.Background);
+            return true;
+        }
+        catch
+        {
+            _exitRequested = false;
+            throw;
+        }
+        finally { _drained = null; }
+    }
+}

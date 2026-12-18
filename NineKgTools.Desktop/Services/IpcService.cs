@@ -20,15 +20,17 @@ public class IpcService : IDisposable
 {
     private readonly DragDropDispatcher _dragDispatcher;
     private readonly TrayService _trayService;
+    private readonly DesktopShutdown _shutdown;
 
     private CancellationTokenSource? _serverCts;
     private Task? _serverTask;
     private bool _disposed;
 
-    public IpcService(DragDropDispatcher dragDispatcher, TrayService trayService)
+    public IpcService(DragDropDispatcher dragDispatcher, TrayService trayService, DesktopShutdown shutdown)
     {
         _dragDispatcher = dragDispatcher;
         _trayService = trayService;
+        _shutdown = shutdown;
     }
 
     /// <summary>
@@ -144,7 +146,7 @@ public class IpcService : IDisposable
                 await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => _trayService.ShowMainWindow());
                 break;
             case "quit":
-                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => _trayService.RequestExit());
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(_shutdown.RequestExit);
                 break;
             default:
                 Log.Warning("IpcService 未识别命令：{Cmd}", cmd.Cmd);

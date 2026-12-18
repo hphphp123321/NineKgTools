@@ -18,13 +18,6 @@ namespace NineKgTools.Desktop;
 
 public partial class App : Application
 {
-    /// <summary>
-    /// 主窗 Closing 处理器调 desktop.Shutdown 时，DoShutdown 又会再次调
-    /// window.OnClosing → 同一个 handler 二次重入。无 guard 会无限递归直到 stack overflow。
-    /// 这里仅在第一次进入时执行真正的关闭逻辑，后续重入直接放行。
-    /// </summary>
-    private bool _shuttingDown;
-
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
@@ -125,38 +118,23 @@ public partial class App : Application
                 }
             };
 
-            // Close 拦截：CloseAction=MinimizeToTray 时不真关，只 Hide；
-            // TrayService.RequestExit() 已置 IsExitRequested=true 时直接放行
+            var shutdown = Program.Services.GetRequiredService<DesktopShutdown>();
+            shutdown.Attach(desktop);
             window.Closing += (_, e) =>
             {
-                // 重入保护：desktop.Shutdown() 内部会逐个关闭窗口又触发 Closing，
-                // 不挡就会无限递归直到 stack overflow（实测）
-                if (_shuttingDown) return;
-
-                var tray = Program.Services.GetService<TrayService>();
-                var preferences = Program.Services.GetService<DesktopPreferences>();
-
-                var isExit = tray?.IsExitRequested ?? true;
-                var closeAction = preferences?.CloseAction ?? CloseAction.Exit;
-
-                // 用户请求退出 OR 没启用 close-to-tray：放行 + 退出整个应用
-                if (isExit || closeAction == CloseAction.Exit)
+                if (e.CloseReason == WindowCloseReason.ApplicationShutdown || e.Cancel) return;
+                e.Cancel = true;
+                if (prefs.CloseAction == CloseAction.Exit)
                 {
-                    _shuttingDown = true;
-                    try { Program.Services.GetService<WindowManager>()?.CloseAll(); }
-                    catch (Exception ex) { Log.Warning(ex, "关闭子窗时异常"); }
-
-                    // OnExplicitShutdown 模式下需要显式 Shutdown
-                    desktop.Shutdown();
+                    shutdown.RequestExit();
                     return;
                 }
 
                 // close-to-tray：首次提示一次（不阻塞此次最小化，dialog 在隐藏后浮在屏幕上）
-                e.Cancel = true;
-                if (preferences is not null && !preferences.TrayHintShown)
+                if (!prefs.TrayHintShown)
                 {
-                    preferences.TrayHintShown = true;
-                    preferences.RequestSave();
+                    prefs.TrayHintShown = true;
+                    prefs.RequestSave();
                     _ = ShowFirstTimeTrayHintAsync();
                 }
                 window.Hide();
@@ -226,10 +204,10 @@ public partial class App : Application
                         await WaitForTaskCompletionAsync(taskId, TimeSpan.FromMinutes(15));
                     }
                     // 完成后退出（一次性命令，不留进程）
-                    Program.Services.GetService<TrayService>()?.RequestExit();
+                    Program.Services.GetRequiredService<DesktopShutdown>().RequestExit();
                     break;
                 case "quit":
-                    Program.Services.GetService<TrayService>()?.RequestExit();
+                    Program.Services.GetRequiredService<DesktopShutdown>().RequestExit();
                     break;
                 // show-main：本进程已经把主窗显示出来了，no-op
             }

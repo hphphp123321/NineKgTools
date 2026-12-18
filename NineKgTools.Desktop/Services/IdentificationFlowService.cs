@@ -32,12 +32,14 @@ namespace NineKgTools.Desktop.Services;
 public class IdentificationFlowService
 {
     private readonly Config _config;
+    private readonly DesktopMediaWriter _writer;
     private readonly ScopedOperation<FilesService> _filesService;
     private readonly ScopedOperation<WebsiteService> _websiteService;
 
-    public IdentificationFlowService(Config config, ScopedOperation<FilesService> filesService, ScopedOperation<WebsiteService> websiteService)
+    public IdentificationFlowService(Config config, DesktopMediaWriter writer, ScopedOperation<FilesService> filesService, ScopedOperation<WebsiteService> websiteService)
     {
         _config = config;
+        _writer = writer;
         _filesService = filesService;
         _websiteService = websiteService;
     }
@@ -173,7 +175,7 @@ public class IdentificationFlowService
 
         try
         {
-            await _filesService.RunAsync(service => service.CommitAsync(preview.Draft));
+            await _writer.CommitAsync(preview.Draft);
             Log.Information("交互式识别入库成功：{Title} ({Path})", media.Title, path);
             return IdentificationFlowResult.Imported;
         }

@@ -7,7 +7,8 @@ using Serilog;
 
 namespace NineKgTools.Desktop.Services;
 
-public sealed class ManualAddMediaHelper(ScopedOperation<FilesService> filesService, NavigationService navigationService)
+public sealed class ManualAddMediaHelper(ScopedOperation<FilesService> filesService,
+    DesktopMediaWriter writer, NavigationService navigationService)
 {
     public async Task<int?> OpenByPathAsync(string path, int? expectedUnidentifiedId = null)
     {
@@ -27,7 +28,7 @@ public sealed class ManualAddMediaHelper(ScopedOperation<FilesService> filesServ
             return null;
         }
 
-        var id = target.ExistingMediaId ?? (await ManualAddMediaDialog.ShowAsync(target, filesService))?.MediaId;
+        var id = target.ExistingMediaId ?? (await ManualAddMediaDialog.ShowAsync(target, writer))?.MediaId;
         if (id == null) return null;
         await navigationService.NavigateToAsync<MediaDetailViewModel>(vm =>
         {

@@ -1,4 +1,3 @@
-using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using Avalonia;
 using Avalonia.Controls;
@@ -30,12 +29,12 @@ public partial class ManualAddMediaDialog : UserControl
     ///
     /// 入库失败时不关闭对话框，把错误显示在 InfoBar 上让用户改后重试。
     /// </summary>
-    public static async Task<Result?> ShowAsync(ManualAddTarget target, ScopedOperation<FilesService> filesService,
+    public static async Task<Result?> ShowAsync(ManualAddTarget target, DesktopMediaWriter writer,
         Visual? ownerVisual = null)
     {
         ArgumentNullException.ThrowIfNull(target);
         var source = target.Source;
-        ArgumentNullException.ThrowIfNull(filesService);
+        ArgumentNullException.ThrowIfNull(writer);
 
         var ctx = new ManualAddMediaDialogContext(source);
         var view = new ManualAddMediaDialog { DataContext = ctx };
@@ -81,7 +80,7 @@ public partial class ManualAddMediaDialog : UserControl
             {
                 var draft = target.CreateDraft(ctx.TitleValue, ctx.SelectedTopCategory!.Value,
                     ctx.SelectedSubCategory, ctx.Summary, ctx.Rating);
-                var id = await filesService.RunAsync(service => service.CommitAsync(draft));
+                var id = await writer.CommitAsync(draft);
                 Log.Information("桌面端手动创建媒体: Id={Id}, Title={Title}", id, draft.Preview.Title);
                 result = new Result(id, ctx.HasOptionalContent);
             }

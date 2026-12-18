@@ -115,7 +115,7 @@ public partial class DesktopLifetimeTests
             int id;
             try
             {
-                var submit = ManualAddMediaDialog.ShowAsync(target, files, owner);
+                var submit = ManualAddMediaDialog.ShowAsync(target, root.GetRequiredService<DesktopMediaWriter>(), owner);
                 var dialog = await WaitForDialogAsync(owner, submit, ct);
                 var form = Assert.IsType<ManualAddMediaDialogContext>(
                     Assert.IsType<ManualAddMediaDialog>(dialog.Content).DataContext);
