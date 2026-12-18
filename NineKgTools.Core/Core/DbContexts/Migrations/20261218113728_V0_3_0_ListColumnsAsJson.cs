@@ -6,7 +6,9 @@ namespace NineKgTools.Core.DbContexts.Migrations
 {
     /// <summary>
     /// 别名、链接和附加信息原先用分号拼成一个字符串，内容里出现分号就会被拆坏。
-    /// 这里只转换数据，不改表结构。已经是 JSON 的行保持不动，重复执行不会二次转换。
+    /// 这里只转换数据，不改表结构。执行到这一步的库里一定全是旧格式，所有行都按旧格式解码：
+    /// 是否已经转换由迁移历史决定，不看内容。旧库里字面写成 <c>[2024]</c>、<c>[]</c>、<c>["A","B"]</c>
+    /// 的别名碰巧也是合法的 JSON，凭内容猜会把它们当成已转换的数据而改掉原意。
     /// </summary>
     public partial class V0_3_0_ListColumnsAsJson : Migration
     {
@@ -18,9 +20,6 @@ namespace NineKgTools.Core.DbContexts.Migrations
         // 把旧文本改写成 JSON 字符串数组：先转义 JSON 的特殊字符，再把分号换成元素分隔符。
         private static string Pieces(string table, string column) =>
             $"""('["' || replace(replace(replace(replace(replace(replace("{table}"."{column}", '\', '\\'), '"', '\"'), char(10), '\n'), char(13), '\r'), char(9), '\t'), ';', '","') || '"]')""";
-
-        private static string Pending(string column, string type) =>
-            $"""CASE WHEN json_valid("{column}") THEN json_type("{column}") <> '{type}' ELSE 1 END""";
 
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
@@ -35,8 +34,7 @@ namespace NineKgTools.Core.DbContexts.Migrations
                         WHEN json_valid({pieces}) THEN (
                             SELECT COALESCE(json_group_array(value), '[]')
                             FROM (SELECT value FROM json_each({pieces}) WHERE value <> '' ORDER BY key))
-                        ELSE json_array("{column}") END
-                    WHERE {Pending(column, "array")};
+                        ELSE json_array("{column}") END;
                     """);
             }
 
@@ -49,8 +47,7 @@ namespace NineKgTools.Core.DbContexts.Migrations
                         SELECT COALESCE(json_group_object(
                             substr(value, 1, instr(value, '=') - 1), substr(value, instr(value, '=') + 1)), '{}')
                         FROM (SELECT value FROM json_each({{infos}}) WHERE instr(value, '=') > 0 ORDER BY key))
-                    ELSE json_object('原始内容', "Infos") END
-                WHERE {{Pending("Infos", "object")}};
+                    ELSE json_object('原始内容', "Infos") END;
                 """);
         }
 
