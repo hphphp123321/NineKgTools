@@ -29,6 +29,8 @@
 
 ### Changed
 
+- [全局搜索](docs/user-guide/07-search.md) 为媒体和标签共用一个查询嵌入。语义查询最多使用剩余搜索时间的一半，上限 5 秒。失败时两端提示已按关键词搜索，恢复后可以直接重试。
+- Web 搜索结果中的媒体每页 24 项。筛选条件随搜索地址传递，标签语义搜索只读现有映射。标签向量同步会修复无效和过期的记录，并反馈实际失败数。
 - DLsite 支持从文件名提取小写编号。查询成功后可按编号复用作品资料。视频集数和图片页数优先采用作品页数据，缺失时按当前来源估算。
 - Bangumi 按文件名识别成功后，可用条目编号从缓存读取同一作品。同一位参与者兼任多个职责时，只请求一次人物详情。
 - Steam 按文件名识别成功后，可用 AppID 从缓存读取同一款游戏。搜索和评分共用一次关键词提取。
@@ -49,6 +51,8 @@
 
 ### Removed
 
+- **破坏性变更**　[搜索 API](docs/development/search-system.md) 统一为 `GlobalSearchService.SearchAsync(options, cancellationToken)`。移除旧策略接口、取消管理器、结果布尔标志和 HTML 高亮片段。调用方读取 `Mode` 和 `Highlight`，捕获取消异常。旧搜索书签的 `filters` 参数改为独立的分类、标签和评分参数。
+- 删除批量嵌入、向量计数占位方法和重复的向量写入口。媒体与标签索引分别由 `MediaVectorIndex` 和 `TagVectorIndex` 更新，空库标签初始化改用 `TagCatalog.SeedAsync`。
 - **破坏性变更**　站点仅实现 [`IWebsite.Definition` 和 `GetWorkAsync`](docs/development/README.md#接入识别站点)。删除站点基类、同步与实体查询、公开候选队列、全局 ID 校验器注册表、DLsite 的 `ScraperInterfaces` 和逐字段 HTML 解析接口。
 - 删除 `GetMediaByPath`、`AddMediaToDatabase`、`SaveIdentifiedButPendingAsync` 和返回可编辑媒体实体的缓存与待入库入口。交互流程使用 [`IdentifyForPreviewAsync` 和原始草稿](docs/architecture/media-identification-flow.md#交互确认与字段合并)，由 `CommitAsync` 或 `SavePendingAsync` 处理。
 - 删除 `IIdentificationTask`、`IScheduledTask`、`ScheduledTaskFactory` 和重复的批次结果。单项与批次分别实现 [`IExecutableTask` 和 `IParentTask`](docs/architecture/task-management-system.md#接口体系)。自定义定时任务改用 `AddScheduledTask<T>` 注册。缓存保留天数统一由 `tasks.cache_cleanup.max_age_days` 设置，请将旧任务参数中的值迁到这里。
@@ -56,6 +60,7 @@
 
 ### Fixed
 
+- 修复 sqlite-vec 余弦距离被当作相似度、筛选时漏掉语义命中和失败查询污染缓存的问题。搜索取消后旧请求不再覆盖新结果。
 - 修复 Web 多选分类后筛选计数和重置按钮缺失、父页面重新渲染时覆盖筛选的问题。
 - 修复 DLsite 作品类型、发售日期和漫画作者漏读、首个分区无结果时漏查其他分区的问题。详情页编号不符时不再生成预览或写入缓存。
 - 修复 Bangumi 搜索漏掉漫画、人物职责误记为作者，以及平台、页数、册数等字段丢失的问题。返回的条目或人物编号与请求不符时，不再生成预览或写入缓存。

@@ -437,6 +437,22 @@ dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~DLsiteWebs
 
 在隔离副本中以离线响应替代外站 HTTP。Chromium 检查站点配置、拦截无效编号、DLsite 直查、确认入库、平台字段、SQLite 完整性和外键，还打开定时任务页并验证音频分类多选和重置。桌面端另跑一次 DLsite 离线识别与确认。以上检查未访问真实站点，未运行 Selenium 评分和原生桌面安装包。
 
+### 阶段 E2 搜索与向量恢复
+
+实现提交 `f9eb687`。旧版首次运行 6 项新用例均失败。连接中断、超时、全零及维度错误仍被标记为启用语义搜索，跨类型查询漏掉匹配标签，相同向量被记为 0 分。直接检查临时库的 `vec0` 表，确认使用 `distance_metric=cosine`，相同向量和正交向量的原始返回值依次为 0 和 1。修复后按 `1 - 距离` 计算相似度。
+
+| 检查 | 实测结果 |
+|---|---|
+| UTC Release 全量 | `NineKgTools.Tests` 通过 479 项，0 失败，0 跳过。搜索、缓存、向量和标签匹配相关 36 项包含在内 |
+| 时区回归 | CI 时间用例加上述 36 项，在 `Asia/Shanghai` 和 `America/Los_Angeles` 下各通过 126 项 |
+| [搜索恢复](../../NineKgTools.Tests/IntegrationTests/Library/SearchRecoveryTests.cs) | 回环端点模拟断连、超时和无效向量。保留文本结果和高亮，恢复后同词可重试。核对分类、标签交并、评分、数量限制、稳定排序、请求参数快照、并发与排队取消、映射只读、补建后清除空结果 |
+| [向量近邻](../../NineKgTools.Tests/IntegrationTests/Vector/VectorDatabaseTests.cs) | 原先依赖外部密钥的跳过项改用 5 组固定向量，要求每组都以向量方式匹配到预期标签，且相似度为 1。向量库、标签读取和匹配逻辑均走生产实现 |
+| [Linux x64 桌面端](../../NineKgTools.Desktop.Tests/DesktopLifetimeTests.cs) | Avalonia Headless 通过 14 项，0 失败，0 跳过。向量端点拒绝连接时核对快速搜索与结果页的关键词命中和提示，关闭语义开关后恢复普通结果 |
+| Web Release 发布包 | 在两个隔离的演示库副本上运行本地 Chromium。故障查询核对分类、标签交集、评分、上限、空结果和开关切换。输入框快速换词、关键词高亮和回车跳转通过。另用 25 条匹配记录核对两页分别展示 24 条和 1 条，前后翻页不重复查询。修复预渲染重复请求后，直接打开结果页只记录一次向量故障 |
+| SQLite 与演示库 | EF Core 模型无待迁移变更，新临时库应用两条迁移成功。演示库生成器写入另一份临时数据库，得到 375 个标签、25 条媒体 |
+
+复跑命令见[搜索测试](search-system.md#验证)。Web 浏览器检查使用临时脚本，未纳入 CI。测试没有调用真实厂商 API，未衡量真实模型的检索质量。构建仍有已有警告。跨进程缓存失效和全库孤立向量清理仍待处理。
+
 ### 改动会触及哪些入口
 
 | 场景 | 应一起检查的现有文件 |

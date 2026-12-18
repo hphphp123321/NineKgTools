@@ -71,107 +71,36 @@ NineKgTools 的 AI 系统提供以下核心功能：
 
 ## 2. 配置项说明
 
-### 2.1 AIConfig 配置类
-
-**文件位置**: `NineKgTools.Core/Core/Services/Configs/AIConfig.cs`
+AI 配置统一放在 `ai` 下。向量库使用固定的 1536 维模型。开启总开关和向量功能后，可以分别控制媒体和标签。下列片段对应[配置模板](../../Config/config.example.yaml)。
 
 ```yaml
-# Config/config.yaml
 ai:
-  use_ai: true                              # 是否启用AI功能（总开关）
-  use_ai_for_keyword_splitting: true        # 是否使用AI进行关键词切分
-  enable_vector_storage: true               # 是否启用向量存储
-
-  open_ai:                                  # OpenAI配置
-    api_key: ""                             # API Key（为空时读取环境变量OPENAI_API_KEY）
-    api_version: "v1"                       # API版本（base domain后的后缀）
-    default_model: "gpt-4o-mini"            # 默认模型
-    base_domain: "https://api.openai.com"   # API基础域名（支持代理服务）
-
-  vector_db:                                # 向量数据库配置
-    provider: "sqlite"                      # 数据库提供者
-    connection_string: "Data Source=Database/vectors.db"  # 连接字符串
-    dimension: 1536                         # 向量维度
-    batch_size: 50                          # 批处理大小
+  use_ai: true
+  use_ai_for_keyword_splitting: false
+  open_ai:
+    api_key: ""
+    api_version: "v1"
+    base_domain: "https://api.openai.com/"
+    default_model: "gpt-4o-mini"
+  vector:
+    enable: true
+    media:
+      enable: true
+      min_similarity: 0.7
+    tag:
+      enable: true
+      similarity_threshold: 0.05
+      search_top_k: 3
+    search:
+      weight: 0.6
+    db:
+      provider: sqlite
+      connection_string: Data Source=Database/vectors.db
+      dimension: 1536
+      batch_size: 100
 ```
 
-### 2.2 配置类定义
-
-```csharp
-// AIConfig.cs
-public class AIConfig
-{
-    public bool UseAi { get; set; }                    // 是否启用AI
-    public bool UseAiForKeywordSplitting { get; set; } // 是否使用AI关键词切分
-    public OpenAi OpenAi { get; set; }                 // OpenAI配置
-    public bool EnableVectorStorage { get; set; }      // 是否启用向量存储
-    public VectorDbConfig VectorDb { get; set; }       // 向量数据库配置
-}
-
-// OpenAi.cs
-public class OpenAi
-{
-    public string? ApiKey { get; set; }                // API密钥
-    public string ApiVersion { get; set; } = "v1";     // API版本
-    public string DefaultModel { get; set; } = "gpt-4o-mini";  // 默认模型
-    public string BaseDomain { get; set; } = "https://api.openai.com";  // 基础域名
-}
-
-// VectorDbConfig.cs
-public class VectorDbConfig
-{
-    public string Provider { get; set; } = "sqlite";   // 提供者
-    public string ConnectionString { get; set; }       // 连接字符串
-    public string EmbeddingModel { get; set; } = "text-embedding-ada-002";  // 嵌入模型
-    public int Dimension { get; set; } = 1536;         // 向量维度
-    public int BatchSize { get; set; } = 50;           // 批处理大小
-}
-```
-
-### 2.3 相关功能开关
-
-项目中其他配置类也包含与AI/向量相关的开关：
-
-#### TagMatchingConfig（标签匹配配置）
-```yaml
-tag_matching:
-  enable_vector_matching: true          # 是否启用向量匹配
-  vector_similarity_threshold: 0.05     # 向量相似度阈值（0-1）
-  vector_search_top_k: 3                # 向量搜索返回的最大结果数
-```
-
-#### SearchConfig（搜索配置）
-```yaml
-search:
-  vector_search:
-    enable_for_media: true              # 是否为媒体搜索启用向量搜索
-    enable_for_tags: true               # 是否为标签搜索启用向量搜索
-    vector_search_weight: 0.6           # 向量搜索在综合结果中的权重
-    min_vector_similarity: 0.7          # 最小向量相似度阈值
-```
-
-#### MediaConfig（媒体配置）
-```yaml
-media:
-  enable_vector_indexing: true          # 是否启用媒体向量索引
-```
-
-### 2.4 配置依赖关系
-
-```
-AI功能启用 (use_ai: true)
-├── OpenAI配置 (api_key, base_domain, default_model)
-│   ├── 测试连接
-│   └── 获取模型列表
-├── 向量存储 (enable_vector_storage: true)
-│   ├── 向量数据库配置 (provider, connection_string, dimension)
-│   ├── 媒体向量索引 (media.enable_vector_indexing)
-│   ├── 标签向量匹配 (tag_matching.enable_vector_matching)
-│   └── 搜索向量功能 (search.vector_search.*)
-└── 关键词切分 (use_ai_for_keyword_splitting: true)
-```
-
----
+密钥留空时读取环境变量 `OPENAI_API_KEY`。启用向量会将索引文本和语义查询词发送给配置的端点。向量开关与 AI 分词开关分开设置。
 
 ## 3. 核心服务
 
@@ -227,8 +156,7 @@ public async Task Init()
 |------|------|------|--------|
 | `Chat(string text)` | 基本对话 | 用户输入文本 | 模型回复 |
 | `Translate(string text, string targetLanguage)` | 文本翻译 | 原文本、目标语言 | 翻译结果 |
-| `Embed(string text)` | 单文本嵌入 | 文本内容 | 1536维向量 |
-| `Embed(List<string> texts)` | 批量嵌入 | 文本列表 | 向量列表 |
+| `EmbedAsync(text, cancellationToken)` | 内部单条嵌入调用 | 文本及取消令牌 | 单条嵌入，响应异常时抛出错误 |
 | `SplitKeywords(string fileName)` | 关键词切分 | 媒体文件名 | MediaKeywords结构 |
 | `TestAvailable()` | 测试连接 | 无 | 是否可用 |
 | `GetModelList()` | 获取模型列表 | 无 | 可用模型列表 |
@@ -263,138 +191,11 @@ public class MediaKeywords
 
 ### 3.2 VectorService
 
-**文件位置**: `NineKgTools.Core/Core/Services/Vectors/VectorService.cs`
-
-VectorService 是 SQLite 向量数据库的核心服务，使用 `SqliteVec` 扩展实现向量存储和检索。
-
-#### 架构设计
-
-VectorService 采用部分类（partial class）设计，分为三个文件：
-- `VectorService.cs` - 基类，初始化和通用方法
-- `VectorService.Tags.cs` - 标签向量操作
-- `VectorService.Media.cs` - 媒体向量操作
-
-#### 初始化
-
-```csharp
-public VectorService(VectorDbConfig config)
-{
-    _config = config;
-
-    // 确保数据库文件路径是绝对路径
-    var connectionString = EnsureAbsolutePath(_config.ConnectionString);
-
-    // 确保数据库目录存在
-    EnsureDatabaseDirectoryExists(connectionString);
-
-    // 创建 SQLite 向量存储
-    _vectorStore = new SqliteVectorStore(connectionString);
-}
-
-public async Task InitializeAsync(CancellationToken cancellationToken = default)
-{
-    // 初始化标签集合
-    _tagCollection = _vectorStore.GetCollection<string, TagVector>("Tags");
-    await _tagCollection.EnsureCollectionExistsAsync(cancellationToken);
-
-    // 初始化媒体集合
-    _mediaCollection = _vectorStore.GetCollection<string, MediaVector>("Media");
-    await _mediaCollection.EnsureCollectionExistsAsync(cancellationToken);
-
-    _isInitialized = true;
-}
-```
-
-#### 集合操作
-
-**Tags 集合方法**（VectorService.Tags.cs）:
-| 方法 | 功能 |
-|------|------|
-| `AddTagVectorAsync(TagVector)` | 添加标签向量 |
-| `UpdateTagVectorAsync(TagVector)` | 更新标签向量 |
-| `DeleteTagVectorAsync(string id)` | 删除标签向量 |
-| `ExistsTagAsync(string id)` | 检查标签是否存在 |
-| `SearchTagsAsync(embedding, topK, threshold)` | 搜索相似标签 |
-| `AddBatchTagVectorsAsync(List<TagVector>)` | 批量添加 |
-
-**Media 集合方法**（VectorService.Media.cs）:
-| 方法 | 功能 |
-|------|------|
-| `AddMediaVectorAsync(MediaVector)` | 添加媒体向量 |
-| `UpdateMediaVectorAsync(MediaVector)` | 更新媒体向量 |
-| `DeleteMediaVectorAsync(string id)` | 删除媒体向量 |
-| `GetMediaVectorByMediaIdAsync(int mediaId)` | 按媒体ID获取向量 |
-| `SearchMediaAsync(embedding, topK, threshold)` | 搜索相似媒体 |
-| `AddBatchMediaVectorsAsync(List<MediaVector>)` | 批量添加 |
+[VectorService](../../NineKgTools.Core/Core/Services/Vectors/VectorService.cs) 在进程内共享 SQLite 连接配置、初始化锁和写锁。两个集合分别保存媒体和标签。网络请求在写锁外执行，发布前在锁内重读主库。若记录已删除或资料已变化，放弃迟到的向量。搜索接口把 sqlite-vec 返回的余弦距离转换为相似度后再判断阈值，跳过无分数的记录。
 
 ### 3.3 VectorEmbeddingService
 
-**文件位置**: `NineKgTools.Core/Core/Services/Vectors/VectorEmbeddingService.cs`
-
-负责生成文本的向量嵌入，并提供缓存和相似度计算功能。
-
-#### 核心功能
-
-```csharp
-public class VectorEmbeddingService
-{
-    private readonly OpenaiService _openaiService;
-    private readonly IMemoryCache _cache;
-    private readonly VectorDbConfig _config;
-
-    /// <summary>
-    /// 生成文本的向量嵌入（带缓存）
-    /// </summary>
-    public async Task<ReadOnlyMemory<float>> GenerateEmbeddingAsync(
-        string text,
-        CancellationToken cancellationToken = default)
-    {
-        var cacheKey = $"embedding:{GetHash(text)}";
-
-        // 检查缓存
-        if (_cache.TryGetValue<float[]>(cacheKey, out var cached))
-        {
-            return new ReadOnlyMemory<float>(cached);
-        }
-
-        // 调用 OpenAI API 生成嵌入
-        var embedding = await _openaiService.Embed(text, cancellationToken);
-        var floatArray = embedding.Select(d => (float)d).ToArray();
-
-        // 缓存结果（24小时滑动过期）
-        var cacheOptions = new MemoryCacheEntryOptions
-        {
-            SlidingExpiration = TimeSpan.FromHours(24),
-            Size = 1
-        };
-        _cache.Set(cacheKey, floatArray, cacheOptions);
-
-        return new ReadOnlyMemory<float>(floatArray);
-    }
-
-    /// <summary>
-    /// 计算两个向量的余弦相似度
-    /// </summary>
-    public double CalculateSimilarity(
-        ReadOnlyMemory<float> vector1,
-        ReadOnlyMemory<float> vector2)
-    {
-        if (vector1.Length != vector2.Length)
-        {
-            return 0;
-        }
-
-        // 使用 System.Numerics.Tensors 计算余弦相似度
-        return TensorPrimitives.CosineSimilarity(vector1.Span, vector2.Span);
-    }
-}
-```
-
-#### 缓存机制
-
-- **缓存键**: 使用 SHA256 哈希值作为缓存键
-- **过期策略**: 24小时滑动过期
-- **批量支持**: `GenerateBatchEmbeddingsAsync` 方法支持批量生成，自动跳过已缓存的文本
+[VectorEmbeddingService](../../NineKgTools.Core/Core/Services/Vectors/VectorEmbeddingService.cs) 使用 `text-embedding-ada-002`。缓存键包含端点、API 版本和输入文本的 SHA-256，滑动过期时间为 24 小时。向量长度必须为 1536，平方和必须有限且大于零。无效响应和请求失败都会抛出异常，查询、即时更新和后台同步各自决定如何处理。取消令牌传递到 HTTP 请求。
 
 ### 3.4 MediaNameSplitterService
 
@@ -430,63 +231,7 @@ public class VectorEmbeddingService
 
 ### 4.2 向量模型
 
-#### BaseVector（基类）
-
-**文件位置**: `NineKgTools.Core/Core/Models/Vectors/BaseVector.cs`
-
-```csharp
-public abstract class BaseVector
-{
-    [VectorStoreKey]
-    public string Id { get; set; } = string.Empty;           // 记录唯一标识
-
-    [VectorStoreData]
-    public string Text { get; set; } = string.Empty;         // 原始文本内容
-
-    [VectorStoreVector(Dimensions: 1536)]
-    public ReadOnlyMemory<float>? Embedding { get; set; }    // 向量嵌入
-
-    [VectorStoreData]
-    public string RecordType { get; set; } = string.Empty;   // 记录类型
-}
-```
-
-#### TagVector（标签向量）
-
-**文件位置**: `NineKgTools.Core/Core/Models/Vectors/TagVector.cs`
-
-```csharp
-public class TagVector : BaseVector
-{
-    public int TagId { get; set; }           // 标签ID
-    public string TagName { get; set; }       // 标签名称
-    public string? Description { get; set; }  // 标签描述
-    public string? TopTagName { get; set; }   // 顶级标签名
-    public int? TopTagId { get; set; }        // 顶级标签ID
-}
-```
-
-#### MediaVector（媒体向量）
-
-**文件位置**: `NineKgTools.Core/Core/Models/Vectors/MediaVector.cs`
-
-```csharp
-public class MediaVector : BaseVector
-{
-    public int MediaId { get; set; }              // 媒体ID
-    public string MediaTitle { get; set; }        // 媒体标题
-    public string MediaType { get; set; }         // 媒体类型 (Audio/Video/Game/Picture/Text)
-    public string? CategoryName { get; set; }     // 分类名称
-    public int? CategoryId { get; set; }          // 分类ID
-    public string? CircleName { get; set; }       // 社团名称
-    public int? CircleId { get; set; }            // 社团ID
-    public string? Summary { get; set; }          // 简介
-    public string? ReleaseDateString { get; set; } // 发布日期
-    public double? Rating { get; set; }           // 评分
-    public string? TagsJson { get; set; }         // 标签JSON
-    public string? AliasesJson { get; set; }      // 别名JSON
-}
-```
+[BaseVector](../../NineKgTools.Core/Core/Models/Vectors/BaseVector.cs) 包含键、原始文本、记录类型和嵌入。[TagVector](../../NineKgTools.Core/Core/Models/Vectors/TagVector.cs) 保存标签编号、描述及父级信息。[MediaVector](../../NineKgTools.Core/Core/Models/Vectors/MediaVector.cs) 保存媒体编号、标题、分类和用于判定资料过期的元数据。
 
 ### 4.3 ID 生成规则
 
@@ -503,26 +248,7 @@ public class MediaVector : BaseVector
 
 #### 标签向量文本
 
-**位置**: `TagService.BuildTagText()`
-
-```csharp
-private string BuildTagText(Tag tag)
-{
-    var parts = new List<string> { tag.Name };
-
-    // 添加描述
-    if (!string.IsNullOrWhiteSpace(tag.Description))
-        parts.Add(tag.Description);
-
-    // 添加顶级标签
-    if (tag.TopTag != null)
-        parts.Add($"类别:{tag.TopTag.Name}");
-
-    return string.Join(" ", parts);
-}
-```
-
----
+[TagVectorIndex](../../NineKgTools.Core/Core/Services/Vectors/TagVectorIndex.cs) 将名称、非空描述和顶层标签名组合成文本。向量保存在 `tag_{id}`，不包含搜索映射的命中统计。
 
 ## 5. 定时同步任务
 
@@ -554,221 +280,19 @@ tasks:
 
 ### 5.2 TagVectorSyncTask
 
-**文件位置**: `NineKgTools.Core/Core/Services/Tasks/ScheduledTasks/TagVectorSyncTask.cs`
+[标签同步任务](../../NineKgTools.Core/Core/Services/Tasks/ScheduledTasks/TagVectorSyncTask.cs)、启动检查和独立标签编辑都使用 `TagVectorIndex`。同步按主键分批读取主库标签，修复缺失、过期和无效的向量。`batch_size` 支持 1 到 1000，`force_update` 可跳过已有向量的检查。任务分别记录成功写入数和失败数，存在失败项时任务报告失败。
 
-定期同步标签数据到向量数据库。
-
-#### 配置
-
-```yaml
-tasks:
-  scheduled_tasks:
-    - name: VectorSync
-      type: VectorSync
-      cron: "0 0 */6 * *"
-      description: 同步媒体数据库和向量数据库中的标签数据
-      parameters:
-        batch_size: 100
-        force_update: false
-        cleanup_orphans: false
-```
-
-#### 执行流程
-
-```
-1. 检查向量存储是否启用
-2. 获取所有标签
-3. 分批处理
-4. 调用 TagService.SyncTagVectorAsync() 进行同步
-5. 记录统计信息
-```
-
----
+媒体和标签向量发布后会使本进程的搜索缓存失效。删除标签先保存主库，随后删除对应向量。未实现全库孤立向量清理。
 
 ## 6. 搜索整合
 
-### 6.1 全局搜索服务
-
-**文件位置**: `NineKgTools.Core/Core/Services/Search/GlobalSearchService.cs`
-
-GlobalSearchService 整合了文本搜索和向量搜索，提供统一的搜索接口。
-
-#### 搜索流程
-
-```
-1. 检查搜索缓存
-2. 并行执行多种搜索：
-   ├── 媒体搜索（MediaSearchStrategy）
-   │   ├── 文本搜索（标题、别名匹配）
-   │   └── 向量搜索（语义相似度）
-   ├── 标签搜索（TagSearchStrategy）
-   │   ├── 文本搜索（标签名匹配）
-   │   └── 向量搜索（语义相似度）
-   └── 社团/创作者搜索
-3. 合并和排序结果
-4. 缓存搜索结果
-5. 返回
-```
-
-### 6.2 MediaSearchStrategy
-
-**文件位置**: `NineKgTools.Core/Core/Services/Search/Strategies/MediaSearchStrategy.cs`
-
-#### 向量搜索流程
-
-```csharp
-private async Task<List<SearchResultItem<MediaBase>>> PerformVectorSearchAsync(
-    string query,
-    GlobalSearchOptions options,
-    CancellationToken cancellationToken)
-{
-    // 1. 生成查询向量
-    var queryEmbedding = await _embeddingService!.GenerateEmbeddingAsync(query);
-
-    // 2. 向量相似度搜索
-    var vectorResults = await _vectorService!.SearchMediaAsync(
-        queryEmbedding,
-        topK: options.MaxResultsPerType * 2,
-        threshold: _searchConfig.VectorSearch.MinVectorSimilarity
-    );
-
-    // 3. 提取媒体ID
-    var mediaIds = vectorResults
-        .Where(r => r.Record != null)
-        .Select(r => r.Record!.MediaId)
-        .Distinct()
-        .ToList();
-
-    // 4. 批量加载媒体实体
-    var mediaDict = await context.Medias
-        .Include(m => m.Category)
-        .Include(m => m.Tags)
-        .Include(m => m.Circle)
-        .Where(m => mediaIds.Contains(m.Id))
-        .ToDictionaryAsync(m => m.Id);
-
-    // 5. 构建搜索结果
-    foreach (var vectorResult in vectorResults)
-    {
-        if (mediaDict.TryGetValue(vectorResult.Record.MediaId, out var media))
-        {
-            results.Add(new SearchResultItem<MediaBase>
-            {
-                Entity = media,
-                RelevanceScore = vectorResult.Score,
-                MatchType = SearchMatchType.Vector,
-                MatchDetails = $"向量相似度: {vectorResult.Score:F3}"
-            });
-        }
-    }
-
-    return results;
-}
-```
-
-### 6.3 搜索结果融合
-
-向量搜索和文本搜索的结果会根据配置的权重进行融合：
-
-```yaml
-search:
-  vector_search:
-    vector_search_weight: 0.6    # 向量搜索权重60%
-    # 文本搜索权重 = 1 - 0.6 = 40%
-```
-
----
+全局搜索一次只请求一个查询嵌入，供媒体和标签使用。嵌入端点超时、返回无效向量或本地向量库无法读取时，客户端显示关键词结果。降级结果不缓存。用户取消会停止搜索。详见[全局搜索的返回值和取消](../development/search-system.md#返回值与取消)。
 
 ## 7. 使用指南
 
-### 7.1 启用AI功能
-
-1. **配置 OpenAI API Key**
-
-   方式一：在配置文件中设置
-   ```yaml
-   ai:
-     use_ai: true
-     open_ai:
-       api_key: "sk-your-api-key"
-       base_domain: "https://api.openai.com"  # 或代理服务地址
-   ```
-
-   方式二：使用环境变量
-   ```bash
-   export OPENAI_API_KEY="sk-your-api-key"
-   ```
-
-2. **启用向量存储**
-   ```yaml
-   ai:
-     enable_vector_storage: true
-     vector_db:
-       provider: "sqlite"
-       connection_string: "Data Source=Database/vectors.db"
-       dimension: 1536
-   ```
-
-3. **运行同步任务**
-
-   首次启用后，需要手动或等待定时任务将现有数据同步到向量数据库。
-
-### 7.2 前端配置界面
-
-在设置页面（`/settings`）的"AI配置"标签页中可以进行可视化配置：
-
-- **启用/禁用AI功能**: `use_ai` 开关
-- **OpenAI配置**:
-  - API Key 输入框
-  - Base Domain 配置
-  - 默认模型选择（支持自动获取可用模型列表）
-  - API版本配置
-- **向量存储设置**:
-  - 启用向量存储开关
-  - 嵌入模型配置
-  - 批处理大小
-- **测试功能**:
-  - "测试AI连接"按钮：验证API配置是否正确
-  - "刷新AI模型"按钮：动态获取可用的AI模型列表
-
-### 7.3 服务注册
-
-**文件位置**: `NineKgTools.Core/Core/Services/ServiceCollectionExtensions.cs`
-
-```csharp
-// 向量存储服务（条件注册）
-services.AddScoped(provider =>
-{
-    var config = provider.GetRequiredService<Config>();
-    if (config.Ai?.EnableVectorStorage == true && config.Ai?.VectorDb != null)
-    {
-        var vectorDb = new VectorService(config.Ai.VectorDb);
-        return vectorDb;
-    }
-    return null;
-});
-
-// 向量嵌入服务
-services.AddScoped(provider =>
-{
-    var config = provider.GetRequiredService<Config>();
-    if (config.Ai?.EnableVectorStorage == true && config.Ai?.VectorDb != null)
-    {
-        var openaiService = provider.GetRequiredService<OpenaiService>();
-        var cache = provider.GetRequiredService<IMemoryCache>();
-        return new VectorEmbeddingService(openaiService, cache, config.Ai.VectorDb);
-    }
-    return null;
-});
-
-// OpenAI服务（无条件注册）
-services.AddScoped<OpenaiService>();
-
-// 媒体名称分词服务
-services.AddScoped<MediaNameSplitterService>();
-```
-
----
+1. 在[配置文件](../reference/config.md)中设置嵌入端点、密钥和要启用的类型。重启后检查启动日志。
+2. 在 `/tasks/scheduled` 触发 `MediaVectorSync` 或 `TagVectorSync`，检查任务中的写入数和失败数。
+3. 打开 `/search` 并启用语义搜索。查询失败后先恢复端点再重试。若仍缺少历史作品，执行对应的向量同步任务。详见[搜索操作](../user-guide/07-search.md)。
 
 ## 8. 关键特性总结
 
@@ -783,7 +307,7 @@ services.AddScoped<MediaNameSplitterService>();
 | **搜索策略** | 文本搜索 + 向量搜索混合 |
 | **集合数量** | 2个（Tags, Media） |
 | **ID生成规则** | `{entity_type}_{entity_id}` |
-| **批处理** | 默认50条/批 |
+| **批处理** | 默认 100 条/批 |
 | **容错机制** | API调用失败自动降级 |
 
 ---
@@ -812,6 +336,7 @@ services.AddScoped<MediaNameSplitterService>();
 - `NineKgTools.Core/Core/Services/Tasks/ScheduledTasks/TagVectorSyncTask.cs` - 标签同步任务
 
 ### 搜索服务
-- `NineKgTools.Core/Core/Services/Search/GlobalSearchService.cs` - 全局搜索服务
-- `NineKgTools.Core/Core/Services/Search/Strategies/MediaSearchStrategy.cs` - 媒体搜索策略
-- `NineKgTools.Core/Core/Services/Search/Strategies/TagSearchStrategy.cs` - 标签搜索策略
+
+- [GlobalSearchService](../../NineKgTools.Core/Core/Services/Search/GlobalSearchService.cs) 管理并发、取消与缓存
+- [SearchVectors](../../NineKgTools.Core/Core/Services/Search/SearchVectors.cs) 查询向量并处理降级
+- [SearchReader](../../NineKgTools.Core/Core/Services/Search/SearchReader.cs) 筛选、合并与排序

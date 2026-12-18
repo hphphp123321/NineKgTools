@@ -226,7 +226,7 @@ Web 只填标题和类型时，点**创建并编辑**会进入 `/media/{id}?edit
 
 #### 6. 同步向量库
 
-`/tasks/scheduled` → `TagVectorSync` → "立即触发"。让向量搜索也认识新映射。
+新映射保存后即可用于标签语义搜索。如果标签向量更新失败，在 `/tasks/scheduled` 中立即触发 `TagVectorSync` 修复。
 
 ---
 

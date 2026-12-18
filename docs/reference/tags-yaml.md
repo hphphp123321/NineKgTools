@@ -32,17 +32,7 @@ NineKgTools 的标签系统由两部分组成：
 - **数据库 (SQLite)**：运行时的真实数据源，识别和管理都基于它
 - **同步策略**：**单向、一次性**——启动时 DB 空才灌入；之后再改 yaml 不会反映到 DB
 
-加载逻辑见 [`NineKgTools.Core/Core/Services/Tags/TagService.cs`](../../NineKgTools.Core/Core/Services/Tags/TagService.cs) 的 `InitializeTagsDbFromYaml()`：
-
-```csharp
-// 如果数据库中不存在标签
-if (!await _context.Tags.AnyAsync())
-{
-    var yamlFilePath = Config.FindConfigFile("tags.yaml");
-    var tagTypes = await GetTagsFromYamlAsync(yamlFilePath);
-    // ...灌入 TopTags / Tags 表
-}
-```
+应用启动和演示数据库生成共用 [TagCatalog.SeedAsync](../../NineKgTools.Core/Core/Services/Tags/TagCatalog.cs)。主库中已有标签时跳过初始化。
 
 ## YAML 结构
 
@@ -154,10 +144,9 @@ tags: []
 
 ## 与向量搜索的关系
 
-如果 `config.yaml` 里启用了向量搜索（`ai.vector.tag.enable: true`），应用会在标签首次入库时调用 OpenAI Embedding API 把每个标签的 `name + description` 向量化并存入 `Database/vectors.db`。
+同时启用 `ai.use_ai`、`ai.vector.enable` 和 `ai.vector.tag.enable` 时，应用按主库中的名称、描述和顶层标签名生成标签向量，默认存入 `Database/vectors.db`。
 
-- 这意味着**标签描述写得详细**，识别时的"模糊标签匹配"会更准
-- 修改 yaml 里的 description **不会**自动重算向量；可通过手动触发 `/tasks/scheduled` 里的 `TagVectorSync` 任务（或等定时任务每 6 小时跑一次）
+`tags.yaml` 用于初始化空库。已有标签请在标签管理页修改。同步任务以主库中的标签为准，修改模板不会覆盖主库。外部服务恢复后可运行 `TagVectorSync` 补建向量。
 
 完整向量管线见 [`docs/architecture/ai-system.md`](../architecture/ai-system.md)。
 
@@ -179,12 +168,11 @@ tags: []
 - **缩进**：YAML 严格 2 空格缩进，**不要用 Tab**
 - **id 字段**：可以省略，但 YamlDotNet 解析时会容忍冗余字段
 - **description 多行**：用 yaml 的 `>` 或 `|` 多行字符串语法都行
-- **校验**：`dotnet run --project NineKgTools.Web` 启动看 `[INFO] InitializeTagsDbFromYaml: 标签初始化完毕` 即成功，否则日志会打 yaml 解析错误
+- **校验**　在独立的空数据库中运行演示库生成器，检查生成的标签数量和分类。
 
 ## 参考
 
-- 加载实现：[`TagService.cs:331`](../../NineKgTools.Core/Core/Services/Tags/TagService.cs)
 - 模型定义：[`NineKgTools.Core/Core/Models/Tags/Tag.cs`](../../NineKgTools.Core/Core/Models/Tags/Tag.cs)
-- 向量化：[`TagService.cs:385`](../../NineKgTools.Core/Core/Services/Tags/TagService.cs) `InitializeTagVectorsAsync`
+- [标签向量更新](../../NineKgTools.Core/Core/Services/Vectors/TagVectorIndex.cs)
 - 标签匹配策略：[`docs/search-system-guide.md`](../development/search-system.md)
 - 配置参考：[`docs/config-reference.md`](config.md)

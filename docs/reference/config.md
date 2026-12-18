@@ -1031,85 +1031,23 @@ scheduled_tasks:
 - **默认值**: `0.3`
 - **说明**: 默认最小相关性分数阈值，低于此分数的搜索结果将被过滤掉
 - **取值范围**: 0-1
-- **使用位置**: 搜索服务、各搜索策略
+- **使用位置**: 全局搜索服务
 - **示例**:
   ```yaml
   default_min_relevance_score: 0.3
   ```
 
-#### 阈值使用逻辑详解
+#### 相关度与数量
 
-**1. 配置覆盖机制**
+请求省略最低分和每类最大结果数时才使用配置。Web 搜索结果页默认请求每类 50 项。`score` 与 `limit` 可分别指定本次的最低分和数量。
 
-在 `GlobalSearchService.SearchAsync` 中，如果搜索选项的 `MinRelevanceScore` 是默认值 0.3，会使用配置文件中的 `default_min_relevance_score` 值覆盖：
-
-```csharp
-// GlobalSearchService.cs:99-102
-if (Math.Abs(options.MinRelevanceScore - 0.3) < 0.001)
-{
-    options.MinRelevanceScore = _searchConfig.DefaultMinRelevanceScore;
-}
-```
-
-**2. 各搜索策略中的过滤位置**
-
-| 搜索策略 | 过滤时机 | 代码位置 |
-|----------|----------|----------|
-| MediaSearchStrategy | 完成文本+向量搜索、应用过滤器后 | 第91行 |
-| TagSearchStrategy | 合并智能匹配和文本搜索结果后 | 第117行 |
-| CircleSearchStrategy | 计算匹配分数后立即判断 | 第70行 |
-| CreatorSearchStrategy | 计算匹配分数后立即判断 | 第69行 |
-
-**3. 相关性分数来源**
-
-不同匹配类型产生的分数范围：
-
-| 匹配类型 | 分数范围 | 说明 |
-|----------|----------|------|
-| 精确匹配 (Exact) | 1.0 | 名称完全相同 |
-| 别名匹配 (Alias) | 0.95 | 别名完全匹配 |
-| 开头匹配 | 0.8-0.9 | 查询词在目标开头 |
-| 包含匹配 (Contains) | 0.5-0.7 | 目标包含查询词 |
-| 模糊匹配 (Fuzzy) | 0-0.7 | 基于编辑距离计算 |
-| 向量匹配 (Vector) | 0-1 | AI语义相似度 |
-| 描述匹配 (Description) | 较低 | 在描述字段中匹配，权重0.6-0.7 |
-
-**4. 字段权重系统**
-
-`RelevanceScorer` 根据匹配字段应用不同权重：
-
-```csharp
-字段权重:
-- title/name: 1.0 (最高)
-- aliastitle/aliasname: 0.9
-- summary: 0.7
-- description: 0.6
-- 其他字段: 0.5
-```
-
-**5. 混合搜索分数组合**
-
-当同时启用文本搜索和向量搜索时，使用 `RelevanceScorer.CombineScores()` 组合分数：
-
-```csharp
-// 组合公式：textScore * (1 - vectorWeight) + vectorScore * vectorWeight
-// 默认 vectorWeight = 0.6 (由 ai.vector.search.weight 配置)
-```
-
-**6. 调优建议**
-
-| 场景 | 推荐阈值 | 说明 |
-|------|----------|------|
-| 精确搜索 | 0.7-0.9 | 只返回高度相关的结果 |
-| 一般搜索 | 0.3-0.5 | 平衡精确度和召回率（默认） |
-| 宽泛搜索 | 0.1-0.3 | 返回更多可能相关的结果 |
-| 探索性搜索 | 0-0.1 | 几乎返回所有有匹配的结果 |
+名称和标题精确匹配得满分。别名、简介和描述的权重分别为 0.9、0.7、0.6。向量先通过各自的相似度阈值。文本和向量都达到最低分时，使用 `ai.vector.search.weight` 加权，精确名称和标题保留满分。单项达标时保留较高分。每类按排序结果截取。详见[全局搜索](../development/search-system.md)。
 
 ### search_timeout_seconds
 
 - **类型**: `int`
 - **默认值**: `30`
-- **说明**: 搜索超时时间（秒）
+- **说明**　整次搜索的超时时间，单位为秒，包含排队时间。向量阶段最多使用剩余时间的一半，且最多 5 秒。向量阶段超时后继续查关键词。整次超时会显示错误。
 - **使用位置**: 搜索服务
 - **示例**:
   ```yaml
@@ -1136,7 +1074,7 @@ if (Math.Abs(options.MinRelevanceScore - 0.3) < 0.001)
 
 - **类型**: `string`
 - **默认值**: `<mark>`
-- **说明**: 搜索结果高亮显示使用的 HTML 标签
+- **说明**　Web 搜索预览支持 `<mark>`、`<strong>`、`<em>`、`<b>`、`<i>`。其他值使用 `<mark>`。
 - **使用位置**: 搜索结果渲染
 - **示例**:
   ```yaml
