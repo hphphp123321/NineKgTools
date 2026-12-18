@@ -57,7 +57,7 @@
 │  └─ IdentifyBySpecificWebsiteAsync() → 特定网站识别             │
 │                                                                  │
 │  具体网站：                                                      │
-│  ├─ DLsiteService   → DLsite 音声/游戏识别                      │
+│  ├─ DLsiteService   → DLsite 音频、游戏、视频和图片识别          │
 │  ├─ BangumiService  → Bangumi 动画、游戏、漫画和小说识别         │
 │  └─ SteamService    → Steam 游戏识别                             │
 └─────────────────────────────────────────────────────────────────┘
@@ -184,7 +184,7 @@
 
 ### WebsiteService
 
-[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs) 负责站点顺序、取消、超时、诊断及缓存。站点逐步迁移到 [MetadataWebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)。新接口只接收文件名、推测的顶层分类和可选的外部 ID，返回 [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)。旧站点收到独立的来源副本，其返回的媒体对象由 [WebsiteMetadata](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs) 提取为作品资料。两条路径在创建预览时才绑定本地来源、大小、入库时间和用户标题。
+[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs) 负责站点顺序、取消、超时、诊断及缓存。三个内置站点都继承 [MetadataWebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)。新接口只接收文件名、推测的顶层分类和可选的外部 ID，返回 [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)。仍使用旧接口的扩展站点收到独立的来源副本，其返回的媒体对象由 [WebsiteMetadata](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs) 提取为作品资料。两条路径在创建预览时才绑定本地来源、大小、入库时间和用户标题。
 
 [识别缓存](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs) 以站点和编号为键。直查成功或新接口搜索返回可靠编号时可写入。旧接口的搜索诊断不作为缓存键。缓存中的作品资料可以共享，每次预览重新创建标签、作者、图片、平台列表和来源。清空缓存会更换版本，查询期间发生清空时仍可向调用方返回结果，但不会回填新版本。
 
@@ -221,9 +221,26 @@
 
 条目详情返回 HTTP 404 或类型为音乐、三次元时按未匹配处理。响应损坏、缺少必需字段、条目或人物编号不符时报告异常，不写缓存。搜索和直查共用经核对的条目编号，`0022905` 与 `22905` 命中同一份资料。验证步骤见[第三批分支验证](../development/refactoring-verification.md#阶段-e1-第三批分支验证)。
 
-### DLsiteService 示例
+### DLsite 作品识别
 
-[DLsiteService](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteService.cs) 的来源查询先尝试从文件名提取作品编号，需要搜索时使用 [DLsiteSearch](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteSearch.cs)。已有编号时可直接请求对应页面。解析后的音频声优等专有字段会随作品资料保存到独立预览。
+[DLsiteService](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteService.cs) 处理三种入口。
+
+1. 指定 ID 时先做完整校验。文件名包含合法编号时也可以直查。`RJ`、`BJ`、`VJ` 后接 6 到 8 位数字，前缀统一为大写，数字保留前导零。三种前缀分别使用 `maniax`、`books` 和 `pro` 分区。
+2. 没有编号时，[DLsiteSearch](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteSearch.cs) 提取一次关键词，最多尝试五个不同查询。按分区查询时，空列表不会阻止后续分区。过滤明显不匹配的分类，按作品编号去重、评分并检查详情。列表未标明分类时也会检查详情。按标题识别时，详情分类不符会继续检查下一候选。
+3. [页面解析器](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteWorkPage.cs) 要求 `og:url` 或 `canonical` 至少有一项可核对的本站作品链接。两者同时存在时都须匹配请求编号。页面缺少链接、标题或类型信息，或者编号不符时，记录站点异常，不写缓存。作品页返回 404 或类型暂不支持时按未匹配处理。
+
+[分类与人物映射](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteWorkPage.Details.cs) 读取 `work_outline` 与 `work_maker`，兼容“作品形式”和“作品类型”、“发售日”和“贩卖日”。同一职责下的重复署名只保留一次。
+
+| 类型 | 专有资料 |
+|---|---|
+| 音频 | 作者、声优、编剧、插画、音乐 |
+| 游戏 | 支持的平台、作者、声优、编剧、插画、音乐 |
+| 视频 | 集数、制作方、导演、演员与配音、编剧、插画、音乐 |
+| 图片 | 页数、作者、演员、插画 |
+
+[预览转换](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs) 优先保留站点集数和页数。站点通过 `EstimateCountFromSource` 允许估算且数量为零时，转换器按本次来源计算。更换目录后即使命中缓存也会重新估算。待确认记录仍保存媒体预览。启用 `use_selenium_for_rating` 时，[请求客户端](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteClient.cs) 才会为已核对的作品额外打开浏览器读取评分，普通评分错误不影响其余资料。
+
+旧的 `ScraperInterfaces`、`ScrapeMediaFromHtmlAsync` 和公开的逐字段 HTML 解析方法已移除。外部调用方需要独立资料时使用 `DLsiteService.GetWorkAsync`，需要绑定来源的预览时继续使用 `IWebsite.GetMediaInfoAsync`。参见[第四批分支验证](../development/refactoring-verification.md#阶段-e1-第四批分支验证)。
 
 ## 识别策略
 

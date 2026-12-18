@@ -78,14 +78,15 @@ v1.1 计划"创作者合并"按钮一键完成。
 
 | 识别源 | 来源字段 | 在项目里的归属 |
 |---|---|---|
-| DLsite 游戏 | `Circle`（社团/品牌） | Circle |
-| DLsite 游戏 | `ScreenWriter`（编剧）/ `Illustrator`（插画师）/ `VoiceActor`（声优）/ `Musician`（音乐） | Creator（多个） |
-| DLsite 视频 | `Circle` | Circle |
-| DLsite 视频 | `Actor`（声优）等 | Creator |
-| Bangumi | `infobox` 里的 staff 项 | Creator |
-| Steam | `developers[0]` | Circle |
+| DLsite | 社团或品牌，漫画的出版社 | 社团 |
+| DLsite 音频、游戏 | 作者、剧情或剧本、插画或原画、声优、音乐 | 创作者 |
+| DLsite 视频 | 制作方 | 制作方列表 |
+| DLsite 视频 | 导演、声优、演员、编剧、插画、音乐 | 创作者 |
+| DLsite 图片 | 作者、插画、演员 | 创作者 |
+| Bangumi | 作品人员和角色名单中的职责与署名 | 创作者、社团或制作方 |
+| Steam | 第一家开发商 | 社团 |
 
-详见 [`CLAUDE.md` - 识别网站](../../CLAUDE.md#识别网站iwebsite-实现) 和具体的 `DLsiteService.Game.cs` / `DLsiteService.Video.cs`。
+详见[识别流程中的 DLsite 字段说明](../architecture/media-identification-flow.md#dlsite-作品识别)和 [Bangumi 人物关系](../architecture/media-identification-flow.md#bangumi-动画游戏漫画和小说识别)。
 
 </details>
 

@@ -1,8 +1,8 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并、五类媒体转换、保存后恢复和扫描与监控并发保护。E1 已统一站点注册、ID 校验、识别策略和两端通用选项，并将 Steam 和 Bangumi 迁移到作品资料接口。E2 的搜索缓存、图片恢复与向量同步已提前实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-e1-第三批分支验证)。
+**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并、五类媒体转换、保存后恢复和扫描与监控并发保护。E1 已统一站点注册、ID 校验、识别策略和两端通用选项，三个内置站点均已迁移到作品资料接口。E2 的搜索缓存、图片恢复与向量同步已提前实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-e1-第四批分支验证)。
 
-**接下来**　E1 第四批迁移 DLsite。先用离线 HTML 样本核对从文件名提取编号、按 ID 直查和按标题搜索三条路径。覆盖音频、游戏、视频和图片，分别检查声优、开发商、制作方、作者及平台等字段，再把解析结果切换到 `GetWorkAsync`。保留已有配置键、数据库和待入库 JSON。
+**接下来**　E2 补测外部嵌入服务不可用时的搜索。用本地模拟服务分别复现连接失败、超时和无效向量，核对关键字结果、筛选、分页和取消，再检查缓存能否在服务恢复后正确更新。
 
 **发布前**　仍需处理 ImageSharp 的安全公告，并补测真实挂载故障、文件监控缓冲区溢出、原生安装包及整个桌面应用在保存期间退出等场景。完成后再按照第 8 节安排发布。
 
@@ -76,7 +76,7 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 |---|---|
 | 保留 [IFileExplorerService](../../NineKgTools.Core/Core/Services/Files/Interfaces/IFileExplorerService.cs)、[`ISpecification<T>`](../../NineKgTools.Core/Core/Services/Media/QueryParameters/ISpecification.cs) | 一个隔离真实的平台差异，一个支持查询组合。保留收藏时间排序和现有筛选。 |
 | 保留并简化 [IWebsite](../../NineKgTools.Core/Core/Services/Websites/IWebsite.cs) | 保留异步自动匹配、按站点 ID 查询、只读分类信息、取消和诊断。站点返回资料，内部可以使用自己的排序算法。 |
-| 收回 [HTML 解析接口](../../NineKgTools.Core/Core/Services/Websites/ScraperInterfaces/MediaScraperExtension.cs) | 目前只有 DLsite 采用该组接口。把 HTML 文档、解析细节和按媒体类型分派放到 DLsite 内部，保留分文件实现。出现第二个真实复用方后再提取共享解析器。 |
+| 将 HTML 解析收回 [DLsite](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteWorkPage.cs) | 已移除只有 DLsite 使用的 `ScraperInterfaces` 及按媒体类型分派的扩展方法。页面读取与四类专有资料分文件实现。出现第二个真实复用方后再提取共享解析器。 |
 | 退役 [IIdentificationTask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IIdentificationTask.cs) | 单项和批量各有一个方法只能抛异常。先改调度判断，再让单项沿用 `ITask`，批量沿用 `IParentTask`。待调用方迁完后去掉重复接口。 |
 | 拆分 [IProgressReporter](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IProgressReporter.cs) 的权限 | 底层只报告阶段、数量和诊断。任务执行器持有写最终状态的权限，交互对话框独立处理关闭和取消。 |
 | 直接使用 EF Core 和现有依赖注入 | 同一个事务里的多个服务共享一个上下文。保留现有查询规范，暂不引入通用仓储、MediatR、CQRS 或新的项目层级。 |
@@ -264,7 +264,9 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 **第三批已完成**　[Bangumi](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiService.cs) 将条目请求、字段读取和人物关系分别处理。按文件名识别书籍时先从详情区分漫画与小说，再加载匹配条目的人物。每位参与者只查一次详情，同一作品中的多项职责分别保存。Steam 和 Bangumi 共用候选评分、标签解析和数字 ID 校验。[离线测试](../../NineKgTools.Tests/IntegrationTests/Library/BangumiWebsiteTests.cs)覆盖四类作品的缓存复用、暂存、确认入库与重读。
 
-**后续工作**　迁移 DLsite 时保留分类优先级、首个成功即停止和每站诊断。同步 `GetMediaInfo` 和公开 `PriorityQueue` 的 `SearchMediaAsync` 在生产代码中未找到消费者，现有测试覆盖旧候选入口。删除前核对外部调用，必要时保留一个兼容版本并标明迁移方式。
+**第四批已完成**　[DLsite](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteService.cs) 按编号直查、从文件名提取编号和标题搜索都先核对详情页身份。表格读取兼容两套中文字段名，支持音频、游戏、视频和图片。站点缺少集数或页数时，[预览转换](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs)按当前来源估算，缓存不保存估算值。[离线测试](../../NineKgTools.Tests/IntegrationTests/Library/DLsiteWebsiteTests.cs)复用仓库已有的四份 HTML 页面，并补充了视频与搜索样本。
+
+**兼容性**　应用两端和任务仍使用原有识别入口。使用旧 HTML 接口的外部代码需要迁移到 [`GetWorkAsync`](media-identification-flow.md#dlsite-作品识别) 或 `IWebsite.GetMediaInfoAsync`。同步 `GetMediaInfo` 和公开 `PriorityQueue` 的 `SearchMediaAsync` 在生产代码中未找到消费者，现有测试覆盖旧候选入口。删除前核对外部调用，必要时保留一个兼容版本并标明迁移方式。
 
 | 现有识别选项 | 第一批已验证的行为 |
 |---|---|
