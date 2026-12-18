@@ -19,10 +19,11 @@ public partial class BackgroundTasksPage : ComponentBase, IDisposable
     [Inject] private IDialogService DialogService { get; set; } = null!;
 
     // 后台任务列表
-    private List<BackgroundTaskInfo> _backgroundTasks = new();
+    private IReadOnlyList<FolderMonitorStatus> _backgroundTasks = [];
 
-    // 统计信息
-    private BackgroundTaskStatistics _statistics = new();
+    private TimeSpan LongestRunningTime => _backgroundTasks.Count == 0
+        ? TimeSpan.Zero
+        : DateTime.UtcNow - _backgroundTasks.Min(t => t.StartTime);
 
     // 加载状态（仅用于首次加载）
     private bool _isLoading = true;
@@ -71,8 +72,7 @@ public partial class BackgroundTasksPage : ComponentBase, IDisposable
             if (isInitialLoad)
                 _isLoading = true;
 
-            LoadBackgroundTasks();
-            UpdateStatistics();
+            _backgroundTasks = MonitorService.GetStatuses();
         }
         catch (Exception ex)
         {
@@ -90,47 +90,6 @@ public partial class BackgroundTasksPage : ComponentBase, IDisposable
     }
 
     /// <summary>
-    /// 加载后台任务
-    /// </summary>
-    private void LoadBackgroundTasks()
-    {
-        try
-        {
-            var monitoringTasks = MonitorService.GetAllMonitoringTasks();
-
-            _backgroundTasks = monitoringTasks.Select(mt => new BackgroundTaskInfo
-            {
-                TaskId = mt.TaskId,
-                TaskName = $"监控: {Path.GetFileName(mt.FolderPath)}",
-                FolderPath = mt.FolderPath,
-                StartTime = mt.StartTime,
-                ProcessedCount = mt.ProcessedCount,
-                FailedCount = mt.FailedCount
-            }).ToList();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "加载后台任务失败");
-        }
-    }
-
-    /// <summary>
-    /// 更新统计信息
-    /// </summary>
-    private void UpdateStatistics()
-    {
-        _statistics = new BackgroundTaskStatistics
-        {
-            RunningCount = _backgroundTasks.Count,
-            TotalProcessed = _backgroundTasks.Sum(t => t.ProcessedCount),
-            TotalFailed = _backgroundTasks.Sum(t => t.FailedCount),
-            LongestRunningTime = _backgroundTasks.Any()
-                ? _backgroundTasks.Max(t => DateTime.UtcNow - t.StartTime)
-                : TimeSpan.Zero
-        };
-    }
-
-    /// <summary>
     /// 手动刷新
     /// </summary>
     private async Task ManualRefreshAsync()
@@ -142,7 +101,7 @@ public partial class BackgroundTasksPage : ComponentBase, IDisposable
     /// <summary>
     /// 显示任务详情
     /// </summary>
-    private async Task ShowTaskDetailsAsync(BackgroundTaskInfo task)
+    private async Task ShowTaskDetailsAsync(FolderMonitorStatus task)
     {
         var progress = ProgressService.GetProgress(task.TaskId);
         if (progress != null)
@@ -166,7 +125,7 @@ public partial class BackgroundTasksPage : ComponentBase, IDisposable
     /// <summary>
     /// 停止任务
     /// </summary>
-    private async Task StopTaskAsync(BackgroundTaskInfo task)
+    private async Task StopTaskAsync(FolderMonitorStatus task)
     {
         if (_stoppingTasks.Contains(task.TaskId)) return;
 
@@ -177,7 +136,7 @@ public partial class BackgroundTasksPage : ComponentBase, IDisposable
             intent: ConfirmIntent.Info,
             confirmText: "停止",
             cancelText: "继续运行",
-            targetName: task.TaskName,
+            targetName: task.FolderPath,
             targetIcon: Icons.Material.Filled.Memory,
             icon: Icons.Material.Filled.StopCircle);
 
@@ -214,7 +173,7 @@ public partial class BackgroundTasksPage : ComponentBase, IDisposable
     /// <summary>
     /// 计算成功率百分比
     /// </summary>
-    private static double GetSuccessRate(BackgroundTaskInfo task)
+    private static double GetSuccessRate(FolderMonitorStatus task)
         => task.ProcessedCount > 0
             ? (task.ProcessedCount - task.FailedCount) * 100.0 / task.ProcessedCount
             : 0;

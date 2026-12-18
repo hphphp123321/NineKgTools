@@ -167,7 +167,7 @@ public partial class SourcesPage : ComponentBase
         _sourceConfig.WatchFolders.Remove(folder);
         try
         {
-            await MonitorService.StopMonitoring(folder);
+            await MonitorService.StopAsync(folder);
         }
         catch (Exception ex)
         {

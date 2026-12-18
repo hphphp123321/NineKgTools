@@ -37,7 +37,7 @@
                         </MudAvatar>
                         <div>
                             <MudText Typo="Typo.caption" Color="Color.Secondary">运行中</MudText>
-                            <MudText Typo="Typo.h4" Color="Color.Success">@_statistics.RunningCount</MudText>
+                            <MudText Typo="Typo.h4" Color="Color.Success">@_backgroundTasks.Count(t => !t.IsRecovering)</MudText>
                         </div>
                     </div>
                 </MudPaper>
@@ -51,7 +51,7 @@
                         </MudAvatar>
                         <div>
                             <MudText Typo="Typo.caption" Color="Color.Secondary">总处理</MudText>
-                            <MudText Typo="Typo.h4" Color="Color.Primary">@_statistics.TotalProcessed.ToString("N0")</MudText>
+                            <MudText Typo="Typo.h4" Color="Color.Primary">@_backgroundTasks.Sum(t => t.ProcessedCount).ToString("N0")</MudText>
                         </div>
                     </div>
                 </MudPaper>
@@ -65,7 +65,7 @@
                         </MudAvatar>
                         <div>
                             <MudText Typo="Typo.caption" Color="Color.Secondary">失败数</MudText>
-                            <MudText Typo="Typo.h4" Color="Color.Error">@_statistics.TotalFailed.ToString("N0")</MudText>
+                            <MudText Typo="Typo.h4" Color="Color.Error">@_backgroundTasks.Sum(t => t.FailedCount).ToString("N0")</MudText>
                         </div>
                     </div>
                 </MudPaper>
@@ -79,7 +79,7 @@
                         </MudAvatar>
                         <div>
                             <MudText Typo="Typo.caption" Color="Color.Secondary">最长运行</MudText>
-                            <MudText Typo="Typo.h5" Color="Color.Info">@TaskUIHelper.FormatDuration(_statistics.LongestRunningTime)</MudText>
+                            <MudText Typo="Typo.h5" Color="Color.Info">@TaskUIHelper.FormatDuration(LongestRunningTime)</MudText>
                         </div>
                     </div>
                 </MudPaper>
@@ -127,7 +127,7 @@
                                                 Class="mr-3 flex-shrink-0"/>
                                         <div style="min-width: 0;">
                                             <MudText Typo="Typo.h6" Class="font-weight-bold" Style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                                                @task.TaskName
+                                                监控 @System.IO.Path.GetFileName(task.FolderPath)
                                             </MudText>
                                             <div class="d-flex align-center" style="min-width: 0;">
                                                 <MudIcon Icon="@Icons.Material.Filled.Folder" Size="Size.Small" Color="Color.Secondary" Class="mr-1 flex-shrink-0"/>
@@ -144,12 +144,12 @@
                                     <div class="d-flex align-center gap-2 flex-shrink-0">
                                         <MudChip T="string"
                                                 Size="Size.Small"
-                                                Color="Color.Success"
+                                                Color="@(task.IsRecovering ? Color.Warning : Color.Success)"
                                                 Class="animate-pulse">
                                             <MudIcon Icon="@Icons.Material.Filled.FiberManualRecord"
                                                     Size="Size.Small"
                                                     Class="mr-1"/>
-                                            运行中
+                                            @(task.IsRecovering ? "正在重连并补扫" : "运行中")
                                         </MudChip>
                                         <MudChip T="string"
                                                 Size="Size.Small"

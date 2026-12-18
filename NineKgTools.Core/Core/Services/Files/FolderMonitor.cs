@@ -1,67 +1,219 @@
-﻿using System.Collections.Concurrent;
+using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Tasks;
+using Serilog;
 
 namespace NineKgTools.Core.Services.Files;
 
-public class FolderMonitor(FileSystemEventHandler onCreated, FileSystemEventHandler onDeleted, ErrorEventHandler? onError = null)
+/// <summary>一个目录从启动到停止的完整生命周期。重连只替换系统监听器，保留任务编号、计数和正在处理的路径。</summary>
+internal sealed class FolderMonitor(string folderPath, string taskId, IdentificationOptions? options)
 {
-    private readonly ConcurrentDictionary<string, FileSystemWatcher> _fileSystemWatchers = new();
+    public string FolderPath { get; } = folderPath;
+    public string TaskId { get; } = taskId;
+    public IdentificationOptions? Options { get; } = options;
+    private readonly CancellationTokenSource _cts = new();
+    public CancellationToken Token => _cts.Token;
+    public FileStabilityChecker StabilityChecker { get; } = new();
+    private readonly DateTime _startTime = DateTime.UtcNow;
+    private readonly SemaphoreSlim _scan = new(1, 1);
+    private volatile TaskCompletionSource<Exception> _fault = NewSignal();
+    private volatile bool _recovering;
+    private WatchRoot _root;
+    private int _processedCount, _failedCount;
+    private long _lastActivity;
 
-    public void MonitorFolder(string folderPath)
+    public int ProcessedCount => Volatile.Read(ref _processedCount);
+    public int FailedCount => Volatile.Read(ref _failedCount);
+    public void RecordFailure() => Interlocked.Increment(ref _failedCount);
+    public void RecordActivity() => Interlocked.Exchange(ref _lastActivity, DateTime.UtcNow.Ticks);
+
+    public void RecordSubmission()
     {
-        // 创建FileSystemWatcher实例
-        var fileSystemWatcher = new FileSystemWatcher
-        {
-            Path = folderPath,           // 设置要监控的文件夹路径
-            NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName,  // 仅监控文件名和目录名变化
-            Filter = "*.*",              // 监控所有文件和文件夹
-            IncludeSubdirectories = false  // 不监控子目录中的变化，只监控第一级的文件和文件夹
-        };
-        
-        // 注册事件处理器
-        fileSystemWatcher.Created += onCreated;  // 当文件或文件夹创建时触发
-        fileSystemWatcher.Deleted += onDeleted;  // 当文件或文件夹删除时触发
-        
-        fileSystemWatcher.Renamed += (sender, args) =>
-        {
-            onDeleted(sender, new FileSystemEventArgs(WatcherChangeTypes.Deleted, folderPath, args.OldName));
-            onCreated(sender, args);
-        };
-        if (onError != null) fileSystemWatcher.Error += onError;
+        Interlocked.Increment(ref _processedCount);
+        RecordActivity();
+    }
 
-        // 启动监控
-        try
+    public FolderMonitorStatus Status
+    {
+        get
         {
-            fileSystemWatcher.EnableRaisingEvents = true;
-            _fileSystemWatchers[folderPath] = fileSystemWatcher;
+            var ticks = Interlocked.Read(ref _lastActivity);
+            return new(TaskId, FolderPath, _startTime, ProcessedCount, FailedCount,
+                ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc), _recovering || _fault.Task.IsCompleted);
         }
+    }
+
+    private static TaskCompletionSource<Exception> NewSignal() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void Start(Func<string, Task> created, Func<string, Task> deleted, Func<Task> reconcile)
+    {
+        FileSystemWatcher Subscribe()
+        {
+            _root = WatchRoot.Read(FolderPath) ?? throw new DirectoryNotFoundException(FolderPath);
+            var watcher = new FileSystemWatcher(FolderPath)
+            {
+                NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName
+            };
+            // 每次订阅独占一个信号。旧监听器迟到的事件不能影响新监听器。
+            var fault = _fault;
+            void Dispatch(Func<string, Task> callback, string path)
+            {
+                if (!fault.Task.IsCompleted) _ = TrackAsync(() => callback(path));
+            }
+            watcher.Created += (_, e) => Dispatch(created, e.FullPath);
+            watcher.Deleted += (_, e) => Dispatch(deleted, e.FullPath);
+            watcher.Renamed += (_, e) =>
+            {
+                Dispatch(deleted, e.OldFullPath);
+                Dispatch(created, e.FullPath);
+            };
+            watcher.Error += (_, e) => fault.TrySetResult(e.GetException());
+            try
+            {
+                watcher.EnableRaisingEvents = true;
+                return watcher;
+            }
+            catch
+            {
+                watcher.Dispose();
+                throw;
+            }
+        }
+
+        FileSystemWatcher initial;
+        try { initial = Subscribe(); }
         catch
         {
-            fileSystemWatcher.Dispose();
+            _scan.Dispose();
+            _cts.Dispose();
             throw;
         }
-
-        // 移除阻塞循环 - FileSystemWatcher在后台线程池中处理事件
-        // MonitorFolder方法现在立即返回，监控在后台持续运行
+        _ = TrackAsync(() => Task.Run(() => WatchAsync(initial, Subscribe, reconcile)));
     }
-    
-    public void StopMonitorFolder(string folderPath)
+
+    private async Task WatchAsync(FileSystemWatcher initial, Func<FileSystemWatcher> subscribe, Func<Task> reconcile)
     {
-        if (_fileSystemWatchers.TryGetValue(folderPath, out var fileSystemWatcher))
+        var ct = Token;
+        FileSystemWatcher? watcher = initial;
+        var retrySeconds = 1;
+        try
         {
-            fileSystemWatcher.EnableRaisingEvents = false;
-            fileSystemWatcher.Dispose();
-            _fileSystemWatchers.TryRemove(folderPath, out _);
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                var fault = _fault;
+                // 根目录移走时部分平台不会发送 Error。正常轮询只检查目录，不枚举文件。
+                while (!fault.Task.IsCompleted)
+                {
+                    await Task.WhenAny(fault.Task, Task.Delay(TimeSpan.FromSeconds(5), ct));
+                    ct.ThrowIfCancellationRequested();
+                    if (fault.Task.IsCompleted) break;
+                    try
+                    {
+                        if (!watcher.EnableRaisingEvents || WatchRoot.Read(FolderPath) != _root)
+                            fault.TrySetResult(new IOException("系统监听已停止、监控目录不可用或已被替换"));
+                        else retrySeconds = 1;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        fault.TrySetResult(ex);
+                    }
+                }
+
+                _recovering = true;
+                Log.Warning(await fault.Task, "文件监控中断，将重试并补扫，保留库记录: {Path}", FolderPath);
+                watcher.Dispose();
+                watcher = null;
+                while (watcher is null)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct);
+                    retrySeconds = Math.Min(30, retrySeconds * 2);
+                    _fault = NewSignal();
+                    try
+                    {
+                        watcher = subscribe();
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                    {
+                        Log.Warning(ex, "重新监听失败，{Seconds} 秒后重试: {Path}", retrySeconds, FolderPath);
+                    }
+                }
+
+                // 先订阅再补扫，两条路径共用稳定性检测器，避免漏掉枚举期间的新文件。
+                await ScanAsync(reconcile);
+                if (!_fault.Task.IsCompleted)
+                {
+                    _recovering = false;
+                    Log.Information("已重新监听并补扫: {Path}", FolderPath);
+                }
+            }
+        }
+        finally { watcher?.Dispose(); }
+    }
+
+    public async Task ScanAsync(Func<Task> reconcile)
+    {
+        await _scan.WaitAsync(Token);
+        try
+        {
+            if (!_fault.Task.IsCompleted) await reconcile();
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            // 目录枚举或来源核对失败后仍需补扫，不能把半次枚举当成成功。
+            _fault.TrySetResult(ex);
+        }
+        finally { _scan.Release(); }
+    }
+
+    private readonly object _gate = new();
+    private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _callbacks;
+    private Task? _stop;
+
+    // 同一监控周期内登记事件和补扫。即使停止后立刻重开，旧回调也不会进入新周期。
+    public async Task TrackAsync(Func<Task> callback)
+    {
+        lock (_gate)
+        {
+            if (_stop != null) return;
+            _callbacks++;
+        }
+
+        try { await callback().ConfigureAwait(false); }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
+        catch (Exception ex) { Log.Error(ex, "监控回调失败: {FolderPath}", FolderPath); }
+        finally
+        {
+            lock (_gate)
+            {
+                if (--_callbacks == 0 && _stop != null) _drained.TrySetResult();
+            }
         }
     }
 
-    public void StopAllMonitoring()
+    public Task StopAsync()
     {
-        foreach (var fileSystemWatcher in _fileSystemWatchers.Values)
+        lock (_gate)
         {
-            fileSystemWatcher.EnableRaisingEvents = false;
-            fileSystemWatcher.Dispose();
+            if (_stop != null) return _stop;
+            if (_callbacks == 0) _drained.TrySetResult();
+            return _stop = Task.Run(StopCoreAsync);
         }
-        
-        _fileSystemWatchers.Clear();
+    }
+
+    private async Task StopCoreAsync()
+    {
+        try
+        {
+            _cts.Cancel();
+        }
+        finally
+        {
+            await _drained.Task.ConfigureAwait(false);
+            _scan.Dispose();
+            _cts.Dispose();
+        }
     }
 }

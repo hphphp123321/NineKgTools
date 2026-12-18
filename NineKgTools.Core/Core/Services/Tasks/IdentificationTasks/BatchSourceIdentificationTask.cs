@@ -111,7 +111,7 @@ public class BatchSourceIdentificationTask : IParentTask
                 var taskService = scope.ServiceProvider.GetRequiredService<UnifiedTaskService>();
 
                 // 检查是否已在监控
-                if (!monitorService.IsMonitoring(_folderPath))
+                if (monitorService.GetStatus(_folderPath) is null)
                 {
                     // 创建FolderMonitorTask
                     var monitorTask = new MonitorTasks.FolderMonitorTask(

@@ -285,17 +285,17 @@ public partial class BatchSchedulingTests : LibraryFixture
         try
         {
             await Tasks.SubmitParentTaskAsync(batch);
-            await UntilAsync(() => !Metadata.TaskExists(batch.TaskId) && monitor.IsMonitoring(Folder));
+            await UntilAsync(() => !Metadata.TaskExists(batch.TaskId) && monitor.GetStatus(Folder) is not null);
             await Tasks.ExecuteParentTaskAsync(batch.TaskId, null);
-            var active = Assert.Single(monitor.GetAllMonitoringTasks());
+            var active = Assert.Single(monitor.GetStatuses());
             await Metadata.WaitForCompletionAsync(active.TaskId, TimeSpan.FromSeconds(45));
             Assert.True(await Tasks.CancelByIdAsync(active.TaskId));
-            Assert.False(monitor.IsMonitoring(Folder));
+            Assert.Null(monitor.GetStatus(Folder));
             Assert.Equal(TaskExecutionStatus.Succeeded, Progress.GetProgress(batch.TaskId)!.Status);
         }
         finally
         {
-            if (monitor.IsMonitoring(Folder)) await monitor.StopMonitoring(Folder);
+            if (monitor.GetStatus(Folder) is not null) await monitor.StopAsync(Folder);
         }
     }
 

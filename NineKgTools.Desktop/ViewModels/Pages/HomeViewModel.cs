@@ -416,7 +416,7 @@ public partial class HomeViewModel : PageViewModelBase
         {
             var configured = _config.Source?.WatchFolders ?? new List<string>();
             WatchFolderTotal = configured.Count;
-            WatchFolderActive = configured.Count(p => _monitorService.IsMonitoring(p));
+            WatchFolderActive = configured.Count(p => _monitorService.GetStatus(p) is { IsRecovering: false });
 
             var allTasks = _progressService.GetAllRootTasks().ToList();
             RunningTaskCount = allTasks.Count(t => t.Status is TaskExecutionStatus.Running

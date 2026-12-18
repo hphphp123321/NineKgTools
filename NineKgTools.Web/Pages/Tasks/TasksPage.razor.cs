@@ -22,7 +22,7 @@ public partial class TasksPage : ComponentBase, IDisposable
     private List<TaskProgress> _runningTasks = new();
 
     // 后台任务
-    private List<BackgroundTaskInfo> _backgroundTasks = new();
+    private int _activeMonitors;
 
     // 统计信息
     private TaskStatistics _statistics = new();
@@ -87,7 +87,7 @@ public partial class TasksPage : ComponentBase, IDisposable
             _scheduledTaskCount = ScheduledTasks.Count;
 
             // 加载后台任务
-            LoadBackgroundTasks();
+            _activeMonitors = MonitorService.GetStatuses().Count(t => !t.IsRecovering);
         }
         catch (Exception ex)
         {
@@ -102,31 +102,6 @@ public partial class TasksPage : ComponentBase, IDisposable
         }
 
         return Task.CompletedTask;
-    }
-
-    /// <summary>
-    /// 加载后台任务
-    /// </summary>
-    private void LoadBackgroundTasks()
-    {
-        try
-        {
-            var monitoringTasks = MonitorService.GetAllMonitoringTasks();
-
-            _backgroundTasks = monitoringTasks.Select(mt => new BackgroundTaskInfo
-            {
-                TaskId = mt.TaskId,
-                TaskName = $"监控: {System.IO.Path.GetFileName(mt.FolderPath)}",
-                FolderPath = mt.FolderPath,
-                StartTime = mt.StartTime,
-                ProcessedCount = mt.ProcessedCount,
-                FailedCount = mt.FailedCount
-            }).ToList();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "加载后台任务失败");
-        }
     }
 
     /// <summary>

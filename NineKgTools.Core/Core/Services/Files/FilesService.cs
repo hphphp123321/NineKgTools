@@ -61,7 +61,7 @@ public class FilesService
         if (maxDepth != 0) Log.Warning("当前仅扫描第一层目录，忽略 maxDepth={MaxDepth}", maxDepth);
 
         // 检查重复监控
-        if (startMonitoringAfterCompletion && _monitorService.IsMonitoring(directoryPath))
+        if (startMonitoringAfterCompletion && _monitorService.GetStatus(directoryPath) is not null)
         {
             Log.Warning("文件夹已在监控中，跳过启动新监控: {Path}", directoryPath);
             startMonitoringAfterCompletion = false;
@@ -474,7 +474,7 @@ public class FilesService
             }
 
             // Step 1: 独立启动监控，不依赖批量识别结果
-            if (!_monitorService.IsMonitoring(folder))
+            if (_monitorService.GetStatus(folder) is null)
             {
                 try
                 {

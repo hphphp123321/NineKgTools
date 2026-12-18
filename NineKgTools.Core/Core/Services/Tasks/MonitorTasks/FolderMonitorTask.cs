@@ -63,7 +63,7 @@ public class FolderMonitorTask : IBackgroundTask
             var monitorService = scope.ServiceProvider.GetRequiredService<MonitorService>();
 
             // 检查是否已在监控
-            if (monitorService.IsMonitoring(_folderPath))
+            if (monitorService.GetStatus(_folderPath) is not null)
             {
                 Log.Warning("文件夹已在监控中: {FolderPath}", _folderPath);
                 await progressReporter.FailAsync("文件夹已在监控中");
@@ -74,7 +74,7 @@ public class FolderMonitorTask : IBackgroundTask
             await progressReporter.StartAsync("正在启动文件夹监控");
 
             // 启动监控（非阻塞）
-            var success = monitorService.StartMonitoring(_folderPath, TaskId, _options);
+            var success = monitorService.TryStart(_folderPath, TaskId, _options);
 
             if (success)
             {
@@ -129,14 +129,20 @@ public class FolderMonitorTask : IBackgroundTask
         {
             using var scope = _serviceScopeFactory.CreateScope();
             var monitorService = scope.ServiceProvider.GetRequiredService<MonitorService>();
-            var stats = monitorService.GetMonitoringStats(_folderPath);
+            var stats = monitorService.GetStatus(_folderPath);
+            if (stats?.TaskId != TaskId) stats = null;
 
             return new BackgroundTaskStats
             {
                 TotalProcessed = stats?.ProcessedCount ?? 0,
                 TotalFailed = stats?.FailedCount ?? 0,
                 LastActivityTime = stats?.LastActivityTime,
-                StatusMessage = $"监控中 - 已处理 {stats?.ProcessedCount ?? 0} 个文件"
+                StatusMessage = stats switch
+                {
+                    null => "监控已停止",
+                    { IsRecovering: true } => "监控中断，正在重连并补扫",
+                    _ => $"监控中 - 已处理 {stats.ProcessedCount} 个文件"
+                }
             };
         }
         catch (Exception ex)
@@ -158,7 +164,7 @@ public class FolderMonitorTask : IBackgroundTask
         {
             using var scope = _serviceScopeFactory.CreateScope();
             var monitorService = scope.ServiceProvider.GetRequiredService<MonitorService>();
-            await monitorService.StopMonitoring(_folderPath);
+            await monitorService.StopByTaskIdAsync(TaskId);
 
             IsRunning = false;
             Log.Information("文件夹监控已停止: {FolderPath} (TaskId: {TaskId})", _folderPath, TaskId);

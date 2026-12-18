@@ -59,7 +59,7 @@ public class SourceSafetyTests : LibraryFixture
         var monitor = Root.GetRequiredService<MonitorService>();
         var progress = Root.GetRequiredService<TaskProgressService>();
         const string taskId = "watch";
-        Assert.True(monitor.StartMonitoring(Folder, taskId, null));
+        Assert.True(monitor.TryStart(Folder, taskId, null));
         try
         {
             File.Delete(media.Source!.FullPath);
@@ -74,7 +74,7 @@ public class SourceSafetyTests : LibraryFixture
         }
         finally
         {
-            await monitor.StopMonitoring(Folder);
+            await monitor.StopAsync(Folder);
         }
     }
 }

@@ -68,7 +68,7 @@ public partial class BatchSchedulingTests
         };
         using var general = Server("default");
         using var workers = Server("identification", 2);
-        Assert.True(Monitor.StartMonitoring(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = autoAdd }));
+        Assert.True(Monitor.TryStart(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = autoAdd }));
         try
         {
             Source("overlap.mp3");
@@ -76,7 +76,7 @@ public partial class BatchSchedulingTests
             await Tasks.SubmitParentTaskAsync(scan);
             await lookup.Task.WaitAsync(TimeSpan.FromSeconds(30));
             // 让真实创建事件通过稳定性轮询，在站点仍未返回时送入同一队列。
-            await UntilAsync(() => Monitor.GetMonitoringStats(Folder)?.ProcessedCount == 1);
+            await UntilAsync(() => Monitor.GetStatus(Folder)?.ProcessedCount == 1);
             await UntilAsync(() => Progress.GetAllProgress().Count(p =>
                 p.TaskType == TaskType.SingleSourceIdentification && p.Status == TaskExecutionStatus.Running) == 2);
             release.TrySetResult();
@@ -90,8 +90,47 @@ public partial class BatchSchedulingTests
         finally
         {
             release.TrySetResult();
-            await Monitor.StopMonitoring(Folder);
+            await Monitor.StopAsync(Folder);
         }
+    }
+
+    [Fact]
+    public async Task ReplacedWatchRoot_RecoversMissedFilesAndKeepsListening()
+    {
+        var existing = Audio("saved.mp3", "Saved", favorite: true);
+        await SaveAsync(existing);
+        Assert.True(Monitor.TryStart(Folder, "replace-root", null));
+        Directory.Move(Folder, Folder + "-detached");
+        Directory.CreateDirectory(Folder);
+        Source("saved.mp3");
+        Source("during.mp3");
+
+        // 快速替换时，下一次检查路径已存在，原监听器可能仍然指向已移走的目录。
+        await UntilAsync(() => Monitor.GetStatus(Folder)?.ProcessedCount == 1, 22);
+        Assert.False(Monitor.GetStatus(Folder)!.IsRecovering);
+        Source("after.mp3");
+        await UntilAsync(() => Monitor.GetStatus(Folder)?.ProcessedCount == 2, 16);
+        Assert.True(await Monitor.StopAsync(Folder));
+        Assert.Equal(2, Metadata.GetActiveTaskIds().Count());
+        Assert.Equal(existing.Id, await Database.RunAsync(db => db.MediaFavorites.Select(f => f.MediaBaseId).SingleAsync()));
+    }
+
+    [Fact]
+    public async Task MissingRoot_RetriesWithoutEventsAndStopCancelsRecovery()
+    {
+        Assert.True(Monitor.TryStart(Folder, "detach", null));
+        Directory.Move(Folder, Folder + "-detached");
+        await UntilAsync(() => Monitor.GetStatus(Folder)?.IsRecovering == true, 12);
+        // 让首次重试在路径仍不可用时失败。多次补扫和重试共用一个监控周期。
+        await Task.Delay(1500);
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Monitor.ReconcileAsync(Folder)));
+        Assert.True(Monitor.GetStatus(Folder)!.IsRecovering);
+        Assert.True(await Monitor.StopAsync(Folder).WaitAsync(TimeSpan.FromSeconds(3)));
+        Directory.CreateDirectory(Folder);
+        Assert.True(Monitor.TryStart(Folder, "reconnected", null));
+        Assert.Equal("reconnected", Assert.Single(Monitor.GetStatuses()).TaskId);
+        Assert.False(Monitor.GetStatus(Folder)!.IsRecovering);
+        Assert.Empty(Metadata.GetActiveTaskIds());
     }
 
     [Fact]
@@ -99,24 +138,26 @@ public partial class BatchSchedulingTests
     {
         Source("restart.mp3");
         var alias = Folder + Path.DirectorySeparatorChar;
-        Assert.True(Monitor.StartMonitoring(alias, "old", null));
-        Assert.False(Monitor.StartMonitoring(Folder, "duplicate", null));
+        Assert.True(Monitor.TryStart(alias, "old", null));
+        Assert.False(Monitor.TryStart(Folder, "duplicate", null));
         await Monitor.ReconcileAsync(Folder);
-        Assert.True(await Monitor.StopMonitoring(Folder).WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await Monitor.StopAsync(Folder).WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Empty(Metadata.GetActiveTaskIds());
         Assert.Equal(TaskExecutionStatus.Succeeded, Progress.GetProgress("old")!.Status);
 
-        Assert.True(Monitor.StartMonitoring(Folder, "new", null));
+        Assert.True(Monitor.TryStart(Folder, "new", null));
+        Assert.False(await Tasks.CancelByIdAsync("old"));
+        Assert.Equal("new", Monitor.GetStatus(Folder)!.TaskId);
         await Monitor.ReconcileAsync(alias);
-        await UntilAsync(() => Monitor.GetMonitoringStats(alias)?.ProcessedCount == 1);
+        await UntilAsync(() => Monitor.GetStatus(alias)?.ProcessedCount == 1);
         Assert.Single(Metadata.GetActiveTaskIds());
         Assert.Equal(TaskExecutionStatus.Succeeded, Progress.GetProgress("old")!.Status);
 
         Source("late.mp3");
         await Monitor.ReconcileAsync(alias);
         await Monitor.DisposeAsync();
-        Assert.Empty(Monitor.GetMonitoringFolders());
-        Assert.False(Monitor.StartMonitoring(Folder, "after shutdown", null));
+        Assert.Empty(Monitor.GetStatuses());
+        Assert.False(Monitor.TryStart(Folder, "after shutdown", null));
         Assert.Single(Metadata.GetActiveTaskIds());
     }
 

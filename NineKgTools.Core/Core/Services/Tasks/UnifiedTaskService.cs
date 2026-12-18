@@ -641,8 +641,7 @@ public class UnifiedTaskService : IDisposable
     public async Task<bool> CancelByIdAsync(string taskId)
     {
         // 监控注册完成后调度作业已结束，实际监控由 MonitorService 持有。
-        var monitor = _monitors.GetAllMonitoringTasks().FirstOrDefault(m => m.TaskId == taskId);
-        if (monitor != null) return await _monitors.StopMonitoring(monitor.FolderPath);
+        if (await _monitors.StopByTaskIdAsync(taskId)) return true;
         return _metadataStore.Find(taskId) is { } run && await StopAsync(run, expired: false) > 0;
     }
 

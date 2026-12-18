@@ -47,6 +47,7 @@ public partial class WatchFolderItemViewModel : ObservableObject
     public string StatusText => State switch
     {
         MonitorState.Active => "监控中",
+        MonitorState.Recovering => "正在重连并补扫",
         MonitorState.Stopped => "已停止",
         MonitorState.Missing => "路径不存在",
         _ => "等待启动",
@@ -55,6 +56,7 @@ public partial class WatchFolderItemViewModel : ObservableObject
     public string StatusIcon => State switch
     {
         MonitorState.Active => "●",
+        MonitorState.Recovering => "↻",
         MonitorState.Stopped => "○",
         MonitorState.Missing => "⚠",
         _ => "·",
@@ -96,37 +98,20 @@ public partial class WatchFolderItemViewModel : ObservableObject
     /// </summary>
     public void RefreshFrom(MonitorService monitor)
     {
-        if (!System.IO.Directory.Exists(Path))
+        var stats = monitor.GetStatus(Path);
+        State = stats switch
         {
-            State = MonitorState.Missing;
-            ProcessedCount = 0;
-            FailedCount = 0;
-            StartTimeText = null;
-            return;
-        }
-
-        if (monitor.IsMonitoring(Path))
-        {
-            State = MonitorState.Active;
-            var stats = monitor.GetMonitoringStats(Path);
-            if (stats != null)
-            {
-                ProcessedCount = stats.ProcessedCount;
-                FailedCount = stats.FailedCount;
-                StartTimeText = stats.StartTime.ToLocalTime().ToString("HH:mm:ss");
-            }
-        }
-        else
-        {
-            State = MonitorState.Stopped;
-            ProcessedCount = 0;
-            FailedCount = 0;
-            StartTimeText = null;
-        }
+            { IsRecovering: true } => MonitorState.Recovering,
+            not null => MonitorState.Active,
+            _ => DirectoryExists ? MonitorState.Stopped : MonitorState.Missing
+        };
+        ProcessedCount = stats?.ProcessedCount ?? 0;
+        FailedCount = stats?.FailedCount ?? 0;
+        StartTimeText = stats?.StartTime.ToLocalTime().ToString("HH:mm:ss");
     }
 }
 
-/// <summary>监视文件夹的 4 种实时状态。</summary>
+/// <summary>监视文件夹的 实时状态。</summary>
 public enum MonitorState
 {
     /// <summary>等待 MonitorService 启动监视——FilesService.StartProcessConfiguredFolders 还没跑到。</summary>
@@ -134,6 +119,8 @@ public enum MonitorState
 
     /// <summary>FileSystemWatcher 已挂载，文件加入会自动识别。</summary>
     Active,
+
+    Recovering,
 
     /// <summary>用户暂停或启动失败——配置在 yaml 里，但 MonitorService 没有该路径的 watcher。</summary>
     Stopped,

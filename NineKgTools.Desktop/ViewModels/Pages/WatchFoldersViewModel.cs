@@ -197,7 +197,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
 
         try
         {
-            await _monitorService.StopMonitoring(item.Path);
+            await _monitorService.StopAsync(item.Path);
             if (_config.Source is not null)
             {
                 _config.Source.WatchFolders.RemoveAll(p =>
