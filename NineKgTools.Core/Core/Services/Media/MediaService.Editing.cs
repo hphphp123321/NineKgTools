@@ -103,17 +103,8 @@ public partial class MediaService
                 await CheckTitleAsync(draft.Title, edit.Id);
 
                 // 新图只在验证通过后写入。保留原图记录供其他引用使用，孤立图片由缓存清理流程处理。
-                var poster = draft.Poster == null ? null : await ResolveImageAsync(draft.Poster, draft.Title);
-                var pictures = new List<Image>();
-                foreach (var image in draft.Pictures)
-                {
-                    var picture = await ResolveImageAsync(image, draft.Title);
-                    // 附图是一对多关系，复用另一条记录的附图会把原关联移走。
-                    var owner = _dbContext.Entry(picture).Property<int?>("MediaId").CurrentValue;
-                    if (owner.HasValue && owner.Value != edit.Id)
-                        throw new MediaConflictException("图片已属于其他媒体，请移除该图片后重试。");
-                    if (!pictures.Contains(picture)) pictures.Add(picture);
-                }
+                var poster = await _imageService.ResolveSharedAsync(draft.Poster);
+                var pictures = await _imageService.ResolveGalleryAsync(draft.Pictures, edit.Id);
 
                 // 在改动任何职责（包括文本作者外键）之前，区分直接建立的关联。
                 var independent = MediaEdit.IndependentCreators(entry).ToArray();
@@ -153,15 +144,6 @@ public partial class MediaService
         await _imageService.StoreDeferredImagesAsync(allowNetwork: false);
         await _index.AfterCommitAsync(current.Id);
         return new MediaEdit(_dbContext.Entry(current));
-    }
-
-    private async Task<Image> ResolveImageAsync(Image image, string title)
-    {
-        if (image.Id != 0) return await RequireAsync<Image>(image.Id);
-        var copy = image.Copy();
-        copy.Media = null;
-        return await _imageService.AddOrFindImageAsync(copy, title)
-            ?? throw new MediaConflictException("无法保存图片。");
     }
 
     private async Task<T> RequireAsync<T>(int id) where T : class =>

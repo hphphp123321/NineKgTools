@@ -268,9 +268,9 @@ public partial class MediaService
             if (fill.HasFlag(RefreshFields.AliasTitles)) current.AliasTitles = media.AliasTitles;
             if (fill.HasFlag(RefreshFields.Infos)) current.Infos = media.Infos;
             if (fill.HasFlag(RefreshFields.Poster))
-                current.Poster = await _imageService.AddOrFindImageAsync(media.Poster, current.Title);
+                current.Poster = await _imageService.ResolveSharedAsync(media.Poster);
             if (fill.HasFlag(RefreshFields.Pictures))
-                current.Pictures = await _imageService.AddOrFindImagesAsync(media.Pictures, current.Title);
+                current.Pictures = await _imageService.ResolveGalleryAsync(media.Pictures, current.Id);
             dbSource!.MarkImported();
             await _dbContext.SaveChangesAsync();
             return current;
@@ -324,58 +324,36 @@ public partial class MediaService
             .FirstOrDefaultAsync();
     }
 
-    public async Task RemoveMediaAsync(MediaSource mediaSource)
-    {
-        var media = await _dbContext.Medias
-            .Include(m => m.Source)
-            .FirstOrDefaultAsync(m =>
-                m.Source != null && m.Source.FullPath == mediaSource.FullPath);
-
-        if (media == null) return;
-
-        await RemoveMediaAsync(media);
-        Log.Information("删除媒体：{Title} 完成", media.Title);
-    }
-
-    private async Task RemoveMediaAsync(MediaBase media)
-    {
-        // 断开媒体和图片之间的循环引用
-        if (media.Poster != null)
-        {
-            var poster = media.Poster;
-            media.Poster = null; // 先解除媒体到海报的引用
-            await _dbContext.SaveChangesAsync(); // 保存这个变更
-
-            await _imageService.RemoveImageAsync(poster); // 删除海报
-        }
-
-        // 清理其他媒体图片引用
-        if (media.Pictures.Count != 0)
-        {
-            var pictures = media.Pictures.ToList();
-            media.Pictures.Clear();
-
-            await _dbContext.SaveChangesAsync(); // 保存这个变更
-
-            await _imageService.RemoveImagesAsync(pictures); // 删除图片
-        }
-
-        _dbContext.Medias.Remove(media);
-        await _dbContext.SaveChangesAsync();
-        _searchCache.ClearAll();
-        await _index.AfterDeleteAsync(media.Id);
-    }
-
-    /// <summary>
-    /// 删除媒体
-    /// </summary>
-    /// <param name="id">媒体ID</param>
-    /// <returns></returns>
     public async Task RemoveMediaAsync(int id)
     {
-        var media = await _dbContext.Medias.FirstOrDefaultAsync(m => m.Id == id);
-        if (media == null) return;
-        await RemoveMediaAsync(media);
+        await using (var transaction = await _dbContext.Database.BeginTransactionAsync())
+        {
+            try
+            {
+                var media = await _dbContext.Medias.SingleOrDefaultAsync(m => m.Id == id);
+                if (media == null) return;
+
+                // 旧库中的附图可能同时被海报或头像引用。先解除归属，避免级联删除图片。
+                if (media.Pictures.Count > 0)
+                {
+                    media.Pictures.Clear();
+                    await _dbContext.SaveChangesAsync();
+                }
+                // 未加载的附图只更新外键，整库扫描删除时无需把原始字节读入内存。
+                await _dbContext.Images.Where(i => EF.Property<int?>(i, "MediaId") == id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(i => EF.Property<int?>(i, "MediaId"), (int?)null));
+                _dbContext.Medias.Remove(media);
+                await _dbContext.SaveChangesAsync();
+                await transaction.CommitAsync();
+            }
+            catch
+            {
+                _dbContext.ChangeTracker.Clear();
+                throw;
+            }
+        }
+        _searchCache.ClearAll();
+        await _index.AfterDeleteAsync(id);
     }
 
     /// <summary>
@@ -417,8 +395,8 @@ public partial class MediaService
         media.Category = await _categoryService.FindCategoryAsync(media.Category);
         media.Favorites = await _favoriteService.FindFavoriteAsync(media.Favorites);
         media.Tags = await _tagService.FindTagsAsync(media.Tags);
-        media.Poster = await _imageService.AddOrFindImageAsync(media.Poster, media.Title);
-        media.Pictures = await _imageService.AddOrFindImagesAsync(media.Pictures, media.Title);
+        media.Poster = await _imageService.ResolveSharedAsync(media.Poster);
+        media.Pictures = await _imageService.ResolveGalleryAsync(media.Pictures);
 
         // 更新相关媒体信息
         var medias = await FindMediasAsync(media.RelatedMedias);

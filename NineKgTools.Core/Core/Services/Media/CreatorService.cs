@@ -23,8 +23,10 @@ public class CreatorService
 
     private async Task SaveChangesAsync()
     {
-        if (await _dbContext.SaveChangesAsync() > 0 && _dbContext.Database.CurrentTransaction == null)
-            _searchCache.ClearAll();
+        var count = await _dbContext.SaveChangesAsync();
+        if (_dbContext.Database.CurrentTransaction != null) return;
+        if (count > 0) _searchCache.ClearAll();
+        await _imageService.StoreDeferredImagesAsync(allowNetwork: true);
     }
 
     public async Task<Circle?> GetCircleAsync(int circleId)
@@ -44,12 +46,7 @@ public class CreatorService
             return;
         }
 
-        // 保存并缓存社团图片
-        if (circle.Avatar != null)
-        {
-            circle.Avatar = await _imageService.AddOrFindImageAsync(circle.Avatar, circle.Name);
-        }
-
+        circle.Avatar = await _imageService.ResolveSharedAsync(circle.Avatar);
         dbCircle.Update(circle);
         await SaveChangesAsync();
     }
@@ -77,28 +74,15 @@ public class CreatorService
                 c.AliasNames.Any(alias => circle.AliasNames.Contains(alias) && !string.IsNullOrEmpty(alias)));
         }
         
+        circle.Avatar = await _imageService.ResolveSharedAsync(circle.Avatar);
         if (dbGameCircle != null)
         {
             dbGameCircle.Update(circle);
-            // 保存并缓存图片
-            var dbAvatar = await _imageService.AddOrFindImageAsync(circle.Avatar, circle.Name);
-            if (dbAvatar != null)
-            {
-                dbGameCircle.Avatar = dbAvatar;
-            }
-            
             circle = dbGameCircle;
         }
         else
         {
-            // 保存并缓存图片
-            var dbAvatar = await _imageService.AddOrFindImageAsync(circle.Avatar, circle.Name);
-            if (dbAvatar != null)
-            {
-                circle.Avatar = dbAvatar;
-            }
-            // 创建插入新的社团
-            await _dbContext.Circles.AddAsync(circle);
+            _dbContext.Circles.Add(circle);
         }
 
         await SaveChangesAsync();
@@ -140,28 +124,16 @@ public class CreatorService
                 c.AliasNames.Any(alias => creator.AliasNames.Contains(alias) && !string.IsNullOrEmpty(alias)));
         }
 
+        creator.Avatar = await _imageService.ResolveSharedAsync(creator.Avatar);
         if (dbGameCreator != null)
         {
+            creator.Avatar ??= dbGameCreator.Avatar;
             dbGameCreator.Update(creator);
-            // 保存并缓存图片
-            var dbAvatar = await _imageService.AddOrFindImageAsync(creator.Avatar, creator.Name);
-            if (dbAvatar != null)
-            {
-                dbGameCreator.Avatar = dbAvatar;
-            }
-
             creator = dbGameCreator;
         }
         else
         {
-            // 保存并缓存图片
-            var dbAvatar = await _imageService.AddOrFindImageAsync(creator.Avatar, creator.Name);
-            if (dbAvatar != null)
-            {
-                creator.Avatar = dbAvatar;
-            }
-            // 创建插入新的Creator
-            await _dbContext.Creators.AddAsync(creator);
+            _dbContext.Creators.Add(creator);
         }
 
         await SaveChangesAsync();
@@ -204,12 +176,7 @@ public class CreatorService
             return;
         }
 
-        // 保存并缓存人物图片
-        if (creator.Avatar != null)
-        {
-            creator.Avatar = await _imageService.AddOrFindImageAsync(creator.Avatar, creator.Name);
-        }
-
+        creator.Avatar = await _imageService.ResolveSharedAsync(creator.Avatar);
         dbCreator.Update(creator);
         await SaveChangesAsync();
     }

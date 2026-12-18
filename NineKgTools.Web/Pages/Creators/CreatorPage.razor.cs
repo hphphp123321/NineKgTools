@@ -6,7 +6,6 @@ using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.AI;
 using NineKgTools.Core.Services.Configs;
-using NineKgTools.Core.Services.Images;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
 using NineKgTools.Utils;
@@ -28,7 +27,7 @@ public partial class CreatorPage : ComponentBase
     private string _description = string.Empty;
     private string _descriptionTranslated = string.Empty;
     private List<CreatorType> _types = new();
-    private Image? _avatar;
+    private ImageSelection? _avatar;
     private List<MediaBase> _associatedMedias = new();
 
     // MediaShownView 组件引用（用于刷新关联作品列表）
@@ -68,7 +67,7 @@ public partial class CreatorPage : ComponentBase
         _description = creator.Description ?? string.Empty;
         _descriptionTranslated = creator.DescriptionTranslated ?? string.Empty;
         _types = creator.Types;
-        _avatar = creator.Avatar;
+        _avatar = creator.Avatar is { } avatar ? new ImageSelection(avatar, avatar.GetImageUrl()) : null;
 
         // 加载关联媒体作品
         _associatedMedias = await CreatorService.RunAsync(service => service.GetCreatorMediasAsync(Id));
@@ -177,7 +176,7 @@ public partial class CreatorPage : ComponentBase
             Description = _description,
             DescriptionTranslated = _descriptionTranslated,
             Types = _types,
-            Avatar = _avatar
+            Avatar = _avatar?.Image
         };
 
         await CreatorService.RunAsync(service => service.FindAndUpdateCreatorAsync(creator));
@@ -225,43 +224,13 @@ public partial class CreatorPage : ComponentBase
     /// </summary>
     private async Task OpenUploadDialog()
     {
-        var options = new DialogOptions
-        {
-            CloseOnEscapeKey = true,
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true
-        };
-
-        var parameters = new DialogParameters<ImageUploadDialog>
-        {
-            { nameof(ImageUploadDialog.ParentDirName), _name},
-        };
-
-        var dialog = await DialogService.ShowAsync<ImageUploadDialog>("上传人物头像", parameters, options);
-        var result = await dialog.Result;
-
-        if (!result.Canceled && result.Data is Image uploadedImage)
-        {
-            try
-            {
-                _avatar = uploadedImage;
-
-                Snackbar.Add("头像已更新，请保存更改", Severity.Success);
-            }
-            catch (Exception ex)
-            {
-                Snackbar.Add($"处理头像失败: {ex.Message}", Severity.Error);
-            }
-        }
+        var selection = await ImageUploadDialog.SelectAsync(DialogService, "上传人物头像");
+        if (selection == null) return;
+        _avatar = selection;
+        Snackbar.Add("头像已更新，请保存更改", Severity.Success);
     }
 
-    /// <summary>
-    /// 获取要显示的头像URL的辅助方法
-    /// </summary>
-    private string GetAvatarUrl()
-    {
-        return _avatar?.GetImageUrl() ?? StaticStrings.ImageNotFound;
-    }
+    private string GetAvatarUrl() => _avatar?.PreviewUrl ?? StaticStrings.ImageNotFound;
 
     /// <summary>
     /// 监控原始描述面板状态变化

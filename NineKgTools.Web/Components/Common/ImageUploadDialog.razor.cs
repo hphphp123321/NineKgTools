@@ -2,11 +2,11 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Forms;
 using MudBlazor;
 using NineKgTools.Core.Models.Media;
-using NineKgTools.Core.Services;
-using NineKgTools.Core.Services.Images;
 using Serilog;
 
 namespace NineKgTools.Components.Common;
+
+internal sealed record ImageSelection(Image Image, string PreviewUrl);
 
 public partial class ImageUploadDialog : ComponentBase
 {
@@ -15,19 +15,25 @@ public partial class ImageUploadDialog : ComponentBase
     const string PreviewFormat = "image/jpeg";
 
     [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = null!;
-    [Parameter] public string ParentDirName { get; set; } = "UserUploads";
-
-    [Inject] private ScopedOperation<ImageService> ImageService { get; set; } = null!;
 
     private string? _imagePreviewUrl;
     private string? _errorMessage;
     private IBrowserFile? _selectedFile;
     private bool _isLoading;
 
+    internal static async Task<ImageSelection?> SelectAsync(IDialogService dialogs, string title)
+    {
+        var options = new DialogOptions { CloseOnEscapeKey = true, MaxWidth = MaxWidth.Medium, FullWidth = true };
+        var dialog = await dialogs.ShowAsync<ImageUploadDialog>(title, options);
+        return await dialog.Result is { Canceled: false, Data: ImageSelection selection } ? selection : null;
+    }
+
     private async Task OnInputFileChange(InputFileChangeEventArgs e)
     {
         try
         {
+            _selectedFile = null;
+            _imagePreviewUrl = null;
             _errorMessage = null;
             var file = e.File;
 
@@ -63,6 +69,7 @@ public partial class ImageUploadDialog : ComponentBase
             {
                 await previewStream.ReadExactlyAsync(previewBuffer);
             }
+            if (_selectedFile != file) return;
             _imagePreviewUrl = $"data:{PreviewFormat};base64,{Convert.ToBase64String(previewBuffer)}";
         }
         catch (Exception ex)
@@ -94,13 +101,11 @@ public partial class ImageUploadDialog : ComponentBase
             }
 
             var image = new Image(buffer, _selectedFile.Name);
-            var dbImage = await ImageService.RunAsync(service => service.AddOrFindImageAsync(image, ParentDirName));
-
-            MudDialog.Close(DialogResult.Ok(dbImage));
+            MudDialog.Close(DialogResult.Ok(new ImageSelection(image, _imagePreviewUrl)));
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "上传图片失败 File={FileName} ParentDir={ParentDir}", _selectedFile?.Name, ParentDirName);
+            Log.Error(ex, "上传图片失败 File={FileName}", _selectedFile?.Name);
             _errorMessage = "上传失败，请检查网络后重试。";
             _isLoading = false;
         }

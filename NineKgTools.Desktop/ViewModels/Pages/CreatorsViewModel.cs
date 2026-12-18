@@ -422,7 +422,7 @@ public partial class CreatorsViewModel : PageViewModelBase
                 Types = pickedTypes,
             };
 
-            // 头像：用户选过新图 → 新 Image（service 内 AddOrFindImageAsync 走 hash 去重 + 写 .cache）；
+            // 头像：用户选过新图 → 新 Image（按内容去重，提交后缓存）；
             // 没选则保留原值
             if (_editingAvatarBytes is not null)
             {

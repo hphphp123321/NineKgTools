@@ -270,9 +270,9 @@ tasks:
   cache_cleanup:
     # 缓存文件最大保留天数，0表示不按时间清理
     max_age_days: 0
-    # 是否清理过期图片缓存
+    # 是否清理可从库内原图恢复的过期图片缓存
     cleanup_image_cache: true
-    # 是否清理临时文件
+    # 是否清理图片缓存写入时遗留的过期临时文件
     cleanup_temp_files: true
 # 标签匹配配置
 tag_matching:

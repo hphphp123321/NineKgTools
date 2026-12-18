@@ -11,6 +11,7 @@
     <DialogContent>
         <MudContainer MaxWidth="MaxWidth.Medium" Class="pa-4">
             <MudPaper Class="d-flex flex-column align-center pa-4" Elevation="0">
+                <InputFile id="fileInput" OnChange="OnInputFileChange" accept=".jpg,.jpeg,.png" class="d-none" />
                 @if (_isLoading)
                 {
                     <MudProgressCircular Color="Color.Primary" Size="Size.Large" Indeterminate="true" aria-hidden="true" />
@@ -47,11 +48,6 @@
                     <MudText Typo="Typo.caption" Class="mb-2 align-self-start">
                         JPG 或 PNG · 最大 10 MB
                     </MudText>
-
-                    <InputFile id="fileInput"
-                               OnChange="OnInputFileChange"
-                               accept=".jpg,.jpeg,.png"
-                               class="d-none" />
 
                     <MudButton HtmlTag="label"
                                for="fileInput"

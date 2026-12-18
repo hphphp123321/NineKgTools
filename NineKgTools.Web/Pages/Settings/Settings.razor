@@ -680,7 +680,7 @@
                                         <MudNumericField T="int" @bind-Value="_tasksConfig.CacheCleanup.MaxAgeDays"
                                                        Label="缓存文件最大保留天数" Variant="Variant.Outlined"
                                                        Min="0" Max="365" Step="1"
-                                                       HelperText="超过此天数的缓存文件将被清理，0表示不按时间清理"
+                                                       HelperText="0 表示关闭过期清理。没有引用的图片仍会回收。"
                                                        Margin="Margin.Normal" />
                                     </MudItem>
                                 </MudGrid>
@@ -691,7 +691,7 @@
                                                    LabelPosition="LabelPosition.End">
                                             <span class="switch-label-with-tip">
                                                 清理过期图片缓存
-                                                <Tip Text="启用后会清理超过保留天数的图片缓存文件"
+                                                <Tip Text="仅清理超过保留天数、所有引用均可从库内原图恢复的缓存副本"
                                                      Placement="Placement.Right"
                                                      IconColor="Color.Info" />
                                             </span>
@@ -703,7 +703,7 @@
                                                    LabelPosition="LabelPosition.End">
                                             <span class="switch-label-with-tip">
                                                 清理临时文件
-                                                <Tip Text="启用后会清理临时文件（.tmp, .temp, .cache等）"
+                                                <Tip Text="只清理超过保留天数、由图片缓存写入过程遗留的临时文件"
                                                      Placement="Placement.Right"
                                                      IconColor="Color.Info" />
                                             </span>

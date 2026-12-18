@@ -1618,7 +1618,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
                     var bytes = await File.ReadAllBytesAsync(path);
                     var ext = Path.GetExtension(path);
                     if (string.IsNullOrEmpty(ext)) ext = ".jpg";
-                    // Image(byte[], string) ctor 自动算 hash——AddOrFindImageAsync 里靠这个去重
+                    // Image(byte[], string) ctor 自动算 hash——保存时按内容去重
                     var image = new Core.Models.Media.Image(bytes, $"picture_{Guid.NewGuid():N}{ext}");
 
                     _editingPictures.Add(image);

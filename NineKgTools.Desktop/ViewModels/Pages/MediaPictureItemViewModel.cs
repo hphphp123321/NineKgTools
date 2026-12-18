@@ -29,8 +29,7 @@ public partial class MediaPictureItemViewModel : ObservableObject
     private bool _isSelected;
 
     /// <summary>
-    /// 编辑模式新加的尚未持久化的图片标记。Save 时调 ImageService.AddOrFindImagesAsync
-    /// 时这些图片需要带 Content（已在 ctor 设置）；UI 上可用此标识展示"待保存"角标。
+    /// 标记尚未保存的附图。预览直接使用原图字节，保存时随作品一起入库。
     /// </summary>
     public bool IsPendingNew { get; }
 
@@ -47,7 +46,7 @@ public partial class MediaPictureItemViewModel : ObservableObject
     }
 
     /// <summary>新加图片：直接拿 file picker 读出来的 byte[] 立即解码 Bitmap，
-    /// 同时把 Content 存到 _image，Save 时由 ImageService.AddOrFindImagesAsync 完成入库 + cache。</summary>
+    /// 同时把 Content 存到 _image，保存时统一入库并在提交后缓存。</summary>
     public MediaPictureItemViewModel(Core.Models.Media.Image image, byte[] inMemoryBytes)
     {
         _image = image;

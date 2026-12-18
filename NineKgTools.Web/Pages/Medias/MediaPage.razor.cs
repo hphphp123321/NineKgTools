@@ -16,7 +16,6 @@ using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.AI;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Files.Interfaces;
-using NineKgTools.Core.Services.Images;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Utils;
@@ -62,6 +61,7 @@ public partial class MediaPage : ComponentBase
     // 图片预览对话框相关
     private bool _isPreviewDialogVisible = false;
     private Image _previewImage;
+    private readonly Dictionary<Image, string> _previews = [];
 
     // 日期选择器相关
     private bool _isDatePickerVisible = false;
@@ -127,6 +127,7 @@ public partial class MediaPage : ComponentBase
         try
         {
             _edit = await MediaService.LoadEditAsync(Id);
+            _previews.Clear();
             if (_media == null) return;
             _rating = (int)_media.Rating;
         }
@@ -152,6 +153,7 @@ public partial class MediaPage : ComponentBase
             var saved = await MediaService.ConfirmConversionAsync(preview);
             if (_edit != edit || Id != conversion.MediaId) return;
             _edit = saved;
+            _previews.Clear();
             _rating = (int)saved.Draft.Rating;
             Snackbar.Add($"已转换为{preview.Target}", Severity.Success);
         }
@@ -182,6 +184,7 @@ public partial class MediaPage : ComponentBase
             if ((int)_media.Rating != _rating) _media.Rating = _rating;
 
             _edit = await MediaService.SaveEditAsync(_edit);
+            _previews.Clear();
             _isEditMode = false;
             _descriptionEditor?.ExitEditMode();
             Snackbar.Add("保存成功", Severity.Success);
@@ -231,9 +234,10 @@ public partial class MediaPage : ComponentBase
         }
     }
 
-    private string GetPosterUrl()
+    private string GetImageUrl(Image? image)
     {
-        return _media?.Poster?.GetImageUrl() ?? StaticStrings.ImageNotFound;
+        if (image == null) return StaticStrings.ImageNotFound;
+        return _previews.TryGetValue(image, out var preview) ? preview : image.GetImageUrl();
     }
 
     private string GetFormattedSize(long bytes)
@@ -329,69 +333,25 @@ public partial class MediaPage : ComponentBase
 
     private async Task OpenUploadPosterDialog()
     {
-        if (_media == null) return;
-        
-        var options = new DialogOptions
-        {
-            CloseOnEscapeKey = true,
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true
-        };
-        
-        var parameters = new DialogParameters<ImageUploadDialog>
-        {
-            { nameof(ImageUploadDialog.ParentDirName), _media.Title },
-        };
-        
-        var dialog = await DialogService.ShowAsync<ImageUploadDialog>("上传海报", parameters, options);
-        var result = await dialog.Result;
-        
-        if (!result.Canceled && result.Data is Image uploadedImage)
-        {
-            try
-            {
-                _media.Poster = uploadedImage;
-                Snackbar.Add("海报已更新，请保存更改", Severity.Success);
-            }
-            catch (Exception ex)
-            {
-                Snackbar.Add($"处理海报失败: {ex.Message}", Severity.Error);
-            }
-        }
+        var media = _media;
+        if (media == null) return;
+        var selection = await ImageUploadDialog.SelectAsync(DialogService, "上传海报");
+        if (selection == null || media != _media) return;
+        if (media.Poster != null) _previews.Remove(media.Poster);
+        media.Poster = selection.Image;
+        _previews[selection.Image] = selection.PreviewUrl;
+        Snackbar.Add("海报已更新，请保存更改", Severity.Success);
     }
-    
+
     private async Task OpenUploadMediaImageDialog()
     {
-        if (_media == null) return;
-        
-        var options = new DialogOptions
-        {
-            CloseOnEscapeKey = true,
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true
-        };
-        
-        var parameters = new DialogParameters<ImageUploadDialog>
-        {
-            { nameof(ImageUploadDialog.ParentDirName), _media.Title },
-        };
-        
-        var dialog = await DialogService.ShowAsync<ImageUploadDialog>("添加媒体图片", parameters, options);
-        var result = await dialog.Result;
-        
-        if (!result.Canceled && result.Data is Image uploadedImage)
-        {
-            try
-            {
-                // 添加到媒体图片列表
-                _media.Pictures.Add(uploadedImage);
-                Snackbar.Add("图片已添加，请保存更改", Severity.Success);
-            }
-            catch (Exception ex)
-            {
-                Snackbar.Add($"处理图片失败: {ex.Message}", Severity.Error);
-            }
-        }
+        var media = _media;
+        if (media == null) return;
+        var selection = await ImageUploadDialog.SelectAsync(DialogService, "添加媒体图片");
+        if (selection == null || media != _media) return;
+        media.Pictures.Add(selection.Image);
+        _previews[selection.Image] = selection.PreviewUrl;
+        Snackbar.Add("图片已添加，请保存更改", Severity.Success);
     }
 
     private async Task CopySourceFilepath()

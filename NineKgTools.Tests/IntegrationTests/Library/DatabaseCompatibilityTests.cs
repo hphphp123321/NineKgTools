@@ -29,13 +29,13 @@ public class DatabaseCompatibilityTests : LibraryFixture
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<MediaDbContext>();
         var mediaId = await db.Medias.Select(m => m.Id).SingleAsync();
-        // 让真实清理流程构造超过 SQLite 默认变量上限的 HashSet，另加一条孤立记录。
+        // 引用数超过 SQLite 默认变量上限时，仍应只删除那条孤立记录。
         await db.Database.ExecuteSqlInterpolatedAsync($"""
             WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM ids WHERE i < 40000)
             INSERT INTO Images (Name, MediaId) SELECT 'image-' || i, {mediaId} FROM ids;
             INSERT INTO Images (Name) VALUES ('unused');
             """);
-        await services.GetRequiredService<ImageService>().RemoveUnusedImgCache();
+        await services.GetRequiredService<ImageService>().CleanAsync();
 
         var factory = services.GetRequiredService<IDbContextFactory<MediaDbContext>>();
         await using var read = await factory.CreateDbContextAsync();

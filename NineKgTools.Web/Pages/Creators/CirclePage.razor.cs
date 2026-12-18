@@ -4,7 +4,6 @@ using NineKgTools.Components.Common;
 using NineKgTools.Components.Medias;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services;
-using NineKgTools.Core.Services.Images;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
 using NineKgTools.Utils;
@@ -21,7 +20,7 @@ public partial class CirclePage : ComponentBase
     private List<string> _aliasNames = new();
     private string _description;
     private string _descriptionTranslated;
-    private Image _avatar;
+    private ImageSelection? _avatar;
     private List<MediaBase> _associatedMedias = new();
 
     // MediaShownView 组件引用（用于刷新关联作品列表）
@@ -49,7 +48,7 @@ public partial class CirclePage : ComponentBase
         _aliasNames = new List<string>(circle.AliasNames);
         _description = circle.Description ?? "";
         _descriptionTranslated = circle.DescriptionTranslated ?? "";
-        _avatar = circle.Avatar;
+        _avatar = circle.Avatar is { } avatar ? new ImageSelection(avatar, avatar.GetImageUrl()) : null;
 
         // 加载关联媒体作品
         _associatedMedias = await CreatorService.RunAsync(service => service.GetCircleMediasAsync(Id));
@@ -151,7 +150,7 @@ public partial class CirclePage : ComponentBase
             AliasNames = _aliasNames,
             Description = _description,
             DescriptionTranslated = _descriptionTranslated,
-            Avatar = _avatar
+            Avatar = _avatar?.Image
         };
 
         await CreatorService.RunAsync(service => service.FindAndUpdateCircleAsync(circle));
@@ -193,41 +192,13 @@ public partial class CirclePage : ComponentBase
 
     private async Task OpenUploadDialog()
     {
-        var options = new DialogOptions
-        {
-            CloseOnEscapeKey = true,
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true
-        };
-
-        var parameters = new DialogParameters<ImageUploadDialog>
-        {
-            { nameof(ImageUploadDialog.ParentDirName), _name},
-        };
-
-        var dialog = await DialogService.ShowAsync<ImageUploadDialog>("上传社团头像", parameters, options);
-        var result = await dialog.Result;
-
-        if (!result.Canceled && result.Data is Image uploadedImage)
-        {
-            try
-            {
-                _avatar = uploadedImage;
-
-                Snackbar.Add("头像已更新，请保存更改", Severity.Success);
-            }
-            catch (Exception ex)
-            {
-                Snackbar.Add($"处理头像失败: {ex.Message}", Severity.Error);
-            }
-        }
+        var selection = await ImageUploadDialog.SelectAsync(DialogService, "上传社团头像");
+        if (selection == null) return;
+        _avatar = selection;
+        Snackbar.Add("头像已更新，请保存更改", Severity.Success);
     }
 
-    // 获取要显示的头像URL的辅助方法
-    private string GetAvatarUrl()
-    {
-        return _avatar?.GetImageUrl() ?? StaticStrings.ImageNotFound;
-    }
+    private string GetAvatarUrl() => _avatar?.PreviewUrl ?? StaticStrings.ImageNotFound;
 
     // UI状态控制字段
     private bool _saveProcessing = false;

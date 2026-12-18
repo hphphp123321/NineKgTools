@@ -8,7 +8,7 @@ public class Image
     public int Id { get; set; }
     
     /// <summary>
-    /// 图片的名称（包括扩展名）
+    /// 草稿保存原文件名，入库后为独立的公开访问名（保留扩展名）
     /// </summary>
     public string Name { get; set; } = string.Empty;
 
@@ -18,7 +18,7 @@ public class Image
     public Uri? Url { get; set; }
 
     /// <summary>
-    /// 图片的本地文件
+    /// 可读取的本地文件，可能是原图或缓存副本。路径本身不代表文件归应用所有。
     /// </summary>
     public FileInfo? File { get; set; }
     
@@ -58,7 +58,6 @@ public class Image
             Hash = Hash,
             Width = Width,
             Height = Height,
-            Media = Media,
         };
     }
 
@@ -88,11 +87,6 @@ public class Image
     {
         Url = url;
         File = file;
-    }
-
-    public string GetOriginalName()
-    {
-        return Url != null ? Path.GetFileName(Url.LocalPath) : File?.Name ?? Name;
     }
 
     public string GetImageUrl()
@@ -131,13 +125,5 @@ public class Image
     /// <summary>
     /// 计算图片内容的哈希值
     /// </summary>
-    private static string CalculateHash(byte[] content)
-    {
-        if (content == null || content.Length == 0)
-            return string.Empty;
-            
-        using var sha = SHA256.Create();
-        var hashBytes = sha.ComputeHash(content);
-        return Convert.ToBase64String(hashBytes);
-    }
+    internal static string CalculateHash(byte[] content) => Convert.ToBase64String(SHA256.HashData(content));
 }

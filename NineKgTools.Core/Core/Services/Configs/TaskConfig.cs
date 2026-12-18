@@ -10,10 +10,10 @@ public class CacheCleanupSettings
     [YamlMember(Alias = "max_age_days", Description = "缓存文件最大保留天数，0表示不按时间清理")]
     public int MaxAgeDays { get; set; } = 0;
 
-    [YamlMember(Alias = "cleanup_image_cache", Description = "是否清理过期图片缓存")]
+    [YamlMember(Alias = "cleanup_image_cache", Description = "是否清理可从库内原图恢复的过期图片缓存")]
     public bool CleanupImageCache { get; set; } = true;
 
-    [YamlMember(Alias = "cleanup_temp_files", Description = "是否清理临时文件")]
+    [YamlMember(Alias = "cleanup_temp_files", Description = "是否清理图片缓存写入时遗留的过期临时文件")]
     public bool CleanupTempFiles { get; set; } = true;
 
     public CacheCleanupSettings Copy() => new()

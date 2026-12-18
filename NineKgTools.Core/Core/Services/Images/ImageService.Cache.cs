@@ -5,7 +5,7 @@ using Serilog;
 
 namespace NineKgTools.Core.Services.Images;
 
-public partial class ImageService
+public sealed partial class ImageService
 {
     /// <summary>后台重扫只读取当前封面和附图，不请求站点，也不重新提交作品。</summary>
     public async Task RestoreLocalImagesAsync(int mediaId, CancellationToken ct = default)
@@ -31,18 +31,11 @@ public partial class ImageService
         }
     }
 
-    public Task EnsureMediaImagesAsync(MediaBase media, CancellationToken ct = default) =>
-        EnsureImagesAsync(media.Poster, media.Pictures, true, ct);
-
-    // 旧调用方传入的标题不再用作缓存目录。已存在的旧文件仍按数据库中的路径读取。
-    public Task EnsureImageCacheFileAsync(Image image, string parentDirName) =>
-        EnsureCachedAsync(image, true, CancellationToken.None);
-
-    private async Task EnsureImagesAsync(Image? poster, List<Image> pictures, bool allowNetwork, CancellationToken ct)
+    internal async Task EnsureMediaImagesAsync(MediaBase media, CancellationToken ct)
     {
-        if (poster != null) await EnsureCachedAsync(poster, allowNetwork, ct);
-        foreach (var image in pictures)
-            if (image.Id != poster?.Id) await EnsureCachedAsync(image, allowNetwork, ct);
+        if (media.Poster != null) await EnsureCachedAsync(media.Poster, true, ct);
+        foreach (var image in media.Pictures)
+            if (image.Id != media.Poster?.Id) await EnsureCachedAsync(image, true, ct);
     }
 
     private async Task EnsureCachedAsync(Image image, bool allowNetwork, CancellationToken ct)
@@ -60,15 +53,29 @@ public partial class ImageService
     private async Task<Stream?> OpenOrRebuildAsync(Image image, bool allowNetwork, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (image.File != null && await OpenValidFileAsync(image, ct) is { } cached) return cached;
+        var hash = image.Hash;
+        if (string.IsNullOrEmpty(hash) && image.Content is { Length: > 0 } source)
+            hash = Image.CalculateHash(source);
+        if (image.File != null && await OpenValidFileAsync(image.File, hash, ct) is { } cached) return cached;
 
         var bytes = image.Content;
+        // 文件引用更新失败或另一条记录已有相同内容时，可离线找回缓存。
+        if (bytes is not { Length: > 0 } && ImageCacheFiles.Find(config.Cache.Path, hash) is { } found)
+        {
+            await using var stream = await OpenValidFileAsync(found, hash, ct);
+            if (stream != null)
+            {
+                using var buffer = new MemoryStream();
+                await stream.CopyToAsync(buffer, ct);
+                bytes = buffer.ToArray();
+            }
+        }
         if (bytes is not { Length: > 0 } && allowNetwork && image.Url != null)
             bytes = await http.GetBytes(image.Url.ToString(), cancellationToken: ct);
         if (bytes is not { Length: > 0 }) return null;
 
         var copy = image.Copy();
-        copy.Hash = Convert.ToBase64String(SHA256.HashData(bytes));
+        copy.Hash = Image.CalculateHash(bytes);
         if (!string.IsNullOrEmpty(image.Hash) && copy.Hash != image.Hash)
         {
             Log.Warning("图片 {ImageId} 的来源内容已变化，未替换缓存", image.Id);
@@ -78,7 +85,13 @@ public partial class ImageService
         try
         {
             FillDimensions(copy, bytes);
-            var file = await WriteCacheAsync(image, bytes, ct);
+            var file = ImageCacheFiles.Destination(config.Cache.Path, copy.Hash);
+            await using var existing = await OpenValidFileAsync(file, copy.Hash, ct);
+            // 在获取 SQLite 写锁前准备好副本。只在发布文件和更新引用时与清理任务互斥。
+            using var pending = existing == null ? await ImageCacheFiles.StageAsync(file, bytes, ct) : null;
+            await using var publication = await dbContext.Database.BeginTransactionAsync(ct);
+            if (pending != null) pending.Publish();
+            else if (!File.Exists(file.FullName)) throw new IOException("图片缓存已被回收。");
             // 只更新这张图片，不能通过 SaveChanges 带出同一上下文中未提交的编辑或上一张失败的更新。
             var updated = await dbContext.Images
                 .Where(i => i.Id == image.Id && i.Name == image.Name && i.Hash == image.Hash && i.File == image.File)
@@ -87,6 +100,7 @@ public partial class ImageService
                     .SetProperty(i => i.Hash, copy.Hash)
                     .SetProperty(i => i.Width, copy.Width)
                     .SetProperty(i => i.Height, copy.Height), ct);
+            await publication.CommitAsync(ct);
             if (updated == 1)
             {
                 image.File = file;
@@ -111,19 +125,19 @@ public partial class ImageService
         return new MemoryStream(bytes, writable: false);
     }
 
-    private static async Task<Stream?> OpenValidFileAsync(Image image, CancellationToken ct)
+    private static async Task<Stream?> OpenValidFileAsync(FileInfo file, string? expectedHash, CancellationToken ct)
     {
         FileStream? stream = null;
         try
         {
-            stream = new FileStream(image.File!.FullName, FileMode.Open, FileAccess.Read,
+            stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read,
                 FileShare.Read | FileShare.Delete, 81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            if (stream.Length == 0 || image.Content is { Length: > 0 } data && stream.Length != data.Length)
+            if (stream.Length == 0)
                 return null;
-            if (!string.IsNullOrEmpty(image.Hash))
+            if (!string.IsNullOrEmpty(expectedHash))
             {
                 var hash = await SHA256.HashDataAsync(stream, ct);
-                if (Convert.ToBase64String(hash) != image.Hash) return null;
+                if (Convert.ToBase64String(hash) != expectedHash) return null;
                 stream.Position = 0;
             }
             var verified = stream;
@@ -137,30 +151,6 @@ public partial class ImageService
         finally
         {
             if (stream != null) await stream.DisposeAsync();
-        }
-    }
-
-    private async Task<FileInfo> WriteCacheAsync(Image image, byte[] bytes, CancellationToken ct)
-    {
-        if (image.Id <= 0 || string.IsNullOrWhiteSpace(image.Name) || image.Name is "." or ".." ||
-            image.Name != Path.GetFileName(image.Name) || image.Name.Contains('\\'))
-            throw new InvalidDataException("图片编号或缓存文件名无效。");
-
-        // 图片名有唯一索引。按 ID 分目录，改名或移动媒体后仍能找到同一个缓存位置。
-        var directory = Path.Combine(config.Cache.Path, ImgCacheName, $"img-{image.Id % 256:x2}");
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, image.Name);
-        var temp = Path.Combine(directory, $"{Guid.NewGuid():N}.tmp");
-        try
-        {
-            await File.WriteAllBytesAsync(temp, bytes, ct);
-            ct.ThrowIfCancellationRequested();
-            File.Move(temp, path, overwrite: true);
-            return new FileInfo(path);
-        }
-        finally
-        {
-            File.Delete(temp);
         }
     }
 }

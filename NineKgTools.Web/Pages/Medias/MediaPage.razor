@@ -88,7 +88,7 @@ else
             <MudItem xs="12">
                 <MudCard Elevation="4" Class="@GetHeaderCardClass(_media.Category.TopCategory)">
                     <!-- 海报背景（半透明，铺满横条） -->
-                    <div class="media-header-poster-bg" style="background-image: url('@GetPosterUrl()')"></div>
+                    <div class="media-header-poster-bg" style="background-image: url('@GetImageUrl(_media?.Poster)')"></div>
                     <MudCardContent Class="media-header-content">
                         <div class="d-flex align-center media-header-row">
                             <div class="d-flex align-center flex-grow-1 min-w-0">
@@ -186,7 +186,7 @@ else
                 <MudCard Elevation="3" Class="card-base card-sidebar">
                     <!-- 媒体海报 -->
                     <div class="position-relative media-poster-container">
-                        <MudImage Src="@GetPosterUrl()"
+                        <MudImage Src="@GetImageUrl(_media?.Poster)"
                                   ObjectFit="ObjectFit.Contain"
                                   Class="poster-image media-poster-image-wrapper"
                                   Alt="@(_media?.Title ?? "媒体海报")"/>
@@ -908,7 +908,7 @@ else
                                 <MudCarouselItem Transition="Transition.Slide">
                                     <div class="d-flex justify-center mud-height-full">
                                         <MudImage ObjectFit="ObjectFit.Contain"
-                                                  Src="@picture.GetImageUrl()"
+                                                  Src="@GetImageUrl(picture)"
                                                   Alt="@_media.Title"
                                                   Class="rounded-lg carousel-image media-carousel-image"
                                                   @onclick="() => OpenImagePreview(picture)"/>
@@ -1062,7 +1062,7 @@ else
             @if (_previewImage != null)
             {
                 <MudImage ObjectFit="ObjectFit.Contain"
-                          Src="@_previewImage.GetImageUrl()"
+                          Src="@GetImageUrl(_previewImage)"
                           Alt="@(_media?.Title ?? "图片预览")"
                           Class="media-preview-image"/>
             }
