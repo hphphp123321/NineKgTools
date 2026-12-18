@@ -27,9 +27,11 @@ public static class HtmlSanitizer
 
     private static readonly HashSet<string> Void = new(StringComparer.OrdinalIgnoreCase) { "br", "col", "hr", "img" };
 
+    // 不保留 class：站点自己的类名在这里没有对应样式，却可能撞上界面的样式类（例如铺满全屏的遮罩），
+    // 让一段简介盖住页面上的其他内容。
     private static readonly HashSet<string> Attributes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "align", "alt", "class", "color", "colspan", "dir", "face", "height", "lang", "rowspan", "size", "title",
+        "align", "alt", "color", "colspan", "dir", "face", "height", "lang", "rowspan", "size", "title",
         "valign", "width"
     };
 
@@ -49,7 +51,7 @@ public static class HtmlSanitizer
         if (depth > 128) return;
         if (node.NodeType == HtmlNodeType.Text)
         {
-            output.Append(WebUtility.HtmlEncode(HtmlEntity.DeEntitize(((HtmlTextNode)node).Text)));
+            output.Append(WebUtility.HtmlEncode(Decode(((HtmlTextNode)node).Text)));
             return;
         }
         if (node.NodeType != HtmlNodeType.Element || Dropped.Contains(node.Name)) return;
@@ -62,7 +64,7 @@ public static class HtmlSanitizer
             foreach (var attribute in node.Attributes)
             {
                 if (Attributes.Contains(attribute.Name))
-                    Append(attributes, attribute.Name.ToLowerInvariant(), HtmlEntity.DeEntitize(attribute.Value));
+                    Append(attributes, attribute.Name.ToLowerInvariant(), Decode(attribute.Value));
             }
 
             if (name == "a")
@@ -88,13 +90,16 @@ public static class HtmlSanitizer
         if (keep) output.Append("</").Append(name).Append('>');
     }
 
+    // 用框架的解码器：HtmlAgilityPack 自带的解码不认识 U+FFFF 以上的数字实体（如表情符号），会把它们弄成乱码。
+    private static string Decode(string? value) => WebUtility.HtmlDecode(value ?? "");
+
     private static void Append(StringBuilder attributes, string name, string value) =>
         attributes.Append(' ').Append(name).Append("=\"").Append(WebUtility.HtmlEncode(value)).Append('"');
 
     // 只放行 http、https、额外指定的协议和站内相对地址。浏览器会忽略地址中的控制字符，须先拒绝。
     private static string? SafeUrl(string? value, string? extraScheme = null)
     {
-        var url = HtmlEntity.DeEntitize(value ?? "").Trim();
+        var url = Decode(value).Trim();
         if (url.Length == 0 || url.Any(char.IsControl)) return null;
         if (url.StartsWith("//", StringComparison.Ordinal)) return url.Contains('\\') ? null : url;
 

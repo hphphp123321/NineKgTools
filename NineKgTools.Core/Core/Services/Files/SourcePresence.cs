@@ -35,15 +35,17 @@ internal static class SourcePresence
     }
 
     /// <summary>
-    /// 路径不存在，并且它所在的监控目录当前可读且非空，才能确认来源已被移走或删除。
-    /// 不在任何监控目录下的路径没有可参照的目录，只看路径本身。
+    /// 路径不存在，并且能确认它所在的位置当前是读得到的，才算来源已被移走或删除。
+    /// 参照物是它所在的监控目录；不在任何监控目录下的路径（拖入识别的移动硬盘、已从配置移除的目录）
+    /// 以它的上一级目录为准。参照目录不存在、读不了或是空的，都可能只是磁盘没接上，不能当成缺失。
     /// </summary>
     public static bool IsConfirmedMissing(string path, IEnumerable<string> watchFolders)
     {
         if (Exists(path)) return false;
-        var root = watchFolders.Where(folder => !string.IsNullOrWhiteSpace(folder)).Select(Path.GetFullPath)
-            .Where(folder => IsInside(folder, path)).OrderByDescending(folder => folder.Length).FirstOrDefault();
-        return root == null || CanInspect(root, out _);
+        var reference = watchFolders.Where(folder => !string.IsNullOrWhiteSpace(folder)).Select(Path.GetFullPath)
+            .Where(folder => IsInside(folder, path)).OrderByDescending(folder => folder.Length).FirstOrDefault()
+            ?? Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path));
+        return !string.IsNullOrEmpty(reference) && CanInspect(reference, out _);
     }
 
     /// <summary>把位于 <paramref name="from"/> 之下（或就是它）的路径换到 <paramref name="to"/>，其余路径原样返回。</summary>

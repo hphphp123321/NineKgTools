@@ -6,6 +6,7 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.HostFiles;
 using MudBlazor.Services;
 using Hangfire;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.RateLimiting;
@@ -81,6 +82,16 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.LogoutPath = "/api/auth/logout";
         options.ExpireTimeSpan = TimeSpan.FromDays(1); // 默认1天
         options.SlidingExpiration = true;
+
+        // 密钥落盘之后，Cookie 不会再因为重启或重建容器而失效，所以要自己核对它是否仍然有效：
+        // 改过密码或用户名、账号被重建之后，此前在其他浏览器登录的会话一并作废。
+        options.Events.OnValidatePrincipal = async context =>
+        {
+            var auth = context.HttpContext.RequestServices.GetRequiredService<AuthService>();
+            if (context.Principal != null && await auth.IsSessionCurrentAsync(context.Principal)) return;
+            context.RejectPrincipal();
+            await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+        };
 
         // API请求未认证时返回401，而不是重定向到登录页
         options.Events.OnRedirectToLogin = context =>

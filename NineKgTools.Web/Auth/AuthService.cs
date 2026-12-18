@@ -1,3 +1,6 @@
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
@@ -13,6 +16,26 @@ namespace NineKgTools.Auth;
 public sealed class AuthService(MediaDbContext dbContext, IPasswordHasher<User> hasher, ConfigStore store)
 {
     public const int MinPasswordLength = 8;
+
+    /// <summary>登录 Cookie 里记录会话标记的声明。</summary>
+    public const string SessionStampClaim = "ninekg:stamp";
+
+    /// <summary>
+    /// 随用户名和密码变化的会话标记。登录时写进 Cookie，之后每个请求核对一次：
+    /// 改过密码或用户名、账号被重建之后，此前签发的 Cookie 全部失效，而不只是当前这个浏览器被登出。
+    /// </summary>
+    public static string SessionStamp(User user) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(user.Username + "\n" + user.PasswordHash)))[..32];
+
+    /// <summary>Cookie 里的账号和会话标记是否仍与库中的账号一致。</summary>
+    public async Task<bool> IsSessionCurrentAsync(ClaimsPrincipal principal)
+    {
+        var stamp = principal.FindFirstValue(SessionStampClaim);
+        if (string.IsNullOrEmpty(stamp) || !int.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var id))
+            return false;
+        var user = await dbContext.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == id);
+        return user != null && stamp == SessionStamp(user);
+    }
 
     /// <summary>
     /// 验证用户凭据

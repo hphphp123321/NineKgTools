@@ -211,6 +211,9 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// </summary>
     private async Task OnFileRenamedAsync(string oldPath, string newPath, FolderMonitor context)
     {
+        // 先让出系统监听器的回调线程。SQLite 的异步调用实际是同步执行的，写锁被占用时会等上很久，
+        // 回调线程被堵住期间系统的事件缓冲区会溢出，后面的改名就收不到了。
+        await Task.Yield();
         SourceState? moved = null;
         try
         {

@@ -87,6 +87,47 @@ public class SourceMoveTests : LibraryFixture
     }
 
     [Fact]
+    public async Task MoveAsync_IgnoresIncompleteNotificationsThatPointAtTheFolderItself()
+    {
+        var album = Audio("X.mp3", "Kept");
+        await SaveAsync(album);
+        var oldPath = album.Source!.FullPath;
+        // 文件已被改名走，而系统通知里缺少新名字时，“新路径”就是监控目录本身。照着改会把记录指到整个目录上。
+        File.Delete(oldPath);
+        Source("other.mp3");
+        Assert.Null(await Sources.RunAsync(s => s.MoveAsync(oldPath, Folder, default)));
+        Assert.Null(await Sources.RunAsync(s => s.MoveAsync(oldPath, Folder + Path.DirectorySeparatorChar, default)));
+        // 反过来缺少旧名字时，旧路径是监控目录，它当然还存在。
+        Assert.Null(await Sources.RunAsync(s => s.MoveAsync(Folder, Path.Combine(Folder, "other.mp3"), default)));
+        var source = await Database.RunAsync(db => db.MediaSources.Include(s => s.MediaBase).SingleAsync());
+        Assert.Equal((oldPath, album.Id), (source.FullPath, source.MediaBase!.Id));
+    }
+
+    [Fact]
+    public async Task MoveAsync_ReguessesTheCategoryOfAnUnmatchedFileWhenItsExtensionChanges()
+    {
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        var first = Source("notes.txt").FullPath;
+        var second = Source("draft.txt").FullPath;
+        Assert.False((await IdentifyAsync(first)).Success);
+        Assert.False((await IdentifyAsync(second)).Success);
+        var rows = await Database.RunAsync(db => db.MediaSources.OrderBy(s => s.FullPath).ToListAsync());
+        Assert.All(rows, row => Assert.Equal(TopCategory.Text, row.PossibleTopCategory));
+        // 第二个来源的分类是用户自己改的，改名不能把它冲掉。
+        await Sources.RunAsync(s => s.SetCategoryAsync(rows[0], TopCategory.Game));
+
+        Assert.Equal(SourceState.Unidentified,
+            await Sources.RunAsync(s => s.MoveAsync(first, Move("notes.txt", "RJ123456.mp4"), default)));
+        Assert.Equal(SourceState.Unidentified,
+            await Sources.RunAsync(s => s.MoveAsync(second, Move("draft.txt", "final.mp3"), default)));
+
+        var moved = await Database.RunAsync(db => db.MediaSources.ToDictionaryAsync(s => Path.GetFileName(s.FullPath)));
+        // 按扩展名猜出来的分类跟着新名字重新猜，接下来的识别才会去找对的站点。
+        Assert.Equal(TopCategory.Video, moved["RJ123456.mp4"].PossibleTopCategory);
+        Assert.Equal(TopCategory.Game, moved["final.mp3"].PossibleTopCategory);
+    }
+
+    [Fact]
     public async Task MoveAsync_NeverOverwritesARecordAlreadyOnTheNewPath()
     {
         await SaveAsync(Audio("first.mp3", "First"));
@@ -265,6 +306,49 @@ public class SourceMoveTests : LibraryFixture
         finally
         {
             Directory.Delete(offline, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OriginalOutsideAnyWatchFolder_FollowsOnlyWhileItsOwnFolderIsStillReadable(bool folderPresent)
+    {
+        Respond("Online", Page);
+        // 不在监控目录里的来源（比如从移动硬盘拖入识别的）没有监控目录可参照，以它所在的目录为准。
+        var outside = Directory.CreateDirectory(Folder + "-usb").FullName;
+        try
+        {
+            var original = Path.Combine(outside, "A.mp3");
+            await File.WriteAllTextAsync(original, "test");
+            await File.WriteAllTextAsync(Path.Combine(outside, "another.mp3"), "keeps the folder non-empty");
+            Assert.True((await IdentifyAsync(original)).Success);
+            var id = await Database.RunAsync(db => db.Medias.Select(m => m.Id).SingleAsync());
+
+            // 目录还在、只是这个文件没了：确实被移走了。整个目录都不见了：可能只是硬盘没接上。
+            if (folderPresent) File.Delete(original);
+            else Directory.Delete(outside, recursive: true);
+
+            var newPath = Source("B.mp3").FullPath;
+            var result = await IdentifyAsync(newPath);
+            var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+            Assert.Equal(id, media.Id);
+            if (folderPresent)
+            {
+                Assert.True(result.Success, result.ErrorMessage);
+                Assert.Equal("Relinked", result.ResultData!["outcome"]);
+                Assert.Equal(newPath, media.Source!.FullPath);
+            }
+            else
+            {
+                Assert.False(result.Success);
+                Assert.Contains("标题", result.ErrorMessage);
+                Assert.Equal(original, media.Source!.FullPath);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(outside)) Directory.Delete(outside, recursive: true);
         }
     }
 

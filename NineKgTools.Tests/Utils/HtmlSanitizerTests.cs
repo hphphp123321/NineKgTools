@@ -6,7 +6,7 @@ public class HtmlSanitizerTests
 {
     [Theory]
     [InlineData("<p>第一段<br>第二段</p>", "<p>第一段<br>第二段</p>")]
-    [InlineData("<P CLASS=\"work_parts\">文本 &amp; &lt;符号&gt;</P>", "<p class=\"work_parts\">文本 &amp; &lt;符号&gt;</p>")]
+    [InlineData("<P ALIGN=\"center\">文本 &amp; &lt;符号&gt;</P>", "<p align=\"center\">文本 &amp; &lt;符号&gt;</p>")]
     [InlineData("<ruby>漢<rt>かん</rt></ruby>", "<ruby>漢<rt>かん</rt></ruby>")]
     [InlineData("<table><tr><td colspan=\"2\">A</td></tr></table>", "<table><tr><td colspan=\"2\">A</td></tr></table>")]
     public void LayoutMarkup_IsPreserved(string html, string expected) =>
@@ -23,7 +23,11 @@ public class HtmlSanitizerTests
         Assert.Equal(expected, HtmlSanitizer.Sanitize(html));
 
     [Theory]
-    [InlineData("<p onclick=\"alert(1)\" style=\"position:fixed\" class=\"a\">A</p>", "<p class=\"a\">A</p>")]
+    [InlineData("<p onclick=\"alert(1)\" style=\"position:fixed\" title=\"a\">A</p>", "<p title=\"a\">A</p>")]
+    // 类名可能撞上界面自己的样式类，例如铺满全屏的遮罩，让一个外链盖住整个页面。
+    [InlineData("<a href=\"https://example.org/\" class=\"mud-overlay z-100\">x</a>",
+        "<a href=\"https://example.org/\" target=\"_blank\" rel=\"noopener noreferrer\">x</a>")]
+    [InlineData("<span class=\"mud-dialog\">y</span>", "<span>y</span>")]
     [InlineData("<img src=x onerror=alert(1)>", "<img src=\"x\">")]
     [InlineData("<img src=\"javascript:alert(1)\" alt=\"封面\">", "")]
     [InlineData("<img src=\"data:image/svg+xml;base64,AAAA\">", "")]
@@ -42,6 +46,13 @@ public class HtmlSanitizerTests
     [InlineData("<img src=\"//img.dlsite.jp/a.jpg\" alt=\"图 &quot;1&quot;\">", "<img alt=\"图 &quot;1&quot;\" src=\"//img.dlsite.jp/a.jpg\">")]
     [InlineData("<img src=\"api/image/abc.png\">", "<img src=\"api/image/abc.png\">")]
     public void SafeLinksAndImages_AreKept(string html, string expected) =>
+        Assert.Equal(expected, HtmlSanitizer.Sanitize(html));
+
+    // U+FFFF 以上的数字实体（表情符号等）要按字符显示，不能变成一串可见的乱码。
+    [Theory]
+    [InlineData("&#128512; &#x1F600; \ud83d\ude00", "&#128512; &#128512; &#128512;")]
+    [InlineData("<p title=\"&#128512;\">&hearts;&nbsp;&amp;lt;</p>", "<p title=\"&#128512;\">♥&#160;&amp;lt;</p>")]
+    public void CharacterReferences_AreDecodedOnceIncludingAstralPlanes(string html, string expected) =>
         Assert.Equal(expected, HtmlSanitizer.Sanitize(html));
 
     [Fact]

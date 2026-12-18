@@ -21,6 +21,12 @@ internal static class InlineImageLoader
 
     internal const int CacheCapacity = 32;
 
+    /// <summary>
+    /// 一张图片从发出请求到读完正文的总时限。HttpClient 自带的超时只管到响应头，
+    /// 正文读到一半连接僵死时不会触发；不设总时限的话，这样的请求会一直占着下载名额。
+    /// </summary>
+    internal static TimeSpan DownloadTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
     private static readonly HttpClient Http = CreateHttpClient();
     private static readonly SemaphoreSlim Downloads = new(4, 4);
     private static readonly object CacheLock = new();
@@ -38,7 +44,7 @@ internal static class InlineImageLoader
             AllowAutoRedirect = true,
             MaxAutomaticRedirections = 5,
         };
-        // 15s 超时（DLsite 图片 CDN 通常 1-2s 出来；放宽到 15s 兼容慢网络）。
+        // 15s 内要拿到响应头（DLsite 图片 CDN 通常 1-2s 出来；放宽到 15s 兼容慢网络）。整张图的时限见 DownloadTimeout。
         var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
         // 默认 UA：DLsite 等部分 CDN 对没 UA 的请求返回 403
         client.DefaultRequestHeaders.UserAgent.ParseAdd(
@@ -107,6 +113,7 @@ internal static class InlineImageLoader
     private static async Task<InlineImage> DownloadAsync(string url)
     {
         await Downloads.WaitAsync();
+        using var deadline = new CancellationTokenSource(DownloadTimeout);
         try
         {
             // 部分 CDN（含 DLsite img.dlsite.jp）对无 Referer 的请求返回 403。
@@ -115,7 +122,7 @@ internal static class InlineImageLoader
             if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
                 request.Headers.Referrer = new Uri($"{uri.Scheme}://{uri.Authority}/");
 
-            using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             if (!response.IsSuccessStatusCode)
             {
                 Log.Information("HTML inline 图片 HTTP {Status}：{Url}", (int)response.StatusCode, url);
@@ -125,11 +132,11 @@ internal static class InlineImageLoader
             if (response.Content.Headers.ContentLength > MaxBytes) return TooLarge(url);
 
             // 没有声明长度、或声明不实的响应，在读取过程中同样按上限截断。
-            await using var stream = await response.Content.ReadAsStreamAsync();
+            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
             using var buffer = new MemoryStream();
             var chunk = new byte[81920];
             int read;
-            while ((read = await stream.ReadAsync(chunk)) > 0)
+            while ((read = await stream.ReadAsync(chunk, deadline.Token)) > 0)
             {
                 if (buffer.Length + read > MaxBytes) return TooLarge(url);
                 buffer.Write(chunk, 0, read);
@@ -146,6 +153,11 @@ internal static class InlineImageLoader
                 Log.Information(ex, "HTML inline 图片解码失败：{Url}", url);
                 return new InlineImage(null, "🖼 图片解码失败");
             }
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        {
+            Log.Information("HTML inline 图片在 {Seconds} 秒内没有下载完，已放弃：{Url}", DownloadTimeout.TotalSeconds, url);
+            return new InlineImage(null, "🖼 图片加载超时");
         }
         catch (Exception ex)
         {

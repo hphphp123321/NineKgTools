@@ -101,6 +101,32 @@ public sealed class ScheduledTaskTests : LibraryFixture
     }
 
     [Fact]
+    public async Task CronWrittenWithNames_IsLeftToTheSchedulerToJudge()
+    {
+        Root.GetRequiredService<UnifiedTaskService>();
+        var store = Root.GetRequiredService<ConfigStore>();
+        Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
+        var probe = store.Current.Tasks.ScheduledTasks.Single();
+        probe.Enabled = true;
+
+        // 调度器接受星期和月份的名称。界面上那个只认数字的校验不能挡住配置文件里的这种写法。
+        probe.CronExpression = "0 3 * * MON";
+        await store.SaveAsync();
+        Assert.Equal("0 3 * * MON", RecurringJobs()["Probe"]);
+
+        // 调度器自己也不接受的写法：取消原来的调度，而不是继续按改动前的时间执行。
+        probe.CronExpression = "every monday";
+        await store.SaveAsync();
+        Assert.Empty(RecurringJobs());
+        await store.SaveAsync();
+        Assert.Empty(RecurringJobs());
+
+        probe.CronExpression = "30 4 1 JAN *";
+        await store.SaveAsync();
+        Assert.Equal("30 4 1 JAN *", RecurringJobs()["Probe"]);
+    }
+
+    [Fact]
     public async Task BackgroundRun_ReturnsImmediatelyAndRunsTasksInOrder()
     {
         var service = Root.GetRequiredService<UnifiedTaskService>();

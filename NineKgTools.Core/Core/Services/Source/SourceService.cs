@@ -80,11 +80,17 @@ public class SourceService
     /// <returns>移动后来源所处的状态。</returns>
     internal async Task<SourceState?> MoveAsync(string oldPath, string newPath, CancellationToken ct)
     {
-        oldPath = Path.GetFullPath(oldPath);
-        newPath = Path.GetFullPath(newPath);
+        oldPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(oldPath));
+        newPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(newPath));
         if (oldPath == newPath || !SourcePresence.Exists(newPath)) return null;
-        // 只改大小写时，Windows 上新旧路径指向同一个对象，旧路径“仍存在”是正常的。
-        if (SourcePresence.Exists(oldPath) && !SourceDiscovery.PathComparer.Equals(oldPath, newPath)) return null;
+        // 只改大小写时，Windows 上新旧路径指向同一个对象：旧路径“仍存在”是正常的，两个路径也谈不上谁包含谁。
+        if (!SourceDiscovery.PathComparer.Equals(oldPath, newPath))
+        {
+            if (SourcePresence.Exists(oldPath)) return null;
+            // 一个路径不可能被改名成自己的上级或下级目录。系统通知不完整时会给出这样的路径
+            //（例如新名字缺失时得到的是监控目录本身），照着改会把记录指到整个目录上。
+            if (SourcePresence.IsInside(newPath, oldPath) || SourcePresence.IsInside(oldPath, newPath)) return null;
+        }
 
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
@@ -94,6 +100,11 @@ public class SourceService
 
         source.EntryFilePath = SourcePresence.Rebase(source.EntryFilePath, oldPath, newPath);
         source.FullPath = newPath;
+        // 还没识别成功的单个文件：分类是按扩展名猜的，换了扩展名就要重新猜，接下来的识别才会去找对的站点。
+        // 用户手动改过分类的（与按旧名字猜的不一致）保持不动。已入库和待确认的来源不改。
+        if (!source.IsFolder && source.MediaBase == null && !hasPending &&
+            source.PossibleTopCategory == MediaSourceExtensions.GetMediaTopCategory(oldPath))
+            source.PossibleTopCategory = MediaSourceExtensions.GetMediaTopCategory(newPath);
         if (Directory.Exists(newPath))
         {
             // 文件夹内单独登记过的来源随文件夹一起移动。目标路径已有记录的保持原样。

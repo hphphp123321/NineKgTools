@@ -124,6 +124,33 @@ public partial class DesktopLifetimeTests
                 Assert.Contains("未加载", rejected.Error);
             }
 
+            // 正文发到一半就僵住的连接：到总时限后放弃并让出下载名额，否则攒够四个，之后所有图片都卡在“加载中”。
+            var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.Routes["/stalled.png"] = async response =>
+            {
+                response.ContentType = "image/png";
+                response.ContentLength64 = wide.Length;
+                await response.OutputStream.WriteAsync(wide.AsMemory(0, 512), ct);
+                await response.OutputStream.FlushAsync(ct);
+                await stalled.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            };
+            var original = InlineImageLoader.DownloadTimeout;
+            InlineImageLoader.DownloadTimeout = TimeSpan.FromSeconds(1);
+            try
+            {
+                var hung = await Task.WhenAll(Enumerable.Range(0, 6)
+                    .Select(i => InlineImageLoader.LoadAsync(server.BaseUrl + "/stalled.png?" + i)))
+                    .WaitAsync(TimeSpan.FromSeconds(20), ct);
+                Assert.All(hung, image => Assert.Contains("超时", image.Error));
+            }
+            finally
+            {
+                InlineImageLoader.DownloadTimeout = original;
+                stalled.TrySetResult();
+            }
+            // 名额已经让出来，后面的图片照常加载。
+            Assert.NotNull((await InlineImageLoader.LoadAsync(server.BaseUrl + "/small.png?after")).Bitmap);
+
             var broken = await InlineImageLoader.LoadAsync(server.BaseUrl + "/broken.png");
             Assert.Null(broken.Bitmap);
             Assert.Contains("解码失败", broken.Error);

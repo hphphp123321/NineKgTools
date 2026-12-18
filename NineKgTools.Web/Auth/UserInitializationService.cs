@@ -41,7 +41,26 @@ public sealed class UserInitializationService(MediaDbContext dbContext, IPasswor
 
         // 不再使用人人皆知的默认口令。没有指定密码时生成一个，只写入配置目录，不进日志。
         var generated = string.IsNullOrWhiteSpace(password);
-        if (generated) password = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+        string? path = null;
+        if (generated)
+        {
+            password = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+            // 先把密码写下来，再创建账号。顺序反过来的话，一旦写文件失败（目录只读、磁盘已满），
+            // 库里就留下一个谁也不知道密码的账号，下次启动也不会再生成。
+            path = InitialPasswordPath(store);
+            try
+            {
+                var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
+                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                await using var writer = new StreamWriter(path, options);
+                await writer.WriteLineAsync(password);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException(
+                    $"无法写入初始密码文件 {Path.GetFullPath(path)}，尚未创建账号。请让配置目录可写，或设置环境变量 {EnvPassword} 后重新启动。", ex);
+            }
+        }
 
         var user = new User
         {
@@ -52,8 +71,18 @@ public sealed class UserInitializationService(MediaDbContext dbContext, IPasswor
 
         user.PasswordHash = hasher.HashPassword(user, password!);
 
-        dbContext.Users.Add(user);
-        await dbContext.SaveChangesAsync();
+        try
+        {
+            dbContext.Users.Add(user);
+            await dbContext.SaveChangesAsync();
+        }
+        catch when (path != null)
+        {
+            // 账号没建成，这份密码不对应任何账号，不能留着误导人。
+            try { File.Delete(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
 
         if (!generated)
         {
@@ -61,12 +90,7 @@ public sealed class UserInitializationService(MediaDbContext dbContext, IPasswor
             return;
         }
 
-        var path = InitialPasswordPath(store);
-        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
-        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        await using (var writer = new StreamWriter(path, options))
-            await writer.WriteLineAsync(password);
         Log.Warning("未设置 {EnvPassword}，已为初始用户 {Username} 生成随机密码并写入 {Path}。请登录后在设置页修改密码",
-            EnvPassword, username, Path.GetFullPath(path));
+            EnvPassword, username, Path.GetFullPath(path!));
     }
 }

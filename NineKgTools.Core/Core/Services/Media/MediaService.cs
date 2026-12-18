@@ -202,6 +202,8 @@ public partial class MediaService
     {
         MediaBase saved;
         string? movedFrom = null;
+        // 探测文件系统放在写事务之前。原路径可能在响应很慢甚至挂起的网络盘上，不能占着数据库写锁等它。
+        var movedCandidate = await FindMovedCandidateAsync(media, cancellationToken);
         // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
         await using (var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken))
         {
@@ -213,7 +215,8 @@ public partial class MediaService
                     .SingleOrDefaultAsync(p => p.MediaSourceId == current.Id, cancellationToken);
                 SourceService.ValidateSnapshot(source, current, pending);
                 if (pending != null) PendingIdentificationService.EnsureReadable(pending);
-                if (await FindMovedAsync(media, current, cancellationToken) is { Source: { } old } moved)
+                if (movedCandidate is { } candidate &&
+                    await ConfirmMovedAsync(candidate, media, current, cancellationToken) is { Source: { } old } moved)
                 {
                     movedFrom = old.FullPath;
                     await _sourceService.RelinkAsync(old, current, source, cancellationToken);
@@ -254,13 +257,13 @@ public partial class MediaService
 
     /// <summary>
     /// 程序没在运行时被改名或移动的来源，会以新路径再次被识别。库里已有同一作品、
-    /// 而它登记的路径确认已不存在时，返回那条原记录，由调用方让它跟随到新路径，
-    /// 不再报标题冲突，也不另建重复记录。
+    /// 而它登记的路径确认已不存在时，找出那条原记录，稍后在写事务里让它跟随到新路径，
+    /// 不再报标题冲突，也不另建重复记录。这里只读数据库并探测文件系统，不做任何修改。
     /// </summary>
-    private async Task<MediaBase?> FindMovedAsync(MediaBase media, MediaSource? current, CancellationToken ct)
+    private async Task<(int MediaId, string OldPath)?> FindMovedCandidateAsync(MediaBase media, CancellationToken ct)
     {
-        var path = media.Source!.FullPath;
-        if (media.Id != 0 || current?.MediaBase != null || !SourcePresence.Exists(path)) return null;
+        var path = media.Source?.FullPath;
+        if (media.Id != 0 || string.IsNullOrEmpty(path) || !SourcePresence.Exists(path)) return null;
 
         // 各站点把作品自己的页面放在第一个链接。官网等其余链接可能被多部作品共用，只在标题也相同时参考。
         var page = media.Links.FirstOrDefault();
@@ -268,19 +271,36 @@ public partial class MediaService
         if (page != null) ids.AddRange(await _sourceService.FindMediaIdsByLinkAsync(page, ct));
         if (ids.Count == 0) return null;
 
-        // 先用不跟踪的副本筛选，绝大多数入库不会命中，不能让无关的媒体留在本次写入的上下文里。
+        // 用不跟踪的副本筛选，绝大多数入库不会命中，不能让无关的媒体留在本次写入的上下文里。
         var candidates = await _dbContext.Medias.AsNoTracking().Include(m => m.Source)
             .Where(m => ids.Contains(m.Id)).ToListAsync(ct);
-        var moved = candidates.Where(m => m.GetType() == media.GetType() && m.Source is { } old &&
-                !SourceDiscovery.PathComparer.Equals(old.FullPath, path) &&
-                (page != null && page.Equals(m.Links.FirstOrDefault()) ||
-                 m.Title == media.Title && m.Links.Intersect(media.Links).Any()) &&
-                _sourceService.IsConfirmedMissing(old))
+        var moved = candidates.Where(m => IsSameWorkElsewhere(m, media) && _sourceService.IsConfirmedMissing(m.Source!))
             .ToList();
         // 多条记录都符合时无法判断是哪一条，保持原有的冲突提示，由用户处理。
-        if (moved.Count != 1) return null;
-        var id = moved[0].Id;
-        return await _dbContext.Medias.Include(m => m.Source).SingleOrDefaultAsync(m => m.Id == id, ct);
+        return moved.Count == 1 ? (moved[0].Id, moved[0].Source!.FullPath) : null;
+    }
+
+    /// <summary>
+    /// 在写事务里复核事务外选出的原记录：它还在、仍登记在同一个旧路径上、仍是同一作品，新路径也还没有被别的媒体占用。
+    /// 这里不再碰文件系统。
+    /// </summary>
+    private async Task<MediaBase?> ConfirmMovedAsync((int MediaId, string OldPath) candidate, MediaBase media,
+        MediaSource? current, CancellationToken ct)
+    {
+        if (current?.MediaBase != null) return null;
+        var existing = await _dbContext.Medias.Include(m => m.Source)
+            .SingleOrDefaultAsync(m => m.Id == candidate.MediaId, ct);
+        return existing?.Source?.FullPath == candidate.OldPath && IsSameWorkElsewhere(existing, media) ? existing : null;
+    }
+
+    // 同类型、登记在另一个路径上，并且作品页链接相同，或标题相同且有共同链接。
+    private static bool IsSameWorkElsewhere(MediaBase existing, MediaBase incoming)
+    {
+        var page = incoming.Links.FirstOrDefault();
+        return existing.GetType() == incoming.GetType() && existing.Source is { } old &&
+               !SourceDiscovery.PathComparer.Equals(old.FullPath, incoming.Source!.FullPath) &&
+               (page != null && page.Equals(existing.Links.FirstOrDefault()) ||
+                existing.Title == incoming.Title && existing.Links.Intersect(incoming.Links).Any());
     }
 
     private async Task<MediaBase> SaveMediaAsync(MediaBase media, MediaSource? dbSource)

@@ -17,7 +17,6 @@ using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Tasks.Interfaces;
 using NineKgTools.Core.Services.Tasks.ScheduledTasks;
-using NineKgTools.Utils;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Tasks;
@@ -42,6 +41,8 @@ public class UnifiedTaskService : IDisposable
 
     // 已登记到 Hangfire 的定时任务（键为任务名称），用来在配置变化时找出需要更新和取消的项。
     private readonly Dictionary<string, (string Type, string Cron, string Queue)> _registeredSchedules = new(StringComparer.Ordinal);
+    // 被调度器拒绝的写法。配置没改之前不必在每次保存时重试并再报一遍错。
+    private readonly Dictionary<string, (string Type, string Cron, string Queue)> _rejectedSchedules = new(StringComparer.Ordinal);
     private readonly object _scheduleLock = new();
     private readonly ConfigStore? _store;
 
@@ -506,7 +507,7 @@ public class UnifiedTaskService : IDisposable
     #region 辅助方法
     
     /// <summary>
-    /// 按当前配置重新登记定时任务：启用且 Cron 有效的新增或更新调度，被禁用、被删除或表达式无效的取消调度，
+    /// 按当前配置重新登记定时任务：启用且 Cron 被调度器接受的新增或更新调度，被禁用、被删除或表达式无效的取消调度，
     /// 手动执行时使用的参数也一并换成最新的。启动时和每次保存配置后调用，没有变化的任务不会被重新登记。
     /// </summary>
     public void ApplyScheduledTaskConfigs()
@@ -527,12 +528,6 @@ public class UnifiedTaskService : IDisposable
                 _scheduledTaskConfigs[task.Type] = task;
                 if (!task.Enabled || string.IsNullOrWhiteSpace(task.Name) || string.IsNullOrWhiteSpace(task.CronExpression))
                     continue;
-                if (!CronValidator.IsValid(task.CronExpression))
-                {
-                    Log.Warning("定时任务 {TaskName} 的 Cron 表达式无效，未启用调度: {CronExpression}",
-                        task.Name, task.CronExpression);
-                    continue;
-                }
 
                 var priority = Enum.TryParse<TaskPriority>(task.Priority, out var p) ? p : TaskPriority.Normal;
                 wanted[task.Name] = (task.Type, task.CronExpression.Trim(), GetQueueName(priority));
@@ -552,9 +547,12 @@ public class UnifiedTaskService : IDisposable
                 }
             }
 
+            foreach (var name in _rejectedSchedules.Keys.Except(wanted.Keys).ToList()) _rejectedSchedules.Remove(name);
+
             foreach (var (name, plan) in wanted)
             {
                 if (_registeredSchedules.TryGetValue(name, out var current) && current == plan) continue;
+                if (_rejectedSchedules.TryGetValue(name, out var rejected) && rejected == plan) continue;
                 try
                 {
                     // 使用任务类型作为 key（与工厂的 key 一致）。
@@ -569,12 +567,19 @@ public class UnifiedTaskService : IDisposable
                             TimeZone = TimeZoneInfo.Local
                         });
                     _registeredSchedules[name] = plan;
+                    _rejectedSchedules.Remove(name);
                     Log.Information("注册定时任务: {TaskName} (Type: {TaskType}, Cron: {CronExpression})",
                         name, plan.Type, plan.Cron);
                 }
                 catch (Exception ex)
                 {
-                    Log.Error(ex, "注册定时任务失败: {TaskName}", name);
+                    // 表达式是否有效由调度器自己判断（它接受 MON、JAN 这类名称和带秒的六段写法）。
+                    // 登记失败时连同之前的调度一起取消，不能让任务继续按改动前的时间执行。
+                    Log.Error(ex, "注册定时任务失败，已取消它的调度: {TaskName} ({CronExpression})", name, plan.Cron);
+                    try { _recurringJobManager.RemoveIfExists(name); }
+                    catch (Exception removal) { Log.Error(removal, "取消定时任务调度失败: {TaskName}", name); }
+                    _registeredSchedules.Remove(name);
+                    _rejectedSchedules[name] = plan;
                 }
             }
 

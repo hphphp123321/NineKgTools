@@ -64,7 +64,16 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             watcher.Created += (_, e) => Dispatch(created, e.FullPath);
             watcher.Deleted += (_, e) => Dispatch(deleted, e.FullPath);
             // 改名作为一个事件处理，库记录才能跟随到新路径。拆成删除加新增会把原记录留在失效路径上。
-            watcher.Renamed += (_, e) => Dispatch(_ => renamed(e.OldFullPath, e.FullPath), e.FullPath);
+            watcher.Renamed += (_, e) =>
+            {
+                // Windows 把一次改名拆成两条通知，落在两个缓冲区时会收到缺少新名字或旧名字的事件，
+                // 缺的那一侧路径就是监控目录本身。这种事件只能按单独的缺失或新增处理。
+                var hasOld = !string.IsNullOrEmpty(e.OldName);
+                var hasNew = !string.IsNullOrEmpty(e.Name);
+                if (hasOld && hasNew) Dispatch(_ => renamed(e.OldFullPath, e.FullPath), e.FullPath);
+                else if (hasOld) Dispatch(deleted, e.OldFullPath);
+                else if (hasNew) Dispatch(created, e.FullPath);
+            };
             watcher.Error += (_, e) => fault.TrySetResult(e.GetException());
             try
             {
