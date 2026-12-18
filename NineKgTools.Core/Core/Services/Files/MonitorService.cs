@@ -207,7 +207,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
     /// <summary>
     /// 监控目录内的改名或移动：先让库记录跟随到新路径。原路径没有记录、或新路径已被占用时，
-    /// 退回到“旧路径缺失 + 新路径新增”两条独立流程。
+    /// 这个路径本身退回到“旧路径缺失 + 新路径新增”两条独立流程；改名的是文件夹时，
+    /// 里面单独登记的来源此时已经由 MoveAsync 跟随到新路径。
     /// </summary>
     private async Task OnFileRenamedAsync(string oldPath, string newPath, FolderMonitor context)
     {

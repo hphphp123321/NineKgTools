@@ -55,7 +55,14 @@ public class MediaCleanupTask(MediaService mediaService, Config config) : Schedu
                     continue;
                 }
 
-                if (File.Exists(path) || Directory.Exists(path)) continue;
+                // 路径本身读不到（没有权限、I/O 出错）时无法判断，和监控目录不可用一样跳过。
+                var state = SourcePresence.Probe(path);
+                if (state == PathState.Present) continue;
+                if (state == PathState.Unknown)
+                {
+                    skipped++;
+                    continue;
+                }
                 missing++;
                 Log.Warning("媒体源疑似缺失，保留库记录，媒体 ID {MediaId}", item.Id);
             }

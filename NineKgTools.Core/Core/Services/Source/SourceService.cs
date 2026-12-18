@@ -6,6 +6,7 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using Microsoft.EntityFrameworkCore;
+using Serilog;
 
 namespace NineKgTools.Core.Services.Source;
 
@@ -75,9 +76,13 @@ public class SourceService
 
     /// <summary>
     /// 来源在磁盘上改名或移动后，让原记录跟随到新路径。已入库媒体、待确认结果和入口文件一并保留。
-    /// 只在旧路径已不存在、新路径存在且还没有记录时处理。其余情况返回 null，交回新增和缺失流程。
+    /// 只在旧路径确认已不存在、新路径存在时处理；目标路径已有记录的那一条保持原样，不会被覆盖。
+    /// 改名的是文件夹时，里面单独登记过的来源一并跟随，不论文件夹自己有没有记录。
     /// </summary>
-    /// <returns>移动后来源所处的状态。</returns>
+    /// <returns>
+    /// 原路径上那条记录移动后所处的状态。原路径没有记录、或新路径已被占用时返回 null，
+    /// 由调用方把这个路径交回新增和缺失流程（文件夹内的来源此时已经跟随完毕）。
+    /// </returns>
     internal async Task<SourceState?> MoveAsync(string oldPath, string newPath, CancellationToken ct)
     {
         oldPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(oldPath));
@@ -86,43 +91,58 @@ public class SourceService
         // 只改大小写时，Windows 上新旧路径指向同一个对象：旧路径“仍存在”是正常的，两个路径也谈不上谁包含谁。
         if (!SourceDiscovery.PathComparer.Equals(oldPath, newPath))
         {
-            if (SourcePresence.Exists(oldPath)) return null;
+            // 旧路径读不到（没有权限、I/O 出错）时无法判断它是否真的被改走了，不能当成改名。
+            if (SourcePresence.Probe(oldPath) != PathState.Missing) return null;
             // 一个路径不可能被改名成自己的上级或下级目录。系统通知不完整时会给出这样的路径
             //（例如新名字缺失时得到的是监控目录本身），照着改会把记录指到整个目录上。
             if (SourcePresence.IsInside(newPath, oldPath) || SourcePresence.IsInside(oldPath, newPath)) return null;
         }
+        // 文件系统的探测都在写事务开始之前完成。
+        var isFolder = Directory.Exists(newPath);
 
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+        SourceState? state = null;
         var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
             .SingleOrDefaultAsync(s => s.FullPath == oldPath, ct);
-        if (source == null || await _dbContext.MediaSources.AnyAsync(s => s.FullPath == newPath, ct)) return null;
-        var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
-
-        source.EntryFilePath = SourcePresence.Rebase(source.EntryFilePath, oldPath, newPath);
-        source.FullPath = newPath;
-        // 还没识别成功的单个文件：分类是按扩展名猜的，换了扩展名就要重新猜，接下来的识别才会去找对的站点。
-        // 用户手动改过分类的（与按旧名字猜的不一致）保持不动。已入库和待确认的来源不改。
-        if (!source.IsFolder && source.MediaBase == null && !hasPending &&
-            source.PossibleTopCategory == MediaSourceExtensions.GetMediaTopCategory(oldPath))
-            source.PossibleTopCategory = MediaSourceExtensions.GetMediaTopCategory(newPath);
-        if (Directory.Exists(newPath))
+        if (source != null && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == newPath, ct))
         {
-            // 文件夹内单独登记过的来源随文件夹一起移动。目标路径已有记录的保持原样。
+            var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
+            source.EntryFilePath = SourcePresence.Rebase(source.EntryFilePath, oldPath, newPath);
+            source.FullPath = newPath;
+            // 还没识别成功的单个文件：分类是按扩展名猜的，换了扩展名就要重新猜，接下来的识别才会去找对的站点。
+            // 用户手动改过分类的（与按旧名字猜的不一致）保持不动。已入库和待确认的来源不改。
+            if (!source.IsFolder && source.MediaBase == null && !hasPending &&
+                source.PossibleTopCategory == MediaSourceExtensions.GetMediaTopCategory(oldPath))
+                source.PossibleTopCategory = MediaSourceExtensions.GetMediaTopCategory(newPath);
+            state = source.Classify(source.MediaBase != null, hasPending);
+        }
+
+        var nested = 0;
+        if (isFolder)
+        {
+            // 文件夹内单独登记过的来源随文件夹一起移动，与文件夹自己有没有记录、能不能移动无关：
+            // 只登记了里面某个文件的文件夹改名后，那个文件的记录同样要跟到新路径。
+            // 记录原地改写，已入库媒体和待确认结果都挂在同一条记录上，不受影响。目标路径已有记录的保持原样。
             var prefix = oldPath + Path.DirectorySeparatorChar;
-            var nested = await _dbContext.MediaSources.Where(s => s.FullPath.StartsWith(prefix)).ToListAsync(ct);
-            foreach (var child in nested)
+            var children = await _dbContext.MediaSources.Where(s => s.FullPath.StartsWith(prefix)).ToListAsync(ct);
+            foreach (var child in children)
             {
                 var target = SourcePresence.Rebase(child.FullPath, oldPath, newPath)!;
                 if (target == child.FullPath || await _dbContext.MediaSources.AnyAsync(s => s.FullPath == target, ct))
                     continue;
                 child.EntryFilePath = SourcePresence.Rebase(child.EntryFilePath, oldPath, newPath);
                 child.FullPath = target;
+                nested++;
             }
         }
 
+        if (state == null && nested == 0) return null;
         await _dbContext.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        return source.Classify(source.MediaBase != null, hasPending);
+        if (nested > 0)
+            Log.Information("文件夹改名，其中 {Count} 条来源记录跟随到新路径: {OldPath} -> {NewPath}",
+                nested, oldPath, newPath);
+        return state;
     }
 
     /// <summary>来源路径确认已不存在。所在监控目录离线或为空时不算。</summary>
@@ -131,9 +151,11 @@ public class SourceService
 
     /// <summary>
     /// 把已入库媒体的来源记录改到新路径，并替换新路径上尚未入库的记录（连同它的待确认结果）。
-    /// 调用方须在同一事务内确认原路径已不存在。
+    /// 原路径确认已不存在、入口文件确实可用，都由调用方在事务开始之前核对好，这里不访问文件系统。
     /// </summary>
-    internal async Task RelinkAsync(MediaSource moved, MediaSource? replaced, MediaSource target, CancellationToken ct)
+    /// <param name="entry">改到新路径后使用的入口文件，见 <see cref="SourcePresence.ResolveEntry"/>。</param>
+    internal async Task RelinkAsync(MediaSource moved, MediaSource? replaced, MediaSource target, string? entry,
+        CancellationToken ct)
     {
         if (replaced != null)
         {
@@ -143,8 +165,7 @@ public class SourceService
             await _dbContext.SaveChangesAsync(ct);
         }
 
-        var oldPath = moved.FullPath;
-        moved.EntryFilePath = SourcePresence.Rebase(moved.EntryFilePath, oldPath, target.FullPath) ?? target.EntryFilePath;
+        moved.EntryFilePath = entry;
         moved.FullPath = target.FullPath;
         moved.IsFolder = target.IsFolder;
         moved.MarkImported();
