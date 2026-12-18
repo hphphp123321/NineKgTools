@@ -20,9 +20,9 @@ internal sealed class SearchRequest(GlobalSearchOptions options, Config config)
 
     public bool Includes(SearchEntityTypes type) => (Types & type) != 0;
 
-    public object CacheKey(long revision) => new
+    public object CacheKey() => new
     {
-        revision, Query = Vectors == null ? Query.ToUpperInvariant() : Query, Types, Limit, Minimum,
+        Query = Vectors == null ? Query.ToUpperInvariant() : Query, Types, Limit, Minimum,
         Categories = string.Join(',', Categories), Tags = string.Join(',', Tags), RequireAllTags, Rating,
         Highlight, Vectors, Matching.EnableFuzzyMatching, Matching.EnableNormalizedMatching,
         Matching.EnableContainsMatching, Matching.SimilarityThreshold, Matching.MaxMatchResults

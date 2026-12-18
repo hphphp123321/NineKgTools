@@ -1,7 +1,6 @@
 ﻿using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services.Images;
-using NineKgTools.Core.Services.Search;
 using Microsoft.EntityFrameworkCore;
 using X.PagedList;
 using X.PagedList.Extensions;
@@ -12,20 +11,17 @@ public class CreatorService
 {
     private readonly MediaDbContext _dbContext;
     private readonly ImageService _imageService;
-    private readonly SearchCacheManager _searchCache;
 
-    public CreatorService(MediaDbContext dbContext, ImageService imageService, SearchCacheManager searchCache)
+    public CreatorService(MediaDbContext dbContext, ImageService imageService)
     {
         _dbContext = dbContext;
         _imageService = imageService;
-        _searchCache = searchCache;
     }
 
     private async Task SaveChangesAsync()
     {
-        var count = await _dbContext.SaveChangesAsync();
+        await _dbContext.SaveChangesAsync();
         if (_dbContext.Database.CurrentTransaction != null) return;
-        if (count > 0) _searchCache.ClearAll();
         await _imageService.StoreDeferredImagesAsync(allowNetwork: true);
     }
 

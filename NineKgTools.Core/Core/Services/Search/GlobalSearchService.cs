@@ -32,8 +32,7 @@ public sealed class GlobalSearchService(Config config, SearchCacheManager cache,
             await _slots.WaitAsync(ct);
             try
             {
-                var revision = cache.Revision;
-                var result = cache.Find(request, revision);
+                var result = cache.Find(request, out var revision);
                 if (result == null)
                 {
                     await using var scope = scopes.CreateAsyncScope();

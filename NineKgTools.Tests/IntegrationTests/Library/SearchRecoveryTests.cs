@@ -27,6 +27,29 @@ public class SearchRecoveryTests : VectorLibraryFixture
     private Task<GlobalSearchResult> SearchAsync(GlobalSearchOptions options, CancellationToken ct = default) =>
         Root.GetRequiredService<GlobalSearchService>().SearchAsync(options, ct);
 
+    [Fact]
+    public async Task IndependentVectorStore_RepairAndRemovalInvalidateSemanticResults()
+    {
+        await using var server = await StartAsync((_, _) => Task.FromResult(Valid()));
+        var album = Audio("other.mp3", "Comet");
+        await SaveAsync(album);
+        var writer = new VectorService(Config.Ai.Vector.Db);
+        var record = (await writer.GetMediaVectorByMediaIdAsync(album.Id))!;
+        await writer.DeleteMediaVectorAsync(record.Id);
+        Assert.Empty((await SearchAsync(Options())).MediaResults);
+
+        var text = Options() with { Query = "Comet", EnableVectorSearch = false };
+        Assert.Single((await SearchAsync(text)).MediaResults);
+        await writer.PublishMediaAsync(record, () => Task.FromResult(true), CancellationToken.None);
+        var cache = Root.GetRequiredService<SearchCacheManager>();
+        Assert.NotNull(cache.Find(new SearchRequest(text, Config), out _));
+        var repaired = await SearchAsync(Options());
+        Assert.Equal(SearchMode.Hybrid, repaired.Mode);
+        Assert.Equal(album.Id, Assert.Single(repaired.MediaResults).Entity.Id);
+        await writer.DeleteMediaVectorAsync(record.Id);
+        Assert.Empty((await SearchAsync(Options())).MediaResults);
+    }
+
     [Theory]
     [InlineData("disconnect")]
     [InlineData("timeout")]
@@ -313,6 +336,6 @@ public class SearchRecoveryTests : VectorLibraryFixture
         Assert.Null(Assert.Single((await SearchAsync(explicitOptions)).MediaResults).Highlight);
         var cache = Root.GetRequiredService<SearchCacheManager>();
         Config.Search.TextSearch.EnableHighlighting = true;
-        Assert.Null(cache.Find(new SearchRequest(explicitOptions, Config), cache.Revision));
+        Assert.Null(cache.Find(new SearchRequest(explicitOptions, Config), out _));
     }
 }

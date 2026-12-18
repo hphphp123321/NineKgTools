@@ -140,7 +140,6 @@ public partial class MediaService
             }
         }
 
-        _searchCache.ClearAll();
         await _imageService.StoreDeferredImagesAsync(allowNetwork: false);
         await _index.AfterCommitAsync(current.Id);
         return new MediaEdit(_dbContext.Entry(current));

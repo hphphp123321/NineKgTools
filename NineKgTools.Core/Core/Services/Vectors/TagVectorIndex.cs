@@ -3,12 +3,11 @@ using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Models.Vectors;
 using NineKgTools.Core.Services.Configs;
-using NineKgTools.Core.Services.Search;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Vectors;
 
-public sealed class TagVectorIndex(MediaDbContext db, Config config, SearchCacheManager searches,
+public sealed class TagVectorIndex(MediaDbContext db, Config config,
     VectorService? store = null, VectorEmbeddingService? embeddings = null)
 {
     internal bool Enabled => config.Ai is { UseAi: true, Vector.Enable: true, Vector.Tag.Enable: true };
@@ -94,7 +93,6 @@ public sealed class TagVectorIndex(MediaDbContext db, Config config, SearchCache
             return latest != null && latest.TopTag?.Id == record.TopTagId && BuildText(latest) == text;
         }
         if (!await store.PublishTagAsync(record, IsCurrent, ct)) return false;
-        searches.ClearAll();
         return true;
     }
 

@@ -3,22 +3,13 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Tags;
 using Microsoft.EntityFrameworkCore;
-using NineKgTools.Core.Services.Search;
 using NineKgTools.Core.Services.Vectors;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Tags;
 
-public sealed class TagService(MediaDbContext context, TagMatchingService matching, TagVectorIndex vectors,
-    SearchCacheManager searches)
+public sealed class TagService(MediaDbContext context, TagMatchingService matching, TagVectorIndex vectors)
 {
-    private async Task SaveChangesAsync()
-    {
-        // 媒体入库事务由外层在提交后统一失效。独立标签编辑在本次保存后生效。
-        if (await context.SaveChangesAsync() > 0 && context.Database.CurrentTransaction == null)
-            searches.ClearAll();
-    }
-
     public async Task<List<Tag>> GetByIdsAsync(IEnumerable<int> ids)
     {
         var keys = ids.ToArray();
@@ -65,7 +56,7 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
     public async Task<TopTag> AddTopTagAsync(TopTag topTag)
     {
         await context.TopTags.AddAsync(topTag);
-        await SaveChangesAsync();
+        await context.SaveChangesAsync();
 
         Log.Information("添加新的顶层标签：{TopTagName}", topTag.Name);
         return topTag;
@@ -84,7 +75,7 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
         }
 
         context.TopTags.Remove(dbTopTag);
-        await SaveChangesAsync();
+        await context.SaveChangesAsync();
         
         Log.Information("删除顶层标签：{TopTagName}", topTag.Name);
     }
@@ -103,7 +94,7 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
 
         dbTopTag.Name = topTag.Name;
 
-        await SaveChangesAsync();
+        await context.SaveChangesAsync();
 
         Log.Information("更新顶层标签：{TopTagName}", topTag.Name);
     }
@@ -125,7 +116,7 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
         tag.TopTag = dbTopTag;
 
         await context.Tags.AddAsync(tag);
-        await SaveChangesAsync();
+        await context.SaveChangesAsync();
 
         await vectors.AfterCommitAsync(tag.Id);
 
@@ -146,7 +137,7 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
         }
 
         context.Tags.Remove(dbTag);
-        await SaveChangesAsync();
+        await context.SaveChangesAsync();
         await vectors.AfterDeleteAsync(tag.Id);
 
         Log.Information("删除标签：{TagName}", tag.Name);
@@ -167,7 +158,7 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
         dbTag.Description = tag.Description;
         dbTag.TopTag = parent;
 
-        await SaveChangesAsync();
+        await context.SaveChangesAsync();
 
         await vectors.AfterCommitAsync(dbTag.Id);
 

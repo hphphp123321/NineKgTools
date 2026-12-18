@@ -1,4 +1,3 @@
-using System;
 using Microsoft.Extensions.Caching.Memory;
 using NineKgTools.Core.Models.Search;
 using NineKgTools.Core.Models.Tags;
@@ -7,27 +6,56 @@ using NineKgTools.Core.Services.Configs;
 
 namespace NineKgTools.Core.Services.Search;
 
-public sealed class SearchCacheManager(IMemoryCache cache, Config config)
+internal readonly record struct SearchVersion(long Library, long? Vectors);
+
+public sealed class SearchCacheManager(IMemoryCache cache, Config config) : IDisposable
 {
-    private long _revision;
-    internal long Revision => Interlocked.Read(ref _revision);
+    private sealed record Entry(SearchVersion Version, GlobalSearchResult Result);
 
-    public void ClearAll() => Interlocked.Increment(ref _revision);
+    private readonly Lock _gate = new();
+    private readonly SqliteChangeMonitor _library = new();
+    private readonly SqliteChangeMonitor _vectors = new();
 
-    internal GlobalSearchResult? Find(SearchRequest request, long revision) =>
-        config.Search.EnableSearchCache && revision == Revision &&
-        cache.TryGetValue<GlobalSearchResult>(request.CacheKey(revision), out var cached) && cached != null
-            ? Copy(cached, request.Query) : null;
-
-    internal void Store(SearchRequest request, GlobalSearchResult result, long revision)
+    private SearchVersion? ReadVersion(SearchRequest request)
     {
-        if (!config.Search.EnableSearchCache || revision != Revision || result.Mode == SearchMode.TextFallback ||
-            !string.IsNullOrEmpty(result.ErrorMessage) || config.Search.CacheExpirationMinutes <= 0) return;
+        if (!config.Search.EnableSearchCache || config.Search.CacheExpirationMinutes <= 0) return null;
+        if (_library.Read(config.Database.GetConnectionString()) is not long library) return null;
+        if (request.Vectors == null) return new(library, null);
+        return _vectors.Read(config.Ai.Vector.Db.ConnectionString) is long vectors ? new(library, vectors) : null;
+    }
 
-        cache.Set(request.CacheKey(revision), Copy(result, request.Query), new MemoryCacheEntryOptions
+    internal GlobalSearchResult? Find(SearchRequest request, out SearchVersion? version)
+    {
+        lock (_gate) version = ReadVersion(request);
+        if (version == null || !cache.TryGetValue<Entry>(request.CacheKey(), out var entry) ||
+            entry == null || entry.Version != version) return null;
+        return Copy(entry.Result, request.Query);
+    }
+
+    internal void Store(SearchRequest request, GlobalSearchResult result, SearchVersion? version)
+    {
+        if (version == null || result.Mode == SearchMode.TextFallback || !string.IsNullOrEmpty(result.ErrorMessage))
+            return;
+
+        var entry = new Entry(version.Value, Copy(result, request.Query));
+        lock (_gate)
         {
-            SlidingExpiration = TimeSpan.FromMinutes(config.Search.CacheExpirationMinutes), Size = 1
-        });
+            // 读取和嵌入请求可能跨过另一个进程的提交。迟到结果不能覆盖新快照。
+            if (ReadVersion(request) != version) return;
+            cache.Set(request.CacheKey(), entry, new MemoryCacheEntryOptions
+            {
+                SlidingExpiration = TimeSpan.FromMinutes(config.Search.CacheExpirationMinutes), Size = 1
+            });
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _library.Dispose();
+            _vectors.Dispose();
+        }
     }
 
     private static GlobalSearchResult Copy(GlobalSearchResult result, string query)
@@ -63,8 +91,4 @@ public sealed class SearchCacheManager(IMemoryCache cache, Config config)
             MatchDetails = item.MatchDetails,
             Highlight = item.Highlight
         }).ToList();
-
-    /// <summary>
-    /// 生成缓存键
-    /// </summary>
 }

@@ -3,7 +3,6 @@ using Microsoft.Extensions.Caching.Memory;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Services.Configs;
-using NineKgTools.Core.Services.Search;
 using NineKgTools.Core.Services.Tags;
 using Xunit;
 using MatchType = NineKgTools.Core.Models.Tags.MatchType;
@@ -49,7 +48,7 @@ public class TagMatchingServiceTests : IDisposable
         InitializeTestData();
         
         // 创建映射服务
-        _mappingService = new TagMappingService(_context, new SearchCacheManager(_cache, _config));
+        _mappingService = new TagMappingService(_context);
         
         // 创建服务
         _service = new TagMatchingService(_context, _config, _mappingService);

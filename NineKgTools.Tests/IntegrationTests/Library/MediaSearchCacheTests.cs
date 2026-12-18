@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
@@ -35,7 +36,7 @@ public class MediaSearchCacheTests : LibraryFixture
     {
         const string first = "Before", second = "Renamed";
         Assert.Empty(await SearchAsync(first));
-        Assert.NotNull(Cache.Find(Request(Options(first)), Cache.Revision));
+        Assert.NotNull(Cache.Find(Request(Options(first)), out _));
         var album = Audio("music.mp3", first);
         await SaveAsync(album);
         Assert.IsType<AudioMedia>(Assert.Single(await SearchAsync(first)).Entity);
@@ -51,6 +52,58 @@ public class MediaSearchCacheTests : LibraryFixture
         Assert.IsType<GameMedia>(Assert.Single(await SearchAsync(second)).Entity);
         await Media.RunAsync(s => s.RemoveMediaAsync(album.Id));
         Assert.Empty(await SearchAsync(second));
+    }
+
+    [Fact]
+    public async Task IndependentConnection_OnlyCommittedChangesExpireCachedHitsAndMisses()
+    {
+        var album = Audio("outside.mp3", "Original");
+        await SaveAsync(album);
+        Assert.Single(await SearchAsync("Original"));
+        Assert.Empty(await SearchAsync("Renamed"));
+
+        var config = Root.GetRequiredService<Config>();
+        await using var writer = new SqliteConnection(config.Database.GetConnectionString());
+        await writer.OpenAsync();
+        await using var command = writer.CreateCommand();
+        command.CommandText = "UPDATE Medias SET Title = 'Renamed' WHERE Id = $id";
+        command.Parameters.AddWithValue("$id", album.Id);
+        await using (var transaction = writer.BeginTransaction())
+        {
+            command.Transaction = transaction;
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+            Assert.Single(await SearchAsync("Original"));
+            await transaction.RollbackAsync();
+        }
+        Assert.NotNull(Cache.Find(Request(Options("Original")), out _));
+
+        command.Transaction = null;
+        Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        Assert.Empty(await SearchAsync("Original"));
+        Assert.Equal(album.Id, Assert.Single(await SearchAsync("Renamed")).Entity.Id);
+        command.CommandText = "DELETE FROM Medias WHERE Id = $id";
+        Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        Assert.Empty(await SearchAsync("Renamed"));
+    }
+
+    [Fact]
+    public async Task MissingLibrary_BypassesCacheWithoutCreatingFilesOrReusingOldVersions()
+    {
+        await SaveAsync(Audio("song.mp3", "Song"));
+        var request = Request(Options("Song"));
+        Assert.Single(await SearchAsync("Song"));
+        var cached = Cache.Find(request, out var version);
+        Assert.NotNull(cached);
+        var config = Root.GetRequiredService<Config>();
+        var original = config.Database.Path;
+        config.Database.Path = Path.Combine(Folder, "offline.db");
+        Assert.Null(Cache.Find(request, out var unavailable));
+        Assert.Null(unavailable);
+        Assert.False(File.Exists(config.Database.Path));
+        config.Database.Path = original;
+        Cache.Store(request, cached, version);
+        Assert.Null(Cache.Find(request, out _));
+        Assert.Single(await SearchAsync("Song"));
     }
 
     [Fact]
@@ -78,7 +131,7 @@ public class MediaSearchCacheTests : LibraryFixture
         Assert.Equal(new SearchHighlight(0, 5), second.Highlight);
         second.Highlight = null;
         second.Entity.AliasTitles.Add("draft");
-        var cached = Cache.Find(Request(Options("STORY")), Cache.Revision);
+        var cached = Cache.Find(Request(Options("STORY")), out _);
         Assert.Equal("STORY", cached!.Query);
         Assert.Equal(0, cached.ElapsedMilliseconds);
         var item = Assert.Single(cached.MediaResults);
@@ -95,20 +148,26 @@ public class MediaSearchCacheTests : LibraryFixture
         var tag = await tags.RunAsync(s => s.AddTagAsync(new Tag { Name = "Tag", TopTag = group }));
         var options = new GlobalSearchOptions { Query = "New name" };
         var empty = new GlobalSearchResult { Query = options.Query };
-        Cache.Store(Request(options), empty, Cache.Revision);
+        void Prime()
+        {
+            Cache.Find(Request(options), out var version);
+            Cache.Store(Request(options), empty, version);
+            Assert.NotNull(Cache.Find(Request(options), out _));
+        }
+        Prime();
         tag.Name = options.Query;
         await tags.RunAsync(s => s.UpdateTagAsync(tag));
-        Assert.Null(Cache.Find(Request(options), Cache.Revision));
-        Cache.Store(Request(options), empty, Cache.Revision);
+        Assert.Null(Cache.Find(Request(options), out _));
+        Prime();
         await creators.RunAsync(s => s.CreateCreatorAsync(options.Query));
-        Assert.Null(Cache.Find(Request(options), Cache.Revision));
-        Cache.Store(Request(options), empty, Cache.Revision);
+        Assert.Null(Cache.Find(Request(options), out _));
+        Prime();
         await creators.RunAsync(s => s.CreateCircleAsync(options.Query));
-        Assert.Null(Cache.Find(Request(options), Cache.Revision));
+        Assert.Null(Cache.Find(Request(options), out _));
     }
 
     [Fact]
-    public void LateResultsCannotRepublishAnInvalidatedEntry()
+    public async Task LateResultsCannotRepublishAnInvalidatedEntry()
     {
         var options = Options("Story");
         var result = new GlobalSearchResult
@@ -117,18 +176,18 @@ public class MediaSearchCacheTests : LibraryFixture
             TagResults = [new() { Entity = new Tag { Id = 21, Name = "Tag", TopTag = new TopTag { Name = "Group" } } }],
             CircleResults = [new() { Entity = new Circle { Id = 30, Name = "Studio", Medias = [Audio("a.mp3", "Story")] } }]
         };
-        var revision = Cache.Revision;
+        Cache.Find(Request(options), out var revision);
         Cache.Store(Request(options), result, revision);
         result.TagResults[0].Entity.TopTag.Name = "Changed";
         result.CreatorResults[0].Entity.Types.Clear();
         result.CircleResults[0].Entity.Medias.Clear();
-        var copy = (Cache.Find(Request(options), Cache.Revision))!;
+        var copy = (Cache.Find(Request(options), out _))!;
         Assert.Equal("Group", copy.TagResults[0].Entity.TopTag.Name);
         Assert.Equal(13, copy.CreatorResults[0].Entity.Id);
         Assert.Single(copy.CreatorResults[0].Entity.Types);
         Assert.Single(copy.CircleResults[0].Entity.Medias);
-        Cache.ClearAll();
+        await SaveAsync(Audio("new.mp3", "New"));
         Cache.Store(Request(options), copy, revision);
-        Assert.Null(Cache.Find(Request(options), Cache.Revision));
+        Assert.Null(Cache.Find(Request(options), out _));
     }
 }

@@ -2,22 +2,15 @@ using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Tags;
 using Serilog;
-using NineKgTools.Core.Services.Search;
 
 namespace NineKgTools.Core.Services.Tags;
 
 /// <summary>
 /// 标签映射服务实现
 /// </summary>
-public sealed class TagMappingService(MediaDbContext context, SearchCacheManager searches)
+public sealed class TagMappingService(MediaDbContext context)
 {
     private readonly MediaDbContext _context = context;
-
-    private async Task SaveMappingsAsync()
-    {
-        await _context.SaveChangesAsync();
-        searches.ClearAll();
-    }
 
     /// <summary>
     /// 添加标签映射
@@ -53,7 +46,7 @@ public sealed class TagMappingService(MediaDbContext context, SearchCacheManager
         };
         
         _context.TagMappings.Add(mapping);
-        await SaveMappingsAsync();
+        await _context.SaveChangesAsync();
         
         Log.Information("添加标签映射: {Source} -> {Target}", sourceName, targetTag.Name);
         
@@ -103,7 +96,7 @@ public sealed class TagMappingService(MediaDbContext context, SearchCacheManager
         existing.Priority = mapping.Priority;
         existing.UpdatedAt = DateTime.UtcNow;
         
-        await SaveMappingsAsync();
+        await _context.SaveChangesAsync();
         
         Log.Information("更新标签映射 ID {Id}: {Source}", id, mapping.SourceName);
         
@@ -124,7 +117,7 @@ public sealed class TagMappingService(MediaDbContext context, SearchCacheManager
         }
         
         _context.TagMappings.Remove(mapping);
-        await SaveMappingsAsync();
+        await _context.SaveChangesAsync();
         
         Log.Information("删除标签映射 ID {Id}: {Source}", id, mapping.SourceName);
         
@@ -222,7 +215,7 @@ public sealed class TagMappingService(MediaDbContext context, SearchCacheManager
         mapping.IsActive = !mapping.IsActive;
         mapping.UpdatedAt = DateTime.UtcNow;
         
-        await SaveMappingsAsync();
+        await _context.SaveChangesAsync();
         
         Log.Information("切换标签映射状态 ID {Id}: IsActive = {IsActive}", id, mapping.IsActive);
         
@@ -246,7 +239,7 @@ public sealed class TagMappingService(MediaDbContext context, SearchCacheManager
         mapping.Priority = priority;
         mapping.UpdatedAt = DateTime.UtcNow;
         
-        await SaveMappingsAsync();
+        await _context.SaveChangesAsync();
         
         Log.Information("更新标签映射优先级 ID {Id}: Priority = {Priority}", id, priority);
         
@@ -305,7 +298,7 @@ public sealed class TagMappingService(MediaDbContext context, SearchCacheManager
             imported++;
         }
         
-        await SaveMappingsAsync();
+        await _context.SaveChangesAsync();
         
         Log.Information("导入 {Count} 个标签映射", imported);
         
@@ -392,7 +385,7 @@ public sealed class TagMappingService(MediaDbContext context, SearchCacheManager
             .ToListAsync();
         
         _context.TagMappings.RemoveRange(unusedMappings);
-        await SaveMappingsAsync();
+        await _context.SaveChangesAsync();
         
         Log.Information("清理 {Count} 个未使用的标签映射", unusedMappings.Count);
         
