@@ -54,6 +54,32 @@ public class MediaSearchCacheTests : LibraryFixture
         Assert.Empty(await SearchAsync(second));
     }
 
+    // 标题或别名里没有任何可比较的字符（纯符号、韩文、西里尔字母）时，模糊匹配不能让整次搜索失败。
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("♥★")]
+    [InlineData("한국어 제목")]
+    [InlineData("Война и мир")]
+    public async Task TextWithoutComparableCharacters_DoesNotBreakFuzzySearch(string text)
+    {
+        var odd = Audio("odd.mp3", text);
+        odd.AliasTitles = [text];
+        await SaveAsync(odd);
+        await SaveAsync(Audio("plain.mp3", "Night Flight"));
+
+        // 查询不是任何标题的子串，走模糊匹配。
+        var fuzzy = await Root.GetRequiredService<GlobalSearchService>().SearchAsync(new GlobalSearchOptions
+        {
+            Query = "Nite Flight", EntityTypes = SearchEntityTypes.Media, MinRelevanceScore = 0.1
+        });
+        Assert.Null(fuzzy.ErrorMessage);
+        Assert.Contains(fuzzy.MediaResults, r => r.Entity.Title == "Night Flight");
+        // 原样的文字仍然能按子串搜到。
+        Assert.Equal(odd.Id, Assert.Single(await SearchAsync(text)).Entity.Id);
+        // 查询本身没有可比较的字符时同样不报错。
+        Assert.Empty(await SearchAsync("※※"));
+    }
+
     [Fact]
     public async Task IndependentConnection_OnlyCommittedChangesExpireCachedHitsAndMisses()
     {
