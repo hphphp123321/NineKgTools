@@ -147,7 +147,8 @@ public sealed class DatabaseMigrationTests : IDisposable
         await db.Database.ExecuteSqlRawAsync("UPDATE MediaFavorite SET CreatedTime = '2003-02-01 12:00:00' || '.' || MediaBaseId");
         var before = await FavoriteTimes(db);
         Assert.Equal(18, before.Count);
-        Assert.Equal(MigrationOutcome.Baselined, await EnsureSchemaAsync(db));
+        // 结构只能认出已含收藏时间的旧版。补登到该版本后，仍要执行其后的数据迁移。
+        Assert.Equal(MigrationOutcome.Migrated, await EnsureSchemaAsync(db));
         Assert.Equal(MigrationOutcome.AlreadyUpToDate, await EnsureSchemaAsync(db));
         Assert.Equal(before, await FavoriteTimes(db));
         Assert.Equal(db.Database.GetMigrations(), await db.Database.GetAppliedMigrationsAsync());
@@ -311,7 +312,7 @@ public sealed class DatabaseMigrationTests : IDisposable
         await using var db = Context();
         await db.Database.EnsureCreatedAsync();
         var before = await Schema(db);
-        Assert.Equal(MigrationOutcome.Baselined, await EnsureSchemaAsync(db));
+        Assert.Equal(MigrationOutcome.Migrated, await EnsureSchemaAsync(db));
         Environment.SetEnvironmentVariable(AutoMigrate, "false");
         Assert.Equal(MigrationOutcome.AlreadyUpToDate, await EnsureSchemaAsync(db));
         Assert.Equal(before, (await Schema(db)).Where(s => !s.Contains("__EFMigrationsHistory")));

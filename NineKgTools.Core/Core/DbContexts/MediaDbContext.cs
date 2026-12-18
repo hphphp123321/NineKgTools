@@ -57,11 +57,9 @@ public partial class MediaDbContext(DbContextOptions<MediaDbContext> options) : 
                 .WithMany(c => c.Medias)
                 .HasForeignKey("CircleId");
 
-            // 设置别名的转换
+            // 别名、链接和附加信息都按 JSON 文本保存，见 JsonColumns
             entity.Property(e => e.AliasTitles)
-                .HasConversion(
-                    v => string.Join(';', v),
-                    v => v.Split(';', StringSplitOptions.RemoveEmptyEntries).ToList())
+                .HasConversion(v => JsonColumns.Write(v), v => JsonColumns.ReadStrings(v))
                 .Metadata.SetValueComparer(new ValueComparer<List<string>>(
                     (l1, l2) => l1.SequenceEqual(l2),
                     l => l.Aggregate(0, (a, s) => HashCode.Combine(a, s.GetHashCode())),
@@ -78,9 +76,7 @@ public partial class MediaDbContext(DbContextOptions<MediaDbContext> options) : 
 
             // 设置Uri类型的Links转换
             entity.Property(e => e.Links)
-                .HasConversion(
-                    v => string.Join(';', v.Select(uri => uri.ToString())),
-                    v => v.Split(';', StringSplitOptions.RemoveEmptyEntries).Select(str => new Uri(str)).ToList())
+                .HasConversion(v => JsonColumns.WriteLinks(v), v => JsonColumns.ReadLinks(v))
                 .Metadata.SetValueComparer(new ValueComparer<List<Uri>>(
                     (l1, l2) => l1.SequenceEqual(l2),
                     l => l.Aggregate(0, (a, uri) => HashCode.Combine(a, uri.GetHashCode())),
@@ -88,12 +84,7 @@ public partial class MediaDbContext(DbContextOptions<MediaDbContext> options) : 
 
             // 设置Dictionary类型的Infos转换
             entity.Property(e => e.Infos)
-                .HasConversion(
-                    v => string.Join(';', v.Select(kv => $"{kv.Key}={kv.Value}")),
-                    v => v.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries)
-                        .Select(str => str.Split(new[] { '=' }, 2))
-                        .Where(parts => parts.Length == 2)
-                        .ToDictionary(parts => parts[0], parts => parts[1]))
+                .HasConversion(v => JsonColumns.Write(v), v => JsonColumns.ReadInfos(v))
                 .Metadata.SetValueComparer(new ValueComparer<Dictionary<string, string>>(
                     (d1, d2) => d1.SequenceEqual(d2),
                     d => d.Aggregate(0,

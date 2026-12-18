@@ -501,22 +501,14 @@ public partial class CreatorsViewModel : PageViewModelBase
         var target = await CreatorMergeDialog.ShowAsync(source, allCreators);
         if (target is null) return;
 
+        DetailSaveError = null;
         try
         {
-            // 获取双方实际媒体 ID
-            var sourceMedias = await _creatorService.RunAsync(service => service.GetCreatorMediasAsync(source.Id));
-            var targetMedias = await _creatorService.RunAsync(service => service.GetCreatorMediasAsync(target.Id));
+            // 作品关联、各类型的职责和文本作者一并转给目标，由 Core 在同一事务内完成
+            await _creatorService.RunAsync(service => service.MergeCreatorsAsync(source.Id, target.Id));
 
-            var unionIds = sourceMedias.Select(m => m.Id)
-                .Concat(targetMedias.Select(m => m.Id))
-                .Distinct()
-                .ToList();
-
-            await _creatorService.RunAsync(service => service.UpdateCreatorMediasAsync(target.Id, unionIds));
-            await _creatorService.RunAsync(service => service.DeleteCreatorAsync(source.Id));
-
-            Log.Information("合并创作者成功: {SourceId}({SourceName}) -> {TargetId}({TargetName}), {Count} 件作品迁移",
-                source.Id, source.Name, target.Id, target.Name, sourceMedias.Count);
+            Log.Information("合并创作者成功: {SourceId}({SourceName}) -> {TargetId}({TargetName})",
+                source.Id, source.Name, target.Id, target.Name);
 
             GoBackToList();
             await LoadAsync();
@@ -524,6 +516,7 @@ public partial class CreatorsViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "合并创作者失败: {SourceId} -> {TargetId}", source.Id, target.Id);
+            DetailSaveError = ex is MediaConflictException ? ex.Message : "合并失败，请稍后重试。";
         }
     }
 
