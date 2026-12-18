@@ -182,6 +182,8 @@ tasks:
   max_concurrent_identification_tasks: 1
 ```
 
+`TagVectorSync` 和 `MediaVectorSync` 通过同一个[参数解析器](../../NineKgTools.Core/Core/Services/Tasks/ScheduledTasks/VectorSyncOptions.cs)处理批量大小、强制更新和孤立向量清理。清理默认关闭。手动运行和定时运行遵循相同的[清理条件](ai-system.md#53-孤立向量清理)。
+
 ## 数据模型
 
 | 类型 | 读取时应关注的字段 |

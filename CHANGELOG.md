@@ -29,6 +29,8 @@
 
 ### Changed
 
+- `MediaVectorSync` 和 `TagVectorSync` 现在会执行 `cleanup_orphans: true`。默认关闭。曾开启此参数的用户请在升级前核对主库和向量库是否配对。详见[清理范围](docs/architecture/ai-system.md#53-孤立向量清理)。
+
 - Web 选择海报、附图和头像后先显示缩略图，保存编辑时才入库。相同内容的海报与头像可以共享记录，附图按作品独立保存。
 - 新图片缓存按内容摘要存放。[缓存清理](docs/reference/config.md#cache_cleanup)只回收可确认归属的文件，旧目录和用户原图保留。仍在引用的过期副本需要能从库内原始字节恢复才会删除。
 
@@ -54,6 +56,8 @@
 
 ### Removed
 
+- 移除 `SearchCacheManager.ClearAll` 与按字符串键直接删除媒体、标签向量的接口。搜索缓存自动核对 SQLite 提交版本，向量删除统一复核主库归属。
+
 - 移除按标题和文件名查找、写入或直接删除图片的服务接口，以及按来源对象删除媒体的重载。扩展请通过媒体或人物、社团的保存流程提交图片，删除媒体传入媒体 ID。
 
 - **破坏性变更**　[搜索 API](docs/development/search-system.md) 统一为 `GlobalSearchService.SearchAsync(options, cancellationToken)`。移除旧策略接口、取消管理器、结果布尔标志和 HTML 高亮片段。调用方读取 `Mode` 和 `Highlight`，捕获取消异常。旧搜索书签的 `filters` 参数改为独立的分类、标签和评分参数。
@@ -64,6 +68,8 @@
 - 删除 `MediaQueryParameters.Category`，单选也使用 `Categories`。媒体向量文本和类型名称由 `MediaVectorIndex` 生成，删除 `MediaService` 上的转发方法。
 
 ### Fixed
+
+- 修复 Web 和桌面端共用数据库时，另一端修改或删除作品、修复向量后仍返回旧搜索结果的问题。
 
 - 修复替换同名图片时误用旧内容、删除作品时误删仍在使用的附图，以及缓存清理失败时原文件已被删除的问题。
 

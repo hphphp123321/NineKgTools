@@ -137,7 +137,7 @@
 
 正式媒体、来源和待入库状态在主库事务中提交。提交后按以下规则处理，图片或向量故障不会重新执行入库，也不会把已确认的作品重新送回待处理列表。
 
-- [搜索缓存](../../NineKgTools.Core/Core/Services/Search/SearchCacheManager.cs)按进程共享版本。提交后立即切换版本，写入新向量后再次切换。较早启动的查询无法把旧结果写入新版本。
+- [搜索缓存](../development/search-system.md#缓存与恢复)在命中和回填前核对 SQLite 提交版本。关键词结果依赖主库，语义结果同时依赖向量库。另一进程新增、改名、删除作品或修复向量后，下一次搜索会重新核对受影响的结果。
 - [图片保存](../../NineKgTools.Core/Core/Services/Images/ImageService.cs)先按实际字节计算 SHA-256。只有远端地址时按完整 URL 匹配。新记录使用随机访问名，保留扩展名。封面与头像可以共用记录，每条附图只属于一部作品。两端在保存编辑时统一提交图片和关联。Web 选图后沿用弹窗缩略图，取消编辑不会留下新记录。
 - [图片恢复](../../NineKgTools.Core/Core/Services/Images/ImageService.Cache.cs)优先读取原路径，有摘要时核对 SHA-256。遇到缺失或损坏时，先尝试库内原始字节和同摘要缓存。允许联网且本地没有可用内容时才尝试 URL。新缓存位于 `Images/sha256/<摘要前两位>/<十六进制摘要>.img`。相同内容只需要一份缓存。媒体提交后，先写同目录临时文件，再原子替换目标并核对原记录后更新引用。写缓存失败时仍可返回本次已读到的字节。
 - 删除作品时先解除附图归属，再在同一事务删除作品。其他作品或头像仍可引用旧记录。[定时清理](../../NineKgTools.Core/Core/Services/Images/ImageService.Maintenance.cs)只删除已无附图、封面、社团头像或人物头像引用的行。语句提交后才回收受管文件，删除前再次核对引用。保留规则见[配置参考](../reference/config.md#cache_cleanup)。

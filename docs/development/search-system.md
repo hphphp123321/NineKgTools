@@ -35,14 +35,20 @@ var result = await search.SearchAsync(new GlobalSearchOptions
 
 ## 缓存与恢复
 
-[SearchCacheManager](../../NineKgTools.Core/Core/Services/Search/SearchCacheManager.cs) 以本进程的版本、查询、筛选和有效配置建立缓存键。关键词查询忽略大小写。语义查询保留原始大小写，并区分端点和 API 版本。读写均复制实体，命中时重新计算耗时。主库变更、映射变更和向量发布都会让已有结果失效，迟到的搜索只能写入旧版本。
+[SearchCacheManager](../../NineKgTools.Core/Core/Services/Search/SearchCacheManager.cs) 用查询内容、筛选项和有效配置建立缓存键。关键词查询忽略大小写。语义查询保留原始大小写，并区分端点和 API 版本。读写均复制实体，命中时重新计算耗时。
 
-[VectorEmbeddingService](../../NineKgTools.Core/Core/Services/Vectors/VectorEmbeddingService.cs) 单独缓存有效嵌入。索引更新失败时主库数据依然可查。按需执行 `MediaVectorSync` 或 `TagVectorSync` 补建索引，无需重复导入作品或标签。同一库被多个进程访问时，各自的内存缓存独立失效。
+[SqliteChangeMonitor](../../NineKgTools.Core/Core/Services/Search/SqliteChangeMonitor.cs) 为每个库保留一个专用只读连接，检查 SQLite 的 `PRAGMA data_version`。同一数据库的版本值只能在同一个连接上前后比较。每次重连都会切换本地版本。Web 与桌面端各自保留内存缓存，共享同一份 SQLite 文件时都能观察到对方的提交。
+
+- 关键词查询检查主库。语义查询同时检查主库和向量库，单独补建向量不会冲掉纯关键词结果。
+- 命中前核对版本，写入缓存前再核对。查询期间发生提交时，本次查询仍可返回，但旧结果不会覆盖新快照。主库任意提交都可能使结果失效，包括与当前关键词无关的修改。
+- 版本不可读时跳过缓存。监测连接不会创建缺失的文件。搜索结果在下次查询时更新，已打开的页面不会自动刷新。
+
+[VectorEmbeddingService](../../NineKgTools.Core/Core/Services/Vectors/VectorEmbeddingService.cs) 单独缓存有效嵌入。索引更新失败时主库数据依然可查。可运行 `MediaVectorSync` 或 `TagVectorSync` 补建向量，按需启用[孤立向量清理](../architecture/ai-system.md#53-孤立向量清理)。
 
 ## 验证
 
 ```bash
-dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~SearchRecoveryTests|FullyQualifiedName~MediaSearchCacheTests|FullyQualifiedName~MediaVectorRecoveryTests|FullyQualifiedName~VectorDatabaseTests|FullyQualifiedName~SimpleVectorDbTest|FullyQualifiedName~TagMatchingServiceTests'
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~SearchRecoveryTests|FullyQualifiedName~MediaSearchCacheTests|FullyQualifiedName~MediaVectorRecoveryTests|FullyQualifiedName~VectorCleanupTests|FullyQualifiedName~VectorDatabaseTests|FullyQualifiedName~SimpleVectorDbTest|FullyQualifiedName~TagMatchingServiceTests'
 ```
 
 [搜索恢复测试](../../NineKgTools.Tests/IntegrationTests/Library/SearchRecoveryTests.cs) 在回环地址模拟嵌入端点，使用隔离的 SQLite 主库和真实 sqlite-vec。固定向量可验证距离、排序和恢复行为。真实模型的语义质量需要单独评估。

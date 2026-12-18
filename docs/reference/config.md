@@ -821,6 +821,19 @@ scheduled_tasks:
 | `TagVectorSync` | 标签向量同步任务 |
 | `MediaVectorSync` | 媒体向量同步任务 |
 
+#### 向量同步参数
+
+[媒体和标签向量同步](../architecture/ai-system.md#53-孤立向量清理)分别读取自己任务下的 `parameters`。
+
+| 参数 | 默认行为 | 取值与限制 |
+|---|---|---|
+| `batch_size` | 采用向量库配置 | 1 到 1000 的整数 |
+| `force_update` | `false` | 开启后强制走生成流程，可复用嵌入缓存 |
+| `cleanup_orphans` | `false` | 开启后，仅在全量同步成功且没有检测到中途变更时回收失去归属的向量 |
+| `media_type` | `All` | 仅媒体任务可用。选用 `Audio`、`Video`、`Game`、`Picture`、`Text` 时须关闭清理 |
+
+**升级提示**　此前被忽略的 `cleanup_orphans: true` 现在会生效。开启前请核对媒体主库和向量库的配对关系。若主库来自较早的备份，请先关闭清理并确认恢复结果。
+
 ### retry_count
 
 - **类型**: `int`
@@ -976,7 +989,7 @@ scheduled_tasks:
 
 - **类型**: `bool`
 - **默认值**: `true`
-- **说明**: 是否启用搜索缓存以提高性能
+- 开启后，在[复用缓存](../development/search-system.md#缓存与恢复)前核对主库提交版本。语义搜索还会核对向量库。无法读取版本时跳过缓存。
 - **使用位置**: 搜索服务
 - **示例**:
   ```yaml
