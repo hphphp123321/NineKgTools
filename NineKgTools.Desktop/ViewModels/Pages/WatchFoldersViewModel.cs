@@ -224,7 +224,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
             var options = _config.Identification?.ToIdentificationOptions() ?? new IdentificationOptions();
             options.SkipCache = true;
             var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(item.Path, options, startMonitoringAfterCompletion: false));
-            StatusMessage = $"已开始重新扫描：{item.FolderName}（任务 {taskId}，强制刷新）";
+            StatusMessage = $"已开始重新扫描：{item.FolderName}（任务 {taskId}）。未入库的来源会忽略缓存重新查询，已入库的作品保持不变、只补回缺失的图片";
             Log.Information("Rescan (SkipCache=true)：{Path}, TaskId={TaskId}", item.Path, taskId);
         }
         catch (Exception ex)

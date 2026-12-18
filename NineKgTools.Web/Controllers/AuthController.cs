@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using NineKgTools.Auth;
 
 namespace NineKgTools.Controllers;
@@ -11,7 +12,10 @@ namespace NineKgTools.Controllers;
 [Route("api/[controller]")]
 public sealed class AuthController(AuthService authService) : ControllerBase
 {
+    public const string LoginRateLimit = "login";
+
     [HttpPost("login")]
+    [EnableRateLimiting(LoginRateLimit)]
     public async Task<IActionResult> Login([FromForm] string username, [FromForm] string password, [FromForm] bool rememberMe = false)
     {
         var user = await authService.ValidateCredentialsAsync(username, password);
@@ -24,7 +28,8 @@ public sealed class AuthController(AuthService authService) : ControllerBase
         {
             new(ClaimTypes.Name, user.Username),
             new(ClaimTypes.NameIdentifier, user.Id.ToString()),
-            new(ClaimTypes.Role, "User")
+            new(ClaimTypes.Role, "User"),
+            new(AuthService.SessionStampClaim, AuthService.SessionStamp(user))
         };
 
         var claimsIdentity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);

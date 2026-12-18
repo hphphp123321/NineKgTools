@@ -6,8 +6,12 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.HostFiles;
 using MudBlazor.Services;
 using Hangfire;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
-using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.RateLimiting;
+using System.Threading.RateLimiting;
+using NineKgTools.Controllers;
 using Microsoft.AspNetCore.Components.Authorization;
 using MudBlazor;
 using NineKgTools;
@@ -41,9 +45,19 @@ builder.Services.AddTaskWorkers("NineKgTools", config.Tasks);
 
 builder.Services.AddControllers();
 
-builder.Services.AddScoped(sp => new HttpClient
+// 登录 Cookie 的加密密钥随数据库目录保存。重建容器或重装程序后，已登录的浏览器不必重新登录。
+builder.Services.AddDataProtection()
+    .SetApplicationName("NineKgTools")
+    .PersistKeysToFileSystem(new DirectoryInfo(
+        Path.Combine(Path.GetDirectoryName(Path.GetFullPath(config.Database.Path))!, "keys")));
+
+// 系统只有一个账号。按来源地址限制登录尝试的频率，反向代理后的访问者共用同一额度。
+builder.Services.AddRateLimiter(options =>
 {
-    BaseAddress = new Uri(sp.GetService<NavigationManager>()!.BaseUri)
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy(AuthController.LoginRateLimit, http => RateLimitPartition.GetFixedWindowLimiter(
+        http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromMinutes(1) }));
 });
 
 builder.Services.AddFileExplorer();
@@ -68,6 +82,16 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
         options.LogoutPath = "/api/auth/logout";
         options.ExpireTimeSpan = TimeSpan.FromDays(1); // 默认1天
         options.SlidingExpiration = true;
+
+        // 密钥落盘之后，Cookie 不会再因为重启或重建容器而失效，所以要自己核对它是否仍然有效：
+        // 改过密码或用户名、账号被重建之后，此前在其他浏览器登录的会话一并作废。
+        options.Events.OnValidatePrincipal = async context =>
+        {
+            var auth = context.HttpContext.RequestServices.GetRequiredService<AuthService>();
+            if (context.Principal != null && await auth.IsSessionCurrentAsync(context.Principal)) return;
+            context.RejectPrincipal();
+            await context.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+        };
 
         // API请求未认证时返回401，而不是重定向到登录页
         options.Events.OnRedirectToLogin = context =>
@@ -125,6 +149,7 @@ app.UseAntiforgery();
 // 认证和授权中间件
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 
 // 控制器路由必须在 Blazor 组件之前
 app.MapControllers();
@@ -136,8 +161,9 @@ app.MapHealthChecks("/healthz").AllowAnonymous();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
-// 用于调试
-app.UseHangfireDashboard();
+// 任务面板与应用共用登录。清空 Hangfire 默认的“仅本机请求”过滤器，统一由端点授权判断，
+// 这样反向代理后的访问者不会被当成本机，远程登录的管理员也能打开面板。
+app.MapHangfireDashboard("/hangfire", new DashboardOptions { Authorization = [] }).RequireAuthorization();
 
 // 数据库 schema 迁移 + Core 业务初始化（标签/分类/收藏夹/媒体源/向量库等）
 // 全部分支逻辑见 NineKgTools.Core.Hosting.AppBootstrap.RunStartupAsync 与 MediaDbContextMigrator.EnsureSchemaAsync

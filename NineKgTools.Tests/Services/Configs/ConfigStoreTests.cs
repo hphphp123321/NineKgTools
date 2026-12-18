@@ -42,6 +42,46 @@ public sealed class ConfigStoreTests : IDisposable
         Assert.Equal(originalTags, await File.ReadAllTextAsync(store.TagsPath));
     }
 
+    // 配置解析是严格的：文档里多写一个不存在的键，照着抄的用户就无法启动；少写的键则等于没有文档。
+    [Fact]
+    public async Task DocumentedFullExampleIsAcceptedAndListsTheSameSettingsAsTheShippedTemplate()
+    {
+        var doc = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "docs", "config.md"));
+        var section = doc[doc.IndexOf("## 完整配置示例", StringComparison.Ordinal)..];
+        const string fence = "```yaml";
+        var start = section.IndexOf(fence, StringComparison.Ordinal) + fence.Length;
+        var example = section[start..section.IndexOf("\n```", start, StringComparison.Ordinal)];
+
+        Directory.CreateDirectory(Folder);
+        await File.WriteAllTextAsync(Path.Combine(Folder, "config.yaml"), example);
+        var documented = await ConfigStore.OpenAsync(Folder);
+        var defaults = await ConfigStore.OpenAsync(Path.Combine(_root.FullName, "Defaults"));
+
+        // 示例值可以和模板不同（代理、密钥、监控目录都是举例），但设置项本身必须一一对应。
+        Assert.Equal(SettingPaths(await File.ReadAllTextAsync(defaults.ConfigPath)), SettingPaths(example));
+        Assert.Equal(defaults.Current.Tasks.ScheduledTasks.Select(t => (t.Type, t.CronExpression)),
+            documented.Current.Tasks.ScheduledTasks.Select(t => (t.Type, t.CronExpression)));
+    }
+
+    private static string[] SettingPaths(string yaml)
+    {
+        var stream = new YamlDotNet.RepresentationModel.YamlStream();
+        stream.Load(new StringReader(yaml));
+        var paths = new SortedSet<string>(StringComparer.Ordinal);
+        void Walk(YamlDotNet.RepresentationModel.YamlNode node, string prefix)
+        {
+            if (node is not YamlDotNet.RepresentationModel.YamlMappingNode map) return;
+            foreach (var (key, value) in map.Children)
+            {
+                var path = prefix + ((YamlDotNet.RepresentationModel.YamlScalarNode)key).Value;
+                paths.Add(path);
+                Walk(value, path + ".");
+            }
+        }
+        Walk(stream.Documents[0].RootNode, "");
+        return [.. paths];
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("app: {}")]

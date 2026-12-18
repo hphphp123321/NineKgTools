@@ -546,16 +546,16 @@ public partial class MediaPage : ComponentBase
 
     #region UI Helpers
     /// <summary>
-    /// 获取平台对应的Font Awesome图标类名
+    /// 获取平台对应的图标。使用 MudBlazor 自带的图标，页面不再依赖外部 CDN 上的图标字体。
     /// </summary>
-    private string GetPlatformIconClass(Platform platform) => platform switch
+    private static string GetPlatformIcon(Platform platform) => platform switch
     {
-        Platform.Windows => "fa-windows",
-        Platform.Android => "fa-android",
-        Platform.iOS => "fa-apple",
-        Platform.Mac => "fa-apple",
-        Platform.Linux => "fa-linux",
-        _ => "fa-gamepad"
+        Platform.Windows => Icons.Custom.Brands.MicrosoftWindows,
+        Platform.Android => Icons.Material.Filled.Android,
+        Platform.iOS => Icons.Custom.Brands.Apple,
+        Platform.Mac => Icons.Custom.Brands.Apple,
+        Platform.Linux => Icons.Custom.Brands.Linux,
+        _ => Icons.Material.Filled.SportsEsports
     };
 
 

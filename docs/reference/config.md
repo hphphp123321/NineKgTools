@@ -665,6 +665,44 @@ Bangumi 网站配置。
     api_key: your_api_key_here
   ```
 
+### steam
+
+Steam 网站配置。只用于游戏。
+
+#### steam.enable
+
+- **类型**: `bool`
+- **默认值**: 示例配置为 `true`
+- **说明**: 是否启用 Steam 网站识别
+- **使用位置**: Steam 服务
+- **示例**:
+  ```yaml
+  steam:
+    enable: true
+  ```
+
+#### steam.language
+
+- **类型**: `string`
+- **默认值**: `schinese`
+- **说明**: 请求语言，影响名称和描述的本地化。常见值：`schinese`、`english`、`japanese`
+- **示例**:
+  ```yaml
+  steam:
+    language: schinese
+  ```
+
+#### steam.country_code
+
+- **类型**: `string`
+- **默认值**: `us`
+- **说明**: 国家代码，影响价格和发行区域。部分游戏在 `cn` 区未开放，推荐使用 `us`
+- **示例**:
+  ```yaml
+  steam:
+    country_code: us
+  ```
+
 ---
 
 ## files - 文件过滤配置
@@ -791,7 +829,7 @@ scheduled_tasks:
     description: 清理未使用的图片缓存、更新图片哈希值并清理过期文件
   - name: TagVectorSync
     type: TagVectorSync
-    cron: 0 0 */6 * *  # 每6小时执行
+    cron: 0 */6 * * *  # 每6小时执行
     enabled: true
     description: 同步标签数据到向量数据库
     parameters:
@@ -876,7 +914,7 @@ scheduled_tasks:
 
 - **类型**: `bool`
 - **默认值**: `true`
-- 只回收图片缓存目录内超过保留天数的 `ninekg-<GUID>.tmp` 文件。其他目录中的同名文件及通用的 `*.tmp`、`*.cache` 文件保持原样。
+- 只回收图片缓存目录内存在超过 1 天的 `ninekg-<GUID>.tmp` 文件。这类文件是写入中断留下的残片，回收时间固定为 1 天，不受 `max_age_days` 影响（`max_age_days: 0` 时同样会回收）。其他目录中的同名文件及通用的 `*.tmp`、`*.cache` 文件保持原样。
 - **示例**:
   ```yaml
   cache_cleanup:
@@ -1091,17 +1129,6 @@ scheduled_tasks:
   skip_cache: false
   ```
 
-### max_retries
-
-- **类型**: `int`
-- **默认值**: `3`
-- **说明**: 识别失败时的最大重试次数
-- **使用位置**: 媒体识别服务
-- **示例**:
-  ```yaml
-  max_retries: 3
-  ```
-
 ### timeout_seconds
 
 - **类型**: `int`
@@ -1166,6 +1193,17 @@ scheduled_tasks:
 - **示例**:
   ```yaml
   auto_add_to_database: true
+  ```
+
+### pending_retention_days
+
+- **类型**: `int`
+- **默认值**: `30`
+- **说明**: 待入库识别结果的保留天数，`0` 表示永不清理。由定时任务 `PendingIdentificationCleanup` 执行，超期的结果被删除，对应来源回到“待识别”
+- **使用位置**: 待入库清理任务
+- **示例**:
+  ```yaml
+  pending_retention_days: 30
   ```
 
 ---
@@ -1274,6 +1312,7 @@ website:
       - Bangumi
     game:
       - DLsite
+      - Steam
       - Bangumi
     text:
       - Bangumi
@@ -1283,6 +1322,7 @@ website:
     unknown:
       - DLsite
       - Bangumi
+      - Steam
   # Dlsite配置
   dlsite:
     enable: true
@@ -1291,6 +1331,11 @@ website:
   bangumi:
     enable: true
     api_key: your_bangumi_api_key
+  # Steam配置
+  steam:
+    enable: true
+    language: schinese
+    country_code: us
 
 # 文件相关配置
 files:
@@ -1331,7 +1376,7 @@ tasks:
         clean_duplicates: false
     - name: TagVectorSync
       type: TagVectorSync
-      cron: 0 0 */6 * *
+      cron: 0 */6 * * *
       enabled: true
       description: 同步标签数据到向量数据库
       parameters:
@@ -1340,13 +1385,18 @@ tasks:
         cleanup_orphans: false
     - name: MediaVectorSync
       type: MediaVectorSync
-      cron: 0 30 */6 * *
+      cron: 6 */6 * * *
       enabled: true
       description: 同步媒体数据到向量数据库
       parameters:
         batch_size: 100
         force_update: false
         cleanup_orphans: false
+    - name: PendingIdentificationCleanup
+      type: PendingIdentificationCleanup
+      cron: 0 3 * * *
+      enabled: true
+      description: 清理超过保留期限的待入库识别结果
   retry_count: 3
   max_concurrent_identification_tasks: 5
   cache_cleanup:
@@ -1379,12 +1429,12 @@ search:
 # 识别默认配置
 identification:
   skip_cache: false
-  max_retries: 3
   timeout_seconds: 30
   min_similarity: 0.6
   strategy: Auto
   website_priority_override:
   auto_add_to_database: true
+  pending_retention_days: 30
 ```
 
 ---

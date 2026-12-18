@@ -45,7 +45,7 @@ npm run capture
 |---|---|---|
 | `NINEKG_BASE_URL` | `http://127.0.0.1:23333` | 目标服务 baseURL，改了 dotnet 端口也要改这个 |
 | `NT_USER` | `admin` | 登录用户名（对应 `NineKgTools.Web` 的 `NT_USER`） |
-| `NT_PASSWORD` | `admin` | 登录密码 |
+| `NT_PASSWORD` | `admin` | 登录密码。脚本自己启动临时实例时，会把这两个值传给应用用来创建初始账号；复用已在运行的服务时，必须与该服务的账号一致 |
 | `OPENAI_API_KEY` | — | 如果你的 `config.yaml` 里 `api_key` 留空，dotnet 启动需要这个 |
 
 **复用已启动的服务**：如果你本地已经在跑 `dotnet run --project NineKgTools.Web`，
@@ -124,9 +124,10 @@ Blazor Server 的 circuit 建立 + 首次渲染可能比 `waitForBlazor` 的默�
 Error: 登录失败：401 Unauthorized...
 ```
 
-- 确认 `admin/admin` 凭据存在（首次启动会自动创建）
-- 或设置 `NT_USER` / `NT_PASSWORD`
-- 手动登录过一次然后 Web 页面里改过密码？恢复初始密码或导出新 cookie
+- 应用没有固定的默认密码。脚本自己启动实例时会用 `NT_USER` / `NT_PASSWORD`（默认 `admin` / `admin`）创建初始账号，仅用于本机的临时截图实例
+- 复用已在运行的服务：把 `NT_USER` / `NT_PASSWORD` 设成那个服务的账号。未设置过密码的实例，初始密码在它的 `Config/initial-admin-password.txt` 里
+- 数据库里已经有用户时环境变量不会改密码：换一个空数据库，或用现有密码
+- 短时间内失败多次会被限流（每分钟 10 次），等一分钟再试
 
 ### dotnet 启动超时
 
@@ -145,10 +146,11 @@ Error: 等待 NineKgTools.Web 就绪超时（180000ms）
 
 ## CI 集成
 
-v1.0 的 GitHub Actions 里会提供一个 `screenshots.yml`（由 07 号 todo 产出），手动触发 `workflow_dispatch`：
+[`.github/workflows/screenshots.yml`](../../.github/workflows/screenshots.yml) 只能手动触发（`workflow_dispatch`，可指定分支）：
 
-- 安装 .NET 9 SDK + Node 20 + Chromium
-- 启 dotnet → 跑 capture → 把 `docs/assets/screenshots/` 的 diff 通过 `peter-evans/create-pull-request` 开成一个 PR
+- 安装 .NET 10 SDK（版本取自 `global.json`）+ Node 20 + Chromium
+- 用 `docs/assets/seed/demo.db` 作为数据库 → 启 dotnet → 跑 capture
+- `docs/assets/screenshots/` 有变化时直接提交并推送回所选分支（提交信息带 `[skip ci]`），截图同时作为构建产物上传
 
 默认 **不在每次 PR / push 都跑**，因为成本高且容易把无关改动混进截图 diff。
 
@@ -156,4 +158,3 @@ v1.0 的 GitHub Actions 里会提供一个 `screenshots.yml`（由 07 号 todo �
 
 - [Playwright 官方：Screenshots](https://playwright.dev/docs/screenshots)
 - [Playwright 官方：Global setup & teardown](https://playwright.dev/docs/test-global-setup-teardown)
-- 上层 todo：[`docs/todo/05-playwright-screenshots.md`](../../docs/todo/05-playwright-screenshots.md)

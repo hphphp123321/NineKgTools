@@ -8,6 +8,9 @@ internal readonly record struct ImageCleanupResult(int Records, int Files, long 
 
 public sealed partial class ImageService
 {
+    // 临时文件是写入中断留下的残片，正常写入只存在几秒。它和缓存保留天数无关，超过一天即可回收。
+    private static readonly TimeSpan TempFileLifetime = TimeSpan.FromDays(1);
+
     internal async Task<ImageCleanupResult> CleanAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
@@ -24,6 +27,7 @@ public sealed partial class ImageService
 
         var options = config.Tasks.CacheCleanup;
         var cutoff = options.MaxAgeDays > 0 ? DateTime.UtcNow.AddDays(-options.MaxAgeDays) : DateTime.MinValue;
+        var tempCutoff = DateTime.UtcNow - TempFileLifetime;
         var refs = await dbContext.Images.AsNoTracking().Select(i => new { i.Hash, i.File }).ToListAsync(ct);
         var hashes = refs.Select(r => r.Hash).OfType<string>().ToHashSet();
         var paths = refs.Select(r => r.File?.FullName).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -36,7 +40,7 @@ public sealed partial class ImageService
             {
                 if (hash == null)
                 {
-                    if (!options.CleanupTempFiles || file.LastWriteTimeUtc >= cutoff || paths.Contains(file.FullName))
+                    if (!options.CleanupTempFiles || file.LastWriteTimeUtc >= tempCutoff || paths.Contains(file.FullName))
                         continue;
                 }
                 else

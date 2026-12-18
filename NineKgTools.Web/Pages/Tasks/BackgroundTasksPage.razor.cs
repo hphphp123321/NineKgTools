@@ -5,8 +5,8 @@ using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Tasks;
+using NineKgTools.HostFiles;
 using Serilog;
-using System.Diagnostics;
 
 namespace NineKgTools.Pages.Tasks;
 
@@ -17,6 +17,7 @@ public partial class BackgroundTasksPage : ComponentBase, IDisposable
     [Inject] private UnifiedTaskService TaskService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
     [Inject] private IDialogService DialogService { get; set; } = null!;
+    [Inject] private IFileExplorerService FileExplorer { get; set; } = null!;
 
     // 后台任务列表
     private IReadOnlyList<FolderMonitorStatus> _backgroundTasks = [];
@@ -179,32 +180,21 @@ public partial class BackgroundTasksPage : ComponentBase, IDisposable
             : 0;
 
     /// <summary>
-    /// 打开文件夹
+    /// 打开文件夹。只有本机直连时才允许在宿主机上启动资源管理器。
     /// </summary>
-    private Task OpenFolderAsync(string folderPath)
+    private async Task OpenFolderAsync(string folderPath)
     {
+        if (!FileExplorer.IsLocalAccessSupported) return;
         try
         {
-            if (Directory.Exists(folderPath))
-            {
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = folderPath,
-                    UseShellExecute = true
-                });
-            }
-            else
-            {
-                Snackbar.Add("文件夹不存在", Severity.Warning);
-            }
+            var result = await FileExplorer.OpenFolderInExplorerAsync(folderPath);
+            if (!result.Success) Snackbar.Add(result.ErrorMessage ?? "打开文件夹失败", Severity.Warning);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "打开文件夹失败: {Path}", folderPath);
             Snackbar.Add("打开文件夹失败", Severity.Error);
         }
-
-        return Task.CompletedTask;
     }
 
     public void Dispose()

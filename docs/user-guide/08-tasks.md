@@ -98,8 +98,8 @@
 |---|---|---|
 | CacheCleanup | `0 0 * * *`（每日 0 点） | 清未使用的图片缓存 |
 | MediaCleanup | `0 0 4 * *`（每月 4 号 0 点） | 检查疑似缺失的媒体，仅报告并保留记录 |
-| TagVectorSync | `0 0 */6 * *`（每 6 小时） | 标签向量同步 |
-| MediaVectorSync | `0 6 */6 * *`（每 6 小时偏 6 分钟） | 媒体向量同步 |
+| TagVectorSync | `0 */6 * * *`（每 6 小时） | 标签向量同步 |
+| MediaVectorSync | `6 */6 * * *`（每 6 小时偏 6 分钟） | 媒体向量同步 |
 | PendingIdentificationCleanup | `0 3 * * *`（每日 3 点） | 清过期 Pending 识别结果（30 天） |
 
 媒体向量同步默认每批检查 100 条，按媒体编号补齐缺失记录，修复全零或过期向量。只修改评分等非文本字段时可沿用原来的嵌入。某条失败不会打断其他条目，任务结果会显示失败数量。修复服务配置后可再次触发，已成功的媒体无需重新入库。
@@ -111,7 +111,7 @@
 - "立即触发"按钮（不等 cron）
 - "禁用"开关
 
-> 改 cron 表达式或参数要改 `config.yaml` → `tasks.scheduled_tasks`，重启 dotnet 生效。这页面只能开关 / 立即触发，不能改 cron。
+> 在这个页面改开关或 Cron 表达式后点"保存配置"，**立即生效，不需要重启**：被停用或表达式无效的任务会取消调度，改过的任务按新时间调度。任务参数（如 `batch_size`）没有界面，需要改 `config.yaml` → `tasks.scheduled_tasks` 后重启。页面上的输入框只接受五段数字写法；直接写在 `config.yaml` 里的表达式由调度器解析，`0 3 * * MON` 这类带星期、月份名称的写法也可以用，调度器不接受的表达式会在日志里报错并且不调度。
 
 ### 我想看历史失败的任务
 
@@ -135,7 +135,7 @@
 
 收集机制：`IdentificationDiagnosticsContext`（`AsyncLocal<IdentificationDiagnostics?>`），各识别源在关键节点调 `RecordKeywords` / `BeginAttempt` / `RecordCandidates` / `MarkChosen` / `EndAttempt`。
 
-详见 [架构文档 - 识别诊断系统](../../CLAUDE.md#识别诊断系统)。
+详见 [开发者指南 - 识别诊断](../development/README.md#识别诊断)。
 
 </details>
 

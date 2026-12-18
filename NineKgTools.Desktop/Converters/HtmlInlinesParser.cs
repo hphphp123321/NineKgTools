@@ -38,32 +38,6 @@ namespace NineKgTools.Desktop.Converters;
 /// </summary>
 public static class HtmlInlinesParser
 {
-    /// <summary>
-    /// 共享 HttpClient——HtmlInlinesParser 是 static 类，每次 parse 复用同一连接池。
-    /// 15s 超时（DLsite 图片 CDN 通常 1-2s 出来；放宽到 15s 兼容慢网络）。
-    /// 配 SocketsHttpHandler 显式 enable AutomaticDecompression（部分 CDN 返回 gzip）。
-    /// </summary>
-    private static readonly HttpClient _http = CreateHttpClient();
-
-    private static HttpClient CreateHttpClient()
-    {
-        var handler = new SocketsHttpHandler
-        {
-            AutomaticDecompression = System.Net.DecompressionMethods.All,
-            // 跟随 redirects（部分 CDN 会 302）
-            AllowAutoRedirect = true,
-            MaxAutomaticRedirections = 5,
-        };
-        var client = new HttpClient(handler)
-        {
-            Timeout = TimeSpan.FromSeconds(15),
-        };
-        // 默认 UA：DLsite 等部分 CDN 对没 UA 的请求返回 403
-        client.DefaultRequestHeaders.UserAgent.ParseAdd(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 NineKgTools/1.0");
-        return client;
-    }
-
     /// <summary>HTML inline 图片占位 box 尺寸。固定大小避免 InlineUIContainer + 动态 size 导致 TextBlock inline 流不重排（实测 dynamic measure 不冒泡到 TextBlock）。</summary>
     private const double ImageBoxWidth = 240;
     private const double ImageBoxHeight = 180;
@@ -345,66 +319,28 @@ public static class HtmlInlinesParser
 
     private static async Task LoadImageAsync(string url, Image target, TextBlock placeholder)
     {
+        // 下载、大小上限、解码和缓存都在 InlineImageLoader 里，这里只负责把结果放到界面上。
+        var (bitmap, error) = await InlineImageLoader.LoadAsync(url);
         try
         {
-            // 部分 CDN（含 DLsite img.dlsite.jp）对无 Referer 的请求返回 403。
-            // 用 image URL 自身的 origin 作 Referer 通常能通过 hotlink 检查。
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            try
-            {
-                var uri = new Uri(url);
-                req.Headers.Referrer = new Uri($"{uri.Scheme}://{uri.Host}/");
-            }
-            catch { /* URL 解析失败不阻塞请求 */ }
-
-            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
-            if (!resp.IsSuccessStatusCode)
-            {
-                Log.Information("HTML inline 图片 HTTP {Status}：{Url}", (int)resp.StatusCode, url);
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    placeholder.Text = $"🖼 图片加载失败 (HTTP {(int)resp.StatusCode})";
-                });
-                return;
-            }
-
-            await using var stream = await resp.Content.ReadAsStreamAsync();
-            using var ms = new MemoryStream();
-            await stream.CopyToAsync(ms);
-            ms.Position = 0;
-
-            Bitmap bitmap;
-            try { bitmap = new Bitmap(ms); }
-            catch (Exception decodeEx)
-            {
-                Log.Information(decodeEx, "HTML inline 图片解码失败：{Url}", url);
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    placeholder.Text = "🖼 图片解码失败";
-                });
-                return;
-            }
-
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
+                if (bitmap is null)
+                {
+                    placeholder.Text = error ?? "🖼 图片加载失败";
+                    return;
+                }
+
                 target.Source = bitmap;
                 placeholder.IsVisible = false;
                 // Border 是固定尺寸，外层 layout 不需要重排——只让 Image 自己 invalidate
                 target.InvalidateVisual();
             });
-            Log.Debug("HTML inline 图片加载成功：{Url} ({W}x{H})", url, bitmap.PixelSize.Width, bitmap.PixelSize.Height);
         }
         catch (Exception ex)
         {
-            Log.Information(ex, "HTML inline 图片加载异常：{Url}", url);
-            try
-            {
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    placeholder.Text = "🖼 图片加载失败";
-                });
-            }
-            catch { /* UI thread 不可用时静默 */ }
+            // UI thread 不可用（窗口已关闭）时静默
+            Log.Debug(ex, "HTML inline 图片结果未能显示：{Url}", url);
         }
     }
 

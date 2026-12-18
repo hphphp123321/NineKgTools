@@ -40,6 +40,16 @@ public class Circle
         return $"/circle/{Id}";
     }
     
+    /// <summary>入库时遇到已有社团，只补充空缺，保留已维护的名称、别名和描述。</summary>
+    public void Merge(Circle incoming)
+    {
+        AliasNames = AliasNames.Union(incoming.AliasNames.Append(incoming.Name))
+            .Where(alias => !string.IsNullOrWhiteSpace(alias) && alias != Name).ToList();
+        Avatar ??= incoming.Avatar;
+        if (string.IsNullOrWhiteSpace(Description)) Description = incoming.Description;
+        if (string.IsNullOrWhiteSpace(DescriptionTranslated)) DescriptionTranslated = incoming.DescriptionTranslated;
+    }
+
     public void Update(Circle circle)
     {
         Name = circle.Name;

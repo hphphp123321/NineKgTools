@@ -18,6 +18,17 @@ public class CreatorService
         _imageService = imageService;
     }
 
+    // 已有记录的别名里含有传入的名字时视为同一对象，合并后留下的旧名字因此不会再建出重复记录。
+    // 双方别名有交集时沿用原有的匹配规则。
+    private static int? MatchAlias(IEnumerable<(int Id, List<string> Aliases)> known, string name, List<string> aliases)
+    {
+        var candidates = known.ToList();
+        if (!string.IsNullOrEmpty(name) && candidates.FirstOrDefault(k => k.Aliases.Contains(name)) is { Id: > 0 } byName)
+            return byName.Id;
+        var shared = candidates.FirstOrDefault(k => k.Aliases.Any(a => !string.IsNullOrEmpty(a) && aliases.Contains(a)));
+        return shared.Id > 0 ? shared.Id : null;
+    }
+
     private async Task SaveChangesAsync()
     {
         await _dbContext.SaveChangesAsync();
@@ -53,27 +64,22 @@ public class CreatorService
     /// <returns></returns>
     public async Task<Circle> AddOrUpdateCircle(Circle circle)
     {
-        // 首先尝试通过名称查找
+        // 名称优先，其次是已维护的别名
         var dbGameCircle = await _dbContext.Circles
             .Include(c => c.Avatar)
             .FirstOrDefaultAsync(c => c.Name == circle.Name);
-        
-        // 如果通过名称没找到，且circle有别名，则尝试通过别名查找
-        if (dbGameCircle == null && circle.AliasNames.Any())
+        if (dbGameCircle == null)
         {
-            // 获取所有Circle，然后在内存中进行别名匹配
-            var allCircles = await _dbContext.Circles
-                .Include(c => c.Avatar)
-                .ToListAsync();
-            
-            dbGameCircle = allCircles.FirstOrDefault(c => 
-                c.AliasNames.Any(alias => circle.AliasNames.Contains(alias) && !string.IsNullOrEmpty(alias)));
+            var known = await _dbContext.Circles.AsNoTracking().OrderBy(c => c.Id)
+                .Select(c => new { c.Id, c.AliasNames }).ToListAsync();
+            if (MatchAlias(known.Select(c => (c.Id, c.AliasNames)), circle.Name, circle.AliasNames) is int id)
+                dbGameCircle = await _dbContext.Circles.Include(c => c.Avatar).FirstAsync(c => c.Id == id);
         }
-        
+
         circle.Avatar = await _imageService.ResolveSharedAsync(circle.Avatar);
         if (dbGameCircle != null)
         {
-            dbGameCircle.Update(circle);
+            dbGameCircle.Merge(circle);
             circle = dbGameCircle;
         }
         else
@@ -103,28 +109,22 @@ public class CreatorService
     /// <returns>与数据库数据一致的Creator</returns>
     public async Task<Creator> AddOrUpdateCreator(Creator creator)
     {
-        // 首先尝试通过名称查找
+        // 名称优先，其次是已维护的别名
         var dbGameCreator = await _dbContext.Creators
             .Include(c => c.Avatar)
             .FirstOrDefaultAsync(c => creator.Name == c.Name && !string.IsNullOrEmpty(creator.Name));
-
-        // 如果通过名称没找到，且creator有别名，则尝试通过别名查找
-        if (dbGameCreator == null && creator.AliasNames.Any())
+        if (dbGameCreator == null)
         {
-            // 获取所有Creator，然后在内存中进行别名匹配
-            var allCreators = await _dbContext.Creators
-                .Include(c => c.Avatar)
-                .ToListAsync();
-            
-            dbGameCreator = allCreators.FirstOrDefault(c => 
-                c.AliasNames.Any(alias => creator.AliasNames.Contains(alias) && !string.IsNullOrEmpty(alias)));
+            var known = await _dbContext.Creators.AsNoTracking().OrderBy(c => c.Id)
+                .Select(c => new { c.Id, c.AliasNames }).ToListAsync();
+            if (MatchAlias(known.Select(c => (c.Id, c.AliasNames)), creator.Name, creator.AliasNames) is int id)
+                dbGameCreator = await _dbContext.Creators.Include(c => c.Avatar).FirstAsync(c => c.Id == id);
         }
 
         creator.Avatar = await _imageService.ResolveSharedAsync(creator.Avatar);
         if (dbGameCreator != null)
         {
-            creator.Avatar ??= dbGameCreator.Avatar;
-            dbGameCreator.Update(creator);
+            dbGameCreator.Merge(creator);
             creator = dbGameCreator;
         }
         else
@@ -351,6 +351,51 @@ public class CreatorService
             .Where(c => c.Types.Contains(type))
             .OrderBy(c => c.Name)
             .ToList();
+    }
+
+    /// <summary>
+    /// 把一位创作者并入另一位：作品关联、各类型的职责和文本作者全部转给目标，再删除被合并的记录。
+    /// </summary>
+    public async Task MergeCreatorsAsync(int sourceId, int targetId, CancellationToken ct = default)
+    {
+        if (sourceId == targetId) throw new MediaConflictException("不能把创作者合并到自身。");
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+        var source = await _dbContext.Creators.Include(c => c.Avatar).SingleOrDefaultAsync(c => c.Id == sourceId, ct);
+        var target = await _dbContext.Creators.Include(c => c.Avatar).SingleOrDefaultAsync(c => c.Id == targetId, ct);
+        if (source == null || target == null)
+            throw new MediaConflictException("创作者已被删除或合并，请刷新后重试。");
+
+        // 表名和列名取自模型：通用关联表、每种媒体各自的职责表，以及文本作者列。
+        // 拼进 SQL 的只有这些来自模型的标识符，两个 ID 仍然以参数传入。
+#pragma warning disable EF1002
+        var creators = _dbContext.Model.FindEntityType(typeof(Creator))!;
+        foreach (var reference in creators.GetReferencingForeignKeys())
+        {
+            var table = reference.DeclaringEntityType.GetTableName();
+            var column = reference.Properties.Single().GetColumnName();
+            var isLink = reference.DeclaringEntityType.FindPrimaryKey()!.Properties.Contains(reference.Properties.Single());
+            if (isLink)
+            {
+                // 双方已在同一作品担任同一职责时保留目标的那一行。
+                await _dbContext.Database.ExecuteSqlRawAsync(
+                    $"UPDATE OR IGNORE \"{table}\" SET \"{column}\" = {{0}} WHERE \"{column}\" = {{1}}",
+                    [targetId, sourceId], ct);
+                await _dbContext.Database.ExecuteSqlRawAsync(
+                    $"DELETE FROM \"{table}\" WHERE \"{column}\" = {{0}}", [sourceId], ct);
+            }
+            else
+            {
+                await _dbContext.Database.ExecuteSqlRawAsync(
+                    $"UPDATE \"{table}\" SET \"{column}\" = {{0}} WHERE \"{column}\" = {{1}}",
+                    [targetId, sourceId], ct);
+            }
+        }
+#pragma warning restore EF1002
+
+        target.Merge(source);
+        _dbContext.Creators.Remove(source);
+        await _dbContext.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
     }
 
     /// <summary>

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
+using NineKgTools.Utils;
 
 namespace NineKgTools.Components.Medias;
 
@@ -19,6 +20,18 @@ public partial class DescriptionEditor : ComponentBase
     private bool _isEditing;
     private bool _isTranslating;
     private string _originalDescription = string.Empty;
+
+    // 简介来自站点页面或手工输入，渲染前只保留排版标签。按原文缓存，避免每次重绘都重新解析。
+    private (string Source, MarkupString Html) _safeDescription, _safeTranslated;
+    private MarkupString SafeDescription => Safe(ref _safeDescription, Description);
+    private MarkupString SafeTranslated => Safe(ref _safeTranslated, DescriptionTranslated);
+
+    private static MarkupString Safe(ref (string Source, MarkupString Html) cache, string html)
+    {
+        if (!ReferenceEquals(cache.Source, html) && cache.Source != html)
+            cache = (html, new MarkupString(HtmlSanitizer.Sanitize(html)));
+        return cache.Html;
+    }
 
     public bool IsEditing => _isEditing;
 

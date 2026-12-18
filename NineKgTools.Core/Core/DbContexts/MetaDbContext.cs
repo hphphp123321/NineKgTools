@@ -163,9 +163,7 @@ public partial class MediaDbContext
             entity.HasKey(e => e.Id);
             entity.Property(e => e.Name).IsRequired();
             entity.Property(e => e.AliasNames)
-                .HasConversion(
-                    v => string.Join(';', v),
-                    v => v.Split(';', StringSplitOptions.RemoveEmptyEntries).ToList())
+                .HasConversion(v => JsonColumns.Write(v), v => JsonColumns.ReadStrings(v))
                 .Metadata.SetValueComparer(new ValueComparer<List<string>>(
                     (l1, l2) => l1.SequenceEqual(l2),
                     l => l.Aggregate(0, (a, s) => HashCode.Combine(a, s.GetHashCode())),
@@ -182,9 +180,7 @@ public partial class MediaDbContext
             entity.HasKey(e => e.Id);
             entity.Property(e => e.Name).IsRequired();
             entity.Property(e => e.AliasNames)
-                .HasConversion(
-                    v => string.Join(';', v),
-                    v => v.Split(';', StringSplitOptions.RemoveEmptyEntries).ToList())
+                .HasConversion(v => JsonColumns.Write(v), v => JsonColumns.ReadStrings(v))
                 .Metadata.SetValueComparer(new ValueComparer<List<string>>(
                     (l1, l2) => l1.SequenceEqual(l2),
                     l => l.Aggregate(0, (a, s) => HashCode.Combine(a, s.GetHashCode())),

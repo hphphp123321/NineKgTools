@@ -1,8 +1,11 @@
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.JSInterop;
 using MudBlazor;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Components.Tasks;
+using Serilog;
 
 namespace NineKgTools.Layout;
 
@@ -11,7 +14,7 @@ public partial class MainLayout : LayoutComponentBase, IDisposable
     [Inject] private TaskProgressService ProgressService { get; set; } = null!;
     [Inject] private IDialogService DialogService { get; set; } = null!;
     [Inject] private NavigationManager NavigationManager { get; set; } = null!;
-    [Inject] private HttpClient HttpClient { get; set; } = null!;
+    [Inject] private IJSRuntime JsRuntime { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
 
     // 任务Badge相关
@@ -28,6 +31,11 @@ public partial class MainLayout : LayoutComponentBase, IDisposable
     private MudTheme? _theme = null;
     private MudTheme? _purpleTheme = null;
     private MudTheme CurrentTheme => _currentTheme == ThemeMode.Purple ? _purpleTheme! : _theme!;
+
+    private ErrorBoundary? _pageErrors;
+
+    // 每次导航都会重新设置布局参数：离开出错的页面后清掉错误状态，新页面才能正常显示。
+    protected override void OnParametersSet() => _pageErrors?.Recover();
 
     protected override void OnInitialized()
     {
@@ -110,16 +118,17 @@ public partial class MainLayout : LayoutComponentBase, IDisposable
     {
         try
         {
-            var response = await HttpClient.PostAsync("/api/auth/logout", null);
-            if (response.IsSuccessStatusCode)
-            {
-                Snackbar.Add("已登出", Severity.Info);
+            // 必须由浏览器发出请求，响应里的 Set-Cookie 才能清掉浏览器保存的登录凭据
+            var result = await JsRuntime.InvokeAsync<LogoutResult>("authInterop.logout");
+            if (result.Success)
                 NavigationManager.NavigateTo("/login", true);
-            }
+            else
+                Snackbar.Add("登出失败，请重试", Severity.Error);
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"登出失败: {ex.Message}", Severity.Error);
+            Log.Warning(ex, "登出请求失败");
+            Snackbar.Add("登出失败，请重试", Severity.Error);
         }
     }
 
@@ -235,6 +244,8 @@ public partial class MainLayout : LayoutComponentBase, IDisposable
         OverlayLight = "#1c1c2e80",
         Black = "#0a0a14",
     };
+
+    private record LogoutResult(bool Success, int Status);
 
     public void Dispose()
     {

@@ -8,7 +8,14 @@ namespace NineKgTools.Core.Services.Images;
 public sealed partial class ImageService
 {
     /// <summary>后台重扫只读取当前封面和附图，不请求站点，也不重新提交作品。</summary>
-    public async Task RestoreLocalImagesAsync(int mediaId, CancellationToken ct = default)
+    public Task RestoreLocalImagesAsync(int mediaId, CancellationToken ct = default) =>
+        RestoreImagesAsync(mediaId, allowNetwork: false, ct);
+
+    /// <summary>
+    /// 补回媒体缺失的图片缓存文件。<paramref name="allowNetwork"/> 为 true 时（用户要求忽略缓存重新扫描），
+    /// 本地找不回的图片还会按图片记录里的原地址重新下载。作品资料本身不变。
+    /// </summary>
+    public async Task RestoreImagesAsync(int mediaId, bool allowNetwork, CancellationToken ct = default)
     {
         try
         {
@@ -22,7 +29,7 @@ public sealed partial class ImageService
                 ct.ThrowIfCancellationRequested();
                 if (item.File is { Exists: true, Length: > 0 }) continue;
                 var image = await images.SingleOrDefaultAsync(i => i.Id == item.Id, ct);
-                if (image != null) await EnsureCachedAsync(image, false, ct);
+                if (image != null) await EnsureCachedAsync(image, allowNetwork, ct);
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)

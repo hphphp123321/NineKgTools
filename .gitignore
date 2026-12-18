@@ -159,6 +159,10 @@ scripts/screenshots/playwright-report/
 
 config.yaml
 config.backup.*.yaml
+# 首次启动生成的初始密码和登录 Cookie 密钥。从源码目录运行时它们落在仓库里
+# （Config/ 和各宿主项目的 Database/keys/），不能被 git add -A 带进版本库。
+initial-admin-password.txt
+**/Database/keys/
 /config/
 /cache/
 /logs/

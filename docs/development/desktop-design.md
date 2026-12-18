@@ -341,7 +341,7 @@ Row 4 (Auto): 分页栏（仅 TotalPages > 1 显示）
 
 **关键决策**：
 - **媒体加载走 `MediaService.GetPagedMediaList(FavoriteNames=[当前收藏夹])`**（与 Web 端 MediaShownView / 媒体库页同一条查询路径），不再用 `FavoriteService.GetMediaFavoritesAsync` 全量加载——排序 / 筛选 / 分页全部在 Core 层完成，PageSize 24 与媒体库页一致
-- **排序默认"最近收藏"**（`MediaSortOption.FavoriteTimeDesc`，收藏时间见 CLAUDE.md §2.8）；排序在切换收藏夹时保留，高级筛选则清空（与 Web 端行为一致）
+- **排序默认"最近收藏"**（`MediaSortOption.FavoriteTimeDesc`，收藏时间取自 `MediaFavorite.CreatedTime`）；排序在切换收藏夹时保留，高级筛选则清空（与 Web 端行为一致）
 - **筛选复用 `MediaFilterDialog`**，传 `showFavoriteFilter: false` 隐藏收藏夹段（当前收藏夹即固定条件）；筛选按钮上的 attention 小圆点 + 状态条与媒体库页同款
 - 单个 / 批量移除收藏后**重载当前页**（后页媒体顶上来；当前页被移空时自动回退一页），左列 count chip 仍走本地 `Favorite.Medias` 同步
 
@@ -380,7 +380,7 @@ Row 1 (*):    3-Tab（运行中 / 历史 / 定时，Tab 头 = PathIcon + 文字�
 - `OnEnterAsync` 启动 `DispatcherTimer` 调 `Refresh()`；`OnLeaveAsync` 停 timer
 - **自适应轮询**：有任务在跑 500ms（够实时），全部完成 / 空闲降到 1500ms 省 CPU（`RunningCount` 驱动，切回运行中 Tab 立即恢复 500ms）
 - **差量更新**：移除消失的项 + 更新现有项 + 插入新项 + `Move` 重排——保证 ItemTemplate 不重建，UI 不闪
-- **脏检查刷新（大列表性能）**：更新现有行走 `TaskItemViewModel.NotifyIfChanged()` 而非无条件 `NotifyAll()`。运行 / 排队态每 tick 刷新（计时 + 进度在动）；完成态按"进度指纹"（status + 百分比 + currentItem + 错误 + 子任务统计）只在刚转入完成那次刷新一次，之后跳过——大列表里绝大多数是完成态，省掉成片 binding 重算 + `StatusBrush`/`StatusIconData` 资源查找。配合 Core 端 `GetAllRootTasks` 的 O(N) 建树（见 CLAUDE.md / TaskProgressService），批量识别数百子任务也不卡。
+- **脏检查刷新（大列表性能）**：更新现有行走 `TaskItemViewModel.NotifyIfChanged()` 而非无条件 `NotifyAll()`。运行 / 排队态每 tick 刷新（计时 + 进度在动）；完成态按"进度指纹"（status + 百分比 + currentItem + 错误 + 子任务统计）只在刚转入完成那次刷新一次，之后跳过——大列表里绝大多数是完成态，省掉成片 binding 重算 + `StatusBrush`/`StatusIconData` 资源查找。配合 Core 端 `GetAllRootTasks` 的 O(N) 建树（见 `TaskProgressService`），批量识别数百子任务也不卡。
 
 **定时 Tab（手动触发 + 下次执行）**：
 - **下次 / 上次执行时间**：`LoadScheduled` 注入 `JobStorage`，读 `conn.GetRecurringJobs()`（recurring job id = `config.Name`），用 Hangfire 调度器自己算出的 `NextExecution` / `LastExecution`（UTC → 本地）。比 Web 端只能匹配几种 cron 形状的启发式更准；读不到时回退 `CronValidator.GetDescription`。`ScheduledItemViewModel.NextRunText` 拼"MM-dd HH:mm · 约 N 后"，禁用 = "已禁用"。
@@ -1408,7 +1408,7 @@ return new WindowIcon(ms);
 - **差量更新**：`Refresh()` 保留现有 `WatchFolderItemViewModel` 实例（按 Path 去重），只增减；防止 ItemsControl 全量重渲闪屏
 - **添加流程**：FolderPicker → 加入 `WatchFolders` → `SaveConfig` → `IdentifyBatchMedia(path, startMonitoringAfterCompletion: true)` —— 与 `DragDropDispatcher.AddToWatchAsync` 一致路径
 - **移除流程**：`NineKgConfirmDialog Destructive` → `MonitorService.StopAsync(path)` → `WatchFolders.RemoveAll` → `SaveConfig`。文案明示"已识别入库的媒体不会被删除"
-- **重新扫描**：`IdentifyBatchMedia(path, startMonitoringAfterCompletion: false)` 触发一次性识别，**不影响**当前监视状态——纯补扫
+- **重新扫描**：`IdentifyBatchMedia(path, options{SkipCache=true}, startMonitoringAfterCompletion: false)` 触发一次性识别，**不影响**当前监视状态——纯补扫。未入库和此前未匹配的来源忽略识别缓存重新查询站点；已入库的作品不查询站点、资料不变，只把丢失的图片缓存按原地址重新下载；待确认的结果保持原样
 - **拖拽快捷方式 InfoBar**：明示"拖拽到主窗任意位置即可加入监视"，避免用户找不到拖入位置（拖到 SourcesPage 内也可，因为 MainWindow 全局接受）
 
 **与 BackgroundTasksPage 的分工**：

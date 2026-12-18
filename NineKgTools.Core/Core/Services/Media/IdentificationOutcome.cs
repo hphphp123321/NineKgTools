@@ -13,6 +13,8 @@ public abstract record IdentificationOutcome
     public sealed record Matched(WorkMetadata Metadata, MediaDraft Draft) : IdentificationOutcome;
     // 保留查询前的来源 ID，不能在用户移除记录后把迟到的未匹配结果当成新文件。
     public sealed record NoMatch(string Path, int SourceId = 0) : IdentificationOutcome;
+    // 自动扫描不重复查询此前没有结果的来源。来源留在待识别列表，手动识别或重新扫描时再查。
+    internal sealed record KnownUnmatched(string Path, int SourceId) : IdentificationOutcome;
     public sealed record CacheMiss : IdentificationOutcome;
     public sealed record Unavailable(string Reason, bool CanRetry) : IdentificationOutcome;
 

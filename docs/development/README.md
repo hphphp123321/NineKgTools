@@ -10,7 +10,7 @@ cd NineKgTools
 dotnet run --project NineKgTools.Web                   # 浏览器开 http://localhost:23333
 ```
 
-默认账号 `admin / admin`（首次启动时由 `UserInitializationService` 创建到 SQLite）。
+初始用户由 `UserInitializationService` 在首次启动时创建到 SQLite：用户名取 `NT_USER`（留空为 `admin`），密码取 `NT_PASSWORD`。没有设置密码时会生成随机密码并写入 `Config/initial-admin-password.txt`。本地开发可以直接 `NT_PASSWORD=dev-password dotnet run --project NineKgTools.Web`。
 
 ## 环境要求
 
@@ -76,7 +76,7 @@ dotnet run --project NineKgTools.Web
 1. 读取媒体库路径并准备目录。向量库按配置初始化，Hangfire 使用内存队列
 2. 校验媒体库结构和历史，根据需要建库或迁移。此步骤失败会阻止后续业务初始化
 3. 从 `Config/tags.yaml` 灌入 375 个标签到 DB
-4. 若库中没有用户，按 `NT_USER` 和 `NT_PASSWORD` 创建用户。任一项为空时回退到 `admin / admin`，请在开放访问前修改密码。
+4. 若库中没有用户，按 `NT_USER`（留空为 `admin`）和 `NT_PASSWORD` 创建用户。密码留空时生成随机密码，写入配置目录的 `initial-admin-password.txt`（仅所有者可读），日志只记录文件位置；修改密码后该文件被删除。
 5. 启动 Kestrel 监听 `23333`
 6. 启动两个 Hangfire BackgroundJobServer（主 + identification 专用）
 
@@ -84,7 +84,7 @@ dotnet run --project NineKgTools.Web
 
 ### 3. 登录
 
-浏览器开 `http://localhost:23333` → admin / admin → 进首页。
+浏览器开 `http://localhost:23333` → 用上一步的用户名和密码登录 → 进首页。同一地址每分钟最多尝试登录 10 次，超过后接口返回 429。
 
 > 可在首次建库前通过环境变量 `NT_USER` 和 `NT_PASSWORD` 设置初始账号。已有账号请在 Web UI 的 Settings 页修改密码。
 
@@ -96,11 +96,11 @@ Web 和桌面端都从 [AppBootstrap.RunStartupAsync](../../NineKgTools.Core/Cor
 |---|---|
 | 可创建的新文件、已确认的空库 | 用 EF 迁移链建库，返回 `DatabaseCreated` |
 | 无历史，结构匹配首个迁移 | 登记首个迁移，应用后续变更，返回 `Migrated` |
-| 无历史，已有结构正确的收藏时间列 | 补登对应的两个版本。当前返回 `Baselined`，保留已有时间 |
+| 无历史，已有结构正确的收藏时间列 | 补登对应的两个版本，再执行之后的迁移（目前是只改数据的 `V0_3_0_ListColumnsAsJson`），返回 `Migrated`，保留已有时间 |
 | 历史是连续前缀，结构匹配 | 只补缺少的版本。没有待执行迁移时返回 `AlreadyUpToDate` |
 | 未知结构、历史冲突、超前版本、未释放的迁移锁、文件不可用 | 停止启动，核对程序版本、路径、其他写入进程和备份 |
 
-[MediaDatabaseSchema](../../NineKgTools.Core/Core/DbContexts/MediaDatabaseSchema.cs) 在独立的内存 SQLite 库逐个运行程序集中的迁移，缓存各版结构。预检核对表、列类型与可空性、默认值、复合主键、外键及索引。兼容旧版 `EnsureCreated` 缺少 `MediaFavorite.CreatedTime` 的 SQL 默认值这一差异。无历史库的推断范围限定为两个已知版本，后续新增迁移即使只修改数据，也不得凭结构自动登记。
+[MediaDatabaseSchema](../../NineKgTools.Core/Core/DbContexts/MediaDatabaseSchema.cs) 在独立的内存 SQLite 库逐个运行程序集中的迁移，缓存各版结构。预检核对表、列类型与可空性、默认值、复合主键、外键及索引。兼容旧版 `EnsureCreated` 缺少 `MediaFavorite.CreatedTime` 的 SQL 默认值这一差异。无历史库的推断范围限定为两个已知版本，后续新增迁移即使只修改数据，也不得凭结构自动登记。`V0_3_0_ListColumnsAsJson` 就是这样的迁移：它把别名、链接和附加信息从分号拼接改成 JSON 文本，表结构不变，所以不参与结构推断，补登历史之后照常执行。它把所有行都按旧格式解码，是否已经转换只看迁移历史，不看内容：旧库里字面写成 `[2024]`、`["A","B"]` 的别名碰巧也是合法的 JSON，凭内容判断会改掉它们的原意。
 
 SQLite 写事务覆盖结构核对、历史补登、EF 迁移、版本复核及变更后的 `integrity_check` 和 `foreign_key_check`。迁移中断时回滚。需要在事务之外执行的后续迁移必须单独设计和验证。开发重置 `NINEKG_RESET_DB=true` 会先删除已识别的媒体库文件，无法随迁移事务撤销。
 
@@ -141,7 +141,7 @@ dotnet ef database update --project NineKgTools.Core --configuration Release --n
 dotnet ef migrations script 20260703150808_V0_2_2_AddMediaFavoriteCreatedTime --project NineKgTools.Core --configuration Release --no-build --output "$workdir/changes.sql"
 ```
 
-目前没有后续迁移，`changes.sql` 为空。下一次发版后将起点换成最近已发布的迁移 ID。**不要直接执行从零导出的整份 SQL。** 第二条已发布迁移中的收藏时间回填语句末尾缺少分号，导出时与下一条历史记录插入语句相连。EF 逐条执行迁移时不受影响。旧媒体库应由应用启动流程检查并升级，`database update` 只在临时开发库验证。
+目前上次发版之后只有 `V0_3_0_ListColumnsAsJson` 一个迁移，`changes.sql` 里是它的数据转换语句和历史登记。下一次发版后将起点换成最近已发布的迁移 ID。**不要直接执行从零导出的整份 SQL。** 第二条已发布迁移中的收藏时间回填语句末尾缺少分号，导出时与下一条历史记录插入语句相连。EF 逐条执行迁移时不受影响。旧媒体库应由应用启动流程检查并升级，`database update` 只在临时开发库验证。
 
 [迁移测试](../../NineKgTools.Tests/IntegrationTests/Library/DatabaseMigrationTests.cs) 在临时目录内创建新库、旧库和异常结构。仓库的 `docs/assets/seed/demo.db` 是无历史、无收藏时间列的旧版样本。使用新版脚本更新截图数据后，测试会将临时副本还原为首版结构。不要在日常使用的库里删除历史表来模拟旧版本。
 

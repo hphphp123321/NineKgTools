@@ -34,7 +34,7 @@ export default async function globalSetup(_config: FullConfig): Promise<void> {
     console.log('✅ [globalSetup] 检测到 baseURL 已有服务，直接复用');
   } else {
     console.log('🚀 [globalSetup] 未检测到服务，启动 dotnet run（首次可能需要 30-60 秒编译 & 迁移）…');
-    const child = startApp(baseURL);
+    const child = startApp(baseURL, { username, password });
     startedByUs = true;
     childPid = child.pid;
 
@@ -73,7 +73,7 @@ export default async function globalSetup(_config: FullConfig): Promise<void> {
       throw new Error(
         `登录失败：${response.status()} ${response.statusText()}。` +
           `响应体片段：${body.slice(0, 200)}。` +
-          `请确认 admin/admin 凭据正确（或设置 NT_USER / NT_PASSWORD 环境变量）。`,
+          `复用已在运行的服务时，请把 NT_USER / NT_PASSWORD 设置为该服务的登录凭据。`,
       );
     }
 

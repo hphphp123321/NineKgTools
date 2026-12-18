@@ -19,7 +19,14 @@ public class TaskProgressService
     private readonly ConcurrentDictionary<string, TaskProgress> _taskProgressMap;
     private readonly ConcurrentDictionary<string, List<ITaskProgressObserver>> _observersMap;
     private readonly object _lockObject = new();
-    
+    private readonly object _trimLock = new();
+
+    /// <summary>
+    /// 已结束的任务最多保留的组数，一个根任务连同它的子任务算一组。
+    /// Web 端没有手动清理入口，长期运行时不能让进度记录无限增长。
+    /// </summary>
+    internal const int MaxFinishedGroups = 200;
+
     public TaskProgressService()
     {
         _taskProgressMap = new ConcurrentDictionary<string, TaskProgress>();
@@ -157,15 +164,51 @@ public class TaskProgressService
     {
         if (_taskProgressMap.TryGetValue(taskId, out var progress))
         {
+            bool finishedGroup;
             lock (progress)
             {
                 // 监控启动后会继续报告文件事件，普通任务的终态则不可逆。
                 if (progress.EndTime.HasValue && progress.TaskType != TaskType.FolderMonitor) return;
                 updateAction(progress);
                 progress.LastUpdateTime = DateTime.UtcNow;
+                finishedGroup = progress.EndTime.HasValue && progress.TaskType != TaskType.FolderMonitor &&
+                                string.IsNullOrEmpty(progress.ParentTaskId);
             }
             await NotifyObserversAsync(taskId, progress);
+            if (finishedGroup) TrimFinished();
         }
+    }
+
+    /// <summary>
+    /// 一组任务结束后，丢弃超出上限的最旧记录。仍在运行或还有子任务在运行的组不动，
+    /// 文件夹监控在启动后还会持续报告事件，也不参与淘汰。
+    /// </summary>
+    private void TrimFinished()
+    {
+        if (_taskProgressMap.Count <= MaxFinishedGroups) return;
+        lock (_trimLock)
+        {
+            var byParent = BuildChildLookup();
+            // 父任务记录已经不在的子任务按独立的一组处理，否则它们永远不会被回收。
+            var expired = _taskProgressMap.Values
+                .Where(p => (string.IsNullOrEmpty(p.ParentTaskId) || !_taskProgressMap.ContainsKey(p.ParentTaskId)) &&
+                            p.TaskType != TaskType.FolderMonitor && IsFinished(p, byParent))
+                .OrderByDescending(p => p.EndTime)
+                .Skip(MaxFinishedGroups)
+                .ToList();
+            foreach (var root in expired) Remove(root, byParent);
+            if (expired.Count > 0) Log.Debug("淘汰了 {Count} 组较早结束的任务进度", expired.Count);
+        }
+    }
+
+    private static bool IsFinished(TaskProgress task, ILookup<string, TaskProgress> byParent) =>
+        task.EndTime.HasValue && byParent[task.TaskId].All(child => IsFinished(child, byParent));
+
+    private void Remove(TaskProgress task, ILookup<string, TaskProgress> byParent)
+    {
+        foreach (var child in byParent[task.TaskId]) Remove(child, byParent);
+        _taskProgressMap.TryRemove(task.TaskId, out _);
+        _observersMap.TryRemove(task.TaskId, out _);
     }
     
     /// <summary>

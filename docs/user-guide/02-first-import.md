@@ -9,7 +9,7 @@
 | 你的场景 | 走这条路径 | 详细见 |
 |---|---|---|
 | 有几百几千个文件夹，想一次性整理 | **A：监视文件夹自动** | [13 工作流-流程一](13-workflows.md#流程一监视文件夹全自动) |
-| 拿到 20-30 个新增文件夹，想立即识别 | **B：批量加入识别队列** | 本文 §B |
+| 拿到 20-30 个新增文件夹，想立即识别 | **B：整个文件夹一次识别** | 本文 §B |
 | 单个文件夹试水 / 调试识别效果 | **C：单个手动识别** | 本文 §C |
 | 识别源搜不到的冷门资源 | **D：完全手动添加** | [13 工作流-流程二](13-workflows.md#流程二批量手动添加) |
 
@@ -23,7 +23,7 @@
 
 ⚠️ Docker 部署：路径写**容器内的**（如 `/app/media`），主机目录靠 `docker-compose.yml` 的 volume 挂载。
 
-## B：批量加入识别队列（最常用）
+## B：整个文件夹一次识别（最常用）
 
 适合一次有几十个文件夹要处理的场景。
 
@@ -38,19 +38,24 @@ D:\Inbox\本周新增\
   ├── ...
 ```
 
-#### 2. 进 `/sources` 浏览到该目录
+#### 2. 进 `/sources` 浏览到它的上一级目录
 
-`/sources` 页面是"硬盘文件浏览器"风格——左侧导航树，右侧每行一个子文件夹/文件。
+`/sources` 页面是"硬盘文件浏览器"风格——顶部选磁盘，列表里每行一个子文件夹或文件。
 
-导航到 `D:\Inbox\本周新增`，右侧会列出 30 个子文件夹。
+导航到 `D:\Inbox`，让 `本周新增` 这个文件夹出现在列表里。
 
-#### 3. 多选 → 批量加入识别队列
+#### 3. 点这一行的"添加到监控列表"
 
-每行 checkbox 多选 → 顶部出现批量工具栏 → 点 **"批量加入识别队列"**：
+这一下会做两件事：
 
-- 自动提交到 Hangfire 的 `identification` 队列
-- 创建一个**父任务**（Batch）+ 30 个子任务（Single）
-- 受 `tasks.max_concurrent_identification_tasks` 限制并发（默认 5-8）
+- 立即提交一个**批量识别任务**：一个**父任务**（Batch）加上该文件夹第一层每个子文件夹/文件各一个子任务（Single），走 Hangfire 的 `identification` 队列，受 `tasks.max_concurrent_identification_tasks` 限制并发（默认 5-8）
+- 把这个文件夹加入监视列表，之后放进去的内容会自动识别
+
+只想识别这一次、不想长期监视：等任务跑完，在页面右侧的"监控文件夹列表"里把它移除即可，已经入库的作品不受影响。
+
+只处理其中几个：进到 `本周新增` 里，对需要的行逐个点"加入识别队列"。`/sources` 页面没有多选。
+
+> 已经出现在 `/source/pending` 待识别 Tab 里的来源可以多选，再点"批量加入队列"重新识别。
 
 #### 4. 看进度
 
@@ -133,7 +138,7 @@ D:\Inbox\本周新增\
 
 主服务器（识别外的全部任务）的 worker 数 = `Environment.ProcessorCount * 2`，比如 8 核 = 16 worker。
 
-详见 [`CLAUDE.md` - Hangfire 任务并发](../../CLAUDE.md#hangfire-任务并发)。
+详见 [配置参考 - max_concurrent_identification_tasks](../reference/config.md#max_concurrent_identification_tasks)。
 
 </details>
 
@@ -166,7 +171,7 @@ D:\Inbox\本周新增\
 3. `Logs/` 看启动日志有没有 `StartProcessConfiguredFolders` 报错
 4. 文件夹路径里有特殊字符 / 中文括号 / 全角空格？尝试改名
 
-### Q：批量加入识别队列后任务一直 pending 不跑
+### Q：批量识别提交后任务一直 pending 不跑
 
 `/tasks` 看是否有 30 个子任务都卡在"队列中"——可能 `max_concurrent_identification_tasks` 设得太低（如设为 1）→ 串行跑会很慢。改 `config.yaml` → 重启。
 
