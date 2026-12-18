@@ -334,12 +334,11 @@ public sealed class SteamWebsiteTests : LibraryFixture
     public async Task CancelDuringLookup_PropagatesToHttpAndNeverCachesOrFallsBack()
     {
         using var cancel = new CancellationTokenSource();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var interrupted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         _responses.Reply = async (_, token) =>
         {
-            entered.TrySetResult();
-            using var registration = token.Register(() => interrupted.TrySetResult());
+            // 直接观察 HTTP 收到的令牌，避免等待结束时注销回调与取消通知发生竞争。
+            entered.TrySetResult(token);
             await Task.Delay(TimeSpan.FromSeconds(10), token);
             return Game;
         };
@@ -349,10 +348,10 @@ public sealed class SteamWebsiteTests : LibraryFixture
         var options = ById(IdentificationStrategy.Hybrid);
         options.WebsitePriorityOverride = ["Test"];
         var pending = Use<FilesService>().RunAsync(s => s.IdentifyAsync(path, options, cancellationToken: cancel.Token));
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var httpToken = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
-        Assert.True(interrupted.Task.IsCompleted);
+        Assert.True(httpToken.IsCancellationRequested);
         Assert.Contains("取消", Assert.Single(diagnostics.WebsiteAttempts).Reason);
         Assert.Null(await Cache.GetAsync("Steam", "730"));
         Assert.Equal(0, Website.Calls);
