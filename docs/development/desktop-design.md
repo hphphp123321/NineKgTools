@@ -1366,12 +1366,13 @@ ms.Position = 0;
 return new WindowIcon(ms);
 ```
 
-**关窗 → 最小化到托盘**：通过 `desktop-preferences.json` 的 `CloseAction` 控制（默认 `MinimizeToTray`）。`App.axaml.cs` 在 MainWindow.Closing 检查 `TrayService.IsExitRequested`：
+#### 关闭主窗和退出应用
 
-- 用户从主窗 X 关 + CloseAction=MinimizeToTray → `e.Cancel = true; window.Hide()`，应用继续
-- 托盘菜单「退出」→ `TrayService.RequestExit()` 置 `IsExitRequested=true`，再调 `lifetime.Shutdown()`，主窗 Closing 检查到标记后放行
+`ShutdownMode.OnExplicitShutdown` 下，默认的 `CloseAction.MinimizeToTray` 只隐藏主窗。选择关闭即退出、托盘退出、命令行退出或收到 IPC 退出时，统一交给 [DesktopShutdown](../../NineKgTools.Desktop/Services/DesktopShutdown.cs)。系统发出可取消的退出请求时，已有保存会让应用先取消这次关闭。下载完更新后，应用更新并重启也需等待相同的保存结果。
 
-**`ShutdownMode = OnExplicitShutdown`** 是这个机制的前提——默认 `OnLastWindowClose` 会在 `window.Hide()` 后误判为"无窗口"直接退出整个 App。
+[DesktopMediaWriter](../../NineKgTools.Desktop/Services/DesktopMediaWriter.cs) 负责跟踪详情编辑、翻译写回、类型转换、手动添加、识别确认和待入库单项或批量批准。等待期间保留所有窗口和 UI 调度线程，拒绝新提交，重复退出请求合并。所有写入及其作用域结束后再执行一次退出。异常或批量部分失败会撤销待执行的退出，让用户查看结果并重试。
+
+未提交的表单、进程被强制终止和后台识别任务不在此等待范围内。关闭单独的详情窗口仍允许已经提交的保存继续完成。
 
 ### 媒体源页（SourcesPage，Phase 3）
 
@@ -1402,16 +1403,11 @@ return new WindowIcon(ms);
 
 **实现要点**：
 
-- **数据源 = 配置 + 状态**：列表来自 `Config.Source.WatchFolders`（持久化的"应该监控什么"）；每行状态来自 `MonitorService.IsMonitoring/GetMonitoringStats`（运行时的"实际在监控吗"）。两者**不一定一致** —— 比如盘符断开 / 启动失败，配置里有但 MonitorService 没挂上 watcher
-- **4 状态视觉**：
-  - `Active` 绿 ● + "监控中"
-  - `Stopped` 灰 ○ + "已停止"（配置存在但 watcher 没起）
-  - `Missing` 红 ⚠ + "路径不存在"（盘符断 / 文件夹被删）
-  - `Pending` 蓝 · + "等待启动"（启动期还没跑到 StartProcessConfiguredFolders）
+- 配置目录来自 `Config.Source.WatchFolders`，实时状态来自 `MonitorService.GetStatus`。状态包含等待启动、监控中、正在重连并补扫、已停止、路径不存在。恢复期间保留统计，首页仅计入当前处于正常监听的目录。详见[监控恢复](../architecture/task-management-system.md#文件监控中断与恢复)。
 - **5s 轮询**：进入页面起 `DispatcherTimer`，离开 `OnLeaveAsync` 停。状态变化（启动 / 暂停 / 断盘）跟手刷新；配置变化（用户在 Settings 加监视）需手动点"刷新"重读
 - **差量更新**：`Refresh()` 保留现有 `WatchFolderItemViewModel` 实例（按 Path 去重），只增减；防止 ItemsControl 全量重渲闪屏
 - **添加流程**：FolderPicker → 加入 `WatchFolders` → `SaveConfig` → `IdentifyBatchMedia(path, startMonitoringAfterCompletion: true)` —— 与 `DragDropDispatcher.AddToWatchAsync` 一致路径
-- **移除流程**：`NineKgConfirmDialog Destructive` → `MonitorService.StopMonitoring(path)` → `WatchFolders.RemoveAll` → `SaveConfig`。文案明示"已识别入库的媒体不会被删除"
+- **移除流程**：`NineKgConfirmDialog Destructive` → `MonitorService.StopAsync(path)` → `WatchFolders.RemoveAll` → `SaveConfig`。文案明示"已识别入库的媒体不会被删除"
 - **重新扫描**：`IdentifyBatchMedia(path, startMonitoringAfterCompletion: false)` 触发一次性识别，**不影响**当前监视状态——纯补扫
 - **拖拽快捷方式 InfoBar**：明示"拖拽到主窗任意位置即可加入监视"，避免用户找不到拖入位置（拖到 SourcesPage 内也可，因为 MainWindow 全局接受）
 
@@ -1419,7 +1415,7 @@ return new WindowIcon(ms);
 
 | 页面 | 数据源 | 用途 |
 |---|---|---|
-| **SourcesPage** | `Config.Source.WatchFolders` + `MonitorService.IsMonitoring` | 编辑"应该监控什么" |
+| **SourcesPage** | `Config.Source.WatchFolders` + `MonitorService.GetStatus` | 编辑"应该监控什么" |
 | **BackgroundTasksPage** | `TaskProgressService.GetAllRootTasks()` | 看实时识别 / 监控任务进度 |
 
 SourcesPage 是监视文件夹**唯一**编辑入口——Settings 不再有"媒体源"分组（已删，避免数据双源）。

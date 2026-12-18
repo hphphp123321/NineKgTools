@@ -135,6 +135,16 @@ sequenceDiagram
 
 单次尝试中的 `CompleteAsync` 和 `FailAsync` 不发布终态。执行器在保存结束、确认无需重试后统一更新进度、观察者和历史。批次统计中 `ProcessedItems` 表示成功数，`FailedItems` 表示失败数，`CancelledItems` 表示取消数。任意最终失败都会使整批失败。无失败但有取消时整批取消。用户取消整个批次后跳过启动监控的回调，已提交数据保留。
 
+## 文件监控中断与恢复
+
+[MonitorService](../../NineKgTools.Core/Core/Services/Files/MonitorService.cs) 通过 `TryStart` 注册已存在的目录，按规范化路径去重。`GetStatus` 查询单个目录，`GetStatuses` 返回所有注册项的不可变快照。未注册时返回空值。`IsRecovering` 为真时仍保留任务编号、起始时间和计数，Web 与桌面端将其显示为“正在重连并补扫”。初次注册失败需要修复路径或权限后重新启动监控。
+
+每个 [FolderMonitor](../../NineKgTools.Core/Core/Services/Files/FolderMonitor.cs) 管理一个目录。系统报告错误时立即通知恢复任务，同一次订阅的多个错误只触发一次恢复。每 5 秒检查目录是否仍可用、系统监听是否已停止、路径是否换了目标。正常检查不遍历目录。Linux 通过 `statx` 比较设备、inode 和可用的挂载 ID，缺少该调用时只能检查路径可用性和监听器状态。其他平台比较目录创建时间。
+
+恢复时按 1、2、4、8、16、30 秒退避，之后每 30 秒重试。先建立新订阅，再分批查询已有来源，只有未入库的路径会进入稳定性检查。手动补扫和恢复补扫串行执行。枚举或查询失败会再次安排恢复。删除、断开和空目录均不触发自动删库。
+
+`StopAsync` 停止指定目录的监控，取消重试并等待已登记的回调结束。按任务编号取消时直接停止匹配的实例，旧任务无法借同一路径停止新注册。已经交给后台队列的识别任务继续按队列规则执行。
+
 ## 进度报告系统
 
 使用 [IProgressReporter](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IProgressReporter.cs) 上报阶段和消息。下面展示单项任务在 `ExecuteAsync` 内的处理顺序。识别和写入都应接收取消令牌，写入提交后返回真实结果。

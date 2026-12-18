@@ -29,6 +29,7 @@
 
 ### Changed
 
+- 文件监控中断后自动重连并补扫。Web 与桌面端显示恢复状态，保留原任务编号和计数。
 - 桌面端直接从海报生成玻璃背景，省去中间 JPEG 编码。原图和背景共享最多 200 张、约 128 MiB 的位图缓存。Linux 直接运行需安装 Fontconfig，Dockerfile 已包含该依赖。
 - 登录、图片接口和本机文件操作移入 Web。Core 与桌面端移除 ASP.NET Core 运行时依赖。登录时使用 Identity 的单次验证结果决定是否更新密码哈希。
 
@@ -62,6 +63,7 @@
 
 ### Removed
 
+- 移除旧的多目录 `FolderMonitor` 和多套监控统计模型。扩展通过 `MonitorService.TryStart`、`StopAsync`、`GetStatus` 和 `GetStatuses` 管理监控，查询统一返回 `FolderMonitorStatus`。
 - 移除 Core 的 `ImageService.GetBlurredImageBytesAsync` 和 `ImageBlurHelper`。桌面端通过 `ImageCacheService.GetBackdropAsync` 获取可显示的位图。
 - **破坏性变更** 两端统一注册内存队列，删除 `database.hangfire_path` 和旧的配置读写、查找接口。升级前请停服备份，在旧 `config.yaml` 中删除 `hangfire_path` 这一行，保留数据库路径。旧字段会导致校验失败。
 - Windows Web 便携包移除预置用户配置。打包脚本删除 `--clean` 和 `-Clean`，已有输出目录会阻止打包，防止运行数据混入发布包。
@@ -79,6 +81,7 @@
 
 ### Fixed
 
+- 修复目录快速替换、文件事件队列溢出后可能漏识别的问题。桌面端正常退出和应用更新会等待已提交的媒体保存完成，保存失败时取消退出。
 - 本地海报已有可读文件、或上传命中已有图片时，保存会从原始内容补齐缺失的宽高。切换海报或关闭玻璃背景后，迟到的渲染结果不会覆盖新状态。
 - Docker 挂载空目录后可直接初始化配置与标签。重建容器时保留自定义内容。缺少文件且目录不可写时会输出路径和权限提示。
 
