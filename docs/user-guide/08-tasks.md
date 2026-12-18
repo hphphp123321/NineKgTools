@@ -111,7 +111,7 @@
 - "立即触发"按钮（不等 cron）
 - "禁用"开关
 
-> 改 cron 表达式或参数要改 `config.yaml` → `tasks.scheduled_tasks`，重启 dotnet 生效。这页面只能开关 / 立即触发，不能改 cron。
+> 在这个页面改开关或 Cron 表达式后点"保存配置"，**立即生效，不需要重启**：被停用或表达式无效的任务会取消调度，改过的任务按新时间调度。任务参数（如 `batch_size`）没有界面，需要改 `config.yaml` → `tasks.scheduled_tasks` 后重启。
 
 ### 我想看历史失败的任务
 
@@ -135,7 +135,7 @@
 
 收集机制：`IdentificationDiagnosticsContext`（`AsyncLocal<IdentificationDiagnostics?>`），各识别源在关键节点调 `RecordKeywords` / `BeginAttempt` / `RecordCandidates` / `MarkChosen` / `EndAttempt`。
 
-详见 [架构文档 - 识别诊断系统](../../CLAUDE.md#识别诊断系统)。
+详见 [开发者指南 - 识别诊断](../development/README.md#识别诊断)。
 
 </details>
 

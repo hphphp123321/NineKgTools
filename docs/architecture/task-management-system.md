@@ -145,7 +145,11 @@ sequenceDiagram
 
 `StopAsync` 停止指定目录的监控，取消重试并等待已登记的回调结束。按任务编号取消时直接停止匹配的实例，旧任务无法借同一路径停止新注册。已经交给后台队列的识别任务继续按队列规则执行。
 
+监控目录内的改名由 `OnFileRenamedAsync` 作为一个事件处理，库记录跟随到新路径，详见[来源改名与移动](media-identification-flow.md#来源改名与移动)。
+
 ## 进度报告系统
+
+`TaskProgressService` 在内存中保存进度。已结束的任务最多保留 200 组（一个根任务连同它的子任务算一组），超出时淘汰最早结束的。仍在运行或还有子任务在运行的组、以及文件夹监控不参与淘汰。执行历史另由 `UnifiedTaskService` 保留最近 1,000 条。
 
 使用 [IProgressReporter](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IProgressReporter.cs) 上报阶段和消息。下面展示单项任务在 `ExecuteAsync` 内的处理顺序。识别和写入都应接收取消令牌，写入提交后返回真实结果。
 
@@ -191,6 +195,8 @@ tasks:
   retry_count: 1
   max_concurrent_identification_tasks: 1
 ```
+
+定时任务的调度跟随配置：`UnifiedTaskService` 启动时登记一次，之后每次 `ConfigStore` 保存配置都会按最新内容重新套用。启用且 Cron 有效的任务新增或更新调度，被停用、被删除或表达式无效的任务取消调度，没有变化的任务不会被重新登记。手动执行时使用的参数也来自最新配置。界面上的修改不需要重启，直接手改 `config.yaml` 仍需重启后才会读到。
 
 `TagVectorSync` 和 `MediaVectorSync` 通过同一个[参数解析器](../../NineKgTools.Core/Core/Services/Tasks/ScheduledTasks/VectorSyncOptions.cs)处理批量大小、强制更新和孤立向量清理。清理默认关闭。手动运行和定时运行遵循相同的[清理条件](ai-system.md#53-孤立向量清理)。
 

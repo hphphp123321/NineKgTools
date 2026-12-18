@@ -29,6 +29,7 @@ cp .env.example .env
 chmod 600 .env
 printf 'NINEKG_UID=%s\nNINEKG_GID=%s\n' "$(id -u)" "$(id -g)" >> .env
 # 编辑 .env，首次启动前设置 NT_USER 和 NT_PASSWORD
+# （NT_PASSWORD 留空时会生成随机密码，写入 ./config/initial-admin-password.txt）
 docker compose config --quiet
 docker compose up -d
 docker compose logs --tail 100 web
@@ -45,9 +46,9 @@ Compose 默认仅绑定主机回环地址，适合同机浏览器或反向代理
 
 | 主机 | 容器 | 内容 | 备份建议 |
 |---|---|---|---|
-| `./data` | `/app/Database` | SQLite 主库、向量数据 | 停服备份整个目录 |
+| `./data` | `/app/Database` | SQLite 主库、向量数据，以及登录 Cookie 的签名密钥（`keys/`） | 停服备份整个目录 |
 | `./logs` | `/app/Logs` | 文件日志 | 按需保留 |
-| `./config` | `/app/Config` | `config.yaml` 和 `tags.yaml` | 含密钥，限制访问 |
+| `./config` | `/app/Config` | `config.yaml` 和 `tags.yaml`；未设置 `NT_PASSWORD` 时还有 `initial-admin-password.txt` | 含密钥，限制访问 |
 | `./cache` | `/app/.cache` | 图片、识别结果等 | 保存无法重新下载的图片 |
 | `./media` | `/app/media` | 监控目录 | 原始媒体另行备份 |
 
@@ -105,7 +106,7 @@ media.example.com {
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `NT_USER`、`NT_PASSWORD` | `admin / admin` | 仅在数据库没有用户时生效。两项都填才会采用环境变量。请在首次建库前设置独立密码 |
+| `NT_USER`、`NT_PASSWORD` | `admin` / 随机生成 | 仅在数据库没有用户时生效。`NT_USER` 留空时用户名为 `admin`。`NT_PASSWORD` 留空时生成随机密码，写入 `Config/initial-admin-password.txt`（仅所有者可读），日志只提示文件位置，修改密码后该文件自动删除。建议在首次建库前自行设置密码 |
 | `OPENAI_API_KEY` | 空 | 仅在使用 AI 且配置中没有填写密钥时读取 |
 | `NINEKG_UID`、`NINEKG_GID` | `1001 / 1001` | Compose 运行用户和组 |
 | `NINEKG_BIND`、`NINEKG_PORT` | `127.0.0.1 / 23333` | Compose 在主机上监听的地址和端口 |
@@ -157,7 +158,7 @@ docker compose exec web curl -fsS http://127.0.0.1:23333/healthz
 
 1. 下载 [Releases 最新版](https://github.com/hphphp123321/NineKgTools/releases/latest) 的 `NineKgTools-win-x64.zip`
 2. 解压到任意目录（如 `D:\NineKgTools\`）
-3. 设置 `NT_USER` 和 `NT_PASSWORD`，再双击 `NineKgTools.Web.exe`。首次启动在工作目录创建 `Config`、`Database`、`Logs` 和 `.cache`。
+3. 设置 `NT_USER` 和 `NT_PASSWORD`，再双击 `NineKgTools.Web.exe`。首次启动在工作目录创建 `Config`、`Database`、`Logs` 和 `.cache`。没有设置密码时，随机生成的初始密码写在 `Config\initial-admin-password.txt`。
 4. 浏览器打开 `http://localhost:23333`。需要 AI 时再配置密钥，详见[配置参考](../reference/config.md)。
 
 ### 开机自启动（任务计划程序）
@@ -252,7 +253,11 @@ docker compose logs --tail 200 -f web
 ## 安全建议
 
 - **不要让 23333 直接暴露公网**——前置反代 + HTTPS + 限流是底线
-- 首次建库前设置管理员凭据。已有账户请通过应用内修改密码，环境变量不会重设密码。
+- 首次建库前设置管理员凭据。已有账户请通过应用内修改密码，环境变量不会重设密码。没有设置 `NT_PASSWORD` 时程序会生成随机初始密码（见[环境变量参考](#环境变量参考)），不存在通用的默认密码。新密码至少 8 位。
+- **登录有次数限制**：同一来源地址每分钟最多 10 次登录尝试，超过返回 429。计数按直接连接的地址进行，经反向代理访问时所有人共用代理的地址，相当于全站共用这个额度；需要更细的限流请在反代上配置。
+- **Hangfire 面板（`/hangfire`）需要登录**，未登录的访问会被重定向到登录页。
+- **登录状态在重启和重建容器后保持**：Cookie 的签名密钥保存在数据库目录下的 `keys/`。该目录和数据库一样需要保密和备份；删除它只会让所有人重新登录。
+- **页面不再加载外部资源**：字体和图标随应用分发，内网或离线环境可以直接使用。简介里来自识别站点的 HTML 会先按白名单清理再显示。
 - **定期备份 `data/`**：参考上面"备份与恢复"
 - **监控 `OPENAI_API_KEY` 用量**：账户级限额，被滥用会很贵
 - **不要把 `.env` / `config.yaml` 入 git**：含密钥；`.gitignore` 已配置

@@ -10,7 +10,7 @@ cd NineKgTools
 dotnet run --project NineKgTools.Web                   # 浏览器开 http://localhost:23333
 ```
 
-默认账号 `admin / admin`（首次启动时由 `UserInitializationService` 创建到 SQLite）。
+初始用户由 `UserInitializationService` 在首次启动时创建到 SQLite：用户名取 `NT_USER`（留空为 `admin`），密码取 `NT_PASSWORD`。没有设置密码时会生成随机密码并写入 `Config/initial-admin-password.txt`。本地开发可以直接 `NT_PASSWORD=dev-password dotnet run --project NineKgTools.Web`。
 
 ## 环境要求
 
@@ -76,7 +76,7 @@ dotnet run --project NineKgTools.Web
 1. 读取媒体库路径并准备目录。向量库按配置初始化，Hangfire 使用内存队列
 2. 校验媒体库结构和历史，根据需要建库或迁移。此步骤失败会阻止后续业务初始化
 3. 从 `Config/tags.yaml` 灌入 375 个标签到 DB
-4. 若库中没有用户，按 `NT_USER` 和 `NT_PASSWORD` 创建用户。任一项为空时回退到 `admin / admin`，请在开放访问前修改密码。
+4. 若库中没有用户，按 `NT_USER`（留空为 `admin`）和 `NT_PASSWORD` 创建用户。密码留空时生成随机密码，写入配置目录的 `initial-admin-password.txt`（仅所有者可读），日志只记录文件位置；修改密码后该文件被删除。
 5. 启动 Kestrel 监听 `23333`
 6. 启动两个 Hangfire BackgroundJobServer（主 + identification 专用）
 
@@ -84,7 +84,7 @@ dotnet run --project NineKgTools.Web
 
 ### 3. 登录
 
-浏览器开 `http://localhost:23333` → admin / admin → 进首页。
+浏览器开 `http://localhost:23333` → 用上一步的用户名和密码登录 → 进首页。同一地址每分钟最多尝试登录 10 次，超过后接口返回 429。
 
 > 可在首次建库前通过环境变量 `NT_USER` 和 `NT_PASSWORD` 设置初始账号。已有账号请在 Web UI 的 Settings 页修改密码。
 

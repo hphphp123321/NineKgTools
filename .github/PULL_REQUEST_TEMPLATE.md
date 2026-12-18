@@ -49,5 +49,5 @@ Closes #<!-- issue 号，无关联可删除此行 -->
 - [ ] 我已阅读 [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md)
 - [ ] Commit message 遵循项目约定（`type: 描述`）
 - [ ] 已在 [CHANGELOG.md](../blob/main/CHANGELOG.md) 的 `[Unreleased]` 小节追加条目（除纯文档/CI 改动）
-- [ ] 若改动了 `Config/config.example.yaml`，已在 `Settings.razor` 同步更新（见 CLAUDE.md 约定）
-- [ ] 若改动影响架构或功能，已更新 `CLAUDE.md` 相应章节
+- [ ] 若改动了 `Config/config.example.yaml`，已在 `Settings.razor` 和 [`docs/reference/config.md`](../blob/main/docs/reference/config.md) 同步更新
+- [ ] 若改动影响架构或功能，已更新 `docs/` 下相应文档

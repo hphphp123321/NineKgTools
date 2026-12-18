@@ -14,7 +14,7 @@
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square)](LICENSE)
 [![Build](https://img.shields.io/github/actions/workflow/status/hphphp123321/NineKgTools/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=build)](https://github.com/hphphp123321/NineKgTools/actions)
-[![Docker Image](https://img.shields.io/badge/ghcr.io-ninekg--tools-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/hphphp123321/NineKgTools/pkgs/container/ninekg-tools)
+[![Docker Image](https://img.shields.io/badge/ghcr.io-nine--kg--tools-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/hphphp123321/NineKgTools/pkgs/container/nine-kg-tools)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-ec4899?style=flat-square)](CONTRIBUTING.md)
 [![Code of Conduct](https://img.shields.io/badge/Contributor%20Covenant-v2.1-6366f1?style=flat-square)](CODE_OF_CONDUCT.md)
 
@@ -64,11 +64,12 @@ NineKgTools 一套核心、两种使用方式——共享 ~95% 的 Core 代码�
 
 ```bash
 docker run -d -p 23333:23333 \
+  -e NT_PASSWORD=换成你自己的密码 \
   -e OPENAI_API_KEY=sk-... \
   -v $PWD/data:/app/Database \
   -v $PWD/media:/app/media \
-  ghcr.io/hphphp123321/ninekg-tools:latest
-# 打开 http://localhost:23333（默认 admin/admin）
+  ghcr.io/hphphp123321/nine-kg-tools:latest
+# 打开 http://localhost:23333，用户名 admin，密码是上面设置的 NT_PASSWORD
 ```
 
 → [Docker 快速开始](#-快速开始) · [Windows 便携版](#方式-bwindows-便携版无需-docker无需-net-sdk) · [部署指南](docs/operations/deployment.md)
@@ -229,6 +230,8 @@ docker compose logs -f web
 
 默认从本机访问 **`http://127.0.0.1:23333`**。首次启动自动创建配置和标签文件。已有库不会按环境变量重设密码。远程访问、其他平台及升级步骤见[部署指南](docs/operations/deployment.md)。
 
+没有设置 `NT_PASSWORD` 时不再使用固定的默认密码：首次启动会为 `NT_USER`（留空即 `admin`）生成一个随机密码，写入 `./config/initial-admin-password.txt`（仅所有者可读），日志里只提示文件位置。登录后请在「设置 → 账号管理」改成自己的密码（至少 8 位），改完该文件自动删除。
+
 **升级前**请停服备份，删除旧配置 `database` 下的 `hangfire_path` 行。新版严格校验 YAML，保留原文件并拒绝未知字段。旧容器中有需要保留的图片时，先导出 `/app/.cache` 再重建。
 
 | 宿主机 | 容器 | 内容 |
@@ -249,7 +252,7 @@ docker compose logs -f web
 
 1. 去 [Releases 最新版](https://github.com/hphphp123321/NineKgTools/releases/latest) 下载 `NineKgTools-win-x64.zip`
 2. 解压到任意目录（如 `D:\NineKgTools\`）
-3. 首次启动前设置 `NT_USER` 和 `NT_PASSWORD`。若未设置，首次建库会使用 `admin / admin`，请在开放访问前修改密码。
+3. 首次启动前设置 `NT_USER` 和 `NT_PASSWORD`。未设置密码时，首次建库会生成随机密码并写入 `Config\initial-admin-password.txt`，登录后请在设置页修改。
 4. 双击 `NineKgTools.Web.exe`，首次启动会生成 `Config\config.yaml` 和 `Config\tags.yaml`。
 5. 浏览器访问 **`http://localhost:23333`**。
 
@@ -380,7 +383,7 @@ NineKgTools/
 - [x] 对称发版 tag（`web-v*` / `desktop-v*`）
 
 ### 🚧 后续小版本规划
-- [ ] **Chromium 变种镜像**（`ghcr.io/hphphp123321/ninekg-tools:full`），Selenium 抓取全可用
+- [ ] **Chromium 变种镜像**（`ghcr.io/hphphp123321/nine-kg-tools:full`），Selenium 抓取全可用
 - [ ] 桌面端 macOS / Linux 自动更新打通 + 代码签名 / 公证
 - [ ] 新识别源
 - [ ] 远程NAS访问支持

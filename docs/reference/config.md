@@ -665,6 +665,44 @@ Bangumi 网站配置。
     api_key: your_api_key_here
   ```
 
+### steam
+
+Steam 网站配置。只用于游戏。
+
+#### steam.enable
+
+- **类型**: `bool`
+- **默认值**: 示例配置为 `true`
+- **说明**: 是否启用 Steam 网站识别
+- **使用位置**: Steam 服务
+- **示例**:
+  ```yaml
+  steam:
+    enable: true
+  ```
+
+#### steam.language
+
+- **类型**: `string`
+- **默认值**: `schinese`
+- **说明**: 请求语言，影响名称和描述的本地化。常见值：`schinese`、`english`、`japanese`
+- **示例**:
+  ```yaml
+  steam:
+    language: schinese
+  ```
+
+#### steam.country_code
+
+- **类型**: `string`
+- **默认值**: `us`
+- **说明**: 国家代码，影响价格和发行区域。部分游戏在 `cn` 区未开放，推荐使用 `us`
+- **示例**:
+  ```yaml
+  steam:
+    country_code: us
+  ```
+
 ---
 
 ## files - 文件过滤配置
@@ -1091,17 +1129,6 @@ scheduled_tasks:
   skip_cache: false
   ```
 
-### max_retries
-
-- **类型**: `int`
-- **默认值**: `3`
-- **说明**: 识别失败时的最大重试次数
-- **使用位置**: 媒体识别服务
-- **示例**:
-  ```yaml
-  max_retries: 3
-  ```
-
 ### timeout_seconds
 
 - **类型**: `int`
@@ -1166,6 +1193,17 @@ scheduled_tasks:
 - **示例**:
   ```yaml
   auto_add_to_database: true
+  ```
+
+### pending_retention_days
+
+- **类型**: `int`
+- **默认值**: `30`
+- **说明**: 待入库识别结果的保留天数，`0` 表示永不清理。由定时任务 `PendingIdentificationCleanup` 执行，超期的结果被删除，对应来源回到“待识别”
+- **使用位置**: 待入库清理任务
+- **示例**:
+  ```yaml
+  pending_retention_days: 30
   ```
 
 ---
@@ -1274,6 +1312,7 @@ website:
       - Bangumi
     game:
       - DLsite
+      - Steam
       - Bangumi
     text:
       - Bangumi
@@ -1283,6 +1322,7 @@ website:
     unknown:
       - DLsite
       - Bangumi
+      - Steam
   # Dlsite配置
   dlsite:
     enable: true
@@ -1291,6 +1331,11 @@ website:
   bangumi:
     enable: true
     api_key: your_bangumi_api_key
+  # Steam配置
+  steam:
+    enable: true
+    language: schinese
+    country_code: us
 
 # 文件相关配置
 files:
@@ -1347,6 +1392,11 @@ tasks:
         batch_size: 100
         force_update: false
         cleanup_orphans: false
+    - name: PendingIdentificationCleanup
+      type: PendingIdentificationCleanup
+      cron: 0 3 * * *
+      enabled: true
+      description: 清理超过保留期限的待入库识别结果
   retry_count: 3
   max_concurrent_identification_tasks: 5
   cache_cleanup:
@@ -1379,12 +1429,12 @@ search:
 # 识别默认配置
 identification:
   skip_cache: false
-  max_retries: 3
   timeout_seconds: 30
   min_similarity: 0.6
   strategy: Auto
   website_priority_override:
   auto_add_to_database: true
+  pending_retention_days: 30
 ```
 
 ---

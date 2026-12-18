@@ -61,19 +61,19 @@ Tab 5 任务配置里 **没有**这个——它在 `Settings.razor` 的"媒体�
 
 ### 我想改识别并发数
 
-Tab 5 任务配置 → `max_concurrent_identification_tasks`：
+这一项没有界面，直接改 `config.yaml` → `tasks.max_concurrent_identification_tasks`：
 
 - 默认 5-8
 - 调小（2-3）：识别源被限流时
 - 调大（10-15）：你机器和网络扛得住，想更快批量识别
 
-⚠️ 这个值**只在 dotnet 启动时读一次**——改完保存不会立即生效，**必须重启**。详见 [`CLAUDE.md` - Hangfire 任务并发](../../CLAUDE.md#hangfire-任务并发)。
+⚠️ 这个值**只在 dotnet 启动时读一次**——改完**必须重启**。详见 [配置参考 - max_concurrent_identification_tasks](../reference/config.md#max_concurrent_identification_tasks)。
 
 ### 我想关掉某个定时任务
 
-Tab 5 → `scheduled_tasks` 列表 → 找到对应任务 → `enabled` 开关关闭 → 保存。
+去 `/tasks/scheduled` 页面 → 找到对应任务 → 关掉开关 → 点"保存配置"。保存后立即生效，不需要重启；Cron 表达式也在这个页面改。
 
-或者去 `/tasks/scheduled` 页面用 UI 切（更直观）。
+设置页的"任务配置"Tab 只管失败重试次数和缓存清理这几项，保存它不会改动定时任务列表。
 
 ### 我想改识别策略（自动入库 / 阈值）
 
@@ -99,7 +99,7 @@ Tab 2 → `log_level`：
 - **Error**（仅看错误）
 - **Fatal**（仅看致命）
 
-调完保存 → **不需要重启**——Serilog 会立即应用新级别。
+调完保存 → **不需要重启**——新级别立即生效（日志里会出现一行"日志级别已切换为 …"）。输出方式、日志路径、模板和日志服务器的改动仍然要重启。
 
 ## 进阶用法
 
@@ -114,9 +114,12 @@ Tab 2 → `log_level`：
 | 标签匹配阈值 | ✅（下次识别用） | — |
 | 搜索配置 | ✅（下次搜用） | — |
 | 日志级别 | ✅ | — |
-| **watch_folders** | ❌ | ✅ |
+| 定时任务的开关和 cron 表达式（在 `/tasks/scheduled` 保存） | ✅ | — |
+| 代理地址（留空表示不使用代理） | ✅（下次请求用） | — |
+| **日志输出方式 / 路径 / 模板** | ❌ | ✅ |
+| **watch_folders**（直接改 `config.yaml` 时；在 `/sources` 页面增删则立即生效） | ❌ | ✅ |
 | **max_concurrent_identification_tasks** | ❌ | ✅ |
-| **定时任务的 cron 表达式** | ❌ | ✅ |
+| **定时任务的参数**（直接改 `config.yaml`） | ❌ | ✅ |
 | **数据库路径** | ❌ | ✅ |
 | **web_host / web_port** | ❌ | ✅ |
 
@@ -135,7 +138,7 @@ ai:
     api_key:           # 留空，从 OPENAI_API_KEY 读
 ```
 
-详见 [`README.md` - 配置与 API Key](../../README.md#-配置与-api-key)。
+详见 [配置参考 - open_ai](../reference/config.md#open_ai)。
 
 Bangumi key **没有环境变量回退**——只能写在 `config.yaml` 或 `/website` UI 填。
 
@@ -159,7 +162,7 @@ v1.0 没有 UI 导出。但 `Config/config.yaml` 本身就是配置——直接�
 2. 改了 ER 模型（加字段 / 改类型）
 3. 想从零开始
 
-详见 [`CLAUDE.md` - 数据库初始化](../../CLAUDE.md#数据库初始化programcs)。
+详见 [部署指南 - 数据库迁移](../operations/deployment.md#数据库迁移)。
 
 ⚠️ **会丢全部数据**！默认是 false（保护生产容器）。
 

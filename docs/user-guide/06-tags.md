@@ -46,7 +46,7 @@ TopTag（一级分类）
 
 #### 我想新建一个一级分类（TopTag）
 
-v1.0 **没有 UI** 加 TopTag——只能改 `Config/tags.yaml` 加节点，**清库**（`NINEKG_RESET_DB=true`）一次让 yaml 重新灌入。详见 [`tags-yaml-reference.md`](../reference/tags-yaml.md)。
+v1.0 **没有 UI** 加 TopTag——只能改 `Config/tags.yaml` 加节点。`tags.yaml` 只在库里还没有任何标签时导入，所以对已经在用的库，这意味着要**清库**（`NINEKG_RESET_DB=true`）一次让 yaml 重新灌入。⚠️ 清库会删除整个媒体库（作品、收藏、标签映射全部丢失），只适合刚开始搭建、库里还没有东西的时候。详见 [`tags-yaml-reference.md`](../reference/tags-yaml.md)。
 
 v1.1 计划提供 UI 加 TopTag 的入口。
 

@@ -64,7 +64,7 @@ export async function waitForReady(baseURL: string, maxWaitMs = 120_000, interva
 /**
  * 启动 NineKgTools.Web 子进程。仅在 isAppRunning 为 false 时调用。
  */
-export function startApp(baseURL: string): ChildProcess {
+export function startApp(baseURL: string, credentials: { username: string; password: string }): ChildProcess {
   const isWindows = process.platform === 'win32';
   const dotnet = isWindows ? 'dotnet.exe' : 'dotnet';
 
@@ -82,6 +82,10 @@ export function startApp(baseURL: string): ChildProcess {
     cwd: REPO_ROOT,
     env: {
       ...process.env,
+      // 应用不再有固定的默认密码。临时实例首次建库时用截图脚本自己的凭据创建账号，
+      // 之后的 API 登录才对得上（已有用户的数据库不受这两个变量影响）。
+      NT_USER: credentials.username,
+      NT_PASSWORD: credentials.password,
       // Development 环境下 UseStaticWebAssets() 自动启用，
       // _content/MudBlazor/MudBlazor.min.css 等才能被服务出去
       ASPNETCORE_ENVIRONMENT: 'Development',

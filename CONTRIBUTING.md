@@ -15,7 +15,7 @@
 
 ### 先决条件
 
-- **.NET 9.0 SDK**（版本由 `global.json` 钉住为 9.0.100+）
+- **.NET 10 SDK**（版本由 `global.json` 指定为 10.0.100 起，CI 读取同一文件）
 - **Git**
 - **Chrome / Chromium**（识别源用到 Selenium）
 - 可选：Rider / Visual Studio / VS Code
@@ -89,9 +89,9 @@ refactor: 重构缓存配置并移除媒体配置
 ### 代码风格
 
 - 缩进/换行由根目录 [`.editorconfig`](.editorconfig) 统一管控，IDE 会自动应用
-- 提交前跑 `dotnet format` —— CI 会用 `dotnet format --verify-no-changes` 把关
+- 提交前建议跑一次 `dotnet format`。CI 目前不检查格式，它检查的是：依赖审计、Web 与桌面端构建、演示库生成、[`scripts/publish/smoke-hosts.sh`](scripts/publish/smoke-hosts.sh) 冒烟、EF 模型与迁移一致性、两个测试项目
 - C# 约定：文件作用域 namespace、启用 nullable、类型明显处用 `var`
-- UI 约定见 [`CLAUDE.md`](CLAUDE.md)（`.razor` / `.razor.cs` 分离、CSS 不内联、MudBlazor 优先）
+- UI 约定见 [前端设计规范](docs/development/frontend-design.md)（`.razor` / `.razor.cs` 分离、CSS 不内联、MudBlazor 优先）
 
 ## 版本号约定（SemVer）
 
@@ -130,7 +130,7 @@ refactor: 重构缓存配置并移除媒体配置
 
 `main` 分支在 GitHub Settings 中启用：
 
-- Require status checks：`ci` / `format` / `codeql` 全绿
+- Require status checks：CI 工作流的 `Build & Test` 通过（仓库目前没有单独的格式检查或 CodeQL 工作流）
 - 禁止 force-push
 - 可选：最少 1 次 approval（单人维护时可关闭）
 
