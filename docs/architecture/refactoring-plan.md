@@ -6,9 +6,9 @@
 
 **数据边界**　接口可以删除。已有 SQLite 媒体库、待入库记录、本地文件和用户配置要有明确的读取或迁移路径。变更存储格式时，提供迁移、备份和恢复验证。
 
-**E3 进度**　已完成共用配置入口、容器与便携包的首次启动和升级调整、后台队列注册、Web 与桌面端运行时拆分。Linux Web 发布版、临时镜像和两种 Windows 打包脚本的结果见[部署验证](../development/refactoring-verification.md#阶段-e3-配置与部署)。下一步在可访问微软镜像仓库的环境跑正式 Dockerfile，并在原生系统测试安装、升级与恢复。
+**E3 进度**　已完成共用配置入口、容器与便携包的首次启动和升级调整、后台队列注册、Web 与桌面端运行时拆分、[图片编解码库替换与桌面背景迁移](../development/refactoring-verification.md#阶段-e3-图片解码与桌面背景)。Linux Web 发布版、临时镜像和两种 Windows 打包脚本的结果见[部署验证](../development/refactoring-verification.md#阶段-e3-配置与部署)。下一步在可访问微软镜像仓库的环境跑正式 Dockerfile，并在原生系统测试安装、升级与恢复。
 
-**发布前**　仍需处理 ImageSharp 的安全公告，并补测真实挂载故障、文件监控缓冲区溢出、原生安装包及整个桌面应用在保存期间退出等场景。完成后再按照第 8 节安排发布。
+**发布前**　仍需补测真实挂载故障、文件监控缓冲区溢出、原生安装包及整个桌面应用在保存期间退出等场景。完成后再按照第 8 节安排发布。
 
 [实施顺序](#1-先做什么) · [接口取舍](#2-范围与架构决定) · [数据保护](#3-a-第一版先保护数据) · [数据库](#4-b-数据库作用域与依赖升级) · [识别与保存](#5-c-让识别确认和保存有明确的契约) · [批量任务](#6-d-让批量任务在任意有效并发配置下结束) · [扩展与部署](#7-e-降低下一次功能变更的成本) · [上线与回滚](#8-上线观测和回滚)
 
@@ -139,7 +139,7 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 **分支进展**　`341dc8b` 修复同值分页，`4e0b966` 升级到 EF Core 10.0.16 并保留 SQLite 的单个集合参数，`e48f7e0` 明确媒体主键的自增策略，`d5d821b` 加入设计期和跨时区 CI 检查。已验证模型快照和两条原有迁移，数据库无需新增迁移。详见[升级验证](../development/refactoring-verification.md#阶段-b2-分支验证)。
 
-**独立的发布前事项**　`e531c09` 处理了 Semantic Kernel Core 和 Newtonsoft.Json 的已知公告。ImageSharp 3.1.11 仍有高危和中危公告，3.2.x 编译需要许可证。发布前需解决构建授权或另行替换图片库，并对照[验证记录](../development/refactoring-verification.md#阶段-b2-分支验证)复测图片处理与打包。
+**依赖安全**　`e531c09` 处理了 Semantic Kernel Core 和 Newtonsoft.Json 的已知公告。`839b455` 已移除 ImageSharp，六个项目的直接与传递依赖通过本轮 NuGet 审计。CI 还原时对中危及以上公告报错。详见[图片验证记录](../development/refactoring-verification.md#阶段-e3-图片解码与桌面背景)。
 
 调研时项目为 .NET 10、C# 13，EF Core 为 9.0.7。微软公布的 EF Core 9 支持截止日为 2026-11-10，EF Core 10 为 2028-11-10。建议选择实施时受支持的 10.0 补丁版本。统一 Core、Sqlite、Design、Tests 的 InMemory 和开发工具版本，检查 Semantic Kernel、SqliteVec 及本机 SQLite 传递依赖。其余包先冻结。
 
@@ -299,6 +299,8 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 **发布流程已调整**　`6e16ae6` 让 [Dockerfile](../../Dockerfile) 直接运行 Web。保留四个数据挂载，新增图片缓存挂载和宿主机绑定设置。发布工作流先加载并检查本地镜像，再推送验证过的标签。Windows Web 便携包用全新输出目录构建，避免误收录用户资料。[升级步骤](../operations/deployment.md#升级到新版本)包含取回旧容器图片、权限和配置迁移。
 
 **宿主已拆分**　`20f2129` 将控制器、认证和 Web 本机操作移到 Web。桌面端移除 ASP.NET Core 运行时依赖。测试用的 HTTP 服务器显式引用对应框架。[开发者指南](../development/README.md#宿主边界)、[后台任务](task-management-system.md)、[配置参考](../reference/config.md)和[桌面端设计](../development/desktop-design.md)同步了新入口。
+
+**已替换图片库**　`839b455` 将尺寸识别放在图片去重与归属判定之后，Core 保留原图和摘要。桌面端独立生成并缓存海报背景，演示工具使用同一版本的 SkiaSharp。CI 审计传递依赖，发布前检查容器内 PNG 上传入库和 Windows 便携包中的原生库。见[验证记录](../development/refactoring-verification.md#阶段-e3-图片解码与桌面背景)。
 
 **尚待验证**　正式基础镜像的整条构建链、已发布版本到新版的原生安装与回滚、真实脱敏数据和故障场景仍需验收。迁移数据库和启动 Web 时均使用隔离副本。保留旧版本、原始 YAML 及与其配套的数据库备份，回退时一起还原。
 

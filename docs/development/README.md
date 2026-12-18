@@ -18,6 +18,7 @@ dotnet run --project NineKgTools.Web                   # 浏览器开 http://loc
 |---|---|---|
 | **.NET 10 SDK** | 10.0.100 起 | [global.json](../../global.json) 使用 `latestMinor`，CI 读取同一文件 |
 | **Git** | 任意现代版本 | 克隆与提交 |
+| **Fontconfig** | 仅 Linux，需 `libfontconfig.so.1` | SkiaSharp 读取图片尺寸、渲染背景和生成演示海报。Debian 和 Ubuntu 安装 `libfontconfig1`，Arch 安装 `fontconfig` |
 | **Chrome / Chromium** | 任意 | 仅 `dlsite.use_selenium_for_rating: true` 时需要 |
 
 | 可选 | 版本 | 用途 |
@@ -25,6 +26,8 @@ dotnet run --project NineKgTools.Web                   # 浏览器开 http://loc
 | **Node.js** | 20+ | 跑 `scripts/screenshots/` Playwright 截图任务 |
 | **Docker Desktop** | 4.x | 测试 Dockerfile 与 docker-compose |
 | **JetBrains Rider / VS / VS Code** | 任意 | IDE 都能用，`.editorconfig` 已统一风格 |
+
+[CI](../../.github/workflows/ci.yml) 在还原时审计直接和传递依赖，包含演示库工具，并在临时目录实际生成演示数据库。中危、高危和严重公告（`NU1902` 至 `NU1904`）会让还原失败。更新图片库时请统一修改 [Directory.Build.props](../../Directory.Build.props) 的 `SkiaSharpVersion`，并按[图片验证记录](refactoring-verification.md#阶段-e3-图片解码与桌面背景)检查原生库与发布包。
 
 ## 项目结构
 

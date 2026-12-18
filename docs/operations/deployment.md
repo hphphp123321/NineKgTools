@@ -190,7 +190,7 @@ Register-ScheduledTask -TaskName "NineKgTools" -Action $action -Trigger $trigger
 
 ## 方式 C：dotnet run（开发者）
 
-见 [DEVELOPMENT.md](../development/README.md)。本指南不重复。
+Linux 主机需提供 `libfontconfig.so.1`，供 SkiaSharp 在上传、识别和恢复图片时读取尺寸。Debian 和 Ubuntu 可运行 `sudo apt install libfontconfig1`。项目的 [Dockerfile](../../Dockerfile) 已安装该包。其他环境要求见[开发者指南](../development/README.md#环境要求)。
 
 ---
 

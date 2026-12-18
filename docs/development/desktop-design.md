@@ -729,7 +729,7 @@ A. 识别选项                       B. 进度 + 诊断                C. 结�
 
 **5 层 Z-stack**（声明顺序 = 渲染 Z 序，Z2/Z3/Z3b 全部主题感知）：
 1. **Z0**：UserControl 透明（露 Window Mica）—— fallback / 关闭状态
-2. **Z1**：`BlurredPoster` Image，`Stretch=UniformToFill` 铺满。预渲染好的 400×600 + 60px Gaussian
+2. **Z1**：`BlurredPoster` Image，`Stretch=UniformToFill` 铺满。在后台按原图比例预渲染，最大 900×1350
 3. **Z2**：`{DynamicResource GlassTintBrush}` —— 主题感知的 tint 膜
 4. **Z3**：`{DynamicResource GlassVignetteBrush}` —— 径向 vignette
 5. **Z3b**：顶部 200px `{DynamicResource GlassTopGradientBrush}` —— Hero 区层次渐变
@@ -742,24 +742,15 @@ A. 识别选项                       B. 进度 + 诊断                C. 结�
 | `GlassVignetteBrush` 边缘色 | `#4D000000`（30% 黑）| `#73000000`（45% 黑）| 聚焦中心；Light 比 Dark 略弱避免脏底 |
 | `GlassTopGradientBrush` 顶色 | `#1AFFFFFF`（10% 白）| `#40000000`（25% 黑）| 亮色顶部用白色微提亮分层；暗色暗化让 28px 标题清晰 |
 
-**模糊管线参数**（`ImageBlurHelper.BlurAndDownscaleAsync` · v2）：
+**背景生成**
 
-| 参数 | v1（"一团光球"问题）| v2（保识别度） | 设计依据 |
-|---|---|---|---|
-| 源图分辨率 | 400×600 | **900×1350** | v1 下采样本身就在丢识别度，先做了一次"有损压缩" |
-| Gaussian σ | 60 | **24** | 在 900px 宽源上 σ=24 ≈ 图像 1/40 宽核（软焦），保留主色块 + 轮廓；v1 σ=60 在 400px 源上 ≈ 1/7 宽核，把图磨成色场 |
-| Saturate | 无 | **1.6** | Apple Music / Spotify Now Playing 同款手法，抵消 blur 自带褪色 |
-| JPEG Quality | 85 | 85 | 不变 |
-| LRU 缓存大小 | 200 张 | 200 张 | 参数变化后单张 ~250KB，200 张 ≈ 50MB 内存 |
+[ImageService](../../NineKgTools.Core/Core/Services/Images/ImageService.cs) 提供原图。桌面端通过 `ImageCacheService.GetBackdropAsync(name)` 在后台调用 [PosterBackdrop.Render](../../NineKgTools.Desktop/Services/PosterBackdrop.cs)，把海报首帧直接转为 Avalonia 位图。原图和数据库内容保持不变。
 
-**主题切换**：`DynamicResource` 让 FluentAvalonia 切主题（`FluentAvaloniaTheme.RequestedTheme` → `ActualThemeVariant` 变更）时自动重算 brush，**无需 VM 通知**。模糊图本身不重生成（封面内容不变）。
+1. 按原图比例缩到 900×1350 以内，小图保留原尺寸。优先让编解码器在解码时缩小图片。如果解码仍需超过 33,554,432 个像素，跳过背景，保留普通详情页。
+2. 按 Rec. 709 亮度把饱和度调至 1.6 倍，再做 σ=24 的高斯模糊。边缘采样延用最外层像素，避免透明边框。
+3. 将预乘透明度的 BGRA 像素复制到 Avalonia 位图，随即释放 Skia 临时对象。主题切换只更新 `DynamicResource` 画刷。
 
-**预渲染管线**（性能关键）：
-- 不用 Avalonia 实时 `BlurEffect`（每帧 GPU 重算大窗口可能掉帧）
-- 用 ImageSharp 一次性离线算（具体参数见上文"模糊管线参数"表）+ Jpeg 85 质量编码为 byte[]
-- 处理顺序：`Resize → Saturate(1.6) → GaussianBlur(24) → SaveAsJpeg`（饱和度在模糊前提升避免边缘 banding）
-- 入口：`ImageCacheService.GetOrLoadBlurredAsync(name)` 与原图共用 LRU，key="blur:{name}"
-- 处理委托给 Core `ImageBlurHelper.BlurAndDownscaleAsync`（独立 file 避免与 `Models.Media.Image` 类型冲突 —— ImageService 已 alias `using ImageSharpImage = SixLabors.ImageSharp.Image;`，引入完整 namespace 会破坏 alias 隔离）
+[ImageCacheService](../../NineKgTools.Desktop/Services/ImageCacheService.cs) 按图片名和用途区分原图与背景，同一项的并发请求共享一次加载，同时最多解码两张。两类位图共用 LRU，默认最多 200 张，按每像素 4 字节估算的缓存上限为 128 MiB。超出单项预算的位图可直接显示。驱逐只移除缓存引用，窗口仍在显示的位图和临时解码内存另计。图片失效时同时移除两种用途，丢弃加载中返回的旧结果。
 
 **持久化 + 实时切换**：
 - `DesktopPreferences.UseGlassBackground: bool` 字段 + `SetUseGlassBackground(bool)` 写入方法

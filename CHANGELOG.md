@@ -29,6 +29,7 @@
 
 ### Changed
 
+- 桌面端直接从海报生成玻璃背景，省去中间 JPEG 编码。原图和背景共享最多 200 张、约 128 MiB 的位图缓存。Linux 直接运行需安装 Fontconfig，Dockerfile 已包含该依赖。
 - 登录、图片接口和本机文件操作移入 Web。Core 与桌面端移除 ASP.NET Core 运行时依赖。登录时使用 Identity 的单次验证结果决定是否更新密码哈希。
 
 - Web 与桌面端统一从 Core 内置模板补齐缺失的 `config.yaml`、`tags.yaml`。配置目录由宿主确定。保存采用同目录替换，桌面端重置先备份原配置。
@@ -61,6 +62,7 @@
 
 ### Removed
 
+- 移除 Core 的 `ImageService.GetBlurredImageBytesAsync` 和 `ImageBlurHelper`。桌面端通过 `ImageCacheService.GetBackdropAsync` 获取可显示的位图。
 - **破坏性变更** 两端统一注册内存队列，删除 `database.hangfire_path` 和旧的配置读写、查找接口。升级前请停服备份，在旧 `config.yaml` 中删除 `hangfire_path` 这一行，保留数据库路径。旧字段会导致校验失败。
 - Windows Web 便携包移除预置用户配置。打包脚本删除 `--clean` 和 `-Clean`，已有输出目录会阻止打包，防止运行数据混入发布包。
 
@@ -77,6 +79,7 @@
 
 ### Fixed
 
+- 本地海报已有可读文件、或上传命中已有图片时，保存会从原始内容补齐缺失的宽高。切换海报或关闭玻璃背景后，迟到的渲染结果不会覆盖新状态。
 - Docker 挂载空目录后可直接初始化配置与标签。重建容器时保留自定义内容。缺少文件且目录不可写时会输出路径和权限提示。
 
 - 修复 Web 和桌面端共用数据库时，另一端修改或删除作品、修复向量后仍返回旧搜索结果的问题。
@@ -116,6 +119,7 @@
 
 ### Security
 
+- 移除受六条安全公告影响的 SixLabors.ImageSharp 3.1.11，统一使用 SkiaSharp 3.119.4。CI 还原时对直接与传递依赖的中危及以上公告报错。
 - `/api/image` 上传和图片读取要求登录，匿名请求返回 401。缺少连接信息或带有代理来源头时，Web 禁用本机文件操作。
 
 - 默认关闭 EF Core 敏感数据日志，仅在开发环境显式启用时记录数据库参数。

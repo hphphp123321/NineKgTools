@@ -271,6 +271,8 @@ bash scripts/publish/build-windows.sh --zip
 
 ### 方式 C：从源码 dotnet run（开发者）
 
+Linux 直接运行需要 `libfontconfig.so.1`。Debian 和 Ubuntu 用户可执行 `sudo apt install libfontconfig1`。项目的 Dockerfile 已包含这个依赖。
+
 ```bash
 git clone https://github.com/hphphp123321/NineKgTools.git
 cd NineKgTools
@@ -426,7 +428,7 @@ NineKgTools/
 
 这个项目站在一大堆优秀开源作品的肩膀上：
 
-[MudBlazor](https://mudblazor.com/) · [Hangfire](https://www.hangfire.io/) · [Serilog](https://serilog.net/) · [Microsoft Semantic Kernel](https://github.com/microsoft/semantic-kernel) · [Entity Framework Core](https://learn.microsoft.com/ef/core/) · [HtmlAgilityPack](https://html-agility-pack.net/) · [jieba.NET](https://github.com/anderscui/jieba.NET) · [SixLabors.ImageSharp](https://sixlabors.com/products/imagesharp/) · [Playwright](https://playwright.dev/)
+[MudBlazor](https://mudblazor.com/) · [Hangfire](https://www.hangfire.io/) · [Serilog](https://serilog.net/) · [Microsoft Semantic Kernel](https://github.com/microsoft/semantic-kernel) · [Entity Framework Core](https://learn.microsoft.com/ef/core/) · [HtmlAgilityPack](https://html-agility-pack.net/) · [jieba.NET](https://github.com/anderscui/jieba.NET) · [SkiaSharp](https://github.com/mono/SkiaSharp) · [Playwright](https://playwright.dev/)
 
 以及三大元数据来源：**DLsite** · **Bangumi 番组计划** · **Steam**。
 

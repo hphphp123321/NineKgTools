@@ -107,7 +107,7 @@ EF Core 在检测到调用方创建事务时会提示其内部迁移锁未启用
 
 **独立的依赖审计**　`e531c09` 移除没有调用点的 Semantic Kernel 主包及其 OpenAI 连接器。实际 [OpenAI 服务](../../NineKgTools.Core/Core/Services/AI/OpenaiService.cs) 使用 Betalgo，SQLite 向量连接器可单独引用。显式引用 Newtonsoft.Json 13.0.4，覆盖 Hangfire 与 jieba.NET 使两端解析到的 11.0.1。两个 Linux 发布目录均包含 `libe_sqlite3.so` 和 `vec0.so`。四个项目复查不再报告 [Semantic Kernel Core](https://github.com/advisories/GHSA-2ww3-72rp-wpp4) 和 [Newtonsoft.Json](https://github.com/advisories/GHSA-5crp-9r3c-p9vr) 的公告。
 
-**发布前风险**　NuGet 仍报告 SixLabors.ImageSharp 3.1.11 有 4 条高危、2 条中危公告。临时项目分别试编 3.2.0 和 3.2.1，均要求 [Six Labors 许可证](https://sixlabors.com/pricing/)，本环境没有可用许可证。保留告警。发布前应在具备许可的开发环境和 CI 中升级并复查，或单独评估替代库。验证应包括远程图片解码、尺寸识别、桌面封面缩放与模糊以及演示库 JPEG 生成。
+**当时的依赖风险**　B2 时 NuGet 报告 SixLabors.ImageSharp 3.1.11 有 4 条高危、2 条中危公告。试编 3.2.0 和 3.2.1 均要求 [Six Labors 许可证](https://sixlabors.com/pricing/)，当时的环境没有可用许可证。[E3](#阶段-e3-图片解码与桌面背景) 已移除该依赖。
 
 复核时在仓库根目录执行以下命令。[CI](../../.github/workflows/ci.yml) 在 UTC 跑全量测试并在另外两个时区复跑时间用例。
 
@@ -507,6 +507,32 @@ bash scripts/publish/smoke-docker.sh ninekg:verify
 ```
 
 **覆盖边界**　微软容器仓库的镜像元数据请求两次返回 HTTP 403，未在此环境执行官方基础镜像中的安装与完整多阶段构建。正式镜像在 [Docker 发布工作流](../../.github/workflows/docker.yml) 推送前执行同一冒烟检查。HTTP 路由检查只验证响应和会话，没有操作浏览器界面。原生安装器、跨版本恢复、macOS/Windows 运行和真实挂载故障仍待单独验证。
+
+### 阶段 E3 图片解码与桌面背景
+
+对应 `839b455`，以 `f6899fc` 为对照。在 Linux x64 上使用 .NET SDK 10.0.405 验证。Release 下主测试项目 523 项、桌面端 20 项全部通过，均无跳过。宿主检查通过登录、页面访问、图片上传与逐字节下载、退出和桌面运行时检查。Core、桌面端和演示工具共用 SkiaSharp 3.119.4。移除 Core 的背景渲染入口，桌面直接接收 Avalonia 位图。已有图片内容和数据库结构保持不变。
+
+| 检查 | 验证结果 |
+|---|---|
+| NuGet 审计 | 用同一组 CI 规则还原对照版本的 Core，因 ImageSharp 3.1.11 触发 2 条 NU1902 和 4 条 NU1903。替换后对 Core、Web、桌面端、两个测试项目和 SeedDemoDb 分别查询 NuGet.org，直接和传递依赖均未命中已知公告。 |
+| 图片入库与恢复 | JPEG、PNG、WebP、GIF 和 BMP 按内容读取尺寸。新增两项回归分别复现本地可读原图、重复上传旧记录时 47×29 被保存为 0×0 的问题，修复后核对数据库尺寸、原图字节和复用的 ID。回环 HTTP 下载 WebP 后断开服务仍可读。无法识别的文件保留原始字节，尺寸为零。 |
+| 桌面背景 | 用 Avalonia Headless 从最终位图读取像素，检查横图、竖图和小图的比例、边缘与模糊过渡。覆盖同时请求、失效后重新加载、解码失败、按像素预算驱逐和驱逐后继续显示。 |
+| 演示库 | 写入临时 SQLite，用 ImageMagick 独立确认 25 张 JPEG 均为 600×800，共 5 种图像内容。逐张核对 SHA-256 与数据库摘要。仓库中的演示库未改写。 |
+| 发布 | Linux x64 发布物包含 `libSkiaSharp.so`，`ldd` 可解析 `libfontconfig.so.1`。Windows x64 便携包通过 ZIP 完整性检查，包含 Web 可执行文件和 `libSkiaSharp.dll`，未混入 Linux 原生库、ImageSharp 或运行数据。 |
+| 容器 | 用本机 .NET 运行时、系统库和 Linux 发布物构建临时镜像。执行[容器冒烟检查](../../scripts/publish/smoke-docker.sh)，登录并上传 PNG 后停机，直接查询 SQLite 确认尺寸为 1×1，同时复测挂载、重建和只读目录。 |
+
+**复核方法**　执行上节两组测试、宿主和容器检查。完成还原后，可在 Bash 中逐项目查询最新公告并生成独立的演示库。
+
+```bash
+for project in NineKgTools.Core NineKgTools.Web NineKgTools.Desktop NineKgTools.Tests NineKgTools.Desktop.Tests scripts/seed/SeedDemoDb
+do
+    dotnet package list --project "$project/${project##*/}.csproj" --include-transitive --vulnerable --source https://api.nuget.org/v3/index.json --no-restore
+done
+dotnet run --project scripts/seed/SeedDemoDb -c Release -- --output "$(mktemp -d)/demo.db"
+bash scripts/publish/build-windows.sh --zip
+```
+
+**覆盖边界**　NuGet 审计反映查询时的公告。微软容器仓库两次返回 HTTP 403，正式 Dockerfile 的基础镜像拉取、安装依赖和多阶段构建仍待验证。Windows 仅检查跨平台发布包，尚未在 Windows 和 macOS 上运行或执行原生安装升级。桌面背景的像素预算只约束缓存，不代表整个进程的内存上限。
 
 ### 改动会触及哪些入口
 
