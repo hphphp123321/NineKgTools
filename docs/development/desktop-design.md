@@ -884,7 +884,7 @@ Views/Windows/MediaDetailWindow                Views/Pages/MediaDetailPage
   - **添加**：图片 section 右上 [+ 添加图片] 按钮 + 无图时空状态卡引导
   - **删除**：每张缩略图右上角 18x18 半透黑底圆形 × 浮在右上 + 主图区右上 32x32 大 × 浮按钮——点击均触发 `RemovePictureCommand` 弹 `NineKgConfirmDialog Destructive` 确认
 - `_editingPictures: List<Image>` draft：EnterEdit 拷贝 _media.Pictures 引用；AddPicture 命令读 byte[] + 新建 `Image(bytes, "picture_{Guid:N}{ext}")`（ctor 自动算 hash）+ append；RemovePictureAsync(item) 按引用从 draft 和 Pictures 同步移除（缩略图传当前 VM；主图区不传 → 兜底取 SelectedPicture）
-- Save 时 `ApplyPictureDiffAsync` 计算增删：旧里有 / draft 里没 → `ImageService.RemoveImageAsync` 清 db + cache 文件；draft 里 Id==0 + 带 Content → `ImageService.AddOrFindImagesAsync(toAdd, mediaTitle)` 入库 + 落 cache；汇总后 `_media.Pictures.Clear()` + `Add(...)` 维护 EF tracker；最后 `MediaService.UpdateMediaAsync` 持久化关联
+- `SaveEditAsync` 一次提交作品和附图草稿。新增附图按内容去重，已有附图保留各自的记录。移除附图只解除归属，缓存写入在作品提交后执行。定时任务核对封面、附图、人物头像和社团头像的引用后再[回收缓存](../reference/config.md#cache_cleanup)。
 
 **收藏夹（独立编辑流 + 与分类 chip 同款三色 pill 视觉）**：
 - 位置：Hero 区评分下方（不再是右栏次要信息）；情感优先级与"评分"同级

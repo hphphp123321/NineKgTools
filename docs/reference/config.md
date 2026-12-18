@@ -9,7 +9,7 @@
 - [app - 应用配置](#app---应用配置)
 - [database - 数据库配置](#database---数据库配置)
 - [log - 日志配置](#log---日志配置)
-- [media - 媒体配置](#media---媒体配置)
+- [cache - 缓存配置](#cache---缓存配置)
 - [ai - AI配置](#ai---ai配置)
 - [source - 媒体源配置](#source---媒体源配置)
 - [website - 网站配置](#website---网站配置)
@@ -239,31 +239,20 @@ Serilog 日志框架配置。
 
 ---
 
-## media - 媒体配置
+## cache - 缓存配置
 
-媒体处理相关配置。
+[缓存配置](../../NineKgTools.Core/Core/Services/Configs/CacheConfig.cs) 在启动时从 YAML 读取。
 
-### cache_path
+| 配置键 | 默认值 | 用途 |
+|---|---|---|
+| `cache.path` | `.cache/` | 缓存根目录。图片副本使用其中的 `Images/sha256` 子目录 |
+| `cache.expiration_minutes` | `30` | 识别结果的有效分钟数。图片文件的保留天数另见 [cache_cleanup](#cache_cleanup) |
 
-- **类型**: `string`
-- **默认值**: 无
-- **说明**: 媒体信息缓存路径，包括图片缓存等
-- **使用位置**: 图片缓存服务、媒体缓存服务
-- **示例**:
-  ```yaml
-  cache_path: .cache/
-  ```
-
-### cache_expiration_minutes
-
-- **类型**: `int`
-- **默认值**: `30`
-- **说明**: 缓存过期时间（分钟）
-- **使用位置**: 缓存服务
-- **示例**:
-  ```yaml
-  cache_expiration_minutes: 30
-  ```
+```yaml
+cache:
+  path: .cache/
+  expiration_minutes: 30
+```
 
 ---
 
@@ -854,7 +843,9 @@ scheduled_tasks:
 
 ### cache_cleanup
 
-缓存清理配置。
+运行 `CacheCleanup` 时，先回收没有任何作品或头像引用的图片记录，再尝试从本地补齐在用图片的摘要和尺寸。数据库清理失败时保留文件。以下两个开关控制按天数清理，关闭后仍会回收孤立记录和可核实的孤立缓存。
+
+新图片缓存位于 `cache.path` 下的 `Images/sha256` 目录。清理只处理命名和内容摘要都符合规则的缓存副本，以及程序写入时遗留的临时文件。不会按后缀递归清理整个缓存根目录。用户原图、旧版目录、链接及无法确认归属的文件留在原处，升级后这部分磁盘占用可能持续存在。
 
 #### cache_cleanup.max_age_days
 
@@ -873,7 +864,7 @@ scheduled_tasks:
 
 - **类型**: `bool`
 - **默认值**: `true`
-- **说明**: 是否清理过期图片缓存
+- 仅当缓存超过保留天数，且每条引用对应的库内原始字节都能通过 SHA-256 校验时，才删除仍在使用的副本。下次读取时可离线重建。只有远端地址或本地唯一副本时保留。
 - **示例**:
   ```yaml
   cache_cleanup:
@@ -884,7 +875,7 @@ scheduled_tasks:
 
 - **类型**: `bool`
 - **默认值**: `true`
-- **说明**: 是否清理临时文件
+- 只回收图片缓存目录内超过保留天数的 `ninekg-<GUID>.tmp` 文件。其他目录中的同名文件及通用的 `*.tmp`、`*.cache` 文件保持原样。
 - **示例**:
   ```yaml
   cache_cleanup:
@@ -1222,12 +1213,10 @@ log:
   # 日志模板
   log_template: '{Timestamp:yyyy-MM-dd HH:mm:ss} [{Level:u4}] {Method}: {Message:lj} - {SourceFile}:{LineNumber}{NewLine}{Exception}'
 
-# 媒体相关配置
-media:
-  # 媒体信息缓存路径
-  cache_path: .cache/
-  # 缓存过期时间（分钟）
-  cache_expiration_minutes: 30
+# 缓存相关配置
+cache:
+  path: .cache/
+  expiration_minutes: 30
 
 # AI相关配置
 ai:

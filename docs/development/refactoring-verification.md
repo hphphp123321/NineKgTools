@@ -453,6 +453,21 @@ dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~DLsiteWebs
 
 复跑命令见[搜索测试](search-system.md#验证)。Web 浏览器检查使用临时脚本，未纳入 CI。测试没有调用真实厂商 API，未衡量真实模型的检索质量。构建仍有已有警告。跨进程缓存失效和全库孤立向量清理仍待处理。
 
+### 阶段 E2 图片归属与回收
+
+实现提交 `b22a7fa`。在改动前，首批 6 个用例全部失败。同名图片误合并，附图与封面共用一条记录，删除附图所属作品时触发外键错误。清理任务还会删除用户原图，或在数据库拒绝删除后留下缺失文件。后续补测发现，只剩摘要的记录无法通过重新上传恢复，直接修改草稿字节会把缓存扩展名带到公开地址。这两项也已修复。
+
+| 检查 | 实测结果 |
+|---|---|
+| UTC Release 全量 | `NineKgTools.Tests` 通过 494 项，0 失败，0 跳过。下列 15 项新测试已计入全量 |
+| [图片归属](../../NineKgTools.Tests/IntegrationTests/Library/ImageOwnershipTests.cs) | 15 项覆盖同名不同图、不同远端地址、封面与两类头像共享、附图独立、旧库交叉引用、替换原图、改名保留已有记录、删除回滚、缺失元数据、过期与取消。Linux 上验证了链接目录不会被写入或清理 |
+| [离线恢复](../../NineKgTools.Tests/IntegrationTests/Library/ImageRecoveryTests.cs) | 4 项覆盖不可写目录、缓存引用更新失败、同长度损坏时并发读取、禁止联网的重扫和用户原图保留 |
+| [数据库](../../NineKgTools.Tests/IntegrationTests/Library/DatabaseCompatibilityTests.cs) | 4 万条归属记录和 1 条孤立记录，清理后仅移除孤立记录。EF Core 无模型变更，新临时 SQLite 库应用现有两条迁移成功 |
+| 时区与桌面端 | CI 时间用例加图片、媒体写入、事务、数据库及搜索缓存用例，在 `Asia/Shanghai` 和 `America/Los_Angeles` 各通过 134 项。Linux x64 Avalonia Headless 通过 14 项 |
+| Web Release 发布包 | 在演示库副本上通过 HTTP 依次上传 16、32、16 像素的 PNG，均使用 `cover.png`。前两次返回不同地址，第三次复用第一个地址。三次读回内容与 MIME 类型均正确。数据库中的尺寸、摘要目录和文件存在性符合预期，`foreign_key_check` 无结果 |
+
+复跑命令见[开发者指南](README.md)。测试仅使用临时目录和独立数据库，Web 接口检查使用临时脚本。未在浏览器中逐项操作选图、取消和保存，也未模拟 Windows 目录联接、真实挂载中断或两台机器同时回收文件。构建仍有已有警告。旧缓存路径只供读取，未对其进行批量删除或迁移。
+
 ### 改动会触及哪些入口
 
 | 场景 | 应一起检查的现有文件 |

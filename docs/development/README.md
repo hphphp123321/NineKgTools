@@ -232,7 +232,7 @@ edit = await media.SaveEditAsync(edit);
 
 ```bash
 dotnet test NineKgTools.Tests -c Release
-dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~BatchSchedulingTests|FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests|FullyQualifiedName~ManualAddTests|FullyQualifiedName~MediaConversionTests|FullyQualifiedName~ImageRecoveryTests|FullyQualifiedName~MediaVectorRecoveryTests|FullyQualifiedName~MediaSearchCacheTests|FullyQualifiedName~WebsiteRoutingTests|FullyQualifiedName~SteamWebsiteTests|FullyQualifiedName~BangumiWebsiteTests|FullyQualifiedName~DLsiteWebsiteTests'
+dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~BatchSchedulingTests|FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests|FullyQualifiedName~ManualAddTests|FullyQualifiedName~MediaConversionTests|FullyQualifiedName~ImageOwnershipTests|FullyQualifiedName~ImageRecoveryTests|FullyQualifiedName~MediaVectorRecoveryTests|FullyQualifiedName~MediaSearchCacheTests|FullyQualifiedName~WebsiteRoutingTests|FullyQualifiedName~SteamWebsiteTests|FullyQualifiedName~BangumiWebsiteTests|FullyQualifiedName~DLsiteWebsiteTests'
 dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
 ```
 
@@ -240,7 +240,7 @@ dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
 
 桌面端用 Avalonia Headless 创建窗口，在演示库副本中验证五类媒体的缓存识别、待确认入库、收藏、手动创建和详情编辑。关闭窗口的用例在事务提交前暂停写入，通过独立连接核对可见数据。桌面测试直接执行单项任务，不启动识别工作线程。
 
-[全局搜索](search-system.md)、媒体和标签向量恢复测试使用临时 SQLite 库、sqlite-vec 和本机模拟嵌入端点，无需外部 API 密钥。标签近邻测试使用已知夹角的向量验证排序。图片恢复测试使用临时文件和独立数据库。详见[分支验证记录](refactoring-verification.md#阶段-e2-搜索与向量恢复)。
+[全局搜索](search-system.md)、媒体和标签向量恢复测试使用临时 SQLite 库、sqlite-vec 和本机模拟嵌入端点，无需外部 API 密钥。标签近邻测试使用已知夹角的向量验证排序。[图片归属与回收测试](refactoring-verification.md#阶段-e2-图片归属与回收)使用临时文件和独立数据库，覆盖同名替换、共享图片、删除回滚、缓存过期和恢复。
 
 ## 常见坑
 

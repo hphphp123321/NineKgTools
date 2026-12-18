@@ -29,6 +29,9 @@
 
 ### Changed
 
+- Web 选择海报、附图和头像后先显示缩略图，保存编辑时才入库。相同内容的海报与头像可以共享记录，附图按作品独立保存。
+- 新图片缓存按内容摘要存放。[缓存清理](docs/reference/config.md#cache_cleanup)只回收可确认归属的文件，旧目录和用户原图保留。仍在引用的过期副本需要能从库内原始字节恢复才会删除。
+
 - [全局搜索](docs/user-guide/07-search.md) 为媒体和标签共用一个查询嵌入。语义查询最多使用剩余搜索时间的一半，上限 5 秒。失败时两端提示已按关键词搜索，恢复后可以直接重试。
 - Web 搜索结果中的媒体每页 24 项。筛选条件随搜索地址传递，标签语义搜索只读现有映射。标签向量同步会修复无效和过期的记录，并反馈实际失败数。
 - DLsite 支持从文件名提取小写编号。查询成功后可按编号复用作品资料。视频集数和图片页数优先采用作品页数据，缺失时按当前来源估算。
@@ -51,6 +54,8 @@
 
 ### Removed
 
+- 移除按标题和文件名查找、写入或直接删除图片的服务接口，以及按来源对象删除媒体的重载。扩展请通过媒体或人物、社团的保存流程提交图片，删除媒体传入媒体 ID。
+
 - **破坏性变更**　[搜索 API](docs/development/search-system.md) 统一为 `GlobalSearchService.SearchAsync(options, cancellationToken)`。移除旧策略接口、取消管理器、结果布尔标志和 HTML 高亮片段。调用方读取 `Mode` 和 `Highlight`，捕获取消异常。旧搜索书签的 `filters` 参数改为独立的分类、标签和评分参数。
 - 删除批量嵌入、向量计数占位方法和重复的向量写入口。媒体与标签索引分别由 `MediaVectorIndex` 和 `TagVectorIndex` 更新，空库标签初始化改用 `TagCatalog.SeedAsync`。
 - **破坏性变更**　站点仅实现 [`IWebsite.Definition` 和 `GetWorkAsync`](docs/development/README.md#接入识别站点)。删除站点基类、同步与实体查询、公开候选队列、全局 ID 校验器注册表、DLsite 的 `ScraperInterfaces` 和逐字段 HTML 解析接口。
@@ -59,6 +64,8 @@
 - 删除 `MediaQueryParameters.Category`，单选也使用 `Categories`。媒体向量文本和类型名称由 `MediaVectorIndex` 生成，删除 `MediaService` 上的转发方法。
 
 ### Fixed
+
+- 修复替换同名图片时误用旧内容、删除作品时误删仍在使用的附图，以及缓存清理失败时原文件已被删除的问题。
 
 - 修复 sqlite-vec 余弦距离被当作相似度、筛选时漏掉语义命中和失败查询污染缓存的问题。搜索取消后旧请求不再覆盖新结果。
 - 修复 Web 多选分类后筛选计数和重置按钮缺失、父页面重新渲染时覆盖筛选的问题。
