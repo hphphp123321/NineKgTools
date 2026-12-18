@@ -118,7 +118,7 @@ public partial class SearchResultPreview : ComponentBase
     /// </summary>
     protected void NavigateToCircle(int circleId)
     {
-        Navigation.NavigateTo($"/circles/{circleId}");
+        Navigation.NavigateTo($"/circle/{circleId}");
     }
     
     /// <summary>
@@ -126,7 +126,7 @@ public partial class SearchResultPreview : ComponentBase
     /// </summary>
     protected void NavigateToCreator(int creatorId)
     {
-        Navigation.NavigateTo($"/creators/{creatorId}");
+        Navigation.NavigateTo($"/creator/{creatorId}");
     }
     
     /// <summary>

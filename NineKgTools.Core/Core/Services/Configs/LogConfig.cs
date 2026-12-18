@@ -31,7 +31,7 @@ public class LogConfig
     {
         return new LogConfig
         {
-            LogTypes = LogTypes,
+            LogTypes = LogTypes?.ToList() ?? [],
             LogPath = LogPath,
             LogServer = LogServer,
             LogLevel = LogLevel,

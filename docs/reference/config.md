@@ -791,7 +791,7 @@ scheduled_tasks:
     description: 清理未使用的图片缓存、更新图片哈希值并清理过期文件
   - name: TagVectorSync
     type: TagVectorSync
-    cron: 0 0 */6 * *  # 每6小时执行
+    cron: 0 */6 * * *  # 每6小时执行
     enabled: true
     description: 同步标签数据到向量数据库
     parameters:
@@ -1331,7 +1331,7 @@ tasks:
         clean_duplicates: false
     - name: TagVectorSync
       type: TagVectorSync
-      cron: 0 0 */6 * *
+      cron: 0 */6 * * *
       enabled: true
       description: 同步标签数据到向量数据库
       parameters:
@@ -1340,7 +1340,7 @@ tasks:
         cleanup_orphans: false
     - name: MediaVectorSync
       type: MediaVectorSync
-      cron: 0 30 */6 * *
+      cron: 6 */6 * * *
       enabled: true
       description: 同步媒体数据到向量数据库
       parameters:

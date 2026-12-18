@@ -39,8 +39,8 @@ public partial class ScheduledTasksPage : ComponentBase
 
         try
         {
-            // 从配置加载任务
-            _taskConfigs = Config.Tasks.ScheduledTasks?.ToList() ?? new List<ScheduledTaskConfig>();
+            // 编辑的是副本：没点保存的改动不能直接落到运行中的配置上。
+            _taskConfigs = Config.Tasks.ScheduledTasks?.Select(t => t.Copy()).ToList() ?? new List<ScheduledTaskConfig>();
 
             // 获取执行历史
             LoadExecutionHistory();
@@ -103,11 +103,11 @@ public partial class ScheduledTasksPage : ComponentBase
                 task.Enabled = false;
             }
 
-            // 更新配置
-            Config.Tasks.ScheduledTasks = _taskConfigs;
+            // 更新配置。保存后任务服务会按新配置重新登记调度，启用、停用和 Cron 的改动立即生效。
+            Config.Tasks.ScheduledTasks = _taskConfigs.Select(t => t.Copy()).ToList();
             await SettingsStore.SaveAsync();
 
-            Snackbar.Add("定时任务配置保存成功", Severity.Success);
+            Snackbar.Add("定时任务配置已保存并生效", Severity.Success);
         }
         catch (Exception ex)
         {

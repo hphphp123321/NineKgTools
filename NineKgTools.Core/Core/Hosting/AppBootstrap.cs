@@ -30,6 +30,8 @@ public static class AppBootstrap
         services.AddSingleton(store);
         services.AddSingleton(config);
         services.AddSingleton(logger);
+        // 日志级别跟随每次保存的配置，Web 和桌面端的设置界面都不需要单独通知。
+        store.Saved += logger.ApplyLevel;
 
         var connectionString = config.Database.GetConnectionString();
         var dbPath = config.Database.Path;

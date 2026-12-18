@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
 using MudBlazor;
 using NineKgTools.Core.Models.Tasks;
@@ -30,6 +31,11 @@ public partial class MainLayout : LayoutComponentBase, IDisposable
     private MudTheme? _theme = null;
     private MudTheme? _purpleTheme = null;
     private MudTheme CurrentTheme => _currentTheme == ThemeMode.Purple ? _purpleTheme! : _theme!;
+
+    private ErrorBoundary? _pageErrors;
+
+    // 每次导航都会重新设置布局参数：离开出错的页面后清掉错误状态，新页面才能正常显示。
+    protected override void OnParametersSet() => _pageErrors?.Recover();
 
     protected override void OnInitialized()
     {

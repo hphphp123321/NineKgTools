@@ -15,6 +15,22 @@ public sealed class ConfigStore
     public string TagsPath { get; }
     public Config Current { get; }
 
+    /// <summary>
+    /// 配置写入磁盘（或重置）之后触发。日志级别、定时任务等需要立即跟随配置的部分在这里订阅，
+    /// 不依赖每个设置界面各自记得去通知。
+    /// </summary>
+    public event Action? Saved;
+
+    private void NotifySaved()
+    {
+        foreach (var handler in Saved?.GetInvocationList() ?? [])
+        {
+            // 订阅方出错不能让一次已经成功的保存看起来失败，也不能挡住其他订阅方。
+            try { ((Action)handler)(); }
+            catch (Exception ex) { Serilog.Log.Warning(ex, "应用新配置时出错"); }
+        }
+    }
+
     internal ConfigStore(string directory, Config current)
     {
         var root = Path.GetFullPath(directory);
@@ -56,26 +72,29 @@ public sealed class ConfigStore
         {
             _writer.Release();
         }
+        NotifySaved();
     }
 
     public async Task<string> ResetAsync(CancellationToken ct = default)
     {
+        string backup;
         await _writer.WaitAsync(ct);
         try
         {
             var yaml = await ReadDefaultAsync(ConfigFile, ct);
             var defaults = Parse(yaml, ConfigFile);
-            var backup = Path.Combine(Path.GetDirectoryName(ConfigPath)!,
+            backup = Path.Combine(Path.GetDirectoryName(ConfigPath)!,
                 $"config.backup.{DateTime.UtcNow:yyyyMMddHHmmss}.{Guid.NewGuid():N}.yaml");
             await WriteAsync(ConfigPath, yaml, overwrite: true, ct, backup);
             // 已注入业务服务的 Config 实例必须继续反映重置后的值。
             Current.Apply(defaults);
-            return backup;
         }
         finally
         {
             _writer.Release();
         }
+        NotifySaved();
+        return backup;
     }
 
     private static Config Parse(string yaml, string path)

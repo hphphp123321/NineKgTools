@@ -45,17 +45,7 @@ public class TaskConfig
     {
         return new TaskConfig
         {
-            ScheduledTasks = ScheduledTasks?.Select(t => new ScheduledTaskConfig
-            {
-                Name = t.Name,
-                Type = t.Type,
-                CronExpression = t.CronExpression,
-                Enabled = t.Enabled,
-                Description = t.Description,
-                Parameters = t.Parameters?.ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
-                TimeoutOverride = t.TimeoutOverride,
-                Priority = t.Priority
-            }).ToList() ?? new List<ScheduledTaskConfig>(),
+            ScheduledTasks = ScheduledTasks?.Select(t => t.Copy()).ToList() ?? new List<ScheduledTaskConfig>(),
             RetryCount = RetryCount,
             MaxConcurrentIdentificationTasks = MaxConcurrentIdentificationTasks,
             CacheCleanup = CacheCleanup?.Copy() ?? new CacheCleanupSettings()
@@ -94,4 +84,16 @@ public class ScheduledTaskConfig
     
     [YamlIgnore]
     public string TaskType => Type;
+
+    public ScheduledTaskConfig Copy() => new()
+    {
+        Name = Name,
+        Type = Type,
+        CronExpression = CronExpression,
+        Enabled = Enabled,
+        Description = Description,
+        Parameters = Parameters?.ToDictionary(kvp => kvp.Key, kvp => kvp.Value),
+        TimeoutOverride = TimeoutOverride,
+        Priority = Priority
+    };
 }

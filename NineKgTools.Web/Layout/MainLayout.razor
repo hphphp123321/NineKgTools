@@ -104,7 +104,25 @@
             </MudButton>
         </MudScrollToTop>
         <div class="page-enter">
-            @Body
+            @* 单个页面出错时只影响内容区，导航和菜单照常可用，切换页面即恢复。 *@
+            <ErrorBoundary @ref="_pageErrors">
+                <ChildContent>
+                    @Body
+                </ChildContent>
+                <ErrorContent>
+                    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Class="ma-4">
+                        <MudText Typo="Typo.subtitle1">这个页面出错了</MudText>
+                        <MudText Typo="Typo.body2" Class="mb-3">
+                            错误详情已写入日志。可以重试，或从左侧菜单打开其他页面。
+                        </MudText>
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                                   StartIcon="@Icons.Material.Filled.Refresh"
+                                   OnClick="@(() => _pageErrors?.Recover())">
+                            重试
+                        </MudButton>
+                    </MudAlert>
+                </ErrorContent>
+            </ErrorBoundary>
         </div>
     </MudMainContent>
 </MudLayout>

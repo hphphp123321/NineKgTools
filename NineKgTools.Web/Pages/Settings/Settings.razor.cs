@@ -55,7 +55,7 @@ public partial class Settings : ComponentBase
         !string.IsNullOrWhiteSpace(_newPassword) &&
         !string.IsNullOrWhiteSpace(_confirmNewPassword) &&
         _newPassword == _confirmNewPassword &&
-        _newPassword.Length >= 4;
+        _newPassword.Length >= MinPasswordLength;
     
     // 多选相关属性
     private IEnumerable<LogType> _selectedLogTypes = new List<LogType>();
@@ -135,7 +135,7 @@ public partial class Settings : ComponentBase
             Config.Ai = _aiConfig.Copy();
             Config.Files = _filesConfig.Copy();
             Config.Log = _logConfig.Copy();
-            Config.Tasks = _tasksConfig.Copy();
+            Config.Tasks = TasksForSave();
             Config.TagMatching = _tagMatchingConfig.Copy();
             Config.Search = _searchConfig.Copy();
             Config.Identification = _identificationConfig.Copy();
@@ -191,7 +191,12 @@ public partial class Settings : ComponentBase
     /// </summary>
     private async Task _saveTabConfig(string tabName)
     {
-        if (_tabSaveProcessing) return;
+        if (_tabSaveProcessing)
+        {
+            // 不能悄悄丢掉这次点击，否则用户会以为已经保存。
+            Snackbar.Add("上一次保存还没有完成，请稍后再点一次保存", Severity.Warning);
+            return;
+        }
         _tabSaveProcessing = true;
         Log.Debug("保存{TabName}配置", tabName);
 
@@ -219,7 +224,7 @@ public partial class Settings : ComponentBase
                     break;
                 case "tasks":
                     // 定时任务配置已移至定时任务页面，这里只保存缓存清理等配置
-                    Config.Tasks = _tasksConfig.Copy();
+                    Config.Tasks = TasksForSave();
                     break;
                 case "tag_matching":
                     Config.TagMatching = _tagMatchingConfig.Copy();
@@ -246,6 +251,17 @@ public partial class Settings : ComponentBase
         {
             _tabSaveProcessing = false;
         }
+    }
+
+    /// <summary>
+    /// 任务设置的保存内容。定时任务列表在“定时任务”页面维护，这里的副本是打开设置页时读到的，
+    /// 不能拿它覆盖之后在那个页面做的修改。
+    /// </summary>
+    private TaskConfig TasksForSave()
+    {
+        var tasks = _tasksConfig.Copy();
+        tasks.ScheduledTasks = Config.Tasks.ScheduledTasks;
+        return tasks;
     }
 
     /// <summary>
@@ -334,27 +350,29 @@ public partial class Settings : ComponentBase
     /// <summary>
     /// 触发向量同步任务
     /// </summary>
-    private async Task TriggerVectorSyncAsync(bool syncTags, bool syncMedia)
+    private Task TriggerVectorSyncAsync(bool syncTags, bool syncMedia)
     {
         try
         {
-            var tasks = new List<string>();
-
+            var keys = new List<string>();
+            var names = new List<string>();
             if (syncTags)
             {
-                await UnifiedTaskService.ExecuteScheduledTaskAsync("TagVectorSync", CancellationToken.None);
-                tasks.Add("标签向量同步");
+                keys.Add("TagVectorSync");
+                names.Add("标签向量同步");
             }
 
             if (syncMedia)
             {
-                await UnifiedTaskService.ExecuteScheduledTaskAsync("MediaVectorSync", CancellationToken.None);
-                tasks.Add("媒体向量同步");
+                keys.Add("MediaVectorSync");
+                names.Add("媒体向量同步");
             }
 
-            if (tasks.Any())
+            if (keys.Count > 0)
             {
-                Snackbar.Add($"已提交同步任务: {string.Join(", ", tasks)}", Severity.Info);
+                // 同步可能要跑很久，交给后台依次执行。等它跑完才返回的话，这期间设置页的其他保存都会被挡住。
+                _ = UnifiedTaskService.RunScheduledTasksInBackground(keys.ToArray());
+                Snackbar.Add($"已在后台开始: {string.Join(", ", names)}，可在任务管理页查看进度", Severity.Info);
             }
         }
         catch (Exception ex)
@@ -362,6 +380,8 @@ public partial class Settings : ComponentBase
             Log.Error(ex, "触发向量同步任务时出错");
             Snackbar.Add($"同步任务提交失败: {ex.Message}", Severity.Error);
         }
+
+        return Task.CompletedTask;
     }
 
     /// <summary>

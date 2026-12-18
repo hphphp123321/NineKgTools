@@ -210,7 +210,7 @@ tasks:
     # 任务类型
     type: TagVectorSync
     # Cron表达式
-    cron: 0 0 */6 * *
+    cron: 0 */6 * * *
     # 是否启用
     enabled: true
     # 任务描述
@@ -230,7 +230,7 @@ tasks:
     # 任务类型
     type: MediaVectorSync
     # Cron表达式
-    cron: 0 6 */6 * *
+    cron: 6 */6 * * *
     # 是否启用
     enabled: true
     # 任务描述
