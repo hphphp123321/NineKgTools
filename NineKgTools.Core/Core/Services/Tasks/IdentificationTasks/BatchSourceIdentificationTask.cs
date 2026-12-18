@@ -37,6 +37,9 @@ public class BatchSourceIdentificationTask : IParentTask
 
     public string? ParentTaskId { get; set; }
 
+    /// <summary>例行扫描时为 true：此前没有匹配结果的来源不再联网重查。</summary>
+    internal bool SkipKnownUnmatched { get; init; }
+
     public BatchSourceIdentificationTask(
         IServiceScopeFactory serviceScopeFactory,
         string folderPath,
@@ -87,7 +90,7 @@ public class BatchSourceIdentificationTask : IParentTask
                 filePath,
                 _options,
                 Priority // 子任务继承父任务的优先级
-            ) { ParentTaskId = TaskId, IsDiscovery = true };
+            ) { ParentTaskId = TaskId, IsDiscovery = true, SkipKnownUnmatched = SkipKnownUnmatched };
 
             childTasks.Add(childTask);
         }

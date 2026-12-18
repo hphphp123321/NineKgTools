@@ -233,6 +233,45 @@ public class ImageRecoveryTests : LibraryFixture
     }
 
     [Fact]
+    public async Task ForcedRescan_DownloadsAMissingPosterFromItsRecordedAddress_OrdinaryRescanDoesNot()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
+        await using var app = builder.Build();
+        var bytes = Encode(SKEncodedImageFormat.Png);
+        var requests = 0;
+        app.MapGet("/cover", () =>
+        {
+            Interlocked.Increment(ref requests);
+            return Results.Bytes(bytes, "image/png");
+        });
+        await app.StartAsync();
+        var album = Audio("E.mp3", "Remote cover");
+        await SaveAsync(album);
+        var edit = (await Media.LoadEditAsync(album.Id))!;
+        edit.Draft.Poster = new Image(new Uri(app.Urls.Single() + "/cover"));
+        await Media.SaveEditAsync(edit);
+        var path = album.Source!.FullPath;
+
+        await RescanAsync(path);
+        Assert.Equal(0, requests);
+        Assert.Null((await Media.LoadEditAsync(album.Id))!.Draft.Poster!.File);
+
+        // 用户要求忽略缓存重新扫描：作品资料不动，也不查询站点，只把缺失的图片按原地址补回来。
+        var forced = new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), path,
+            new IdentificationOptions { SkipCache = true });
+        var result = await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(forced);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(1, requests);
+        Assert.Equal(0, Website.Calls);
+        var poster = (await Media.LoadEditAsync(album.Id))!.Draft.Poster!;
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(poster.File!.FullName));
+        Assert.Equal((47, 29), (poster.Width, poster.Height));
+        Assert.Equal("Remote cover", (await Media.LoadEditAsync(album.Id))!.Draft.Title);
+    }
+
+    [Fact]
     public async Task Rescan_DoesNotDownloadRemoteOnlyPosterOrReplaceOriginalFile()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);

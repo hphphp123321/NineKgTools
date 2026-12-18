@@ -293,6 +293,30 @@ public class ImageOwnershipTests : LibraryFixture
     }
 
     [Fact]
+    public async Task ScheduledCleanup_RemovesStaleTempFilesEvenWhenAgeBasedCleanupIsOff()
+    {
+        var album = Audio("temp.mp3", "Temp");
+        album.Poster = Photo(4);
+        await SaveAsync(album);
+        var directory = (await Library.LoadEditAsync(album.Id))!.Draft.Poster!.File!.DirectoryName!;
+        var stale = Path.Combine(directory, $"ninekg-{Guid.NewGuid():N}.tmp");
+        var inFlight = Path.Combine(directory, $"ninekg-{Guid.NewGuid():N}.tmp");
+        await File.WriteAllTextAsync(stale, "left behind by an interrupted write");
+        await File.WriteAllTextAsync(inFlight, "being written right now");
+        File.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddDays(-2));
+
+        // 默认配置 max_age_days 为 0（不按时间清理缓存），残留的临时文件仍应回收。
+        var settings = Root.GetRequiredService<Config>().Tasks.CacheCleanup;
+        Assert.Equal(0, settings.MaxAgeDays);
+        Assert.True(settings.CleanupTempFiles);
+        await RunTaskAsync();
+
+        Assert.False(File.Exists(stale));
+        Assert.True(File.Exists(inFlight));
+        Assert.True((await Library.LoadEditAsync(album.Id))!.Draft.Poster!.File!.Exists);
+    }
+
+    [Fact]
     public async Task LinkedCacheFolder_IsNeverWrittenOrTraversed()
     {
         if (OperatingSystem.IsWindows()) return; // 创建符号链接可能需要管理员权限。

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Source;
@@ -29,6 +30,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 context.Start(
                     path => OnFileCreatedAsync(path, context),
                     path => OnFileDeletedAsync(path, context),
+                    (oldPath, newPath) => OnFileRenamedAsync(oldPath, newPath, context),
                     () => ReconcileCoreAsync(context));
                 _activeMonitors[folderPath] = context;
             }
@@ -201,6 +203,53 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             foreach (var path in paths)
                 if (!existing.ContainsKey(path)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context));
         }
+    }
+
+    /// <summary>
+    /// 监控目录内的改名或移动：先让库记录跟随到新路径。原路径没有记录、或新路径已被占用时，
+    /// 退回到“旧路径缺失 + 新路径新增”两条独立流程。
+    /// </summary>
+    private async Task OnFileRenamedAsync(string oldPath, string newPath, FolderMonitor context)
+    {
+        SourceState? moved = null;
+        try
+        {
+            using var scope = scopes.CreateScope();
+            var services = scope.ServiceProvider;
+            // 与扫描、新增事件共用同一路径的识别窗口，避免移动和识别同时改写新路径的来源记录。
+            moved = await services.GetRequiredService<SourceDiscovery>().RunAsync(newPath,
+                () => services.GetRequiredService<SourceService>().MoveAsync(oldPath, newPath, context.Token),
+                context.Token);
+        }
+        catch (OperationCanceledException) when (context.Token.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "来源改名后更新库记录失败，按新增文件处理: {Path}", newPath);
+        }
+
+        if (moved == null)
+        {
+            await Task.WhenAll(OnFileDeletedAsync(oldPath, context), OnFileCreatedAsync(newPath, context));
+            return;
+        }
+
+        context.RecordActivity();
+        Log.Information("媒体源已改名，库记录跟随到新路径: {OldPath} -> {NewPath}", oldPath, newPath);
+        try
+        {
+            var reporter = progress.CreateProgressReporter(context.TaskId, context.TaskId, taskType: TaskType.FolderMonitor);
+            if (reporter != null) await reporter.InfoAsync("媒体源已改名，库记录已跟随到新路径", 0, newPath);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "记录改名事件失败");
+        }
+
+        // 此前没匹配上的来源换了名字，值得按新名字再识别一次。已入库和待确认的保持原样。
+        if (moved == SourceState.Unidentified) await OnFileCreatedAsync(newPath, context);
     }
 
     private async Task OnFileDeletedAsync(string filePath, FolderMonitor context)

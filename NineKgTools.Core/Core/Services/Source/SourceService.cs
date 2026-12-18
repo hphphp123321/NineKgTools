@@ -2,6 +2,8 @@
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using Microsoft.EntityFrameworkCore;
 
@@ -13,10 +15,12 @@ namespace NineKgTools.Core.Services.Source;
 public class SourceService
 {
     private readonly MediaDbContext _dbContext;
+    private readonly Config _config;
 
-    public SourceService(MediaDbContext dbContext)
+    public SourceService(MediaDbContext dbContext, Config config)
     {
         _dbContext = dbContext;
+        _config = config;
     }
 
     /// <summary>
@@ -67,6 +71,84 @@ public class SourceService
         else if (snapshot.Id != 0 && (current == null || current.Id != snapshot.Id ||
             (snapshot.Identified && !current.Identified)))
             throw new MediaConflictException("来源已移除或状态已变更，请刷新后重试。");
+    }
+
+    /// <summary>
+    /// 来源在磁盘上改名或移动后，让原记录跟随到新路径。已入库媒体、待确认结果和入口文件一并保留。
+    /// 只在旧路径已不存在、新路径存在且还没有记录时处理。其余情况返回 null，交回新增和缺失流程。
+    /// </summary>
+    /// <returns>移动后来源所处的状态。</returns>
+    internal async Task<SourceState?> MoveAsync(string oldPath, string newPath, CancellationToken ct)
+    {
+        oldPath = Path.GetFullPath(oldPath);
+        newPath = Path.GetFullPath(newPath);
+        if (oldPath == newPath || !SourcePresence.Exists(newPath)) return null;
+        // 只改大小写时，Windows 上新旧路径指向同一个对象，旧路径“仍存在”是正常的。
+        if (SourcePresence.Exists(oldPath) && !SourceDiscovery.PathComparer.Equals(oldPath, newPath)) return null;
+
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+        var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
+            .SingleOrDefaultAsync(s => s.FullPath == oldPath, ct);
+        if (source == null || await _dbContext.MediaSources.AnyAsync(s => s.FullPath == newPath, ct)) return null;
+        var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
+
+        source.EntryFilePath = SourcePresence.Rebase(source.EntryFilePath, oldPath, newPath);
+        source.FullPath = newPath;
+        if (Directory.Exists(newPath))
+        {
+            // 文件夹内单独登记过的来源随文件夹一起移动。目标路径已有记录的保持原样。
+            var prefix = oldPath + Path.DirectorySeparatorChar;
+            var nested = await _dbContext.MediaSources.Where(s => s.FullPath.StartsWith(prefix)).ToListAsync(ct);
+            foreach (var child in nested)
+            {
+                var target = SourcePresence.Rebase(child.FullPath, oldPath, newPath)!;
+                if (target == child.FullPath || await _dbContext.MediaSources.AnyAsync(s => s.FullPath == target, ct))
+                    continue;
+                child.EntryFilePath = SourcePresence.Rebase(child.EntryFilePath, oldPath, newPath);
+                child.FullPath = target;
+            }
+        }
+
+        await _dbContext.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return source.Classify(source.MediaBase != null, hasPending);
+    }
+
+    /// <summary>来源路径确认已不存在。所在监控目录离线或为空时不算。</summary>
+    internal bool IsConfirmedMissing(MediaSource source) =>
+        SourcePresence.IsConfirmedMissing(source.FullPath, _config.Source.WatchFolders);
+
+    /// <summary>
+    /// 把已入库媒体的来源记录改到新路径，并替换新路径上尚未入库的记录（连同它的待确认结果）。
+    /// 调用方须在同一事务内确认原路径已不存在。
+    /// </summary>
+    internal async Task RelinkAsync(MediaSource moved, MediaSource? replaced, MediaSource target, CancellationToken ct)
+    {
+        if (replaced != null)
+        {
+            if (replaced.MediaBase != null) throw new MediaConflictException("新路径已关联其他媒体，已保留原记录。");
+            // 路径有唯一索引，先腾出新路径再改写。待确认结果随来源记录级联删除。
+            _dbContext.MediaSources.Remove(replaced);
+            await _dbContext.SaveChangesAsync(ct);
+        }
+
+        var oldPath = moved.FullPath;
+        moved.EntryFilePath = SourcePresence.Rebase(moved.EntryFilePath, oldPath, target.FullPath) ?? target.EntryFilePath;
+        moved.FullPath = target.FullPath;
+        moved.IsFolder = target.IsFolder;
+        moved.MarkImported();
+        await _dbContext.SaveChangesAsync(ct);
+    }
+
+    /// <summary>按链接文本粗筛媒体。链接列是 JSON 文本，精确比较由调用方在内存中完成。</summary>
+    internal Task<List<int>> FindMediaIdsByLinkAsync(Uri link, CancellationToken ct)
+    {
+        // 旧数据迁移而来的链接可能是未转义的写法，两种写法都要找。
+        var escaped = link.AbsoluteUri;
+        var readable = link.ToString();
+        return _dbContext.Database
+            .SqlQuery<int>($"SELECT Id AS Value FROM Medias WHERE instr(Links, {escaped}) > 0 OR instr(Links, {readable}) > 0")
+            .ToListAsync(ct);
     }
 
     internal async Task RememberUnmatchedAsync(string path, CancellationToken ct)

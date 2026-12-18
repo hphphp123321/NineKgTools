@@ -1,5 +1,6 @@
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tasks.Base;
 using Serilog;
@@ -47,7 +48,7 @@ public class MediaCleanupTask(MediaService mediaService, Config config) : Schedu
                 }
 
                 var path = item.Source.FullPath;
-                var root = roots.FirstOrDefault(r => IsInside(r.Path, path));
+                var root = roots.FirstOrDefault(r => SourcePresence.IsInside(r.Path, path));
                 if (!root.Available)
                 {
                     skipped++;
@@ -70,26 +71,10 @@ public class MediaCleanupTask(MediaService mediaService, Config config) : Schedu
         }
     }
 
-    private static bool IsInside(string root, string path)
-    {
-        var relative = Path.GetRelativePath(root, path);
-        return !Path.IsPathRooted(relative) && relative != ".." &&
-               !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
-    }
-
     private static bool CanInspect(string root)
     {
-        try
-        {
-            // NAS 断开时挂载点本身可能仍存在，但呈现为空目录。
-            if (Directory.EnumerateFileSystemEntries(root).Any()) return true;
-            Log.Warning("监控目录为空，跳过缺失检查");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Log.Warning("监控目录不可访问，跳过缺失检查 ({Reason})", ex.GetType().Name);
-        }
+        if (SourcePresence.CanInspect(root, out var reason)) return true;
+        Log.Warning("监控目录为空或不可访问，跳过缺失检查 ({Reason})", reason);
         return false;
     }
-
 }

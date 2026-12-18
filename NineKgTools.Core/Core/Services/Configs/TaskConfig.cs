@@ -13,7 +13,7 @@ public class CacheCleanupSettings
     [YamlMember(Alias = "cleanup_image_cache", Description = "是否清理可从库内原图恢复的过期图片缓存")]
     public bool CleanupImageCache { get; set; } = true;
 
-    [YamlMember(Alias = "cleanup_temp_files", Description = "是否清理图片缓存写入时遗留的过期临时文件")]
+    [YamlMember(Alias = "cleanup_temp_files", Description = "是否清理图片缓存写入时遗留的临时文件（超过 1 天，与 max_age_days 无关）")]
     public bool CleanupTempFiles { get; set; } = true;
 
     public CacheCleanupSettings Copy() => new()

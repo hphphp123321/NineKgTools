@@ -45,7 +45,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private static TaskCompletionSource<Exception> NewSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public void Start(Func<string, Task> created, Func<string, Task> deleted, Func<Task> reconcile)
+    public void Start(Func<string, Task> created, Func<string, Task> deleted, Func<string, string, Task> renamed,
+        Func<Task> reconcile)
     {
         FileSystemWatcher Subscribe()
         {
@@ -62,11 +63,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             }
             watcher.Created += (_, e) => Dispatch(created, e.FullPath);
             watcher.Deleted += (_, e) => Dispatch(deleted, e.FullPath);
-            watcher.Renamed += (_, e) =>
-            {
-                Dispatch(deleted, e.OldFullPath);
-                Dispatch(created, e.FullPath);
-            };
+            // 改名作为一个事件处理，库记录才能跟随到新路径。拆成删除加新增会把原记录留在失效路径上。
+            watcher.Renamed += (_, e) => Dispatch(_ => renamed(e.OldFullPath, e.FullPath), e.FullPath);
             watcher.Error += (_, e) => fault.TrySetResult(e.GetException());
             try
             {

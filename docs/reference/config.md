@@ -876,7 +876,7 @@ scheduled_tasks:
 
 - **类型**: `bool`
 - **默认值**: `true`
-- 只回收图片缓存目录内超过保留天数的 `ninekg-<GUID>.tmp` 文件。其他目录中的同名文件及通用的 `*.tmp`、`*.cache` 文件保持原样。
+- 只回收图片缓存目录内存在超过 1 天的 `ninekg-<GUID>.tmp` 文件。这类文件是写入中断留下的残片，回收时间固定为 1 天，不受 `max_age_days` 影响（`max_age_days: 0` 时同样会回收）。其他目录中的同名文件及通用的 `*.tmp`、`*.cache` 文件保持原样。
 - **示例**:
   ```yaml
   cache_cleanup:

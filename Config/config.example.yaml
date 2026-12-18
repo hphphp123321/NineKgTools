@@ -271,7 +271,7 @@ tasks:
     max_age_days: 0
     # 是否清理可从库内原图恢复的过期图片缓存
     cleanup_image_cache: true
-    # 是否清理图片缓存写入时遗留的过期临时文件
+    # 是否清理图片缓存写入时遗留的临时文件（超过 1 天，与 max_age_days 无关）
     cleanup_temp_files: true
 # 标签匹配配置
 tag_matching:

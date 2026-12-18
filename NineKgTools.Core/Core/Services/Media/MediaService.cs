@@ -9,6 +9,7 @@ using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Services.Categories;
 using NineKgTools.Core.Services.Favorites;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Images;
 using NineKgTools.Core.Services.Media.Audio;
 using NineKgTools.Core.Services.Media.Game;
@@ -190,12 +191,17 @@ public partial class MediaService
     /// </summary>
     /// <param name="media"></param>
     /// <returns></returns>
-    public Task<MediaBase?> AddOrUpdateMediaAsync(MediaBase media) =>
-        ImportAsync(media, CancellationToken.None);
+    public async Task<MediaBase?> AddOrUpdateMediaAsync(MediaBase media) =>
+        (await ImportAsync(media, CancellationToken.None)).Media;
 
-    internal async Task<MediaBase?> ImportAsync(MediaBase media, CancellationToken cancellationToken)
+    /// <param name="Media">写入后的媒体。</param>
+    /// <param name="MovedFrom">不为空时没有新建记录：库里已有的同一作品从这个旧路径跟随到了新路径。</param>
+    internal sealed record ImportResult(MediaBase Media, string? MovedFrom);
+
+    internal async Task<ImportResult> ImportAsync(MediaBase media, CancellationToken cancellationToken)
     {
         MediaBase saved;
+        string? movedFrom = null;
         // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
         await using (var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken))
         {
@@ -207,11 +213,20 @@ public partial class MediaService
                     .SingleOrDefaultAsync(p => p.MediaSourceId == current.Id, cancellationToken);
                 SourceService.ValidateSnapshot(source, current, pending);
                 if (pending != null) PendingIdentificationService.EnsureReadable(pending);
-                saved = await SaveMediaAsync(media, current);
-                if (pending != null)
+                if (await FindMovedAsync(media, current, cancellationToken) is { Source: { } old } moved)
                 {
-                    _dbContext.PendingIdentifications.Remove(pending);
-                    await _dbContext.SaveChangesAsync(cancellationToken);
+                    movedFrom = old.FullPath;
+                    await _sourceService.RelinkAsync(old, current, source, cancellationToken);
+                    saved = moved;
+                }
+                else
+                {
+                    saved = await SaveMediaAsync(media, current);
+                    if (pending != null)
+                    {
+                        _dbContext.PendingIdentifications.Remove(pending);
+                        await _dbContext.SaveChangesAsync(cancellationToken);
+                    }
                 }
                 cancellationToken.ThrowIfCancellationRequested();
                 await transaction.CommitAsync(cancellationToken);
@@ -224,10 +239,48 @@ public partial class MediaService
             }
         }
 
+        if (movedFrom != null)
+        {
+            Log.Information("来源已移动，原记录跟随到新路径，媒体 ID {MediaId}: {OldPath} -> {NewPath}",
+                saved.Id, movedFrom, saved.Source!.FullPath);
+            return new ImportResult(saved, movedFrom);
+        }
+
         // 派生资源失败不能重试已经提交的入库操作。
         await _imageService.StoreDeferredImagesAsync(allowNetwork: !media.CacheOnly);
         if (!media.CacheOnly) await _index.AfterCommitAsync(saved.Id);
-        return saved;
+        return new ImportResult(saved, null);
+    }
+
+    /// <summary>
+    /// 程序没在运行时被改名或移动的来源，会以新路径再次被识别。库里已有同一作品、
+    /// 而它登记的路径确认已不存在时，返回那条原记录，由调用方让它跟随到新路径，
+    /// 不再报标题冲突，也不另建重复记录。
+    /// </summary>
+    private async Task<MediaBase?> FindMovedAsync(MediaBase media, MediaSource? current, CancellationToken ct)
+    {
+        var path = media.Source!.FullPath;
+        if (media.Id != 0 || current?.MediaBase != null || !SourcePresence.Exists(path)) return null;
+
+        // 各站点把作品自己的页面放在第一个链接。官网等其余链接可能被多部作品共用，只在标题也相同时参考。
+        var page = media.Links.FirstOrDefault();
+        var ids = await _dbContext.Medias.Where(m => m.Title == media.Title).Select(m => m.Id).ToListAsync(ct);
+        if (page != null) ids.AddRange(await _sourceService.FindMediaIdsByLinkAsync(page, ct));
+        if (ids.Count == 0) return null;
+
+        // 先用不跟踪的副本筛选，绝大多数入库不会命中，不能让无关的媒体留在本次写入的上下文里。
+        var candidates = await _dbContext.Medias.AsNoTracking().Include(m => m.Source)
+            .Where(m => ids.Contains(m.Id)).ToListAsync(ct);
+        var moved = candidates.Where(m => m.GetType() == media.GetType() && m.Source is { } old &&
+                !SourceDiscovery.PathComparer.Equals(old.FullPath, path) &&
+                (page != null && page.Equals(m.Links.FirstOrDefault()) ||
+                 m.Title == media.Title && m.Links.Intersect(media.Links).Any()) &&
+                _sourceService.IsConfirmedMissing(old))
+            .ToList();
+        // 多条记录都符合时无法判断是哪一条，保持原有的冲突提示，由用户处理。
+        if (moved.Count != 1) return null;
+        var id = moved[0].Id;
+        return await _dbContext.Medias.Include(m => m.Source).SingleOrDefaultAsync(m => m.Id == id, ct);
     }
 
     private async Task<MediaBase> SaveMediaAsync(MediaBase media, MediaSource? dbSource)

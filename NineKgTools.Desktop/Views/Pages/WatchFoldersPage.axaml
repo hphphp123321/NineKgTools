@@ -158,7 +158,7 @@
                                                 IsEnabled="{Binding DirectoryExists}"
                                                 Padding="10,5"
                                                 Background="Transparent"
-                                                ToolTip.Tip="重新扫描该文件夹（一次性识别）">
+                                                ToolTip.Tip="重新扫描该文件夹：重试未匹配的来源并补回缺失的图片，已入库的作品保持不变">
                                             <PathIcon Data="{StaticResource IconRefresh}" Width="13" Height="13" />
                                         </Button>
                                         <Button Command="{Binding #PageRoot.((vm:WatchFoldersViewModel)DataContext).RemoveCommand}"
