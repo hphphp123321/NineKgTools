@@ -7,7 +7,6 @@ using NineKgTools.Core.Models.Media.Picture;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
-using NineKgTools.Core.Models.Vectors;
 using NineKgTools.Core.Services.Categories;
 using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Images;
@@ -613,11 +612,4 @@ public partial class MediaService
     }
 
     #endregion
-
-    public Task<MediaVector> CreateMediaVectorAsync(MediaBase media, CancellationToken cancellationToken = default) =>
-        _index.CreateAsync(media, cancellationToken);
-
-    public string BuildMediaTextForVector(MediaBase media) => MediaVectorIndex.BuildMediaTextForVector(media);
-
-    public string GetMediaType(MediaBase media) => MediaVectorIndex.GetMediaType(media);
 }

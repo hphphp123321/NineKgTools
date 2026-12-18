@@ -8,6 +8,7 @@ using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Audio;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services.Media.QueryParameters;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Files;
@@ -240,5 +241,24 @@ public class OperationScopeTests : LibraryFixture
         Assert.Equal(1, await Database.RunAsync(db => db.MediaFavorites.CountAsync()));
         await favorites.RunAsync(s => s.RemoveMediaFavoriteAsync(audio.Id));
         Assert.False(await Database.RunAsync(db => db.MediaFavorites.AnyAsync()));
+    }
+
+    [Fact]
+    public async Task CategoryFilters_UseTheSameIdListForSingleAndMultipleSelections()
+    {
+        var first = Audio("first.mp3", "First");
+        first.Category = StaticCategories.Asmr;
+        await SaveAsync(first);
+        await SaveAsync(Audio("second.mp3", "Second"));
+
+        var filters = new MediaQueryParameters { TopCategory = TopCategory.Audio, Categories = [StaticCategories.Asmr] };
+        Task<string[]> Titles() => Database.RunAsync(db => new MediaFilterSpecification(filters)
+            .Apply(db.Medias).OrderBy(m => m.Title).Select(m => m.Title).ToArrayAsync());
+        Assert.Equal(["First"], await Titles());
+        filters.Categories.Add(StaticCategories.OtherAudio);
+        Assert.Equal(["First", "Second"], await Titles());
+        filters.Categories = [StaticCategories.Manga];
+        filters.FilterByTopCategoryOnly = true;
+        Assert.Equal(["First", "Second"], await Titles());
     }
 }

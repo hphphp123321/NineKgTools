@@ -65,6 +65,7 @@ public partial class MediaShownView : ComponentBase
 
     private bool _isGridView = true;
     private bool _isLoading;
+    private MediaQueryParameters? _initialSnapshot;
     private MediaQueryParameters _currentQueryParams = new();
     private IPagedList<MediaBase>? _pagedMedias;
     private int _currentPage = 1;
@@ -90,34 +91,22 @@ public partial class MediaShownView : ComponentBase
     private bool ShowFavoriteTimeSort => InitialQueryParameters.FavoriteNames is { Count: > 0 };
 
 
-    protected override async Task OnInitializedAsync()
+    protected override void OnInitialized()
     {
-        base.OnInitialized();
         _isGridView = DefaultGridView;
         _userPageSize = PageSize;
-
-        // 复制初始参数
-        _currentQueryParams = CloneQueryParameters(InitialQueryParameters);
-        _currentQueryParams.PageNumber = 1;
-        _currentQueryParams.PageSize = _userPageSize;
-
-        // 加载筛选数据源
-        await LoadFilterDataSources();
-
-        // 加载首页数据
-        await LoadMediasAsync();
     }
 
     protected override async Task OnParametersSetAsync()
     {
-        // 如果 InitialQueryParameters 变化，重新加载数据
-        if (!AreQueryParametersEqual(_currentQueryParams, InitialQueryParameters))
-        {
-            _currentQueryParams = CloneQueryParameters(InitialQueryParameters);
-            _currentQueryParams.PageNumber = 1;
-            _currentQueryParams.PageSize = _userPageSize;
-            await LoadMediasAsync();
-        }
+        // 父组件重新渲染时，只有基础条件变化才重置用户在筛选框中的选择。
+        if (_initialSnapshot != null && AreQueryParametersEqual(_initialSnapshot, InitialQueryParameters)) return;
+        _initialSnapshot = CloneQueryParameters(InitialQueryParameters);
+        _currentQueryParams = CloneQueryParameters(_initialSnapshot);
+        _currentQueryParams.PageNumber = _currentPage = 1;
+        _currentQueryParams.PageSize = _userPageSize;
+        await LoadFilterDataSources();
+        await LoadMediasAsync();
     }
 
     /// <summary>
@@ -275,7 +264,7 @@ public partial class MediaShownView : ComponentBase
             ["SelectedTopCategoryFilter"] = _currentQueryParams.FilterByTopCategoryOnly
                 ? (_currentQueryParams.TopCategory ?? TopCategory.Unknown)
                 : TopCategory.Unknown,
-            ["SelectedCategories"] = _currentQueryParams.Categories ?? new List<Category>(),
+            ["SelectedCategories"] = _currentQueryParams.Categories?.ToList() ?? new List<Category>(),
             ["SelectedTagName"] = _currentQueryParams.TagNames?.FirstOrDefault(),
             ["SelectedFavoriteName"] = _currentQueryParams.FavoriteNames?.FirstOrDefault(),
             ["MinRating"] = _currentQueryParams.MinRating,
@@ -295,7 +284,7 @@ public partial class MediaShownView : ComponentBase
         var dialog = await DialogService.ShowAsync<MediaFilterDialog>("筛选设置", parameters, options);
         var result = await dialog.Result;
 
-        if (!result.Canceled && result.Data is MediaFilterResult filterResult)
+        if (result is { Canceled: false, Data: MediaFilterResult filterResult })
         {
             // 应用分类筛选结果
             _currentQueryParams.FilterByTopCategoryOnly = filterResult.OnlyTopCategory;
@@ -306,16 +295,12 @@ public partial class MediaShownView : ComponentBase
                     ? filterResult.SelectedTopCategoryFilter
                     : _currentQueryParams.TopCategory;
                 _currentQueryParams.Categories = null;
-                _currentQueryParams.Category = null;
             }
             else
             {
                 // 多分类筛选
                 _currentQueryParams.Categories = filterResult.SelectedCategories.Count > 0
                     ? filterResult.SelectedCategories
-                    : null;
-                _currentQueryParams.Category = filterResult.SelectedCategories.Count == 1
-                    ? filterResult.SelectedCategories[0]
                     : null;
             }
 
@@ -366,7 +351,8 @@ public partial class MediaShownView : ComponentBase
         {
             Name = source.Name,
             TopCategory = source.TopCategory,
-            Category = source.Category,
+            Categories = source.Categories?.ToList(),
+            FilterByTopCategoryOnly = source.FilterByTopCategoryOnly,
             TagNames = source.TagNames?.ToList(),
             FavoriteNames = source.FavoriteNames?.ToList(),
             CircleId = source.CircleId,
@@ -385,15 +371,15 @@ public partial class MediaShownView : ComponentBase
     // 忽略分页字段比较两个查询参数是否等价
     private bool AreQueryParametersEqual(MediaQueryParameters a, MediaQueryParameters b)
     {
-        if (a == null || b == null) return false;
-
         return a.Name == b.Name &&
-               a.TopCategory == b.TopCategory &&
-               a.Category?.Id == b.Category?.Id &&
+               SameCategories(a, b) &&
                ListsEqual(a.TagNames, b.TagNames) &&
                ListsEqual(a.FavoriteNames, b.FavoriteNames) &&
                a.CircleId == b.CircleId &&
-               a.CreatorId == b.CreatorId;
+               a.CreatorId == b.CreatorId &&
+               a.MinRating == b.MinRating && a.MaxRating == b.MaxRating &&
+               a.DateType == b.DateType && a.StartDate == b.StartDate && a.EndDate == b.EndDate &&
+               a.SortOption == b.SortOption;
     }
 
     private bool ListsEqual(List<string>? a, List<string>? b)
@@ -405,27 +391,22 @@ public partial class MediaShownView : ComponentBase
         return !a.Except(b).Any() && !b.Except(a).Any();
     }
 
-    // 仅统计用户在 Dialog 里添加的筛选，忽略由调用方写入 InitialQueryParameters 的基础条件
-    private bool HasActiveUserFilters()
-    {
-        // 比较当前参数和初始参数，查找用户添加的筛选
-        var hasCategory = _currentQueryParams.Category != null && _currentQueryParams.Category != InitialQueryParameters.Category;
-        var hasTags = _currentQueryParams.TagNames != null && !ListsEqual(_currentQueryParams.TagNames, InitialQueryParameters.TagNames);
-        var hasFavorites = _currentQueryParams.FavoriteNames != null && !ListsEqual(_currentQueryParams.FavoriteNames, InitialQueryParameters.FavoriteNames);
-        var hasRating = _currentQueryParams.MinRating.HasValue;
-        var hasDate = _currentQueryParams.StartDate.HasValue || _currentQueryParams.EndDate.HasValue;
+    // 只统计与页面初始条件不同的筛选项。
+    private bool HasActiveUserFilters() => GetActiveFilterCount() != 0;
 
-        return hasCategory || hasTags || hasFavorites || hasRating || hasDate;
-    }
+    private static bool SameCategories(MediaQueryParameters a, MediaQueryParameters b) =>
+        a.TopCategory == b.TopCategory && a.FilterByTopCategoryOnly == b.FilterByTopCategoryOnly &&
+        (a.Categories ?? []).Select(c => c.Id).ToHashSet().SetEquals((b.Categories ?? []).Select(c => c.Id));
 
     private int GetActiveFilterCount()
     {
         int count = 0;
-        if (_currentQueryParams.Category != null && _currentQueryParams.Category != InitialQueryParameters.Category) count++;
+        if (!SameCategories(_currentQueryParams, InitialQueryParameters)) count++;
         if (_currentQueryParams.TagNames != null && !ListsEqual(_currentQueryParams.TagNames, InitialQueryParameters.TagNames)) count++;
         if (_currentQueryParams.FavoriteNames != null && !ListsEqual(_currentQueryParams.FavoriteNames, InitialQueryParameters.FavoriteNames)) count++;
-        if (_currentQueryParams.MinRating.HasValue) count++;
-        if (_currentQueryParams.StartDate.HasValue || _currentQueryParams.EndDate.HasValue) count++;
+        if (_currentQueryParams.MinRating != InitialQueryParameters.MinRating) count++;
+        if (_currentQueryParams.StartDate != InitialQueryParameters.StartDate ||
+            _currentQueryParams.EndDate != InitialQueryParameters.EndDate) count++;
         return count;
     }
 

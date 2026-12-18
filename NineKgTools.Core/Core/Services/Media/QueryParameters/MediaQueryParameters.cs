@@ -33,11 +33,6 @@ public class MediaQueryParameters
     public TopCategory? TopCategory { get; set; }
 
     /// <summary>
-    /// 单个分类筛选（兼容旧代码）
-    /// </summary>
-    public Category? Category { get; set; }
-
-    /// <summary>
     /// 多分类筛选
     /// </summary>
     public List<Category>? Categories { get; set; }

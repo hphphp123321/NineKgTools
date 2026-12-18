@@ -112,7 +112,7 @@ public sealed class MediaVectorIndex(MediaDbContext db, Config config, SearchCac
         AliasesJson = JsonSerializer.Serialize(media.AliasTitles)
     };
 
-    internal static string BuildMediaTextForVector(MediaBase media)
+    private static string BuildMediaTextForVector(MediaBase media)
     {
         var parts = new List<string> { media.Title };
         parts.AddRange(media.AliasTitles);

@@ -17,32 +17,14 @@ public class MediaFilterSpecification(MediaQueryParameters parameters) : ISpecif
         }
 
         // 分类筛选逻辑
-        if (parameters.FilterByTopCategoryOnly)
+        if (!parameters.FilterByTopCategoryOnly && parameters.Categories is { Count: > 0 })
         {
-            // 仅按顶级分类筛选，不限制具体分类
-            if (parameters.TopCategory != null)
-            {
-                query = query.Where(m => m.Category.TopCategory == parameters.TopCategory);
-            }
+            var categoryIds = parameters.Categories.Select(c => c.Id).ToList();
+            query = query.Where(m => categoryIds.Contains(m.Category.Id));
         }
-        else
+        else if (parameters.TopCategory != null)
         {
-            // 多分类筛选优先
-            if (parameters.Categories is { Count: > 0 })
-            {
-                var categoryIds = parameters.Categories.Select(c => c.Id).ToList();
-                query = query.Where(m => categoryIds.Contains(m.Category.Id));
-            }
-            // 单分类筛选（向后兼容）
-            else if (parameters.Category != null)
-            {
-                query = query.Where(m => m.Category == parameters.Category);
-            }
-            // 默认顶级分类筛选
-            else if (parameters.TopCategory != null)
-            {
-                query = query.Where(m => m.Category.TopCategory == parameters.TopCategory);
-            }
+            query = query.Where(m => m.Category.TopCategory == parameters.TopCategory);
         }
 
         // 标签筛选
