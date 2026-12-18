@@ -1,245 +1,96 @@
-﻿using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
-using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Http;
-using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.Interfaces;
-using NineKgTools.Core.Services.Websites.ScraperInterfaces;
-using HtmlAgilityPack;
-using Serilog;
 
 namespace NineKgTools.Core.Services.Websites.DLsite;
 
-public partial class DLsiteService : WebsiteProvider
+public class DLsiteService : MetadataWebsiteProvider
 {
-    private HttpService _http;
-    private TagService _tagService;
-    private DLsiteSearch _dlsiteSearch;
-    
-    public DLsiteService(
-        Config config,
-        HttpService http,
-        TagService tagService,
-        MediaNameSplitterService splitterService) : base(config, Site)
-    {
-        _http = http;
-        _tagService = tagService;
-        _dlsiteSearch = new DLsiteSearch(config, http, this, splitterService);
-    }
-    
-    private const string JpLang = "ja-JP";
     public const string CnLang = "zh-CN";
-    private const string EnLang = "en-US";
-
     public static WebsiteDefinition Site { get; } = new(DLsiteIdValidator.WebsiteName,
         [TopCategory.Audio, TopCategory.Video, TopCategory.Game, TopCategory.Picture],
         new DLsiteIdValidator(), Settings: static website => website.DLsite);
 
-    public override async Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource, CancellationToken cancellationToken = default)
+    private readonly DLsiteClient _client;
+    private readonly DLsiteSearch _search;
+    private readonly TagService _tags;
+
+    public DLsiteService(Config config, HttpService http, TagService tagService, MediaNameSplitterService splitterService)
+        : base(config, Site)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        // 获取文件夹或者文件名
-        var mediaName = Path.GetFileNameWithoutExtension(mediaSource.FullPath);
-
-        var searchPq = await _dlsiteSearch.TrySearchUrlsByName(mediaName, cancellationToken);
-
-        return searchPq;
+        _tags = tagService;
+        _client = new DLsiteClient(http);
+        _search = new DLsiteSearch(config, _client, splitterService);
     }
 
-    public override async Task<MediaBase?> GetMediaInfoAsync(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    public override Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource,
+        CancellationToken cancellationToken = default) =>
+        _search.TrySearchUrlsByName(Path.GetFileNameWithoutExtension(mediaSource.GetFileName()), cancellationToken);
+
+    public override async Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query,
+        IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var useSelenium = Settings.DLsite.UseSeleniumForRating;
+        var page = await FindPageAsync(query, cancellationToken);
+        if (page == null) return null;
         if (progressReporter != null)
+            await progressReporter.DebugAsync($"[DLsite] 作品 {page.Id} {page.Title}，分类 {page.Category.Name}");
+
+        var tags = await ResolveTagsAsync(_tags, page.TagNames, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var rating = useSelenium ? await _client.RatingAsync(page.Link, progressReporter, cancellationToken) : 0;
+        cancellationToken.ThrowIfCancellationRequested();
+        return new WorkMetadata(Name, page.Id, page.Title, page.Details())
         {
-            await progressReporter.DebugAsync($"[DLsite] 开始解析: {Path.GetFileName(mediaSource.FullPath)}");
-        }
-
-        var htmlDocument = await GetHtmlDocumentAsync(mediaSource, progressReporter, cancellationToken);
-
-        if (htmlDocument == null)
-        {
-            if (progressReporter != null)
-            {
-                await progressReporter.DebugAsync("[DLsite] 未找到匹配页面");
-            }
-            return null;
-        }
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync("[DLsite] 开始解析页面内容");
-        }
-
-        return await this.ScrapeMediaFromHtmlAsync(mediaSource, htmlDocument, progressReporter, cancellationToken);
+            CategoryId = page.Category.Id, CategoryName = page.Category.Name, Category = page.Category.TopCategory,
+            Summary = page.Summary, Description = page.Description, ReleaseDate = page.ReleaseDate,
+            Tags = tags, Circle = page.Circle, Rating = rating, Links = [page.Link],
+            Poster = page.Poster, Pictures = page.Pictures
+        };
     }
 
-    public override async Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    private async Task<DLsiteWorkPage?> FindPageAsync(WebsiteQuery query, CancellationToken ct)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (progressReporter != null)
+        if (query.ExternalId != null)
         {
-            await progressReporter.DebugAsync($"[DLsite] 尝试通过ID获取: {id}");
+            var id = DLsiteIdValidator.Normalize(query.ExternalId.Trim());
+            if (id == null) return null;
+            return await ReadPageAsync(id, DLsiteUtils.GetUrlByDLsiteCode(id)!, ct);
         }
 
-        var dlsiteCode = DLsiteUtils.TryGetDLsiteCodeByName(id);
-        if (dlsiteCode == null)
+        var name = Path.GetFileNameWithoutExtension(query.FileName);
+        var code = DLsiteUtils.TryGetDLsiteCodeByName(query.FileName);
+        var candidates = code != null
+            ? DLsiteSearch.Direct(code, name)
+            : await _search.SearchTitleAsync(name, query.Category, ct);
+
+        while (candidates.TryDequeue(out var candidate, out var priority))
         {
-            Log.Debug("id不符合DLsite格式：{Id}，格式应为RJ/VJ/BJ开头", id);
-            if (progressReporter != null)
+            ct.ThrowIfCancellationRequested();
+            var page = await ReadPageAsync(candidate.Id, candidate.Url!, ct);
+            if (page == null) continue;
+            if (code == null && query.Category != TopCategory.Unknown && query.Category != page.Category.TopCategory)
             {
-                await progressReporter.DebugAsync($"[DLsite] ID格式无效: {id}，应为RJ/VJ/BJ开头");
+                await IdentificationDiagnosticsContext.DebugAsync($"[DLsite] 跳过 {page.Id}，详情分类为 {page.Category.Name}");
+                continue;
             }
-            return null;
+            IdentificationDiagnosticsContext.MarkChosen(page.Id, page.Title, -priority);
+            return page;
         }
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[DLsite] 解析到代码: {dlsiteCode}");
-        }
-
-        var url = DLsiteUtils.GetUrlByDLsiteCode(dlsiteCode);
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[DLsite] 开始抓取页面: {url}");
-        }
-
-        var htmlDocument =
-            await _http.Scrape(url, HttpMethod.Get, cancellationToken: cancellationToken);
-        mediaSource ??= MediaSourceFactory.Create(); // TODO 临时处理
-
-        if (htmlDocument == null)
-        {
-            if (progressReporter != null)
-            {
-                await progressReporter.WarningAsync($"[DLsite] 页面抓取失败: {url}");
-            }
-            return null;
-        }
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync("[DLsite] 页面抓取成功，开始解析");
-        }
-
-        return await this.ScrapeMediaFromHtmlAsync(mediaSource, htmlDocument, progressReporter, cancellationToken);
-    }
-
-    private async Task<string?> TryGetUrlByMediaSource(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        Log.Debug("尝试获取DLsite资源URL：{MediaSource}", mediaSource.FullPath);
-
-        // 获取文件夹或者文件名
-        var mediaName = Path.GetFileNameWithoutExtension(mediaSource.FullPath);
-
-        // 尝试通过文件夹或者文件名获取DLsite资源代码
-        var dlsiteCode = DLsiteUtils.TryGetDLsiteCodeByName(mediaName);
-        if (dlsiteCode != null)
-        {
-            Log.Debug("通过文件名获取到DLsite代码：{DLsiteCode}", dlsiteCode);
-            if (progressReporter != null)
-            {
-                await progressReporter.DebugAsync($"[DLsite] 从文件名提取到代码: {dlsiteCode}");
-            }
-            var url = DLsiteUtils.GetUrlByDLsiteCode(dlsiteCode);
-            if (url != null)
-            {
-                // 文件名直接命中产品代码：未走 _dlsiteSearch，需要补一条诊断
-                IdentificationDiagnosticsContext.RecordCandidatesDirect(new[]
-                {
-                    new Models.Tasks.Diagnostics.CandidateDiagnostic
-                    {
-                        Id = dlsiteCode,
-                        Title = mediaName,
-                        Url = url,
-                        Score = 1.0,
-                        SearchKey = dlsiteCode,
-                        Chosen = true,
-                    }
-                });
-                IdentificationDiagnosticsContext.MarkChosen(dlsiteCode, mediaName, 1.0);
-                return url;
-            }
-        }
-        else
-        {
-            if (progressReporter != null)
-            {
-                await progressReporter.DebugAsync("[DLsite] 文件名未包含有效代码，开始搜索");
-            }
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-        // 尝试通搜索名字来直接获取URL
-        Log.Debug("通过直接搜索名字来获取URL：{MediaName}", mediaName);
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[DLsite] 搜索关键词: {mediaName}");
-        }
-        var searchResult = await _dlsiteSearch.TrySearchUrlsByName(mediaName, cancellationToken);
-
-        if (searchResult.Count == 0)
-        {
-            Log.Debug("未搜索到相关资源：{MediaName}", mediaName);
-            if (progressReporter != null)
-            {
-                await progressReporter.DebugAsync("[DLsite] 搜索无结果");
-            }
-            return null;
-        }
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[DLsite] 搜索到 {searchResult.Count} 条结果");
-        }
-
-        while (searchResult.TryDequeue(out var candidate, out var negPriority))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            // TODO 这里强制卡分类，后续可以通过配置来选择
-            if (candidate.Category.TopCategory == mediaSource.PossibleTopCategory ||
-                mediaSource.PossibleTopCategory == TopCategory.Unknown)
-            {
-                IdentificationDiagnosticsContext.MarkChosen(candidate.Id, candidate.Title, -negPriority);
-                await IdentificationDiagnosticsContext.DebugAsync(
-                    $"[DLsite] 选中候选: {candidate.Id} (得分 {(-negPriority):F3}) {candidate.Title}");
-                return candidate.Url;
-            }
-            else
-            {
-                await IdentificationDiagnosticsContext.DebugAsync(
-                    $"[DLsite] 跳过分类不匹配的候选: {candidate.Id} (期望 {mediaSource.PossibleTopCategory}, 实际 {candidate.Category.TopCategory})");
-            }
-        }
-
         return null;
     }
 
-    public async Task<HtmlDocument?> GetHtmlDocumentAsync(MediaSource mediaSource, IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
+    private async Task<DLsiteWorkPage?> ReadPageAsync(string id, string url, CancellationToken ct)
     {
-        var url = await TryGetUrlByMediaSource(mediaSource, progressReporter, cancellationToken);
-        if (url == null)
-        {
-            return null;
-        }
-
-        if (progressReporter != null)
-        {
-            await progressReporter.DebugAsync($"[DLsite] 抓取页面: {url}");
-        }
-
-        var htmlDocument =
-            await _http.Scrape(url, HttpMethod.Get, cancellationToken: cancellationToken);
-
-        return htmlDocument;
+        var document = await _client.LoadAsync(url, ct);
+        if (document == null) return null;
+        var page = new DLsiteWorkPage(document, id);
+        return page.Category.TopCategory == TopCategory.Unknown ? null : page;
     }
 }

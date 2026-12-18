@@ -41,6 +41,9 @@ public sealed record WorkCreator(string Name, ImmutableArray<CreatorType> Types,
 
 public abstract record WorkDetails
 {
+    /// <summary>站点未给出集数或页数时，可在创建预览时按本次来源估算。缓存只保存站点数据。</summary>
+    public bool EstimateCountFromSource { get; init; }
+
     public sealed record Audio(ImmutableArray<WorkCreator> Authors, ImmutableArray<WorkCreator> VoiceActors,
         ImmutableArray<WorkCreator> ScreenWriters, ImmutableArray<WorkCreator> Illustrators,
         ImmutableArray<WorkCreator> Musicians) : WorkDetails;

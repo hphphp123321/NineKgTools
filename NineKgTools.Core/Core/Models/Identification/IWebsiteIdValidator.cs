@@ -27,20 +27,26 @@ public interface IWebsiteIdValidator
 /// <summary>
 /// DLsite ID验证器
 /// </summary>
-public class DLsiteIdValidator : IWebsiteIdValidator
+public partial class DLsiteIdValidator : IWebsiteIdValidator
 {
     public const string WebsiteName = "DLsite";
 
-    private static readonly Regex IdPattern = new(@"\A[RVB]J[0-9]{6,8}\z", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-    
-    public bool IsValidId(string id)
-    {
-        if (string.IsNullOrWhiteSpace(id))
-            return false;
-            
-        return IdPattern.IsMatch(id);
-    }
-    
+    private const string Pattern = @"[RVB]J[0-9]{6,8}";
+
+    [GeneratedRegex(@"\A" + Pattern + @"\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ExactId();
+
+    [GeneratedRegex(Pattern + @"(?!\d)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex EmbeddedId();
+
+    internal static string? Normalize(string? id) =>
+        id != null && ExactId().IsMatch(id) ? id.ToUpperInvariant() : null;
+
+    internal static string? Extract(string name) =>
+        EmbeddedId().Match(name) is { Success: true } match ? match.Value.ToUpperInvariant() : null;
+
+    public bool IsValidId(string id) => Normalize(id) != null;
+
     public string GetIdFormat() => "RJ/VJ/BJ + 6-8位数字";
     
     public string GetIdExample() => "RJ01081508";

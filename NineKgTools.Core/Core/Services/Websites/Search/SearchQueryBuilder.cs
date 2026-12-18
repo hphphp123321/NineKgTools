@@ -20,26 +20,14 @@ public class SearchQueryBuilder
     /// </summary>
     public List<string> BuildDLsiteSearchUrls(MediaKeywords keywords, string siteType = "maniax", string locale = "zh-CN")
     {
-        var urls = new List<string>();
-        var queries = _searchStrategy.GenerateSearchQueries(keywords, " ");
-        
-        foreach (var query in queries)
-        {
-            // URL编码查询字符串
-            var encodedQuery = HttpUtility.UrlEncode(query.Query);
-            
-            var baseUrl = $"https://www.dlsite.com/{siteType}/fsr/=/keyword/{encodedQuery}" +
-                         "/trend/options_and_or/and/per_page/30/page/1/from/fs.header";
-            
-            // 添加语言后缀
-            var urlWithLocale = $"{baseUrl}?locale={locale}";
-            
-            urls.Add(urlWithLocale);
-        }
-        
-        return urls;
+        return _searchStrategy.GenerateSearchQueries(keywords, " ")
+            .Select(query => DLsiteSearchUrl(query.Query, siteType, locale)).ToList();
     }
-    
+
+    internal static string DLsiteSearchUrl(string query, string section, string locale) =>
+        $"https://www.dlsite.com/{section}/fsr/=/keyword/{HttpUtility.UrlEncode(query)}" +
+        $"/trend/options_and_or/and/per_page/30/page/1/from/fs.header?locale={Uri.EscapeDataString(locale)}";
+
     /// <summary>
     /// 为Bangumi构建搜索查询
     /// </summary>

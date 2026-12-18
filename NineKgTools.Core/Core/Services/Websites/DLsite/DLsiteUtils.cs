@@ -1,73 +1,42 @@
-﻿using System.Text.RegularExpressions;
-using NineKgTools.Core.Models.Categories;
-using NineKgTools.Core.Models.Media.Source;
-using Serilog;
+using System.Web;
+using NineKgTools.Core.Models.Identification;
 
 namespace NineKgTools.Core.Services.Websites.DLsite;
 
-/// <summary>
-/// DLsite工具类，包含辅助方法
-/// </summary>
-public static partial class DLsiteUtils
+public static class DLsiteUtils
 {
-    private const string ManiaxCode = "RJ";
-    private const string BooksCode = "BJ";
-    private const string ProCode = "VJ";
+    private static readonly Uri Origin = new("https://www.dlsite.com/");
 
-    /// <summary>
-    /// 通过DLsite资源代码（例如RJXXXX）获取URL
-    /// </summary>
-    /// <param name="dlsiteCode">RJXXX, BJXXXX, VJXXXX</param>
-    /// <returns>资源网站，如果无法识别则返回null</returns>
     public static string? GetUrlByDLsiteCode(string dlsiteCode)
     {
-        // 同人游戏
-        if (dlsiteCode.Contains(ManiaxCode)) // RJ01081508-游戏，RJ01205539-视频
-        {
-            return $"https://www.dlsite.com/maniax/work/=/product_id/{dlsiteCode}.html?locale=zh-CN";
-        }
-
-        if (dlsiteCode.Contains(BooksCode)) // BJ566243-漫画
-        {
-            return $"https://www.dlsite.com/books/work/=/product_id/{dlsiteCode}.html?locale=zh-CN";
-        }
-
-        // 美少女游戏
-        if (dlsiteCode.Contains(ProCode)) // VJ014316-美少女游戏
-        {
-            return $"https://www.dlsite.com/pro/work/=/product_id/{dlsiteCode}.html?locale=zh-CN";
-        }
-
-        Log.Warning("无法识别的DLsite代码: {DLsiteCode}", dlsiteCode);
-        return null;
+        var id = DLsiteIdValidator.Normalize(dlsiteCode);
+        if (id == null) return null;
+        var section = id[0] switch { 'R' => "maniax", 'B' => "books", 'V' => "pro", _ => throw new InvalidDataException() };
+        return $"{Origin}{section}/work/=/product_id/{id}.html?locale={DLsiteService.CnLang}";
     }
 
-    /// <summary>
-    /// 用正则判断名字内是否含有DLsite代码
-    /// </summary>
-    public static string? TryGetDLsiteCodeByName(string name)
+    public static string? TryGetDLsiteCodeByName(string name) => DLsiteIdValidator.Extract(name);
+
+    // 只接受本站作品页。编号必须来自路径，搜索参数和推荐作品中的编号不代表当前作品。
+    internal static (string Id, Uri Link)? ProductLink(string? value)
     {
-        var match = DLsiteRegex().Match(name);
-        return match.Success ? match.Value : null;
+        if (!Uri.TryCreate(Origin, value, out var url) || url.Scheme != Uri.UriSchemeHttps ||
+            !url.IsDefaultPort || url.UserInfo.Length != 0 || url.Host is not ("www.dlsite.com" or "dlsite.com"))
+            return null;
+        var parts = url.AbsolutePath.Trim('/').Split('/');
+        if (parts is not [var section, "work", "=", "product_id", var file] ||
+            !section.All(char.IsAsciiLetter) || !file.EndsWith(".html", StringComparison.OrdinalIgnoreCase) ||
+            DLsiteIdValidator.Normalize(file[..^5]) is not { } id)
+            return null;
+        return (id, new Uri(Origin, $"{section}/work/=/product_id/{id}.html"));
     }
 
-    /// <summary>
-    /// 添加URL语言后缀
-    /// </summary>
     public static void AddUrlLocaleSuffix(ref string url, string locale)
     {
-        // 用正则判断后缀是否已经存在
-        if (url.Contains("?locale="))
-        {
-            // 如果已经存在，替换成现有的locale
-            url = Regex.Replace(url, @"locale=[a-zA-Z-]+", $"locale={locale}");
-        }
-        else
-        {
-            url += $"?locale={locale}";
-        }
+        var builder = new UriBuilder(new Uri(Origin, url));
+        var query = HttpUtility.ParseQueryString(builder.Query);
+        query["locale"] = locale;
+        builder.Query = query.ToString();
+        url = builder.Uri.AbsoluteUri;
     }
-
-    [GeneratedRegex(@"(RJ|BJ|VJ)\d+")]
-    private static partial Regex DLsiteRegex();
 }

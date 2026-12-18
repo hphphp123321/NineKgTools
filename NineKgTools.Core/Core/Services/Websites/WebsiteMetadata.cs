@@ -49,7 +49,17 @@ internal static class WebsiteMetadata
     {
         var preview = work.CreatePreview();
         preview.Source = source?.Copy();
-        if (!string.IsNullOrEmpty(source?.FullPath)) preview.Size = source.GetSize();
+        if (!string.IsNullOrEmpty(source?.FullPath))
+        {
+            preview.Size = source.GetSize();
+            if (work.Details.EstimateCountFromSource)
+            {
+                if (preview is VideoMedia { Episodes: 0 } video)
+                    video.Episodes = source.GetFileCount(TopCategoryExtensions.GetExtensions(TopCategory.Video));
+                if (preview is PictureMedia { PageNum: 0 } picture)
+                    picture.PageNum = source.GetFileCount(TopCategoryExtensions.GetExtensions(TopCategory.Picture));
+            }
+        }
         preview.StoreDate = DateTime.Now;
         return preview;
     }
