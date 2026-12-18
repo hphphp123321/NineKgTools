@@ -3,25 +3,18 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using NineKgTools.Core.Services.Auth;
+using NineKgTools.Auth;
 
-namespace NineKgTools.Core.Controllers.Auth;
+namespace NineKgTools.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public class AuthController : ControllerBase
+public sealed class AuthController(AuthService authService) : ControllerBase
 {
-    private readonly AuthService _authService;
-
-    public AuthController(AuthService authService)
-    {
-        _authService = authService;
-    }
-
     [HttpPost("login")]
     public async Task<IActionResult> Login([FromForm] string username, [FromForm] string password, [FromForm] bool rememberMe = false)
     {
-        var user = await _authService.ValidateCredentialsAsync(username, password);
+        var user = await authService.ValidateCredentialsAsync(username, password);
         if (user == null)
         {
             return Unauthorized(new { message = "用户名或密码错误" });
@@ -70,7 +63,7 @@ public class AuthController : ControllerBase
             return BadRequest(new { message = "参数不完整" });
         }
 
-        var (success, message) = await _authService.ChangeUsernameAsync(currentPassword, newUsername);
+        var (success, message) = await authService.ChangeUsernameAsync(currentPassword, newUsername);
 
         if (!success)
         {
@@ -91,7 +84,7 @@ public class AuthController : ControllerBase
             return BadRequest(new { message = "参数不完整" });
         }
 
-        var (success, message) = await _authService.ChangePasswordAsync(currentPassword, newPassword);
+        var (success, message) = await authService.ChangePasswordAsync(currentPassword, newPassword);
 
         if (!success)
         {
@@ -107,7 +100,7 @@ public class AuthController : ControllerBase
     [HttpGet("current-user")]
     public async Task<IActionResult> GetCurrentUser()
     {
-        var user = await _authService.GetCurrentUserAsync();
+        var user = await authService.GetCurrentUserAsync();
         if (user == null)
         {
             return NotFound(new { message = "用户不存在" });

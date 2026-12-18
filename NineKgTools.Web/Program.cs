@@ -1,7 +1,9 @@
 using System.Net;
+using Microsoft.AspNetCore.Identity;
+using NineKgTools.Core.Models.Auth;
 using NineKgTools.Core.Hosting;
 using NineKgTools.Core.Services.Configs;
-using NineKgTools.Core.Services.Auth;
+using NineKgTools.HostFiles;
 using MudBlazor.Services;
 using Hangfire;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -37,22 +39,17 @@ AppBootstrap.ConfigureCoreServices(builder.Services, store, logger);
 
 builder.Services.AddTaskWorkers("NineKgTools", config.Tasks);
 
-builder.Services.AddMvc();
+builder.Services.AddControllers();
 
 builder.Services.AddScoped(sp => new HttpClient
 {
     BaseAddress = new Uri(sp.GetService<NavigationManager>()!.BaseUri)
 });
 
-// 添加控制器（包括Core项目中的控制器）
-builder.Services.AddControllers()
-    .AddApplicationPart(typeof(NineKgTools.Core.Controllers.Auth.AuthController).Assembly);
-
-// 添加项目相关服务（业务服务由 AppBootstrap.ConfigureCoreServices 注册，这里只补 Web 特有项）
-builder.Services.AddHttpContextAccessor(); // 添加 HttpContextAccessor 支持本地/远程访问判断
+builder.Services.AddFileExplorer();
 
 // 添加认证服务
-builder.Services.AddSingleton<PasswordService>();
+builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 builder.Services.AddScoped<UserInitializationService>();
 builder.Services.AddScoped<AuthService>();
 builder.Services.AddScoped<NineKgTools.Components.Medias.IdentificationDialogService>();

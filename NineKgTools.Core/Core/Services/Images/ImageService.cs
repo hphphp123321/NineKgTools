@@ -153,7 +153,7 @@ public sealed partial class ImageService(MediaDbContext dbContext, Config config
         return image;
     }
 
-    internal async Task<Image> SaveUploadAsync(Image input, CancellationToken ct)
+    public async Task<Image> SaveUploadAsync(Image input, CancellationToken ct)
     {
         var image = (await ResolveSharedAsync(input, ct))!;
         await dbContext.SaveChangesAsync(ct);

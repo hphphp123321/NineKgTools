@@ -1,17 +1,14 @@
-using NineKgTools.Core.Services.Files.Interfaces;
-using NineKgTools.Core.Services.Files.Models;
 using Serilog;
 
-namespace NineKgTools.Core.Services.Files.Implementations;
+namespace NineKgTools.HostFiles;
 
 /// <summary>
 /// 远程访问时的文件浏览器服务实现（Web 环境）
 /// 所有操作都不受支持，返回错误结果
 /// </summary>
-public class RemoteFileExplorerService : IFileExplorerService
+internal sealed class RemoteFileExplorerService : IFileExplorerService
 {
     public bool IsLocalAccessSupported => false;
-    public PlatformType CurrentPlatform => PlatformType.Remote;
 
     private const string NotSupportedMessage = "远程访问时不支持本地文件系统操作，请在本地访问或使用桌面客户端";
 

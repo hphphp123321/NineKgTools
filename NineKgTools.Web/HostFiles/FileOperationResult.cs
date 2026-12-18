@@ -1,9 +1,9 @@
-namespace NineKgTools.Core.Services.Files.Models;
+namespace NineKgTools.HostFiles;
 
 /// <summary>
 /// 文件操作结果类
 /// </summary>
-public class FileOperationResult
+internal sealed class FileOperationResult
 {
     /// <summary>
     /// 操作是否成功

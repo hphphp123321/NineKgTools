@@ -422,7 +422,7 @@ Row 1 (*):    3-Tab（运行中 / 历史 / 定时，Tab 头 = PathIcon + 文字�
   - **数据库路径只读卡** 已删除 —— 全是只读字段没有可操作动作；如需查路径走"打开数据目录"按钮 / `config.yaml`
 - **左侧导航**：`ScrollViewer` 包裹 nav 列表
 - **主题切换**：调 `Application.Current.RequestedThemeVariant = ThemeVariant.Light/Dark/Default`，落 `DesktopPreferences.Theme` 持久化
-- **重置默认**：备份当前 `config.yaml` → `config.backup.<timestamp>.yaml` 后从 `config.example.yaml` 覆盖，再 `Config.InitConfig()` in-place 刷新；走 `NineKgConfirmDialog Destructive intent` 确认
+- **重置默认** 经 `NineKgConfirmDialog` 确认后，`ConfigStore.ResetAsync` 将原文件备份到 `config.backup.<timestamp>.<id>.yaml`，从内置模板恢复 `config.yaml` 并更新已注入的 `Config`。保留标签和数据库。
 - **数据根目录** `_dataDirectory` 字段仍由 VM 内部持有（`Environment.CurrentDirectory`，等于桌面端 platform-specific dataDir），仅用于"打开数据目录"/ "清空缓存"/ "重置默认"三个底部按钮拼路径，**不暴露到 UI**
 - **数值字段**：用 `<NumericUpDown Value="..." Minimum=".." Maximum=".." Increment="..">` 限制有效区间，避免错误输入炸 Hangfire/识别管线
 - **重启字段提示**：分组顶部用 `<ui:InfoBar Severity="Warning">` 标注（任务 → MaxConcurrent；日志 → LogLevel）

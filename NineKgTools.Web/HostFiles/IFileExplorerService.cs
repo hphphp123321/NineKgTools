@@ -1,23 +1,16 @@
-using NineKgTools.Core.Services.Files.Models;
-
-namespace NineKgTools.Core.Services.Files.Interfaces;
+namespace NineKgTools.HostFiles;
 
 /// <summary>
 /// 文件浏览器操作服务接口
 /// 用于在系统资源管理器中打开/显示文件和文件夹
 /// </summary>
-public interface IFileExplorerService
+internal interface IFileExplorerService
 {
     /// <summary>
     /// 是否支持本地文件系统操作
     /// 本地访问时为 true，远程访问时为 false
     /// </summary>
     bool IsLocalAccessSupported { get; }
-
-    /// <summary>
-    /// 获取当前平台类型
-    /// </summary>
-    PlatformType CurrentPlatform { get; }
 
     /// <summary>
     /// 在资源管理器中显示文件（选中文件）

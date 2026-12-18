@@ -1,18 +1,16 @@
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Auth;
 using Serilog;
 
-namespace NineKgTools.Core.Services.Auth;
+namespace NineKgTools.Auth;
 
 /// <summary>
 /// 用户初始化服务，负责在应用启动时初始化默认用户
 /// </summary>
-public class UserInitializationService
+public sealed class UserInitializationService(MediaDbContext dbContext, IPasswordHasher<User> hasher)
 {
-    private readonly MediaDbContext _dbContext;
-    private readonly PasswordService _passwordService;
-
     // 环境变量名称
     private const string EnvUser = "NT_USER";
     private const string EnvPassword = "NT_PASSWORD";
@@ -21,19 +19,13 @@ public class UserInitializationService
     private const string DefaultUsername = "admin";
     private const string DefaultPassword = "admin";
 
-    public UserInitializationService(MediaDbContext dbContext, PasswordService passwordService)
-    {
-        _dbContext = dbContext;
-        _passwordService = passwordService;
-    }
-
     /// <summary>
     /// 初始化默认用户（如果数据库中没有用户）
     /// </summary>
     public async Task InitializeDefaultUserAsync()
     {
         // 检查是否已有用户
-        if (await _dbContext.Users.AnyAsync())
+        if (await dbContext.Users.AnyAsync())
         {
             Log.Debug("数据库中已存在用户，跳过初始化");
             return;
@@ -65,10 +57,10 @@ public class UserInitializationService
             UpdatedAt = DateTime.UtcNow
         };
 
-        user.PasswordHash = _passwordService.HashPassword(user, password!);
+        user.PasswordHash = hasher.HashPassword(user, password!);
 
-        _dbContext.Users.Add(user);
-        await _dbContext.SaveChangesAsync();
+        dbContext.Users.Add(user);
+        await dbContext.SaveChangesAsync();
 
         Log.Information("已创建初始用户: {Username}", username);
     }

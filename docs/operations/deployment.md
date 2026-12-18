@@ -39,6 +39,8 @@ Docker Desktop 可先用默认 UID/GID。使用 rootless Docker 或用户命名�
 
 Compose 默认仅绑定主机回环地址，适合同机浏览器或反向代理。远程访问可用 HTTPS 反代。要在可信局域网直接访问，可在 `.env` 设置 `NINEKG_BIND` 为主机的局域网地址，修改后重新创建容器。内部 `app.web_host` 和 `app.web_port` 保持 `0.0.0.0`、`23333`，外部端口用 `NINEKG_PORT` 设置。
 
+图片的上传和读取接口都需要登录 Cookie。Web 对本机文件操作另有限制。没有请求上下文、无法确定来源或存在 `Forwarded`、`X-Forwarded-For`、`X-Real-IP` 时，Web 禁用本机打开文件和启动程序的操作。使用同机反向代理时务必设置转发头，避免代理的回环地址被误判为本机直连。
+
 ### 持久化目录
 
 | 主机 | 容器 | 内容 | 备份建议 |

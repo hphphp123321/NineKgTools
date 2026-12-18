@@ -1,17 +1,14 @@
 using System.Diagnostics;
-using NineKgTools.Core.Services.Files.Interfaces;
-using NineKgTools.Core.Services.Files.Models;
 using Serilog;
 
-namespace NineKgTools.Core.Services.Files.Implementations;
+namespace NineKgTools.HostFiles;
 
 /// <summary>
 /// Windows 平台文件浏览器服务实现
 /// </summary>
-public class WindowsFileExplorerService : IFileExplorerService
+internal sealed class WindowsFileExplorerService : IFileExplorerService
 {
     public bool IsLocalAccessSupported => true;
-    public PlatformType CurrentPlatform => PlatformType.Windows;
 
     public Task<FileOperationResult> ShowFileInExplorerAsync(string filePath)
     {

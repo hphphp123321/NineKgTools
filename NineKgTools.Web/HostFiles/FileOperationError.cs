@@ -1,9 +1,9 @@
-namespace NineKgTools.Core.Services.Files.Models;
+namespace NineKgTools.HostFiles;
 
 /// <summary>
 /// 文件操作错误类型枚举
 /// </summary>
-public enum FileOperationError
+internal enum FileOperationError
 {
     /// <summary>
     /// 未知错误

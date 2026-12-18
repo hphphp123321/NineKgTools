@@ -26,9 +26,6 @@ using NineKgTools.Core.Services.Websites;
 using NineKgTools.Core.Services.Websites.Bangumi;
 using NineKgTools.Core.Services.Websites.DLsite;
 using NineKgTools.Core.Services.Websites.Steam;
-using NineKgTools.Core.Services.Files.Interfaces;
-using Microsoft.AspNetCore.Http;
-using System.Net;
 using Serilog;
 
 namespace NineKgTools.Core.Services;
@@ -120,14 +117,6 @@ public static class ServiceCollectionExtensions
         // 添加文件服务
         services.AddScoped<FilesService>();
 
-        // 添加文件浏览器服务（根据访问上下文动态创建）
-        services.AddScoped<IFileExplorerService>(sp =>
-        {
-            var httpContextAccessor = sp.GetService<IHttpContextAccessor>();
-            var isLocal = IsLocalAccess(httpContextAccessor);
-            return FileExplorerServiceFactory.Create(isLocal);
-        });
-        
         // 添加其他服务
         services.AddScoped<OpenaiService>();
         
@@ -202,26 +191,5 @@ public static class ServiceCollectionExtensions
         }
         
         return services;
-    }
-
-    /// <summary>
-    /// 判断当前请求是否为本地访问
-    /// </summary>
-    private static bool IsLocalAccess(IHttpContextAccessor? httpContextAccessor)
-    {
-        var context = httpContextAccessor?.HttpContext;
-        if (context == null)
-        {
-            // 如果无法获取 HttpContext，默认为本地访问
-            return true;
-        }
-
-        var remoteIp = context.Connection.RemoteIpAddress;
-        if (remoteIp == null)
-            return true;
-
-        // 判断是否为本地 IP（回环地址或与本地地址相同）
-        return IPAddress.IsLoopback(remoteIp)
-               || remoteIp.Equals(context.Connection.LocalIpAddress);
     }
 }

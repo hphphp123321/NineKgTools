@@ -1,11 +1,12 @@
 ﻿using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services.Images;
-using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
-namespace NineKgTools.Core.Controllers.Images;
+namespace NineKgTools.Controllers;
 
 [Route("api/[controller]")]
+[Authorize]
 [ApiController]
 public sealed class ImageController(ImageService images) : ControllerBase
 {

@@ -48,6 +48,12 @@ NineKgTools/
 
 界面约定见 [Web 设计指南](frontend-design.md)和[桌面设计指南](desktop-design.md)。架构演进见[重构计划](../architecture/refactoring-plan.md)。
 
+## 宿主边界
+
+Web 的 [Controllers](../../NineKgTools.Web/Controllers)、[Auth](../../NineKgTools.Web/Auth) 和 [HostFiles](../../NineKgTools.Web/HostFiles) 分别处理 HTTP 路由、账户认证和当前连接可用的文件操作。Core 保留用户实体、数据库和图片业务。桌面端只要求 .NET 10 基础运行时。主测试项目显式引用 ASP.NET Core，供回环测试服务器使用。
+
+Linux 下构建两端 Release 后，运行 `bash scripts/publish/smoke-hosts.sh` 可检查桌面运行时清单、Web 登录和退出、凭据变更、图片接口与页面路由。脚本使用临时目录、随机本地端口和独立账户。镜像可用后运行 `bash scripts/publish/smoke-docker.sh 本地镜像名:标签` 检查首次部署和重建。
+
 ## 首次启动详解
 
 ### 1. 配置
@@ -67,7 +73,7 @@ dotnet run --project NineKgTools.Web
 1. 读取媒体库路径并准备目录。向量库按配置初始化，Hangfire 使用内存队列
 2. 校验媒体库结构和历史，根据需要建库或迁移。此步骤失败会阻止后续业务初始化
 3. 从 `Config/tags.yaml` 灌入 375 个标签到 DB
-4. 创建默认用户 `admin / admin`
+4. 若库中没有用户，按 `NT_USER` 和 `NT_PASSWORD` 创建用户。任一项为空时回退到 `admin / admin`，请在开放访问前修改密码。
 5. 启动 Kestrel 监听 `23333`
 6. 启动两个 Hangfire BackgroundJobServer（主 + identification 专用）
 

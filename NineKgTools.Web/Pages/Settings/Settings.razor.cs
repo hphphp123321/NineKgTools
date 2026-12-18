@@ -3,7 +3,7 @@ using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.AI;
-using NineKgTools.Core.Services.Auth;
+using NineKgTools.Auth;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Tasks;
 using Serilog;

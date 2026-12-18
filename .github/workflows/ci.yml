@@ -46,6 +46,9 @@ jobs:
       - name: Build Desktop (Linux)
         run: dotnet build NineKgTools.Desktop/NineKgTools.Desktop.csproj --configuration Release -p:RuntimeIdentifiers=linux-x64 --no-restore
 
+      - name: Verify Desktop runtime and Web endpoints
+        run: bash scripts/publish/smoke-hosts.sh
+
       - name: Build Tests
         run: dotnet build NineKgTools.Tests/NineKgTools.Tests.csproj --configuration Release --no-restore
 

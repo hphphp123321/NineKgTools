@@ -1,17 +1,14 @@
 using System.Diagnostics;
-using NineKgTools.Core.Services.Files.Interfaces;
-using NineKgTools.Core.Services.Files.Models;
 using Serilog;
 
-namespace NineKgTools.Core.Services.Files.Implementations;
+namespace NineKgTools.HostFiles;
 
 /// <summary>
 /// Linux 平台文件浏览器服务实现
 /// </summary>
-public class LinuxFileExplorerService : IFileExplorerService
+internal sealed class LinuxFileExplorerService : IFileExplorerService
 {
     public bool IsLocalAccessSupported => true;
-    public PlatformType CurrentPlatform => PlatformType.Linux;
 
     public Task<FileOperationResult> ShowFileInExplorerAsync(string filePath)
     {

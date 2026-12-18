@@ -15,7 +15,7 @@ using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.AI;
 using NineKgTools.Core.Services.Files;
-using NineKgTools.Core.Services.Files.Interfaces;
+using NineKgTools.HostFiles;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Utils;
@@ -42,7 +42,7 @@ public partial class MediaPage : ComponentBase
     [Inject] private ISnackbar Snackbar { get; set; }
     [Inject] private OpenaiService OpenaiService { get; set; }
     [Inject] private NavigationManager NavigationManager { get; set; }
-    [Inject] private IFileExplorerService FileExplorerService { get; set; }
+    [Inject] private IFileExplorerService FileExplorerService { get; set; } = null!;
 
     [Inject] private IJSRuntime JsRuntime { get; set; }
 
