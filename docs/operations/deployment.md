@@ -10,7 +10,7 @@
 |---|---|---|---|
 | **Docker Compose** | 自托管 / NAS / 服务器 | 一行命令、自动重启、隔离干净 | 镜像不带 Chromium，`use_selenium_for_rating` 不可用 |
 | **Windows 便携版** | Windows 单机用户 | 解压双击即用、不依赖 .NET、可用 Chromium | 仅 Windows，未签名 SmartScreen 弹窗一次 |
-| **dotnet run** | 开发者 / 调优 | 热重载、易调试 | 需要装 .NET 9 SDK |
+| **dotnet run** | 开发者 / 调优 | 热重载、易调试 | 需要装 .NET 10 SDK |
 
 ---
 
@@ -18,24 +18,38 @@
 
 ### 标准部署
 
+以下示例适用于 Linux 普通用户和系统 Docker。请在独立目录部署，避免将源码中的 `Config` 与宿主机的 `config` 混用。使用与镜像版本一致的 Compose 文件。
+
 ```bash
 mkdir -p ninekg && cd ninekg
-mkdir -p data logs config media
-curl -O https://raw.githubusercontent.com/hphphp123321/NineKgTools/main/docker-compose.yml
-curl -O https://raw.githubusercontent.com/hphphp123321/NineKgTools/main/.env.example
+mkdir -p data logs config cache media
+curl -fLO https://raw.githubusercontent.com/hphphp123321/NineKgTools/main/docker-compose.yml
+curl -fLO https://raw.githubusercontent.com/hphphp123321/NineKgTools/main/.env.example
 cp .env.example .env
-# 编辑 .env 填 OPENAI_API_KEY
+chmod 600 .env
+printf 'NINEKG_UID=%s\nNINEKG_GID=%s\n' "$(id -u)" "$(id -g)" >> .env
+# 编辑 .env，首次启动前设置 NT_USER 和 NT_PASSWORD
+docker compose config --quiet
 docker compose up -d
+docker compose logs --tail 100 web
+curl -fsS http://127.0.0.1:23333/healthz
 ```
+
+Docker Desktop 可先用默认 UID/GID。使用 rootless Docker 或用户命名空间时，容器与主机的数字身份映射可能不同，请确认容器运行用户能读写挂载目录。旧部署沿用原目录所有者，避免对已有媒体递归改权限。
+
+Compose 默认仅绑定主机回环地址，适合同机浏览器或反向代理。远程访问可用 HTTPS 反代。要在可信局域网直接访问，可在 `.env` 设置 `NINEKG_BIND` 为主机的局域网地址，修改后重新创建容器。内部 `app.web_host` 和 `app.web_port` 保持 `0.0.0.0`、`23333`，外部端口用 `NINEKG_PORT` 设置。
 
 ### 持久化目录
 
 | 主机 | 容器 | 内容 | 备份建议 |
 |---|---|---|---|
-| `./data` | `/app/Database` | SQLite 主库 + 向量库 + Hangfire 库 | **必备**，定期 tar |
-| `./logs` | `/app/Logs` | Serilog 文件日志 | 可选，按时间清理 |
-| `./config` | `/app/Config` | `config.yaml` + `tags.yaml` | **必备**，含密钥 |
-| `./media` | `/app/media` | `watch_folders` 监视的源 | 看你的媒体备份策略 |
+| `./data` | `/app/Database` | SQLite 主库、向量数据 | 停服备份整个目录 |
+| `./logs` | `/app/Logs` | 文件日志 | 按需保留 |
+| `./config` | `/app/Config` | `config.yaml` 和 `tags.yaml` | 含密钥，限制访问 |
+| `./cache` | `/app/.cache` | 图片、识别结果等 | 保存无法重新下载的图片 |
+| `./media` | `/app/media` | 监控目录 | 原始媒体另行备份 |
+
+首次启动会从 Core 内置的模板分别补齐缺失的配置和标签文件。已有文件按原样保留。请勿把空文件当成默认配置，出现 YAML 错误时根据日志给出的行列检查。标签仅在库中没有标签时导入。Hangfire 使用内存队列，重启前请等待运行中的任务结束。
 
 ### 反向代理 + HTTPS
 
@@ -89,15 +103,13 @@ media.example.com {
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `OPENAI_API_KEY` | — | OpenAI / 兼容代理的 API Key（**必填**） |
-| `OPENAI_BASE_DOMAIN` | `https://api.openai.com/` | 自定义代理时改这个 |
-| `OPENAI_DEFAULT_MODEL` | `gpt-4o-mini` | 模型 ID |
-| `NT_USER` | `admin` | 首次启动创建的管理员用户名 |
-| `NT_PASSWORD` | `admin` | 首次启动创建的管理员密码 |
-| `NINEKG_RESET_DB` | `false` | 设 `true` 启动一次会**清库重建**——慎用 |
-| `NINEKG_DB_AUTO_MIGRATE` | `true` | 设为 `false` 后，已有库需要迁移时停止启动。允许首次建库和补登已符合当前版本的旧库历史 |
-| `TZ` | `Asia/Shanghai` | 影响日志时间戳与 Hangfire cron 解析 |
-| `DOTNET_RUNNING_IN_CONTAINER` | `true`（aspnet 镜像默认） | 触发 Serilog JSON 格式输出 |
+| `NT_USER`、`NT_PASSWORD` | `admin / admin` | 仅在数据库没有用户时生效。两项都填才会采用环境变量。请在首次建库前设置独立密码 |
+| `OPENAI_API_KEY` | 空 | 仅在使用 AI 且配置中没有填写密钥时读取 |
+| `NINEKG_UID`、`NINEKG_GID` | `1001 / 1001` | Compose 运行用户和组 |
+| `NINEKG_BIND`、`NINEKG_PORT` | `127.0.0.1 / 23333` | Compose 在主机上监听的地址和端口 |
+| `NINEKG_DB_AUTO_MIGRATE` | `true` | 关闭后遇到待迁移的已有库时停止启动 |
+| `NINEKG_RESET_DB` | `false` | Compose 固定关闭，重置数据库会导致数据丢失 |
+| `TZ` | `Asia/Shanghai` | 日志时间戳及定时任务所在时区 |
 
 ### 数据库迁移
 
@@ -110,16 +122,27 @@ Web 和桌面端共用迁移入口。升级前先关闭其他会写入该文件�
 
 ### 升级到新版本
 
-在 Compose 项目目录中执行。自定义了宿主机目录时，请同步调整备份路径。
+先记录旧镜像版本或摘要。保留旧 Compose 文件，在原项目目录停止服务。旧部署如果没有挂载 `/app/.cache`，**必须在删除旧容器前**取出需要保留的图片。
 
 ```bash
-docker compose down
+docker compose stop web
+mkdir -p cache
+# 仅旧容器未挂载缓存时执行，目标使用空目录
+docker compose cp web:/app/.cache/. ./cache/
+umask 077
 ts=$(date +%Y%m%d-%H%M%S)
-tar -czf "preupgrade-$ts.tgz" data config
+tar -czf "preupgrade-$ts.tgz" data config cache .env docker-compose.yml
 tar -tzf "preupgrade-$ts.tgz"
+```
+
+备份后再更新 Compose 文件，保留自己的挂载路径、端口和用户设置。检查 `config/config.yaml` 的 `database` 分节，**删除 `hangfire_path` 一行，保留 `path`**。配置加载器会拒绝已移除的字段。确认缓存和配置可由运行用户读写。
+
+```bash
+docker compose config --quiet
 docker compose pull
 docker compose up -d
 docker compose logs --since=2m web | grep -E "媒体库|迁移"
+docker compose exec web curl -fsS http://127.0.0.1:23333/healthz
 ```
 
 需要自行选择迁移时机时，可先在 `.env` 设置 `NINEKG_DB_AUTO_MIGRATE=false`。若日志提示缺少迁移，请在维护窗口停服，核对升级前的备份，改为 `true` 并重新创建容器。确认“媒体库迁移检查完成”和“应用已启动”后再恢复访问。此开关不能用作只读检查模式。
@@ -132,9 +155,8 @@ docker compose logs --since=2m web | grep -E "媒体库|迁移"
 
 1. 下载 [Releases 最新版](https://github.com/hphphp123321/NineKgTools/releases/latest) 的 `NineKgTools-win-x64.zip`
 2. 解压到任意目录（如 `D:\NineKgTools\`）
-3. 用记事本编辑 `Config\config.yaml` 填 `OPENAI_API_KEY`
-4. 双击 `NineKgTools.Web.exe`
-5. 浏览器开 `http://localhost:23333`
+3. 设置 `NT_USER` 和 `NT_PASSWORD`，再双击 `NineKgTools.Web.exe`。首次启动在工作目录创建 `Config`、`Database`、`Logs` 和 `.cache`。
+4. 浏览器打开 `http://localhost:23333`。需要 AI 时再配置密钥，详见[配置参考](../reference/config.md)。
 
 ### 开机自启动（任务计划程序）
 
@@ -156,20 +178,11 @@ Register-ScheduledTask -TaskName "NineKgTools" -Action $action -Trigger $trigger
 
 第一次双击时会弹"已防止启动"。点 "更多信息" → "仍要运行" 即可（Windows 会记住选择）。
 
-### 自动备份
+### 备份与升级
 
-```powershell
-# 每天凌晨 3 点把 Database 目录打 zip
-$ts = Get-Date -Format 'yyyyMMdd'
-Compress-Archive -Path D:\NineKgTools\Database -DestinationPath "D:\Backup\ninekg-$ts.zip"
-```
-
-### 升级
-
-1. 关闭正在运行的 `NineKgTools.Web.exe`
-2. 备份 `Database\` + `Config\`（迁移失败时回滚靠这个）
-3. 下载新版 zip 解压覆盖（或解压到新目录后把旧的 `Database\` + `Config\` 拷进去）
-4. 启动——数据库迁移在首次启动时自动完成（与 Docker 分支逻辑相同，见上文"数据库迁移"）
+1. 关闭程序，确认没有其他写入者，完整备份 `Database`、`Config`、`.cache` 和媒体。
+2. 将新版解压到新目录，复制旧数据和配置。在新目录的 `Config\config.yaml` 中删除 `database` 下的 `hangfire_path`，保留 `path`。
+3. 从新目录运行程序，检查迁移日志、媒体、收藏和图片。需要回滚时先退出程序，恢复原版本与对应备份。
 
 ---
 
@@ -181,40 +194,9 @@ Compress-Archive -Path D:\NineKgTools\Database -DestinationPath "D:\Backup\ninek
 
 ## 备份与恢复
 
-### 必备 vs 可选
+备份时停止所有写入者，按上文[升级步骤](#升级到新版本)保存 `data`、`config`、`cache`、`.env` 和 Compose 文件。自定义数据库路径和媒体文件要单独备份。备份文件含凭据，应限制权限并保存在另一块磁盘。
 
-```
-data/Database/     ← 必备（媒体记录、标签、用户、任务历史）
-config/config.yaml ← 必备（含密钥）
-config/tags.yaml   ← 可选（启动时若 DB 已有标签则不读）
-logs/              ← 可不备
-.cache/            ← 不要备（启动时会清理）
-media/             ← 看你怎么管理原始媒体
-```
-
-### Docker 备份脚本
-
-```bash
-#!/usr/bin/env bash
-# crontab: 0 3 * * * /path/to/this.sh
-ts=$(date +%Y%m%d-%H%M)
-backup_dir=/var/backup/ninekg
-mkdir -p $backup_dir
-docker compose stop web
-tar -czf $backup_dir/ninekg-$ts.tgz data config
-docker compose start web
-# 保留最近 30 天
-find $backup_dir -name "ninekg-*.tgz" -mtime +30 -delete
-```
-
-### 恢复
-
-```bash
-docker compose down
-rm -rf data config
-tar -xzf /var/backup/ninekg/ninekg-YYYYMMDD-HHMM.tgz
-docker compose up -d
-```
+恢复时停止当前实例，在新目录解包并核对版本与校验值。先用匹配的旧镜像启动，确认数据库、收藏、标签、图片与监控路径。保留失败现场，避免把旧文件混入新实例。恢复演练应使用隔离的媒体副本。
 
 ---
 
@@ -224,11 +206,10 @@ docker compose up -d
 
 | 症状 | 原因 | 解决 |
 |---|---|---|
-| 容器启动几秒后退出 | `config.yaml` 缺失或 watch_folders 路径不存在 | `docker logs ninekg-web` 看具体异常 |
-| 日志卡在"初始化标签向量" | OpenAI 域名连不通 | 改 `ai.open_ai.base_domain` 或临时关掉向量 (`ai.vector.enable: false`) |
-| 5 分钟仍未健康 | `start_period: 30s` 不够（首次构建/迁移） | 改 `docker-compose.yml` 把 start_period 调到 120s |
-| 端口 23333 占用 | 主机别的服务在用 | compose 的 `ports: "8888:23333"` 把外部端口换掉 |
-| Health check 一直 unhealthy | 镜像没装 curl（v1.0 镜像有装，自定义构建可能没） | 改 healthcheck 用 wget 或暂时移除 |
+| 日志提示配置目录读写权限 | 缺少文件且目录不可写，或挂载路径有误 | 核对 `./config` 为目录、容器 UID/GID 与权限。更改后重新创建容器 |
+| 日志提示配置文件无效 | 旧字段或 YAML 语法错误 | 备份并按日志位置修正，检查 `database.hangfire_path` 是否已删除 |
+| 端口 23333 占用 | 主机其他服务正在监听 | 在 `.env` 设置 `NINEKG_PORT` 并重新创建容器 |
+| 健康检查失败 | 启动未完成或改动了容器内监听地址 | 查看 `docker compose logs web`，核对迁移结果、内部地址和端口 |
 
 ### 识别异常
 
@@ -246,25 +227,13 @@ docker compose up -d
 | 批量识别百条以上很慢 | 默认并发 5 / 每条限速 | 提 `tasks.max_concurrent_identification_tasks` 到 10-15 |
 | 首页打开慢 | PhotoWall 图片懒加载未命中 / `.cache` 太大 | 等 `CacheCleanup` 定时任务跑（每天 0 点）或手动触发 |
 | 搜索语义匹配慢 | 向量库太大 | 关 `ai.vector.media.enable` 走纯关键词搜索 |
-| dotnet 内存占用 1GB+ | Blazor Server circuit + Hangfire MemoryStorage 累积 | 重启容器；v1.1 计划切 SQLite Hangfire storage |
+| 内存持续增长 | 并发扫描或后台队列积压 | 观察任务量和进程内存，调整识别并发 |
 
 ### 日志
 
-容器 stdout 日志（默认 JSON 格式）：
-
 ```bash
-docker logs ninekg-web --tail 200 -f          # 实时尾随
-docker logs ninekg-web 2>&1 | jq '. | {ts:.["@t"], lvl:.["@l"], msg:.["@m"]}'   # 用 jq 过滤
+docker compose logs --tail 200 -f web
 ```
-
-文件日志：
-
-```bash
-ls logs/log-*.log
-tail -200 logs/log-$(date +%Y-%m-%d).log
-```
-
----
 
 ## 监控集成（可选）
 
@@ -281,7 +250,7 @@ tail -200 logs/log-$(date +%Y-%m-%d).log
 ## 安全建议
 
 - **不要让 23333 直接暴露公网**——前置反代 + HTTPS + 限流是底线
-- **改默认密码**：`NT_USER` / `NT_PASSWORD` 环境变量，或 Web UI Settings 改
+- 首次建库前设置管理员凭据。已有账户请通过应用内修改密码，环境变量不会重设密码。
 - **定期备份 `data/`**：参考上面"备份与恢复"
 - **监控 `OPENAI_API_KEY` 用量**：账户级限额，被滥用会很贵
 - **不要把 `.env` / `config.yaml` 入 git**：含密钥；`.gitignore` 已配置

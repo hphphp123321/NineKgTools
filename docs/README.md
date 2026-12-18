@@ -24,7 +24,7 @@
 ## 🎯 快速了解项目
 
 ### 项目概述
-NineKgTools 是一个基于 .NET 9.0 的现代化**智能媒体管理系统**，采用 Blazor 技术栈构建，支持 Web 和桌面双端部署。
+NineKgTools 是一个基于 .NET 10 的现代化**智能媒体管理系统**，采用 Blazor 技术栈构建，支持 Web 和桌面双端部署。
 
 ### 核心特性
 - 🌐 **双端支持**：Web端（Blazor Server）+ 桌面端（MAUI Blazor Hybrid）
@@ -35,7 +35,7 @@ NineKgTools 是一个基于 .NET 9.0 的现代化**智能媒体管理系统**，
 - 🔍 **语义搜索**：基于向量数据库的相似度搜索
 
 ### 技术栈
-- **后端**：.NET 9.0, Entity Framework Core, SQLite, Hangfire
+- **后端**：.NET 10, Entity Framework Core, SQLite, Hangfire
 - **前端**：Blazor Server/MAUI, MudBlazor, 模块化CSS
 - **AI技术**：Microsoft.SemanticKernel, OpenAI API, SqliteVec
 - **数据抓取**：Selenium WebDriver, HtmlAgilityPack
@@ -88,7 +88,7 @@ NineKgTools/
 ## 🚀 快速开始
 
 ### 环境要求
-- .NET 9.0 SDK
+- .NET 10 SDK
 - Visual Studio 2022 或 JetBrains Rider
 
 ### 运行项目

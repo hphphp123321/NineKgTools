@@ -210,34 +210,38 @@ Win / Mac / Linux 原生（Avalonia），**单机自用 + 系统集成**：托�
 ```bash
 # 1. 准备工作目录
 mkdir -p ninekg-tools && cd ninekg-tools
-mkdir -p data logs config media
+mkdir -p data logs config cache media
 
 # 2. 下载 compose 配置与环境变量模板
 curl -O https://raw.githubusercontent.com/hphphp123321/NineKgTools/main/docker-compose.yml
 curl -O https://raw.githubusercontent.com/hphphp123321/NineKgTools/main/.env.example
 cp .env.example .env
 
-# 3. 编辑 .env 填入 OPENAI_API_KEY（必填）
-#    Bangumi API Key 启动后在 Web UI /website 页面填
+# 3. Linux 普通用户使用系统 Docker 时，让容器使用挂载目录所有者的身份
+printf 'NINEKG_UID=%s\nNINEKG_GID=%s\n' "$(id -u)" "$(id -g)" >> .env
+# 在 .env 中设置 NT_USER 和独立的 NT_PASSWORD。AI 默认关闭，无需密钥。
+chmod 600 .env
 
 # 4. 启动
 docker compose up -d
+docker compose logs -f web
 ```
 
-浏览器访问 **`http://localhost:23333`**，默认账号 **`admin / admin`**（可通过 `.env` 的 `NT_USER` / `NT_PASSWORD` 覆盖）。
+默认从本机访问 **`http://127.0.0.1:23333`**。首次启动自动创建配置和标签文件。已有库不会按环境变量重设密码。远程访问、其他平台及升级步骤见[部署指南](docs/operations/deployment.md)。
 
-**持久化目录**（建议定期备份 `./data`）：
+**升级前**请停服备份，删除旧配置 `database` 下的 `hangfire_path` 行。新版严格校验 YAML，保留原文件并拒绝未知字段。旧容器中有需要保留的图片时，先导出 `/app/.cache` 再重建。
 
-| 主机路径 | 容器路径 | 说明 |
+| 宿主机 | 容器 | 内容 |
 |---|---|---|
 | `./data` | `/app/Database` | SQLite 主库和向量库。后台队列保存在进程内存中 |
 | `./logs` | `/app/Logs` | Serilog 日志文件 |
 | `./config` | `/app/Config` | `config.yaml` + `tags.yaml` |
+| `./cache` | `/app/.cache` | 图片和识别缓存 |
 | `./media` | `/app/media` | `watch_folders` 监视的媒体目录 |
 
 > **关于 Selenium**：Docker 镜像不内置 Chromium（体积考量）。`config.yaml` 里 `dlsite.use_selenium_for_rating: false` 默认关闭，主流程用 HTML / REST API 直抓——Docker 部署完全够用。需要 Chromium 的话请自行打包编译。
 
-> **关于数据库**：默认行为是**保留已有数据**。若想清库重建（如开发期），临时设 `NINEKG_RESET_DB=true` 再启动一次。
+数据库会在启动前检查迁移，Compose 固定关闭数据库重置。升级前请先备份。
 
 ### 方式 B：Windows 便携版（无需 Docker、无需 .NET SDK）
 
@@ -245,11 +249,11 @@ docker compose up -d
 
 1. 去 [Releases 最新版](https://github.com/hphphp123321/NineKgTools/releases/latest) 下载 `NineKgTools-win-x64.zip`
 2. 解压到任意目录（如 `D:\NineKgTools\`）
-3. 用记事本编辑 `Config\config.yaml`，把 `ai.open_ai.api_key` 填上
-4. 双击 `NineKgTools.Web.exe` 启动
-5. 浏览器访问 **`http://localhost:23333`**，账号 `admin / admin`
+3. 首次启动前设置 `NT_USER` 和 `NT_PASSWORD`。若未设置，首次建库会使用 `admin / admin`，请在开放访问前修改密码。
+4. 双击 `NineKgTools.Web.exe`，首次启动会生成 `Config\config.yaml` 和 `Config\tags.yaml`。
+5. 浏览器访问 **`http://localhost:23333`**。
 
-> 便携版自带 .NET 9 Runtime，**不依赖系统 .NET 安装**。所有数据保存在 exe 同目录的 `Database\` `Logs\` 文件夹里，删除整个目录即可干净卸载。
+> 便携版自带 .NET 10 运行时。升级前关闭程序，备份工作目录下的 `Database`、`Config`、`.cache` 和媒体。
 
 如果想从源码自己打包：
 
@@ -263,7 +267,7 @@ docker compose up -d
 bash scripts/publish/build-windows.sh --zip
 ```
 
-产物在 `publish/NineKgTools-win-x64.zip`。
+产物在 `publish/NineKgTools-win-x64.zip`。打包前先移走旧的 `publish/NineKgTools-win-x64`，脚本仅允许新建输出目录。
 
 ### 方式 C：从源码 dotnet run（开发者）
 
@@ -271,12 +275,6 @@ bash scripts/publish/build-windows.sh --zip
 git clone https://github.com/hphphp123321/NineKgTools.git
 cd NineKgTools
 
-# 配置
-cp Config/config.example.yaml Config/config.yaml
-# Windows PowerShell：
-[Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "sk-...", "User")
-
-# 启动
 dotnet run --project NineKgTools.Web
 ```
 
@@ -286,9 +284,9 @@ dotnet run --project NineKgTools.Web
 
 ## ⚙️ 配置与 API Key
 
-项目使用**单一 YAML 配置文件** `Config/config.yaml`（从 [`Config/config.example.yaml`](Config/config.example.yaml) 复制而来）。敏感字段支持环境变量覆盖：
+首次启动从 [Core 内置的模板](Config/config.example.yaml) 生成 `Config/config.yaml`。AI 默认关闭，启用后优先使用配置中的密钥，留空时再读取环境变量。
 
-| 字段 | 覆盖环境变量 | 是否必填 |
+| 字段 | 环境变量 | 是否必填 |
 |---|---|---|
 | `ai.open_ai.api_key` | `OPENAI_API_KEY` | 必填（启用 AI 时） |
 | `ai.open_ai.base_domain` | — | 可选（自定义 OpenAI 代理） |

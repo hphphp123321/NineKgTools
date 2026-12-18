@@ -24,26 +24,22 @@
 
 ## 概述
 
-### 配置文件位置
+### 配置目录与首次启动
 
-主配置文件位于项目根目录下的 `Config/config.yaml`。
+| 启动方式 | 配置目录 |
+|---|---|
+| 仓库根执行 `dotnet run --project NineKgTools.Web` | 仓库根的 `Config` |
+| 发布后的 Web 程序 | 进程工作目录下的 `Config` |
+| Docker Compose | 宿主机 `./config` 挂载到 `/app/Config` |
+| Avalonia 桌面端 | 平台应用数据目录 `NineKgTools.Desktop/Config`，启用 `.portable` 时为程序旁的 `data/Config` |
 
-### 配置加载机制
+[ConfigStore](../../NineKgTools.Core/Core/Services/Configs/ConfigStore.cs) 从 Core 程序集内置的[配置模板](../../Config/config.example.yaml)和[标签表](../../Config/tags.yaml)分别补齐 `config.yaml` 和 `tags.yaml`。启动时不会覆盖已有文件，也不会向上搜索父目录。标签表只在标签库为空时导入。修改已有标签请使用应用内管理功能。
 
-配置文件使用 YAML 格式，通过 `YamlDotNet` 库进行解析。系统按以下顺序查找配置文件：
+### 保存、重置与升级
 
-1. 当前工作目录下的 `Config/config.yaml`
-2. 应用程序基础目录下的 `Config/config.yaml`
-3. 向上查找到解决方案根目录（最多5级）
-
-配置类定义在 `NineKgTools.Core/Core/Services/Configs/` 目录下，主入口类为 `Config.cs`。
-
-### 配置修改
-
-可以通过以下方式修改配置：
-
-- 直接编辑 `Config/config.yaml` 文件
-- 在 Web 界面的设置页面 (`/settings`) 进行可视化配置
+- 主配置采用 YAML，字段名严格匹配。旧版 `database.hangfire_path` 已移除。请停服备份后删除这一行，保留 `database.path`。未知字段、空配置或缺少必需分节会阻止启动。
+- 直接编辑时先停服，重新启动后生效。Web 设置页和桌面端保存时会重新序列化整个文件，原注释及排版可能改变。保存需要配置目录可写，并通过同目录临时文件替换原文件。符号链接和只读文件不能由设置页替换。
+- 桌面端重置会将旧主配置备份为 `config.backup.*.yaml`，然后恢复当前版本的内置模板。标签表和数据库保持原样。备份也可能包含凭据，请限制访问。监听端口和后台并发等启动选项需要重启生效。
 
 ---
 
@@ -162,15 +158,7 @@ SQLite 数据库文件路径配置。
   path: Database/database.db
   ```
 
-### hangfire_path
-
-- **类型**: `string`
-- **默认值**: `Database/hangfire.db`
-- 该字段仅为兼容旧配置而保留。Web 和桌面端使用内存队列，修改路径不会启用任务持久化。重启后会重新扫描配置中的监控目录，手工提交的任务需要重新发起。
-- **示例**:
-  ```yaml
-  hangfire_path: Database/hangfire.db
-  ```
+Web 和桌面端的 Hangfire 队列都存储在进程内存中。重启后按配置扫描监控目录，需要再次执行的手动任务请重新提交。
 
 ---
 
@@ -1208,8 +1196,6 @@ app:
 database:
   # 数据库文件保存路径
   path: Database/database.db
-  # 兼容旧配置，当前内存队列不读取此路径
-  hangfire_path: Database/hangfire.db
 
 # 日志配置
 log:

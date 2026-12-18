@@ -165,7 +165,7 @@ return TaskResult.CreateSuccess(TaskId, TaskName, "识别完成", processedItems
 
 初次提交与重试使用同一队列路由。通过任务服务立即执行单项识别时也会获取同一个并发名额。立即执行入口只接收 `IExecutableTask`。显式无匹配、仅缓存未命中、输入错误、人工冲突和主动取消不会重试。可重试的失败按配置次数指数退避，首次延迟 5 秒。
 
-Web 和桌面端都使用内存存储。程序重启后按配置重新扫描目录，临时作业和执行历史不跨进程恢复。旧的 `database.hangfire_path` 字段保留兼容性。
+Web 和桌面端都使用内存存储。程序重启后按配置重新扫描目录，临时作业和执行历史不跨进程恢复。两个宿主统一调用 `TaskWorkers.AddTaskWorkers` 注册内存队列、重试过滤器和工作线程。升级前从 YAML 中删除 `database.hangfire_path`。
 
 ## 任务配置
 

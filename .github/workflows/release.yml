@@ -36,12 +36,18 @@ jobs:
       - name: Build win-x64 portable
         run: |
           chmod +x scripts/publish/build-windows.sh
-          bash scripts/publish/build-windows.sh --zip --clean
+          bash scripts/publish/build-windows.sh --zip
 
       - name: Verify zip exists
         run: |
           ls -lh publish/NineKgTools-win-x64.zip
           test -f publish/NineKgTools-win-x64.zip
+          unzip -Z1 publish/NineKgTools-win-x64.zip > "$RUNNER_TEMP/portable-files.txt"
+          grep -Fx 'NineKgTools-win-x64/NineKgTools.Web.exe' "$RUNNER_TEMP/portable-files.txt"
+          if grep -Ei '/(Config|Database|Logs|\.cache)/|\.ya?ml$' "$RUNNER_TEMP/portable-files.txt"; then
+            echo "便携包包含运行数据或配置"
+            exit 1
+          fi
 
       - name: Upload zip artifact
         uses: actions/upload-artifact@v4
@@ -97,7 +103,7 @@ jobs:
             echo
             echo "## 快速开始"
             echo
-            echo "**Windows**：下载 zip → 解压 → 编辑 \`Config\\config.yaml\` 填 \`OPENAI_API_KEY\` → 双击 \`NineKgTools.Web.exe\` → 浏览器打开 http://localhost:23333（默认账号 admin/admin）"
+            echo '**Windows** 解压后双击 `NineKgTools.Web.exe`，首次启动自动创建配置。升级前备份数据并从旧配置中删除 `database.hangfire_path`。详见 [部署指南](https://github.com/hphphp123321/NineKgTools/blob/main/docs/operations/deployment.md)。'
             echo
             echo "**Docker**：见 [README — Docker 部署](https://github.com/${REPO}/blob/${REF}/README.md#-快速开始)"
             echo

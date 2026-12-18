@@ -158,3 +158,9 @@ scripts/screenshots/test-results/
 scripts/screenshots/playwright-report/
 
 config.yaml
+config.backup.*.yaml
+/config/
+/cache/
+/logs/
+/media/
+.env

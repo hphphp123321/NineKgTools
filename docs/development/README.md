@@ -7,7 +7,6 @@
 ```bash
 git clone https://github.com/hphphp123321/NineKgTools.git
 cd NineKgTools
-cp Config/config.example.yaml Config/config.yaml      # 编辑填 OPENAI_API_KEY
 dotnet run --project NineKgTools.Web                   # 浏览器开 http://localhost:23333
 ```
 
@@ -53,32 +52,9 @@ NineKgTools/
 
 ### 1. 配置
 
-```bash
-cp Config/config.example.yaml Config/config.yaml
-```
+`dotnet run --project NineKgTools.Web` 使用仓库根的 `Config`。数据库、日志、缓存和监控路径仍相对 Web 项目的工作目录。首次运行会补齐缺失文件。AI 默认关闭，开启时可设置 `OPENAI_API_KEY`。已有配置须先移除 `database.hangfire_path`，详见[配置参考](../reference/config.md)。
 
-> **可省略**：如果你跳过这步，启动时 `Config.InitConfig` 会自动从 `config.example.yaml` 复制一份 `config.yaml`。但建议手动 cp + 编辑，因为 example 里 `api_key` 是空的，跑起来 AI 识别会立刻报缺 key。CI / fresh clone 场景靠这个自动 fallback 跑过 `dotnet test`。
-
-最少需要填的字段：
-
-```yaml
-ai:
-  open_ai:
-    api_key: sk-...           # 或留空走 OPENAI_API_KEY 环境变量
-website:
-  bangumi:
-    api_key:                  # 留空时不发送授权头，受限条目可能无法访问
-```
-
-或用环境变量替代（推荐）：
-
-```bash
-# Windows PowerShell（持久化到用户级）
-[Environment]::SetEnvironmentVariable("OPENAI_API_KEY", "sk-...", "User")
-
-# bash / zsh
-export OPENAI_API_KEY=sk-...
-```
+两端先用 [ConfigStore.OpenAsync](../../NineKgTools.Core/Core/Services/Configs/ConfigStore.cs) 打开明确的目录，再注册配置和服务。读取配置可注入 `Config`，写入方注入 `ConfigStore`，使用 `Current` 修改后调用 `SaveAsync`。测试应创建独立临时目录。修改仓库的示例或标签后需重新编译 Core，已有用户文件保持原样。
 
 ### 2. 启动
 
@@ -138,7 +114,7 @@ dotnet ef migrations add V0_2_0_AddXxx \
 ```
 
 - `MediaDbContextDesignFactory` 提供 design-time DbContext，dotnet ef 不会触发 Web 启动副作用
-- `--startup-project` 指 `NineKgTools.Core` 而不是 `.Web`——避开 Program.cs 的 `config.InitConfig()` / Hangfire / Kestrel 副作用
+- `--startup-project` 指 `NineKgTools.Core` 而不是 `.Web`——避开 Program.cs 的 `ConfigStore.OpenAsync` / Hangfire / Kestrel 副作用
 - **命名约定**：`V<Major>_<Minor>_<Patch>_<动词大写>` 形如 `V0_2_0_AddPendingIdentificationRetention`
 - `Migrations/` 必须 commit（`.gitignore` 已放开）
 

@@ -29,6 +29,9 @@
 
 ### Changed
 
+- Web 与桌面端统一从 Core 内置模板补齐缺失的 `config.yaml`、`tags.yaml`。配置目录由宿主确定。保存采用同目录替换，桌面端重置先备份原配置。
+- Compose 默认绑定 `127.0.0.1:23333`，支持设置宿主机绑定地址、端口和运行用户。新增 `./cache` 挂载，旧容器重建前请先导出需要保留的图片。见[升级步骤](docs/operations/deployment.md#升级到新版本)。
+
 - `MediaVectorSync` 和 `TagVectorSync` 现在会执行 `cleanup_orphans: true`。默认关闭。曾开启此参数的用户请在升级前核对主库和向量库是否配对。详见[清理范围](docs/architecture/ai-system.md#53-孤立向量清理)。
 
 - Web 选择海报、附图和头像后先显示缩略图，保存编辑时才入库。相同内容的海报与头像可以共享记录，附图按作品独立保存。
@@ -56,6 +59,9 @@
 
 ### Removed
 
+- **破坏性变更** 两端统一注册内存队列，删除 `database.hangfire_path` 和旧的配置读写、查找接口。升级前请停服备份，在旧 `config.yaml` 中删除 `hangfire_path` 这一行，保留数据库路径。旧字段会导致校验失败。
+- Windows Web 便携包移除预置用户配置。打包脚本删除 `--clean` 和 `-Clean`，已有输出目录会阻止打包，防止运行数据混入发布包。
+
 - 移除 `SearchCacheManager.ClearAll` 与按字符串键直接删除媒体、标签向量的接口。搜索缓存自动核对 SQLite 提交版本，向量删除统一复核主库归属。
 
 - 移除按标题和文件名查找、写入或直接删除图片的服务接口，以及按来源对象删除媒体的重载。扩展请通过媒体或人物、社团的保存流程提交图片，删除媒体传入媒体 ID。
@@ -68,6 +74,8 @@
 - 删除 `MediaQueryParameters.Category`，单选也使用 `Categories`。媒体向量文本和类型名称由 `MediaVectorIndex` 生成，删除 `MediaService` 上的转发方法。
 
 ### Fixed
+
+- Docker 挂载空目录后可直接初始化配置与标签。重建容器时保留自定义内容。缺少文件且目录不可写时会输出路径和权限提示。
 
 - 修复 Web 和桌面端共用数据库时，另一端修改或删除作品、修复向量后仍返回旧搜索结果的问题。
 
