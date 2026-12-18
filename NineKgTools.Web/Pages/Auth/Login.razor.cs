@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
 using MudBlazor;
+using NineKgTools.Utils;
 
 namespace NineKgTools.Pages.Auth;
 
@@ -83,13 +84,15 @@ public partial class Login
             if (result.Success)
             {
                 Snackbar.Add("登录成功", Severity.Success);
-                // 验证 ReturnUrl 必须为本地相对路径，防止 Open Redirect 攻击
-                var redirectUrl = IsLocalUrl(ReturnUrl) ? ReturnUrl! : "/";
+                // ReturnUrl 来自地址栏，只接受站内路径
+                var redirectUrl = LocalUrl.IsLocal(ReturnUrl) ? ReturnUrl! : "/";
                 NavigationManager.NavigateTo(redirectUrl, true);
             }
             else
             {
-                _errorMessage = "用户名或密码错误，请重新输入";
+                _errorMessage = result.Status == 429
+                    ? "尝试次数过多，请稍后再试"
+                    : "用户名或密码错误，请重新输入";
             }
         }
         catch (Exception)
@@ -100,16 +103,6 @@ public partial class Login
         {
             _isLoading = false;
         }
-    }
-
-    /// <summary>
-    /// 验证是否为本地相对 URL，防止 Open Redirect 攻击。
-    /// 必须以 / 开头但不以 // 开头（protocol-relative URL 会跳转到外部站点）。
-    /// </summary>
-    private static bool IsLocalUrl(string? url)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return false;
-        return url.StartsWith('/') && !url.StartsWith("//");
     }
 
     private record LoginResult(bool Success, int Status);

@@ -131,13 +131,23 @@
                                             </MudText>
                                             <div class="d-flex align-center" style="min-width: 0;">
                                                 <MudIcon Icon="@Icons.Material.Filled.Folder" Size="Size.Small" Color="Color.Secondary" Class="mr-1 flex-shrink-0"/>
-                                                <MudLink OnClick="@(() => OpenFolderAsync(task.FolderPath))"
-                                                        Underline="Underline.Hover"
-                                                        Color="Color.Secondary"
-                                                        Typo="Typo.caption"
-                                                        Style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block;">
-                                                    @task.FolderPath
-                                                </MudLink>
+                                                @if (FileExplorer.IsLocalAccessSupported)
+                                                {
+                                                    <MudLink OnClick="@(() => OpenFolderAsync(task.FolderPath))"
+                                                            Underline="Underline.Hover"
+                                                            Color="Color.Secondary"
+                                                            Typo="Typo.caption"
+                                                            Style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block;">
+                                                        @task.FolderPath
+                                                    </MudLink>
+                                                }
+                                                else
+                                                {
+                                                    <MudText Typo="Typo.caption" Color="Color.Secondary"
+                                                             Style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block;">
+                                                        @task.FolderPath
+                                                    </MudText>
+                                                }
                                             </div>
                                         </div>
                                     </div>

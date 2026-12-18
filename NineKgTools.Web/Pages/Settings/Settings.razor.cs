@@ -16,6 +16,7 @@ public partial class Settings : ComponentBase
     private Config Config => SettingsStore.Current;
     [Inject] private OpenaiService OpenaiService { get; set; }
     [Inject] private ScopedOperation<AuthService> AuthService { get; set; } = null!;
+    private const int MinPasswordLength = NineKgTools.Auth.AuthService.MinPasswordLength;
     [Inject] private NavigationManager NavigationManager { get; set; } = null!;
     [Inject] private UnifiedTaskService UnifiedTaskService { get; set; } = null!;
 
@@ -862,9 +863,9 @@ public partial class Settings : ComponentBase
             return;
         }
 
-        if (_newPassword.Length < 4)
+        if (_newPassword.Length < MinPasswordLength)
         {
-            Snackbar.Add("新密码长度至少为4个字符", Severity.Warning);
+            Snackbar.Add($"新密码长度至少为{MinPasswordLength}个字符", Severity.Warning);
             return;
         }
 

@@ -1103,7 +1103,7 @@
                     Value="@_newPassword"
                     ValueChanged="@((string value) => _newPassword = value)"
                     Label="新密码"
-                    HelperText="输入新密码（至少4个字符）" />
+                    HelperText="@($"输入新密码（至少{MinPasswordLength}个字符）")" />
             </MudItem>
             <MudItem xs="12">
                 <MudInputPassword
@@ -1117,9 +1117,9 @@
         {
             <MudAlert Severity="Severity.Warning" Class="mt-3">两次输入的新密码不一致</MudAlert>
         }
-        @if (!string.IsNullOrEmpty(_newPassword) && _newPassword.Length < 4)
+        @if (!string.IsNullOrEmpty(_newPassword) && _newPassword.Length < MinPasswordLength)
         {
-            <MudAlert Severity="Severity.Warning" Class="mt-3">新密码长度至少为4个字符</MudAlert>
+            <MudAlert Severity="Severity.Warning" Class="mt-3">新密码长度至少为@(MinPasswordLength)个字符</MudAlert>
         }
     </DialogContent>
     <DialogActions>

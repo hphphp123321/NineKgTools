@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Auth;
+using NineKgTools.Core.Services.Configs;
 using Serilog;
 
 namespace NineKgTools.Auth;
@@ -9,8 +10,10 @@ namespace NineKgTools.Auth;
 /// <summary>
 /// 认证服务，处理用户登录验证和密码管理
 /// </summary>
-public sealed class AuthService(MediaDbContext dbContext, IPasswordHasher<User> hasher)
+public sealed class AuthService(MediaDbContext dbContext, IPasswordHasher<User> hasher, ConfigStore store)
 {
+    public const int MinPasswordLength = 8;
+
     /// <summary>
     /// 验证用户凭据
     /// </summary>
@@ -107,13 +110,20 @@ public sealed class AuthService(MediaDbContext dbContext, IPasswordHasher<User> 
             return (false, "原密码错误");
 
         // 检查新密码格式
-        if (string.IsNullOrWhiteSpace(newPassword) || newPassword.Length < 4)
-            return (false, "新密码长度至少为 4 个字符");
+        if (string.IsNullOrWhiteSpace(newPassword) || newPassword.Length < MinPasswordLength)
+            return (false, $"新密码长度至少为 {MinPasswordLength} 个字符");
 
         // 更新密码
         user.PasswordHash = hasher.HashPassword(user, newPassword);
         user.UpdatedAt = DateTime.UtcNow;
         await dbContext.SaveChangesAsync();
+
+        // 首次启动生成的初始密码已失效，不再留在配置目录
+        try { File.Delete(UserInitializationService.InitialPasswordPath(store)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning("初始密码文件未能删除，请手动清理 ({Reason})", ex.GetType().Name);
+        }
 
         Log.Information("用户 {Username} 的密码已修改", user.Username);
         return (true, "密码修改成功");

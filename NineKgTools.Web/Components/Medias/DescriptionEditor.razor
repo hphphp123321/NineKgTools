@@ -38,7 +38,7 @@
                         else
                         {
                             <div class="pa-2 description-content">
-                                @((MarkupString)Description)
+                                @SafeDescription
                             </div>
                         }
                     </MudTabPanel>
@@ -58,7 +58,7 @@
                         else
                         {
                             <div class="pa-2 description-content">
-                                @((MarkupString)DescriptionTranslated)
+                                @SafeTranslated
                             </div>
                         }
                     </MudTabPanel>
@@ -98,7 +98,7 @@
                 else
                 {
                     <div class="description-content">
-                        @((MarkupString)Description)
+                        @SafeDescription
                     </div>
                 }
             }
