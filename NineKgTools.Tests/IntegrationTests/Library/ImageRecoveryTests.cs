@@ -1,6 +1,11 @@
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using SkiaSharp;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
@@ -30,6 +35,109 @@ public class ImageRecoveryTests : LibraryFixture
         using var data = new MemoryStream();
         await stream.CopyToAsync(data);
         return data.ToArray();
+    }
+
+    private static byte[] Encode(SKEncodedImageFormat format)
+    {
+        using var bitmap = new SKBitmap(47, 29);
+        bitmap.Erase(SKColors.Teal);
+        using var data = bitmap.Encode(format, 90);
+        return data.ToArray();
+    }
+
+    [Theory]
+    [InlineData(SKEncodedImageFormat.Jpeg)]
+    [InlineData(SKEncodedImageFormat.Png)]
+    [InlineData(SKEncodedImageFormat.Webp)]
+    public async Task ImageHeader_ComesFromContentAndSurvivesCacheRebuild(SKEncodedImageFormat format)
+    {
+        var bytes = Encode(format);
+        var image = await Images.RunAsync(s => s.SaveUploadAsync(new Image(bytes, "misleading.gif"), default));
+        Assert.Equal((47, 29), (image.Width, image.Height));
+        Assert.Equal(Image.CalculateHash(bytes), image.Hash);
+        File.Delete(image.File!.FullName);
+        Assert.Equal(bytes, await ReadAsync(image.Name));
+        var row = await Database.RunAsync(db => db.Images.SingleAsync(i => i.Id == image.Id));
+        Assert.Equal((47, 29), (row.Width, row.Height));
+        Assert.Equal(bytes, row.Content);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(row.File!.FullName));
+    }
+
+    [Theory]
+    [InlineData("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")]
+    [InlineData("Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAA/wAAAA==")]
+    public async Task GifAndBmp_StoreDimensionsFromHeaders(string encoded)
+    {
+        var bytes = Convert.FromBase64String(encoded);
+        var image = await Images.RunAsync(s => s.SaveUploadAsync(new Image(bytes), default));
+        Assert.Equal((1, 1), (image.Width, image.Height));
+        Assert.Equal(bytes, await ReadAsync(image.Name));
+    }
+
+    [Fact]
+    public async Task LocalPoster_RecordsDimensionsEvenWhenOriginalFileIsAlreadyReadable()
+    {
+        var path = Path.Combine(Folder, "poster.jpg");
+        var bytes = Encode(SKEncodedImageFormat.Jpeg);
+        await File.WriteAllBytesAsync(path, bytes);
+        var album = Audio("original.mp3", "Local dimensions");
+        album.Poster = new Image(new FileInfo(path));
+        await SaveAsync(album);
+
+        var stored = (await Media.LoadEditAsync(album.Id))!.Draft.Poster!;
+        Assert.Equal((47, 29), (stored.Width, stored.Height));
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+        Assert.Equal(bytes, await ReadAsync(stored.Name));
+    }
+
+    [Fact]
+    public async Task ReusedPoster_FillsMissingDimensionsOnTheExistingRow()
+    {
+        var bytes = Encode(SKEncodedImageFormat.Png);
+        var saved = await Images.RunAsync(s => s.SaveUploadAsync(new Image(bytes, "first.png"), default));
+        await Database.RunAsync(db => db.Images.Where(i => i.Id == saved.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(i => i.Width, 0).SetProperty(i => i.Height, 0)));
+
+        var reused = await Images.RunAsync(s => s.SaveUploadAsync(new Image(bytes, "second.png"), default));
+        Assert.Equal(saved.Id, reused.Id);
+        var row = await Database.RunAsync(db => db.Images.SingleAsync(i => i.Hash == saved.Hash));
+        Assert.Equal((47, 29), (row.Width, row.Height));
+        Assert.Equal(bytes, await ReadAsync(row.Name));
+    }
+
+    [Fact]
+    public async Task UnrecognizedHeader_PreservesOriginalWithoutInventingDimensions()
+    {
+        byte[] bytes = [137, 80, 78, 71, 13, 10, 26, 10];
+        var image = await Images.RunAsync(s => s.SaveUploadAsync(new Image(bytes, "partial.png"), default));
+        Assert.Equal((0, 0), (image.Width, image.Height));
+        Assert.Equal(bytes, await ReadAsync(image.Name));
+    }
+
+    [Fact]
+    public async Task RemotePoster_StoresDimensionsAndCanBeReadOffline()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
+        await using var app = builder.Build();
+        var bytes = Encode(SKEncodedImageFormat.Webp);
+        app.MapGet("/cover", () => Results.Bytes(bytes, "image/webp"));
+        await app.StartAsync();
+        var image = new Image(new Uri(app.Urls.Single() + "/cover")) { Name = "remote" };
+        await Database.RunAsync(async db =>
+        {
+            db.Images.Add(image);
+            await db.SaveChangesAsync();
+        });
+
+        Assert.Equal(bytes, await ReadAsync(image.Name));
+        await app.StopAsync();
+        var saved = await Database.RunAsync(db => db.Images.SingleAsync(i => i.Id == image.Id));
+        Assert.Equal((47, 29), (saved.Width, saved.Height));
+        Assert.Equal(Image.CalculateHash(bytes), saved.Hash);
+        Assert.Null(saved.Content);
+        Assert.Equal(bytes, await ReadAsync(image.Name));
     }
 
     private async Task RescanAsync(string path)

@@ -33,7 +33,7 @@
              "封面玻璃材质" backdrop 5 层 Z-stack（用户在设置启用后生效）
              声明顺序 = Z 序：先声明在最底，后续 sibling 自动覆盖在上。
              Z0：UserControl 透明（露 Window Mica）—— 这是 fallback；
-             Z1：BlurredPoster（ImageSharp 离线预渲染好的 400x600 + 60px Gaussian）
+             Z1：BlurredPoster（桌面端在后台预渲染的海报背景）
              Z2：GlassTintBrush —— 主题感知的半透膜（暗：40% 黑 / 亮：65% 白）；
                  保证任何封面色下文字 ≥ 4.5:1 contrast，同时让模糊封面透出来
              Z3：GlassVignetteBrush —— 径向暗角（暗：边缘 40% 黑 / 亮：边缘 20% 黑）

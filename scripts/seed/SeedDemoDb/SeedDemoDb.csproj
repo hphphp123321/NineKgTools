@@ -11,6 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="SkiaSharp" Version="$(SkiaSharpVersion)" />
     <ProjectReference Include="..\..\..\NineKgTools.Core\NineKgTools.Core.csproj" />
   </ItemGroup>
 

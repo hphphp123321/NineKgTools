@@ -35,9 +35,9 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 
 # 装 curl（供 healthcheck / 运维诊断用，~5MB 增量）
-# tzdata 让 Asia/Shanghai 等时区可解析
+# SkiaSharp 的 Linux 原生库动态链接 libfontconfig。
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl tzdata ca-certificates \
+ && apt-get install -y --no-install-recommends curl tzdata ca-certificates libfontconfig1 \
  && rm -rf /var/lib/apt/lists/*
 
 # 保留现有挂载目录的 UID/GID，程序文件归 root，只有数据目录归运行用户。

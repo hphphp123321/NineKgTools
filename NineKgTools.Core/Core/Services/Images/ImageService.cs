@@ -4,8 +4,7 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Http;
 using NineKgTools.Core.Services.Media;
 using Microsoft.EntityFrameworkCore;
-using Serilog;
-using ImageSharpImage = SixLabors.ImageSharp.Image;
+using SkiaSharp;
 
 namespace NineKgTools.Core.Services.Images;
 
@@ -29,23 +28,6 @@ public sealed partial class ImageService(MediaDbContext dbContext, Config config
     {
         var image = await dbContext.Images.AsNoTracking().FirstOrDefaultAsync(i => i.Name == imageName, ct);
         return image == null ? null : await OpenOrRebuildAsync(image, true, ct);
-    }
-
-    /// <summary>
-    /// 取图片的"重模糊 + 降采样"版本——供桌面端 MediaDetailContent "封面玻璃背景"使用。
-    /// 一次性算 + 缓存（由调用方 LRU），避免实时 BlurEffect 每帧 GPU 重算。
-    /// 实际处理委托给 <see cref="ImageBlurHelper"/>——本文件已 alias 化 ImageSharp.Image
-    /// 避免与 Models.Media.Image 冲突，引入完整 SixLabors namespace 会破坏 alias 隔离。
-    /// </summary>
-    public async Task<byte[]?> GetBlurredImageBytesAsync(
-        string imageName,
-        float blurRadius = 24f,
-        int maxWidth = 900,
-        int maxHeight = 1350)
-    {
-        await using var stream = await GetImageByNameAsync(imageName);
-        if (stream is null) return null;
-        return await ImageBlurHelper.BlurAndDownscaleAsync(stream, blurRadius, maxWidth, maxHeight);
     }
 
     // 海报与头像可共享一条记录。附图有 MediaId，不能用它承载其他对象的引用。
@@ -79,7 +61,7 @@ public sealed partial class ImageService(MediaDbContext dbContext, Config config
             }
             image = match;
         }
-        _deferredImages.Add(image);
+        PrepareForSave(image);
         return image;
     }
 
@@ -106,7 +88,7 @@ public sealed partial class ImageService(MediaDbContext dbContext, Config config
 
             // 只保留这部作品已有的附图。新附图随作品一起保存，绝不接管共享记录。
             var picture = owner != null ? image : NewRecord(image);
-            _deferredImages.Add(picture);
+            PrepareForSave(picture);
             pictures.Add(picture);
         }
         return pictures;
@@ -161,21 +143,21 @@ public sealed partial class ImageService(MediaDbContext dbContext, Config config
         return image;
     }
 
+    private void PrepareForSave(Image image)
+    {
+        // 去重后再补尺寸。已有可读文件时不会经过缓存重建，必须在保存这条记录前完成。
+        if (image.Content is { Length: > 0 } content) FillDimensions(image, content);
+        _deferredImages.Add(image);
+    }
+
     private static void FillDimensions(Image image, byte[] content)
     {
-        if (image.Width <= 0 || image.Height <= 0)
-        {
-            try
-            {
-                var info = ImageSharpImage.Identify(content);
-                image.Width = info.Width;
-                image.Height = info.Height;
-            }
-            catch (Exception ex)
-            {
-                Log.Warning(ex, "无法获取图片尺寸，使用默认值");
-                image.Width = image.Height = 0;
-            }
-        }
+        if (image.Width > 0 && image.Height > 0) return;
+
+        // 只读图像头。损坏或不支持的图片仍保留原始内容和哈希。
+        using var stream = new MemoryStream(content, writable: false);
+        using var codec = SKCodec.Create(stream);
+        image.Width = codec?.Info.Width ?? 0;
+        image.Height = codec?.Info.Height ?? 0;
     }
 }

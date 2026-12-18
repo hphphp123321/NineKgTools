@@ -19,6 +19,8 @@
   <PropertyGroup Label="Dependencies">
     <!-- 更新时同步根目录 dotnet-tools.json 中的 dotnet-ef。 -->
     <EntityFrameworkCoreVersion>10.0.16</EntityFrameworkCoreVersion>
+    <!-- 统一编解码器和 Avalonia 传递引用的原生库版本。 -->
+    <SkiaSharpVersion>3.119.4</SkiaSharpVersion>
   </PropertyGroup>
 
   <PropertyGroup Label="Compile">

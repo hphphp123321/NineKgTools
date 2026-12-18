@@ -439,9 +439,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     [ObservableProperty]
     private Bitmap? _cover;
 
-    /// <summary>"封面玻璃材质"背景图——预渲染好的 60px 模糊 + 缩到 400x600 的 Bitmap。
-    /// 仅当 <see cref="UseGlassBackground"/> 开启且 Cover 加载成功后才异步生成。
-    /// 切换媒体 / 切关闭 backdrop 时会清空。AXAML 用 <see cref="HasGlassBackdrop"/> 控制 IsVisible。</summary>
+    /// <summary>已在后台生成的海报背景。切换海报或关闭偏好时清空。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasGlassBackdrop))]
     private Bitmap? _blurredPoster;
@@ -526,27 +524,19 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         }
     }
 
-    /// <summary>当前媒体 Poster 名存在时异步加载模糊版本到 BlurredPoster。
-    /// 多次调用 idempotent（ImageCacheService 缓存 + 此处也做"已有"检查）。
-    /// 在 LoadAsync 完成 + UseGlassBackground=true 时调一次；用户 toggle on 时再调一次。</summary>
     private async Task EnsureBlurredPosterAsync()
     {
-        if (!UseGlassBackground) return;
-        var posterName = _media?.Poster?.Name;
-        if (string.IsNullOrEmpty(posterName))
+        var name = _media?.Poster?.Name;
+        if (!UseGlassBackground || string.IsNullOrEmpty(name))
         {
             BlurredPoster = null;
             return;
         }
-        try
-        {
-            BlurredPoster = await _imageCache.GetOrLoadBlurredAsync(posterName);
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "加载模糊封面失败 Name={Name}", posterName);
-            BlurredPoster = null;
-        }
+
+        var backdrop = await _imageCache.GetBackdropAsync(name);
+        // 生成期间可能已切换作品或关闭了背景。
+        if (UseGlassBackground && name == _media?.Poster?.Name)
+            BlurredPoster = backdrop;
     }
 
     /// <summary>导航进入时调用。NavigationService 在 configureBeforeEnter 阶段已写好 _pendingMediaId
@@ -596,6 +586,8 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         try
         {
             _edit = await _mediaService.LoadEditAsync(mediaId);
+            Cover = null;
+            BlurredPoster = null;
             var media = _edit?.Draft;
             if (media is null)
             {
@@ -625,7 +617,9 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     {
         try
         {
-            Cover = await _imageCache.GetOrLoadAsync(posterName);
+            var cover = await _imageCache.GetOrLoadAsync(posterName);
+            if (_media?.Poster?.Name != posterName) return;
+            Cover = cover;
             // Cover 加载完后顺带触发模糊版预渲染（仅在偏好开启时）
             // —— 不 await，让 UI 先看到清晰封面再淡入模糊背景
             if (UseGlassBackground)
@@ -1746,12 +1740,12 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             var ext = Path.GetExtension(path);
             var newName = $"poster_{Guid.NewGuid():N}{ext}";
 
-            // 保存时创建或复用图片记录，不能直接覆盖其他媒体也可能引用的海报。
-            _media.Poster = new Image(bytes, newName);
-
-            // 立即更新 UI 预览
+            // 解码成功后再更新草稿。保存前没有可供背景缓存读取的入库名称。
             using var ms = new MemoryStream(bytes);
-            Cover = new Bitmap(ms);
+            var preview = new Bitmap(ms);
+            _media.Poster = new Image(bytes, newName);
+            BlurredPoster = null;
+            Cover = preview;
             Log.Information("ChangePosterAsync: 已加载新封面 {Path} ({Size} bytes)", path, bytes.Length);
         }
         catch (Exception ex)

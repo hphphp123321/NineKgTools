@@ -30,6 +30,7 @@
 
     <ItemGroup>
         <InternalsVisibleTo Include="NineKgTools.Desktop.Tests" />
+        <PackageReference Include="SkiaSharp" Version="$(SkiaSharpVersion)" />
         <PackageReference Include="Avalonia" Version="12.0.2" />
         <PackageReference Include="Avalonia.Desktop" Version="12.0.2" />
         <PackageReference Include="Avalonia.Themes.Fluent" Version="12.0.2" />

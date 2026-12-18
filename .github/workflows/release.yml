@@ -44,6 +44,7 @@ jobs:
           test -f publish/NineKgTools-win-x64.zip
           unzip -Z1 publish/NineKgTools-win-x64.zip > "$RUNNER_TEMP/portable-files.txt"
           grep -Fx 'NineKgTools-win-x64/NineKgTools.Web.exe' "$RUNNER_TEMP/portable-files.txt"
+          grep -Fx 'NineKgTools-win-x64/libSkiaSharp.dll' "$RUNNER_TEMP/portable-files.txt"
           if grep -Ei '/(Config|Database|Logs|\.cache)/|\.ya?ml$' "$RUNNER_TEMP/portable-files.txt"; then
             echo "便携包包含运行数据或配置"
             exit 1

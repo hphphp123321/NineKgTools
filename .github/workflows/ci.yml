@@ -32,9 +32,13 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Restore (Web + Desktop + Tests)
+      - name: Restore and audit dependencies
+        env:
+          NuGetAuditMode: all
+          WarningsAsErrors: NU1902;NU1903;NU1904
         run: |
           dotnet tool restore
+          dotnet restore scripts/seed/SeedDemoDb
           dotnet restore NineKgTools.Web/NineKgTools.Web.csproj
           dotnet restore NineKgTools.Desktop/NineKgTools.Desktop.csproj -p:RuntimeIdentifiers=linux-x64
           dotnet restore NineKgTools.Tests/NineKgTools.Tests.csproj
@@ -45,6 +49,9 @@ jobs:
 
       - name: Build Desktop (Linux)
         run: dotnet build NineKgTools.Desktop/NineKgTools.Desktop.csproj --configuration Release -p:RuntimeIdentifiers=linux-x64 --no-restore
+
+      - name: Generate demo database and JPEG posters
+        run: dotnet run --project scripts/seed/SeedDemoDb -c Release --no-restore -- --output "$RUNNER_TEMP/demo.db"
 
       - name: Verify Desktop runtime and Web endpoints
         run: bash scripts/publish/smoke-hosts.sh

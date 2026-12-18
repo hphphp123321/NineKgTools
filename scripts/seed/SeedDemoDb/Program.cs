@@ -9,7 +9,7 @@
 //   - 复用 NineKgTools.Core 的迁移入口和初始化服务，schema 始终跟主项目同步
 //   - 业务数据（25 条媒体、5 个社团、10 个创作者、3 个收藏夹、8 条媒体源、4 条 PendingIdentification、5 条标签映射）
 //     使用固定随机种子，时间字段随生成时间变化
-//   - 海报图用 ImageSharp 现场画纯色 JPEG（按媒体类别分配主题色），不依赖外网
+//   - 海报图用 SkiaSharp 现场画纯色 JPEG（按媒体类别分配主题色），不依赖外网
 
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
@@ -26,12 +26,7 @@ using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Services.Categories;
 using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Tags;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.PixelFormats;
-
-// 给 ImageSharp 的 Image 起别名，避免与 NineKgTools.Core.Models.Media.Image 冲突
-using ImageSharpImage = SixLabors.ImageSharp.Image;
-using DomainImage = NineKgTools.Core.Models.Media.Image;
+using SkiaSharp;
 
 const int posterWidth = 600;
 const int posterHeight = 800;
@@ -123,26 +118,25 @@ await db.SaveChangesAsync();
 var defaultFav = await db.Favorites.FirstAsync(f => f.Id == StaticFavorites.DefaultFavoriteId);
 Console.WriteLine($">> 社团 / 创作者 / 收藏夹 写入完毕（{circles.Count} circles, {creators.Length} creators, 4 favorites）");
 
-// ───────── 6. Posters（按类别分配主题色，ImageSharp 现场画）─────────
-var paletteAudio = new Rgba32(76, 161, 255);    // 蓝
-var paletteVideo = new Rgba32(229, 91, 91);     // 红
-var paletteGame = new Rgba32(81, 207, 102);     // 绿
-var palettePicture = new Rgba32(252, 196, 25);  // 黄
-var paletteText = new Rgba32(174, 113, 230);    // 紫
+// ───────── 6. Posters（按类别分配主题色，SkiaSharp 现场画）─────────
+var paletteAudio = new SKColor(76, 161, 255);    // 蓝
+var paletteVideo = new SKColor(229, 91, 91);     // 红
+var paletteGame = new SKColor(81, 207, 102);     // 绿
+var palettePicture = new SKColor(252, 196, 25);  // 黄
+var paletteText = new SKColor(174, 113, 230);    // 紫
 
-byte[] PosterBytes(Rgba32 color)
+byte[] PosterBytes(SKColor color)
 {
-    // 用构造器自带的填充色——避免依赖 ImageSharp.Drawing 包
-    using var img = new SixLabors.ImageSharp.Image<Rgba32>(posterWidth, posterHeight, color);
-    using var ms = new MemoryStream();
-    img.Save(ms, new JpegEncoder { Quality = 78 });
-    return ms.ToArray();
+    using var poster = new SKBitmap(posterWidth, posterHeight);
+    poster.Erase(color);
+    using var jpeg = poster.Encode(SKEncodedImageFormat.Jpeg, 78);
+    return jpeg.ToArray();
 }
 
-DomainImage MakePoster(int idx, Rgba32 color)
+Image MakePoster(int idx, SKColor color)
 {
     var bytes = PosterBytes(color);
-    return new DomainImage(bytes, $"demo-poster-{idx:D3}.jpg")
+    return new Image(bytes, $"demo-poster-{idx:D3}.jpg")
     {
         Width = posterWidth,
         Height = posterHeight,
@@ -163,7 +157,7 @@ List<Tag> PickTags(int count)
 DateTime RandomDate(int year) =>
     new(year, rng.Next(1, 13), rng.Next(1, 28));
 
-void Decorate(MediaBase m, int idx, Rgba32 color)
+void Decorate(MediaBase m, int idx, SKColor color)
 {
     m.Summary = $"虚构演示作品 {idx:D3} 的简介。所有内容仅占位，无实际版权或意义。";
     m.Description = $"<p><strong>演示作品 {idx:D3}</strong></p><p>这是一段用于截图占位的描述文字，不指向任何真实作品。</p>";

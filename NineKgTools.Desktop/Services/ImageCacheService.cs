@@ -7,111 +7,138 @@ using Serilog;
 
 namespace NineKgTools.Desktop.Services;
 
-/// <summary>
-/// 内存级 LRU 图片缓存。封面图从 ImageService 拉 Stream 后解码成 Avalonia Bitmap，
-/// 在容量上限内（200 张，约 50–100MB）保留；超过容量驱逐最久未访问的条目。
-/// 媒体编辑后，调用方通过 <see cref="WeakReferenceMessenger"/> 广播
-/// <see cref="ImageInvalidatedMessage"/>，本服务订阅后驱逐对应缓存条目。
-/// </summary>
+/// <summary>原图和背景按各自的键缓存，并发请求共用一次加载。仅解码完成的位图参与 LRU。</summary>
 public sealed class ImageCacheService : IDisposable
 {
+    private readonly record struct Key(string Name, bool Backdrop);
+
+    private sealed class Entry
+    {
+        public Task<Bitmap?> Load { get; set; } = null!;
+        public LinkedListNode<Key>? Node { get; set; }
+        public long PixelBytes { get; set; }
+    }
+
     private readonly ScopedOperation<ImageService> _images;
     private readonly int _capacity;
+    private readonly long _byteLimit;
+    private long _pixelBytes;
+    private readonly SemaphoreSlim _decodeSlots = new(2, 2);
     private readonly object _lock = new();
-    private readonly LinkedList<string> _lruOrder = new();
-    private readonly Dictionary<string, (LinkedListNode<string> Node, Bitmap Bitmap)> _cache = new();
+    private readonly LinkedList<Key> _lru = new();
+    private readonly Dictionary<Key, Entry> _entries = new();
+    private bool _disposed;
 
-    public ImageCacheService(ScopedOperation<ImageService> images, int capacity = 200)
+    public ImageCacheService(ScopedOperation<ImageService> images, int capacity = 200,
+        long byteLimit = 128L * 1024 * 1024)
     {
         _images = images;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(byteLimit);
         _capacity = capacity;
-
-        // 订阅图片失效广播，编辑保存后自动驱逐
-        WeakReferenceMessenger.Default.Register<ImageInvalidatedMessage>(this, (recipient, msg) =>
-        {
-            ((ImageCacheService)recipient).Invalidate(msg.ImageName);
-        });
+        _byteLimit = byteLimit;
+        WeakReferenceMessenger.Default.Register<ImageInvalidatedMessage>(this, static (recipient, msg) =>
+            ((ImageCacheService)recipient).Invalidate(msg.ImageName));
     }
 
-    public Task<Bitmap?> GetOrLoadAsync(string? imageName) => LoadAsync(imageName, blurred: false);
+    public Task<Bitmap?> GetOrLoadAsync(string? imageName) => GetAsync(imageName, backdrop: false);
 
-    public Task<Bitmap?> GetOrLoadBlurredAsync(string? imageName) => LoadAsync(imageName, blurred: true);
+    public Task<Bitmap?> GetBackdropAsync(string? imageName) => GetAsync(imageName, backdrop: true);
 
-    private async Task<Bitmap?> LoadAsync(string? imageName, bool blurred)
+    private Task<Bitmap?> GetAsync(string? imageName, bool backdrop)
     {
-        if (string.IsNullOrWhiteSpace(imageName)) return null;
-        var key = blurred ? "blur:" + imageName : imageName;
+        if (string.IsNullOrWhiteSpace(imageName)) return Task.FromResult<Bitmap?>(null);
+        var key = new Key(imageName, backdrop);
         lock (_lock)
         {
-            if (TryGet(key) is { } cached) return cached;
-        }
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_entries.TryGetValue(key, out var cached))
+            {
+                if (cached.Node is { } node)
+                {
+                    _lru.Remove(node);
+                    _lru.AddFirst(node);
+                }
+                return cached.Load;
+            }
 
-        Bitmap? bitmap;
+            // 后台线程独立解析作用域，避免在 UI 线程解码。锁内只登记任务。
+            var entry = new Entry();
+            _entries.Add(key, entry);
+            entry.Load = Task.Run(() => LoadAsync(key, entry));
+            return entry.Load;
+        }
+    }
+
+    private async Task<Bitmap?> LoadAsync(Key key, Entry entry)
+    {
+        Bitmap? bitmap = null;
         try
         {
             bitmap = await _images.RunAsync(async images =>
             {
-                if (blurred)
+                await using var stream = await images.GetImageByNameAsync(key.Name);
+                if (stream is null) return null;
+                await _decodeSlots.WaitAsync();
+                try
                 {
-                    var bytes = await images.GetBlurredImageBytesAsync(imageName);
-                    if (bytes is null) return null;
-                    using var buffer = new MemoryStream(bytes);
-                    return new Bitmap(buffer);
+                    lock (_lock)
+                    {
+                        if (_entries.GetValueOrDefault(key) != entry) return null;
+                    }
+                    return key.Backdrop ? PosterBackdrop.Render(stream) : new Bitmap(stream);
                 }
-                await using var stream = await images.GetImageByNameAsync(imageName);
-                return stream is null ? null : new Bitmap(stream);
+                finally { _decodeSlots.Release(); }
             });
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "ImageCacheService 加载图片失败：{Name}", imageName);
-            return null;
+            Log.Warning(ex, "加载图片失败：{Name}", key.Name);
         }
-        if (bitmap is null) return null;
 
         lock (_lock)
         {
-            if (TryGet(key) is { } existing)
+            // 等待期间可能已清空、失效或为同一键启动了新请求。
+            if (_entries.GetValueOrDefault(key) != entry)
             {
-                bitmap.Dispose();
-                return existing;
+                bitmap?.Dispose();
+                return null;
+            }
+            if (bitmap is null)
+            {
+                _entries.Remove(key);
+                return null;
             }
 
-            _cache[key] = (_lruOrder.AddFirst(key), bitmap);
-            if (_cache.Count > _capacity && _lruOrder.Last is { } oldest)
+            // 以解码后的 32 位像素估算内存。单张超限时直接返回，保留原有热点图片。
+            var bytes = (long)bitmap.PixelSize.Width * bitmap.PixelSize.Height * 4;
+            if (bytes > _byteLimit)
             {
-                _lruOrder.RemoveLast();
-                if (_cache.Remove(oldest.Value, out var stale)) stale.Bitmap.Dispose();
+                _entries.Remove(key);
+                return bitmap;
             }
+            entry.PixelBytes = bytes;
+            _pixelBytes += bytes;
+            entry.Node = _lru.AddFirst(key);
+            while (_lru.Count > _capacity || _pixelBytes > _byteLimit) Remove(_lru.Last!.Value);
             return bitmap;
         }
     }
 
-    // 调用方持有 _lock。
-    private Bitmap? TryGet(string key)
+    private void Remove(Key key)
     {
-        if (!_cache.TryGetValue(key, out var entry)) return null;
-        _lruOrder.Remove(entry.Node);
-        _lruOrder.AddFirst(entry.Node);
-        return entry.Bitmap;
+        if (!_entries.Remove(key, out var entry)) return;
+        if (entry.Node != null) _lru.Remove(entry.Node);
+        // 已发布的位图可能仍绑定在其他窗口中，驱逐时只释放缓存持有的引用。
+        _pixelBytes -= entry.PixelBytes;
     }
 
     public void Invalidate(string imageName)
     {
         lock (_lock)
         {
-            if (_cache.Remove(imageName, out var entry))
-            {
-                _lruOrder.Remove(entry.Node);
-                entry.Bitmap.Dispose();
-            }
-            var blurKey = "blur:" + imageName;
-            if (_cache.Remove(blurKey, out var blurEntry))
-            {
-                _lruOrder.Remove(blurEntry.Node);
-                blurEntry.Bitmap.Dispose();
-            }
+            Remove(new Key(imageName, false));
+            Remove(new Key(imageName, true));
         }
     }
 
@@ -119,23 +146,21 @@ public sealed class ImageCacheService : IDisposable
     {
         lock (_lock)
         {
-            foreach (var (_, entry) in _cache)
-            {
-                entry.Bitmap.Dispose();
-            }
-            _cache.Clear();
-            _lruOrder.Clear();
+            _pixelBytes = 0;
+            _entries.Clear();
+            _lru.Clear();
         }
     }
 
     public int Count
     {
-        get { lock (_lock) return _cache.Count; }
+        get { lock (_lock) return _lru.Count; }
     }
 
     public void Dispose()
     {
         WeakReferenceMessenger.Default.UnregisterAll(this);
+        lock (_lock) _disposed = true;
         Clear();
     }
 }
