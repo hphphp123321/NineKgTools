@@ -499,7 +499,7 @@ public class MediaVector : BaseVector
 
 #### 媒体向量文本
 
-[MediaVectorIndex](../../NineKgTools.Core/Core/Services/Vectors/MediaVectorIndex.cs) 按标题、别名、简介、分类、社团和标签构造文本。标签按 ID 排序，避免相同成员以不同顺序返回时触发重复生成。`MediaService.BuildMediaTextForVector` 保留为兼容入口。
+[MediaVectorIndex](../../NineKgTools.Core/Core/Services/Vectors/MediaVectorIndex.cs) 按标题、别名、简介、分类、社团和标签构造文本。标签按 ID 排序，避免相同成员以不同顺序返回时触发重复生成。生成逻辑仅在向量索引内部使用。
 
 #### 标签向量文本
 

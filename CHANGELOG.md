@@ -49,10 +49,14 @@
 
 ### Removed
 
-- 移除仅 DLsite 使用的 `ScraperInterfaces` 和逐字段 HTML 解析入口。外部调用方可改用 [`DLsiteService.GetWorkAsync` 或 `IWebsite.GetMediaInfoAsync`](docs/architecture/media-identification-flow.md#dlsite-作品识别)。
+- **破坏性变更**　站点仅实现 [`IWebsite.Definition` 和 `GetWorkAsync`](docs/development/README.md#接入识别站点)。删除站点基类、同步与实体查询、公开候选队列、全局 ID 校验器注册表、DLsite 的 `ScraperInterfaces` 和逐字段 HTML 解析接口。
+- 删除 `GetMediaByPath`、`AddMediaToDatabase`、`SaveIdentifiedButPendingAsync` 和返回可编辑媒体实体的缓存与待入库入口。交互流程使用 [`IdentifyForPreviewAsync` 和原始草稿](docs/architecture/media-identification-flow.md#交互确认与字段合并)，由 `CommitAsync` 或 `SavePendingAsync` 处理。
+- 删除 `IIdentificationTask`、`IScheduledTask`、`ScheduledTaskFactory` 和重复的批次结果。单项与批次分别实现 [`IExecutableTask` 和 `IParentTask`](docs/architecture/task-management-system.md#接口体系)。自定义定时任务改用 `AddScheduledTask<T>` 注册。缓存保留天数统一由 `tasks.cache_cleanup.max_age_days` 设置，请将旧任务参数中的值迁到这里。
+- 删除 `MediaQueryParameters.Category`，单选也使用 `Categories`。媒体向量文本和类型名称由 `MediaVectorIndex` 生成，删除 `MediaService` 上的转发方法。
 
 ### Fixed
 
+- 修复 Web 多选分类后筛选计数和重置按钮缺失、父页面重新渲染时覆盖筛选的问题。
 - 修复 DLsite 作品类型、发售日期和漫画作者漏读、首个分区无结果时漏查其他分区的问题。详情页编号不符时不再生成预览或写入缓存。
 - 修复 Bangumi 搜索漏掉漫画、人物职责误记为作者，以及平台、页数、册数等字段丢失的问题。返回的条目或人物编号与请求不符时，不再生成预览或写入缓存。
 - Steam 校验返回的 AppID，区分损坏响应和未匹配。请求中途切换语言或地区不会串用缓存，清空缓存后旧请求也不会重新填入结果。

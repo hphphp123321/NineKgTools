@@ -90,7 +90,7 @@
 - 以上两种调用返回应用层 `TaskId`，用于进度和取消。Hangfire 作业 ID 可能随重试改变。
 - `IdentifyForPreviewAsync` 返回 `IdentificationPreview`。只有非手动模式的明确未匹配才登记新来源。取消、站点错误和缓存未命中不会触发该登记。
 - `BeginManualAddAsync` 返回 [ManualAddTarget](../../NineKgTools.Core/Core/Services/Media/ManualAddTarget.cs)。已有正式媒体时可直接打开详情，否则由 `CreateDraft` 校验类型、子分类、标题与评分。
-- `GetMediaByPath` 和 `AddMediaToDatabase` 供旧调用方使用。无版本对象可以创建新媒体，不能修改正式资料或替换待入库结果。
+- `LoadDraftAsync` 和 `GetDraftsAsync` 读取待入库草稿。确认或暂存时传回持有来源版本的原草稿。
 
 ### 对内接口（任务层调用）
 
@@ -121,7 +121,7 @@
 2. 重新识别默认沿用已有标题，显示站点建议，也可以主动选择建议或输入新标题。手动识别已填写的自定义标题优先。提交绑定读取时的来源和联网策略，不能通过修改预览对象换路径。已入库媒体若顶层类型不同，保存会被拒绝。
 3. [MediaRefresh](../../NineKgTools.Core/Core/Models/Media/RefreshFields.cs)记录查询时已有内容的字段。候选中有值、读取和写入时均为空的字段才参与补齐。包括发行日期、简介、描述及译文、文件大小、评分、链接、别名、其他信息、封面和附图。空白文字、默认的“暂无简介”和“暂无描述”、零评分、零大小及空集合按缺失处理。预览期间另一个窗口补写或清空的资料均保留。
 4. 正式媒体 ID、来源路径和入口、收藏时间、标签、创作者、关联作品及专有字段不由站点刷新改写。附图是带有 `MediaId` 的一对多记录，匹配到属于其他媒体的附图时为当前媒体新建图片行，避免移走原关联。
-5. `CommitAsync` 使用单独的作用域和事务。重复提交已确认的同一草稿返回原 ID。其他窗口变更标题、删除来源或替换待入库结果后，旧请求须重新核对。手工表单出现冲突时保留输入。两端的旧入口兼容不改变 SQLite 模型和旧草稿 JSON。
+5. `CommitAsync` 使用单独的作用域和事务。重复提交已确认的同一草稿返回原 ID。其他窗口变更标题、删除来源或替换待入库结果后，旧请求须重新核对。手工表单出现冲突时保留输入。本次接口调整沿用 SQLite 模型和待入库 JSON 格式。
 
 ### 已入库媒体的类型转换
 
@@ -184,9 +184,9 @@
 
 ### WebsiteService
 
-[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs) 负责站点顺序、取消、超时、诊断及缓存。三个内置站点都继承 [MetadataWebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)。新接口只接收文件名、推测的顶层分类和可选的外部 ID，返回 [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)。仍使用旧接口的扩展站点收到独立的来源副本，其返回的媒体对象由 [WebsiteMetadata](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs) 提取为作品资料。两条路径在创建预览时才绑定本地来源、大小、入库时间和用户标题。
+[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs) 负责站点顺序、取消、超时、诊断及缓存。每个 [IWebsite](../../NineKgTools.Core/Core/Services/Websites/IWebsite.cs) 提供 `Definition` 和 `GetWorkAsync(WebsiteQuery, …)`。查询只包含文件名、推测的顶层分类和可选作品 ID。站点返回 [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)，创建预览时再绑定当前来源、大小、入库时间和用户标题。
 
-[识别缓存](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs) 以站点和编号为键。直查成功或新接口搜索返回可靠编号时可写入。旧接口的搜索诊断不作为缓存键。缓存中的作品资料可以共享，每次预览重新创建标签、作者、图片、平台列表和来源。清空缓存会更换版本，查询期间发生清空时仍可向调用方返回结果，但不会回填新版本。
+[识别缓存](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs) 使用版本、站点、规范化的作品 ID 和请求时的语言地区作为键。站点名必须匹配，直查结果必须与请求的编号一致。搜索结果没有编号时仍可预览，跳过缓存。清空缓存会切换版本，迟到的请求无法回填新版本。
 
 ### IWebsite 接口
 
@@ -194,7 +194,7 @@
 
 [WebsiteCatalog](../../NineKgTools.Core/Core/Services/Websites/WebsiteCatalog.cs) 按依赖注入顺序收集这些声明。设置页读取完整目录，识别对话框读取已启用目录。两端只保留声明，不持有作用域内的站点服务。单个 ID 和多站点映射使用相同的示例与校验器，执行时再次校验。校验失败不发请求。手动任务在入队前要求所选站点有对应的 ID。
 
-[WebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/WebsiteProvider.cs) 实现旧接口中的通用成员。基于作品资料的新站点只需实现 `GetWorkAsync`。旧客户端仍能通过两个 `GetMediaInfoAsync` 重载读取媒体预览，同步 `GetMediaInfo` 和候选队列 `SearchMediaAsync` 暂时保留。新站点可参考[开发指南](../development/README.md#接入识别站点)。
+`WebsiteIdRule.Normalize` 将合法输入转成统一 ID，无效时返回 `null`。未指定规则时只去除两端空白。候选按 ID 去重，按分数降序排列，同分时保持站点返回顺序。诊断展示其中前五项。新增站点可参考[开发指南](../development/README.md#接入识别站点)。
 
 ### Steam 游戏识别
 
@@ -238,9 +238,9 @@
 | 视频 | 集数、制作方、导演、演员与配音、编剧、插画、音乐 |
 | 图片 | 页数、作者、演员、插画 |
 
-[预览转换](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs) 优先保留站点集数和页数。站点通过 `EstimateCountFromSource` 允许估算且数量为零时，转换器按本次来源计算。更换目录后即使命中缓存也会重新估算。待确认记录仍保存媒体预览。启用 `use_selenium_for_rating` 时，[请求客户端](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteClient.cs) 才会为已核对的作品额外打开浏览器读取评分，普通评分错误不影响其余资料。
+[预览转换](../../NineKgTools.Core/Core/Services/Websites/WorkPreview.cs) 优先保留站点集数和页数。站点通过 `EstimateCountFromSource` 允许估算且数量为零时，转换器按本次来源计算。更换目录后即使命中缓存也会重新估算。待确认记录仍保存媒体预览。启用 `use_selenium_for_rating` 时，[请求客户端](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteClient.cs) 才会为已核对的作品额外打开浏览器读取评分，普通评分错误不影响其余资料。
 
-旧的 `ScraperInterfaces`、`ScrapeMediaFromHtmlAsync` 和公开的逐字段 HTML 解析方法已移除。外部调用方需要独立资料时使用 `DLsiteService.GetWorkAsync`，需要绑定来源的预览时继续使用 `IWebsite.GetMediaInfoAsync`。参见[第四批分支验证](../development/refactoring-verification.md#阶段-e1-第四批分支验证)。
+调用方需要独立资料时使用 `DLsiteService.GetWorkAsync`，需要本地预览时使用 `FilesService.IdentifyForPreviewAsync`。参见[离线验收](../development/refactoring-verification.md#接口清理分支验证)。
 
 ## 识别策略
 
@@ -361,7 +361,7 @@ graph TD
 
 ### CancellationToken 传递链
 
-任务或界面 → `FilesService.IdentifyAsync` → `WebsiteService.IdentifyAsync` → 链接调用方取消与单站超时 → `MetadataWebsiteProvider.GetWorkAsync` 或旧版 `IWebsite.GetMediaInfoAsync`。单项任务将同一取消令牌传入暂存和入库服务。
+任务或界面 → `FilesService.IdentifyAsync` → `WebsiteService.IdentifyAsync` → 链接调用方取消与单站超时 → `IWebsite.GetWorkAsync`。单项任务将同一取消令牌传入暂存和入库服务。
 
 ### 取消检查点
 
@@ -391,6 +391,5 @@ int canceledCount = taskService.CancelTaskTree(parentTaskId);
 | 对外 | `IdentifySingleMedia` | 前端 | 单个识别，返回TaskId |
 | 交互 | `IdentifyForPreviewAsync` | 两端识别选项 | 返回已有媒体、草稿或失败原因 |
 | 手动 | `BeginManualAddAsync` | 两端手动添加 | 固定来源版本或打开已有记录 |
-| 兼容 | `GetMediaByPath` | 旧调用方 | 返回已有媒体或独立预览 |
 | 识别 | `IdentifyAsync` | 单项任务 | 返回 `IdentificationOutcome` |
 | 写入 | `SavePendingAsync`、`CommitAsync` | 后台与双端 | 返回来源 ID 或正式媒体 ID |

@@ -1,6 +1,10 @@
 # NineKgTools 重构计划
 
-**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并、五类媒体转换、保存后恢复和扫描与监控并发保护。E1 已统一站点注册、ID 校验、识别策略和两端通用选项，三个内置站点均已迁移到作品资料接口。E2 的搜索缓存、图片恢复与向量同步已提前实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#阶段-e1-第四批分支验证)。
+**状态**　`refactor/media-library-safety` 已完成 A0–A3 的首批修复、D1–D3 的调度改动、B1–B3 的数据库与作用域调整、C1 音频流程、C2 来源核对与批量操作，以及 C3 的交互入口迁移、字段合并、五类媒体转换、保存后恢复和扫描与监控并发保护。E1 已统一站点注册、ID 校验、识别策略和两端通用选项，站点查询、预览和任务调度均已移除旧接口。E2 的搜索缓存、图片恢复与向量同步已提前实施。原始调研基于 `work` 分支 `678bb89`，风险和工时以该基线为准。实际覆盖范围见[分支验证记录](../development/refactoring-verification.md#接口清理分支验证)。
+
+**接口演进原则**　允许破坏性重构。每批按当前业务需要设计一个明确的入口，同批迁移 Core、Web、桌面端、工具与测试，删除替代前的接口、重载、适配器和重复状态。外部扩展在升级时按变更说明迁移。测试直接验证新契约与用户可观察的结果。回退使用已验证的提交或发布包。
+
+**数据边界**　接口可以删除。已有 SQLite 媒体库、待入库记录、本地文件和用户配置要有明确的读取或迁移路径。变更存储格式时，提供迁移、备份和恢复验证。
 
 **接下来**　E2 补测外部嵌入服务不可用时的搜索。用本地模拟服务分别复现连接失败、超时和无效向量，核对关键字结果、筛选、分页和取消，再检查缓存能否在服务恢复后正确更新。
 
@@ -53,7 +57,7 @@
 
 ## 2. 范围与架构决定
 
-目前 [Web](../../NineKgTools.Web/Program.cs) 与 [Desktop](../../NineKgTools.Desktop/Program.cs) 都调用 [AppBootstrap](../../NineKgTools.Core/Core/Hosting/AppBootstrap.cs)，默认各自管理数据目录。维护两套界面有实际需要，共享数据库进程、远程 API 和微服务均不在本轮范围内。初期仅在 `NineKgTools.Core/Core` 内新增识别与入库用例，旧入口逐个委托给新实现，迁完调用方再删除旧路径。
+目前 [Web](../../NineKgTools.Web/Program.cs) 与 [Desktop](../../NineKgTools.Desktop/Program.cs) 都调用 [AppBootstrap](../../NineKgTools.Core/Core/Hosting/AppBootstrap.cs)，默认各自管理数据目录。维护两套界面有实际需要，共享数据库进程、远程 API 和微服务均不在本轮范围内。识别与入库逻辑集中在 `NineKgTools.Core/Core`，两个宿主直接使用同一份契约。
 
 ```text
 Web 页面 / Avalonia ViewModel / 单项后台任务
@@ -77,7 +81,7 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 | 保留 [IFileExplorerService](../../NineKgTools.Core/Core/Services/Files/Interfaces/IFileExplorerService.cs)、[`ISpecification<T>`](../../NineKgTools.Core/Core/Services/Media/QueryParameters/ISpecification.cs) | 一个隔离真实的平台差异，一个支持查询组合。保留收藏时间排序和现有筛选。 |
 | 保留并简化 [IWebsite](../../NineKgTools.Core/Core/Services/Websites/IWebsite.cs) | 保留异步自动匹配、按站点 ID 查询、只读分类信息、取消和诊断。站点返回资料，内部可以使用自己的排序算法。 |
 | 将 HTML 解析收回 [DLsite](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteWorkPage.cs) | 已移除只有 DLsite 使用的 `ScraperInterfaces` 及按媒体类型分派的扩展方法。页面读取与四类专有资料分文件实现。出现第二个真实复用方后再提取共享解析器。 |
-| 退役 [IIdentificationTask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IIdentificationTask.cs) | 单项和批量各有一个方法只能抛异常。先改调度判断，再让单项沿用 `ITask`，批量沿用 `IParentTask`。待调用方迁完后去掉重复接口。 |
+| 任务按执行能力分开 | [IExecutableTask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/ITask.cs) 执行单项工作，[IParentTask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IParentTask.cs) 枚举子任务和接收最终结果。删除了要求两者互相实现的 `IIdentificationTask`。 |
 | 拆分 [IProgressReporter](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IProgressReporter.cs) 的权限 | 底层只报告阶段、数量和诊断。任务执行器持有写最终状态的权限，交互对话框独立处理关闭和取消。 |
 | 直接使用 EF Core 和现有依赖注入 | 同一个事务里的多个服务共享一个上下文。保留现有查询规范，暂不引入通用仓储、MediatR、CQRS 或新的项目层级。 |
 
@@ -161,12 +165,12 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 | 边界 | 实现与约束 |
 |---|---|
 | [FilesService.IdentifyAsync](../../NineKgTools.Core/Core/Services/Files/FilesService.cs) | 只读媒体库，返回 [IdentificationOutcome](../../NineKgTools.Core/Core/Services/Media/IdentificationOutcome.cs)。区分已入库、匹配、未匹配、缓存未命中和不可用。取消向上传播。 |
-| [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs) | Steam 直接返回不可变资料。[站点适配器](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs)从旧接口复制五类作品的专有字段、角色、标签和图片。缓存共享不可变资料，排除来源、本地文件、用户标题和收藏。Steam 键包含地区、语言。 |
+| [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs) | 所有站点直接返回不可变作品资料。[预览转换](../../NineKgTools.Core/Core/Services/Websites/WorkPreview.cs) 按当前来源生成独立预览，缓存不含本地路径、用户标题或收藏。Steam 缓存按地区和语言隔离。 |
 | [MediaDraft](../../NineKgTools.Core/Core/Services/Media/MediaDraft.cs) | 每次识别或打开待入库列表时创建独立草稿。预览组件继续使用脱离跟踪的 `MediaBase`，写入使用独立保存的来源和联网策略。 |
 | [SingleSourceIdentificationTask](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/SingleSourceIdentificationTask.cs) | 后台按结果决定登记来源、暂存或正式入库。手动模式需要确认。已入库来源的后台刷新不覆盖人工编辑。保存成功后才报告已入库或待确认。 |
 | [PendingIdentificationService](../../NineKgTools.Core/Core/Services/Media/PendingIdentificationService.cs) | 事务中比较[来源及草稿版本](../../NineKgTools.Core/Core/Models/Media/Source/SourceRevision.cs)。批准、替换、丢弃、过期清理不能消费后来生成的草稿。损坏记录保留原文，C2 将其列入待核对。 |
 
-`GetMediaByPath` 和 `AddMediaToDatabase` 为旧入口提供兼容。由识别预览生成的来源带有读取版本。两个宿主的手动添加在打开表单时取得版本。旧调用方缺少版本时不能覆盖已有条目或待入库结果。站点内部若把异常转成空结果，外层仍无法区分站点故障与未匹配。
+交互识别调用 `IdentifyForPreviewAsync`，使用返回的 `MediaDraft` 进行 `SavePendingAsync` 或 `CommitAsync`。待入库页面用 `LoadDraftAsync` 或 `GetDraftsAsync` 取得版本化草稿。手动添加在打开表单时固定来源版本。
 
 ### C2　固定状态转换，统一两端
 
@@ -188,9 +192,9 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 [批量服务](../../NineKgTools.Core/Core/Services/Media/PendingBatchService.cs)已接入 [Web](../../NineKgTools.Web/Pages/Sources/UnknownPage.razor.cs) 和[桌面端](../../NineKgTools.Desktop/ViewModels/Pages/PendingMediaViewModel.cs)。入队、移除、批准和丢弃逐项处理，失败不回滚其他来源，汇总可展开核对。待识别列表的入队操作遵循自动入库设置，并在工作线程开始处理前再次核对来源。详见[用户指南](../user-guide/04-pending.md)。
 
-### C3　写入规则和兼容策略
+### C3　写入规则和冲突处理
 
-**第一批已实施**　[Web 识别对话框服务](../../NineKgTools.Web/Components/Medias/IdentificationDialogService.cs)和[桌面交互服务](../../NineKgTools.Desktop/Services/IdentificationFlowService.cs)都使用 `IdentifyForPreviewAsync`。普通命中只读，确认时提交原草稿。[手动添加](../../NineKgTools.Core/Core/Services/Media/ManualAddTarget.cs)在打开表单时固定来源，支持五种类型。两端已无直接调用 `GetMediaByPath` 和 `AddMediaToDatabase` 的页面。
+**第一批已实施**　[Web 识别对话框服务](../../NineKgTools.Web/Components/Medias/IdentificationDialogService.cs)和[桌面交互服务](../../NineKgTools.Desktop/Services/IdentificationFlowService.cs)都使用 `IdentifyForPreviewAsync`。普通命中只读，确认时提交原草稿。[手动添加](../../NineKgTools.Core/Core/Services/Media/ManualAddTarget.cs)在打开表单时固定来源，支持五种类型。已删除直接接收媒体实体的旧写入方法。
 
 [字段合并规则](../../NineKgTools.Core/Core/Models/Media/RefreshFields.cs)同时用于提示和保存。除明确确认的标题外，只有打开预览时为空、保存时仍为空且站点有内容的字段才会写入。附图已有其他归属时另建图片行。来源分类和入口以事务中读取的记录为准。详见[识别流程](media-identification-flow.md#交互确认与字段合并)。
 
@@ -207,7 +211,7 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 5. **旧草稿。** [MediaBaseJsonSerializer](../../NineKgTools.Core/Core/Services/Media/MediaBaseJsonSerializer.cs) 使用独立副本，保留旧 `$type` 和 `MediaTypeName`。缺失分类时按子类型补齐“其他”分类，继续写旧格式。新格式先部署双读，再决定是否启用新写入。损坏或未知类型保留原文并允许诊断，禁止自动覆盖。
 6. **入口迁移。** 后台单项 → Web 待处理、来源详情、任务历史重试和手动添加 → 桌面交互识别、待处理和手动添加 → 两端详情编辑与入口文件修改。先迁写入，再抽出读模型。保留现有路由、桌面命令、快捷操作、筛选和编辑后跳转行为。
 
-**发布条件**　通过 V02–V06、V10、V11、V14。先用音频进行小范围验证，再逐类启用。以旧入口调用安全写入实现作为回退方式。旧程序无法读取新草稿前，不打开新格式写入。
+**发布条件**　通过 V02–V06、V10、V11、V14。先用音频进行小范围验证，再逐类启用。发布包回退前验证待入库记录可读取。
 
 #### 五类媒体转换调研
 
@@ -231,7 +235,7 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 **分支进展**　`ffbb25d` 和 `74645d6` 已实现两端共用的双队列配置、同一宿主内的识别并发限制、派发后释放线程、按最终结果汇总、取消传播和超时清理。队列继续使用内存，已移除两端未启用的 Hangfire.SQLite 依赖。当前调用方式见[任务管理系统](task-management-system.md)。下方保留原始实施步骤以便核对。
 
-`IParentTask.CreateChildTasksAsync` 已接收取消令牌，批次仍保留 `IIdentificationTask` 兼容入口。已与 C3 联测扫描、监控、入库和停止。拆分接口及剩余发布验证仍待完成，详见[调度验收](../development/refactoring-verification.md#阶段-d-分支验证)和[并发验收](../development/refactoring-verification.md#阶段-c3-第四批分支验证)。
+[批次调度](task-management-system.md#接口体系)已拆分单项执行与批次派发。每批只有一份计数和终态，进度与历史均由调度器发布。定时任务通过 `AddScheduledTask<T>` 注册，每次运行创建并释放异步作用域。参见[调度验收](../development/refactoring-verification.md#阶段-d-分支验证)和[接口清理验收](../development/refactoring-verification.md#接口清理分支验证)。
 
 ### D1　先分离调度，再改接口
 
@@ -242,7 +246,7 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 ### D2　派发完成就释放线程
 
 1. 批次建立时先登记预期子任务 ID 和总数，再派发。用“派发已结束”标记防止首个子任务抢先触发汇总。派发失败要记录失败项，不能永远等待没有成功入队的任务。
-2. 父任务派发后返回并保留业务状态。移除占用线程的 `WaitForChildTasksCompletionAsync`。当前 `IParentTask` 继承 `ITask`，过渡期阻止普通执行入口直接调用批量任务的占位 `ExecuteAsync`。后续将公共描述字段与单项执行、批次拆分能力分开，删除占位方法。空目录也走一次汇总，按原请求决定是否启动目录监控。枚举失败须与空目录区分。
+2. 父任务派发后返回并保留业务状态。移除占用线程的 `WaitForChildTasksCompletionAsync`。`ITask` 只提供公共描述与校验。批次仅实现 `IParentTask`，立即执行入口要求 `IExecutableTask`。空目录也走一次汇总，按原请求决定是否启动目录监控。枚举失败须与空目录区分。
 3. 单次尝试的失败先交给重试策略。站点超时等暂时错误按已有上限与退避规则重试。无匹配、输入错误、仅缓存未命中、人工冲突和用户取消均不盲目重试。保留尝试诊断，最后一次才通知父任务。
 4. 以 `(ParentTaskId, ChildTaskId)` 去重。只有派发结束且所有子任务均有最终结果时，才能原子地取得一次汇总权。独立维护活动批次状态，不从最多 1,000 条的展示历史中反推。异常退出、超时和元数据丢失都要有明确失败路径与释放策略。
 5. 取消操作先阻止新增和重试，再取消排队及运行中的工作。向站点、等待和写库传递令牌。已经提交的记录保留并计入成功数。批次结束后迟到的回调不能改写状态，监控注册最多一次。
@@ -260,13 +264,13 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 **第一批已完成**　[站点声明](../../NineKgTools.Core/Core/Services/Websites/WebsiteDefinition.cs)提供名称、分类、ID 示例、验证规则和开关。每个宿主从自己的依赖注入容器生成[站点目录](../../NineKgTools.Core/Core/Services/Websites/WebsiteCatalog.cs)。[Web](../../NineKgTools.Web/Pages/Websites/WebsitePage.razor)和[桌面](../../NineKgTools.Desktop/Views/Pages/WebsitesPage.axaml)据此显示卡片、可用分类和识别选项，凭证与品牌素材留在各自的专属控件中。[第四个模拟站点](../../NineKgTools.Desktop.Tests/ExampleWebsite.cs)只在测试中注册。
 
-**第二批已完成**　[Steam](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamService.cs)和第四个测试站点继承 [MetadataWebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)。按文件名搜索和按 ID 直查共用一份不可变作品资料契约。Steam 详情必须和请求的 AppID 一致。搜索结果可以按 AppID 复用，缓存使用请求时的语言和地区。清空缓存后，之前发出的请求无法回填新版本。参见 [Steam 离线回归用例](../../NineKgTools.Tests/IntegrationTests/Library/SteamWebsiteTests.cs)。
+**第二批已完成**　[Steam](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamService.cs)和第四个测试站点实现 [IWebsite](../../NineKgTools.Core/Core/Services/Websites/IWebsite.cs)。按文件名搜索和按 ID 直查共用一份不可变作品资料契约。Steam 详情必须和请求的 AppID 一致。搜索结果可以按 AppID 复用，缓存使用请求时的语言和地区。清空缓存后，之前发出的请求无法回填新版本。参见 [Steam 离线回归用例](../../NineKgTools.Tests/IntegrationTests/Library/SteamWebsiteTests.cs)。
 
 **第三批已完成**　[Bangumi](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiService.cs) 将条目请求、字段读取和人物关系分别处理。按文件名识别书籍时先从详情区分漫画与小说，再加载匹配条目的人物。每位参与者只查一次详情，同一作品中的多项职责分别保存。Steam 和 Bangumi 共用候选评分、标签解析和数字 ID 校验。[离线测试](../../NineKgTools.Tests/IntegrationTests/Library/BangumiWebsiteTests.cs)覆盖四类作品的缓存复用、暂存、确认入库与重读。
 
-**第四批已完成**　[DLsite](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteService.cs) 按编号直查、从文件名提取编号和标题搜索都先核对详情页身份。表格读取兼容两套中文字段名，支持音频、游戏、视频和图片。站点缺少集数或页数时，[预览转换](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs)按当前来源估算，缓存不保存估算值。[离线测试](../../NineKgTools.Tests/IntegrationTests/Library/DLsiteWebsiteTests.cs)复用仓库已有的四份 HTML 页面，并补充了视频与搜索样本。
+**第四批已完成**　[DLsite](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteService.cs) 按编号直查、从文件名提取编号和标题搜索都先核对详情页身份。表格读取兼容两套中文字段名，支持音频、游戏、视频和图片。站点缺少集数或页数时，[预览转换](../../NineKgTools.Core/Core/Services/Websites/WorkPreview.cs)按当前来源估算，缓存不保存估算值。[离线测试](../../NineKgTools.Tests/IntegrationTests/Library/DLsiteWebsiteTests.cs)复用仓库已有的四份 HTML 页面，并补充了视频与搜索样本。
 
-**兼容性**　应用两端和任务仍使用原有识别入口。使用旧 HTML 接口的外部代码需要迁移到 [`GetWorkAsync`](media-identification-flow.md#dlsite-作品识别) 或 `IWebsite.GetMediaInfoAsync`。同步 `GetMediaInfo` 和公开 `PriorityQueue` 的 `SearchMediaAsync` 在生产代码中未找到消费者，现有测试覆盖旧候选入口。删除前核对外部调用，必要时保留一个兼容版本并标明迁移方式。
+**接口清理已完成**　站点只提供 `Definition` 和 `GetWorkAsync`。直查和搜索共用 `WebsiteQuery`，站点声明负责 ID 规范化和地区语言选择。路由器校验站点名与作品 ID，拒绝直查结果串号。站点内部按正分降序选择候选，诊断复用该顺序。已移除同步查询、候选队列、全局校验器注册表、实体反向转换和旧缓存入口。外部站点参见[接入步骤](../development/README.md#接入识别站点)。
 
 | 现有识别选项 | 第一批已验证的行为 |
 |---|---|
@@ -291,13 +295,13 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 同步[媒体识别流程](media-identification-flow.md)、[任务管理](task-management-system.md)、[开发者指南](../development/README.md)、[部署说明](../operations/deployment.md)、[配置参考](../reference/config.md)和两端操作指南。核对 .NET 10、Avalonia、EF 包实际版本和内存队列。最后再清理重复入口、无消费者的抽象和误导性注释，避免把大范围移动文件与业务变更混在同一提交。
 
-**发布条件**　通过 V05、V10、V14–V17。站点可逐一切回兼容适配器，搜索有问题时可关闭搜索缓存，部署脚本保留现有挂载路径。
+**发布条件**　通过 V05、V10、V14–V17。单站故障可禁用该站点，搜索有问题时可关闭搜索缓存，部署脚本保留现有挂载路径。
 
 ## 8. 上线、观测和回滚
 
 **发布前**
 
-- [ ] 每个工作项关联复现测试、改动文件、兼容面、验收记录和回退动作。按[贡献指南](../../CONTRIBUTING.md)区分 `fix`、`refactor`、`chore`。涉及产品行为的改动写入 [CHANGELOG](../../CHANGELOG.md)。
+- [ ] 每个工作项关联复现测试、改动文件、调用方迁移、验收记录和回退动作。按[贡献指南](../../CONTRIBUTING.md)区分 `fix`、`refactor`、`chore`。涉及产品行为的改动写入 [CHANGELOG](../../CHANGELOG.md)。
 - [ ] 检查 [Directory.Build.props](../../Directory.Build.props) 中 0.2.1 与变更日志 0.2.2 的差异，以实际发布记录确定下一版。共享 Core 变更对齐 `web-v*`、`desktop-v*` 两条发布线，避免覆盖已有标签。
 - [ ] 用独立数据目录验证 Web、Docker、桌面安装版和便携版。先用演示库，再用授权的脱敏副本。临时验证禁止指向真实监控目录。备份各自数据库、配置、待处理数据和不可重建资源，记录版本、校验值和恢复演练结果。
 - [ ] 分别记录正常与故障样本。可使用批次 ID、阶段、耗时、命中数、写入数、冲突数、重试数和跳过清理的原因。日志避免记录凭据、完整文件路径和用户编辑内容。

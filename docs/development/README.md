@@ -219,12 +219,12 @@ edit = await media.SaveEditAsync(edit);
 
 ### 接入识别站点
 
-1. 参考测试用的 [ExampleWebsite](../../NineKgTools.Desktop.Tests/ExampleWebsite.cs)，继承 [MetadataWebsiteProvider](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)。在站点类中声明 `WebsiteDefinition`，填写稳定且唯一的名称、支持的分类和 ID 校验器。示例 ID 应通过该校验器。声明会在作用域结束后留在界面中，不要在其中保存凭证或作用域服务。
+1. 参考测试用的 [ExampleWebsite](../../NineKgTools.Desktop.Tests/ExampleWebsite.cs)，直接实现 [IWebsite](../../NineKgTools.Core/Core/Services/Websites/IWebsite.cs)。`Definition` 返回 [WebsiteDefinition](../../NineKgTools.Core/Core/Services/Websites/WebsiteDefinition.cs)，包含唯一名称、分类、开关和可选的 `WebsiteIdRule`。规范化函数对非法 ID 返回 `null`。如需区分语言地区，提供 `Locale` 选择器，回传实际请求时使用的 `WorkMetadata.Locale`。声明中不要保存凭证或作用域服务。
 2. 实现 `GetWorkAsync(WebsiteQuery, …)`。有 `ExternalId` 时直接查作品，否则使用 `FileName` 和 `Category` 搜索。返回 [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)，仅携带经核对的作品编号和资料。由上层处理用户标题、来源、收藏和入库时间。未匹配时返回 `null`，将取消令牌传给网络和解析操作，让错误和取消传给上层。
 3. 在[共享注册入口](../../NineKgTools.Core/Core/Services/ServiceCollectionExtensions.cs)增加 `services.AddScoped<IWebsite, MyWebsite>();`。启用站点，将其加入所需分类的优先级。设置卡片、ID 提示和识别选项会使用同一份声明。需要凭证或专属选项的站点再提供类型化配置和两端对应的编辑控件。
 4. 用[路由测试](../../NineKgTools.Tests/IntegrationTests/Library/WebsiteRoutingTests.cs)核对禁用、ID 格式、回退和取消。参考 [Steam 测试](../../NineKgTools.Tests/IntegrationTests/Library/SteamWebsiteTests.cs)在测试容器内替换 HTTP 响应，验证直查、搜索与缓存。参考 [Bangumi 测试](../../NineKgTools.Tests/IntegrationTests/Library/BangumiWebsiteTests.cs)核对多种条目分类、人物职责和确认入库后的字段。参考 [DLsite 测试](../../NineKgTools.Tests/IntegrationTests/Library/DLsiteWebsiteTests.cs)复用归档 HTML，验证页面身份、字段变体与按来源估算数量。参考[桌面测试](../../NineKgTools.Desktop.Tests/DesktopLifetimeTests.Websites.cs)在隔离宿主内验证识别、预览、确认与重新读取。切勿将测试站点注册进正式宿主。
 
-已有 `IWebsite` 实现仍可使用旧接口。新代码通过 `WebsiteService.Catalog` 读取全部定义，通过 `EnabledCatalog` 读取可选站点。无需再往全局 `WebsiteIdValidatorManager` 添加条目。详见[网站层与策略](../architecture/media-identification-flow.md#网站层)。
+升级扩展时请直接替换站点基类和旧重载。配置页通过 `WebsiteService.Catalog` 读取全部定义，识别选项通过 `EnabledCatalog` 读取可选站点。调用方使用 `FilesService.IdentifyForPreviewAsync` 取得预览和草稿，确认时提交原草稿。详见[网站层与策略](../architecture/media-identification-flow.md#网站层)。
 
 ### 测试
 

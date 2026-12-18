@@ -19,7 +19,7 @@
 NineKgTools的任务管理系统是一个**统一的后台任务调度引擎**，负责协调所有异步任务的执行、监控和管理。
 
 **核心设计目标**：
-- **统一接口**：所有任务实现统一的 ITask 接口
+- 单项和批次共享 `ITask` 描述，分别声明执行和派发能力。
 - **灵活调度**：支持即时任务、定时任务、父子任务
 - **实时反馈**：提供进度报告和观察者模式通知
 - **可扩展性**：易于添加新的任务类型
@@ -40,7 +40,7 @@ graph TB
     A[应用层 Pages/API] -->|提交任务| B[UnifiedTaskService]
     B -->|存储元数据| C[TaskMetadataStore]
     B -->|报告进度| D[TaskProgressService]
-    B -->|创建实例| E[ScheduledTaskFactory]
+    B -->|按键查找| E[ScheduledTaskCatalog]
     B -->|调度执行| F[Hangfire]
 
     F -->|单项识别及重试| W[identification 专用队列]
@@ -51,10 +51,10 @@ graph TB
     G -->|Low| H4[低优先级]
     G -->|Background| H5[后台任务]
 
-    F -->|执行| I[ITask实例]
-    I -->|实现| J1[IScheduledTask]
-    I -->|实现| J2[IIdentificationTask]
-    I -->|实现| J3[IParentTask]
+    F -->|调度| I[ITask]
+    I -->|立即或入队执行| J1[IExecutableTask]
+    I -->|批量派发| J2[IParentTask]
+    J2 -->|生成| J1
 
     D -->|通知| K[观察者 Observer]
     K -->|更新UI| A
@@ -87,36 +87,22 @@ graph TB
 
 [进度服务](../../NineKgTools.Core/Core/Services/Progress/TaskProgressService.cs) 通过 `GetProgress(taskId)` 返回单项进度，`GetTaskTree(taskId)` 和 `GetAllRootTasks()` 提供树形视图。`Subscribe` 和 `Unsubscribe` 管理观察者。任务执行器在注册时创建进度，在最后一次尝试后写入结束时间。监控注册完成后仍可上报文件事件。
 
-### 4. ScheduledTaskFactory（任务工厂）
+### 4. ScheduledTaskCatalog（定时任务目录）
 
-[定时任务工厂](../../NineKgTools.Core/Core/Services/Tasks/ScheduledTaskFactory.cs) 从已加载的程序集中发现带 `[ScheduledTask]` 的 `IScheduledTask` 实现。`scheduled_tasks[].type` 必须匹配特性里的键。工厂通过 `CreateTask(key)` 在独立作用域中创建任务。
+[注册入口](../../NineKgTools.Core/Core/Services/ServiceCollectionExtensions.cs)用 `AddScheduledTask<T>(key, displayName)` 同时注册实现和[目录项](../../NineKgTools.Core/Core/Services/Tasks/ScheduledTaskCatalog.cs)。`scheduled_tasks[].type` 对应注册键，查找时忽略大小写。浏览目录时只读取定义，运行时由 `UnifiedTaskService` 在独立的异步作用域中创建实例、复制参数字典、调用执行入口并释放资源。未知键在执行前报错。
 
 ## 接口体系
 
 | 接口 | 现有职责 | 实现与调用约束 |
 |---|---|---|
-| [ITask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/ITask.cs) | 身份、类型、优先级、校验和执行钩子 | 每次新提交创建新的实例和 `TaskId`。重试复用业务 ID |
-| [IScheduledTask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IScheduledTask.cs) | 定时任务的参数和执行时间 | 由工厂发现，按配置注册 Cron |
-| [IIdentificationTask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IIdentificationTask.cs) | 目标路径和识别选项，保留单项、批量两种入口 | [单项](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/SingleSourceIdentificationTask.cs)和[批次](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/BatchSourceIdentificationTask.cs)只支持各自的执行方式。批次的 `IdentifyBatchAsync` 仅返回已有结果 |
-| [IParentTask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IParentTask.cs) | 枚举子任务和处理回调 | 调度器按接口分派，不能根据派发前尚为空的 `ChildTaskIds` 判断任务类型 |
+| [ITask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/ITask.cs) | 身份、类型、优先级和参数校验 | 每次新提交创建新实例和 `TaskId`，重试复用业务 ID |
+| [IExecutableTask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/ITask.cs) | 带进度和取消令牌的 `ExecuteAsync` | [单文件识别](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/SingleSourceIdentificationTask.cs)、定时任务和文件夹监控使用此入口 |
+| [ScheduledTaskBase](../../NineKgTools.Core/Core/Services/Tasks/Base/ScheduledTaskBase.cs) | 通用进度和参数 | 实现 `RunAsync(CancellationToken)`，按需覆盖 `ValidateParameters()` |
+| [IParentTask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IParentTask.cs) | 生成可执行的子任务，处理最终结果 | [批量识别](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/BatchSourceIdentificationTask.cs)经 `SubmitParentTaskAsync` 派发 |
 
 ### IParentTask（父任务）
 
-**位置**：`Core/Services/Tasks/Interfaces/IParentTask.cs`
-
-```csharp
-public interface IParentTask : ITask
-{
-    // 动态创建子任务列表
-    Task<List<ITask>> CreateChildTasksAsync(CancellationToken cancellationToken = default);
-
-    // 单个子任务完成回调
-    Task OnChildTaskCompletedAsync(string childTaskId, TaskResult result);
-
-    // 所有子任务完成回调
-    Task OnAllChildTasksCompletedAsync(List<TaskResult> childResults);
-}
-```
+`CreateChildTasksAsync` 接收取消令牌，返回 `List<IExecutableTask>`。整批完成后，调度器把最终结果列表交给 `OnAllChildTasksCompletedAsync`。进度、历史和取消都使用同一个业务 ID，调用方无需向批次对象再次索取结果。
 
 ## 父子任务机制
 
@@ -145,7 +131,7 @@ sequenceDiagram
     B->>B: 派发已结束且全部 ID 均有结果，汇总一次
 ```
 
-子任务可在派发结束前完成。[BatchState](../../NineKgTools.Core/Core/Services/Tasks/BatchState.cs) 在每个批次内串行调用子任务完成回调，按子任务 ID 去重。已结束的批次拒绝迟到的更新。合法空目录直接结算，按请求启动监控。目录无法枚举时记录失败。
+子任务可在派发结束前完成。[BatchState](../../NineKgTools.Core/Core/Services/Tasks/BatchState.cs) 在同一把锁内按子任务 ID 去重、更新计数并判断是否可以汇总。已结束的批次拒绝迟到的更新。合法空目录直接结算，按请求启动监控。目录无法枚举时记录失败。
 
 单次尝试中的 `CompleteAsync` 和 `FailAsync` 不发布终态。执行器在保存结束、确认无需重试后统一更新进度、观察者和历史。批次统计中 `ProcessedItems` 表示成功数，`FailedItems` 表示失败数，`CancelledItems` 表示取消数。任意最终失败都会使整批失败。无失败但有取消时整批取消。用户取消整个批次后跳过启动监控的回调，已提交数据保留。
 
@@ -177,7 +163,7 @@ return TaskResult.CreateSuccess(TaskId, TaskName, "识别完成", processedItems
 | 单项识别及其重试 | `identification` | 读取 `max_concurrent_identification_tasks`，最少 1 个 |
 | 批次派发、目录监控和定时任务 | `critical`、`high`、`default`、`low`、`background` | `Environment.ProcessorCount * 2` |
 
-初次提交与重试使用同一队列路由。通过任务服务立即执行单项识别时也会获取同一个并发名额。普通执行入口拒绝直接执行批次。显式无匹配、仅缓存未命中、输入错误、人工冲突和主动取消不会重试。可重试的失败按配置次数指数退避，首次延迟 5 秒。
+初次提交与重试使用同一队列路由。通过任务服务立即执行单项识别时也会获取同一个并发名额。立即执行入口只接收 `IExecutableTask`。显式无匹配、仅缓存未命中、输入错误、人工冲突和主动取消不会重试。可重试的失败按配置次数指数退避，首次延迟 5 秒。
 
 Web 和桌面端都使用内存存储。程序重启后按配置重新扫描目录，临时作业和执行历史不跨进程恢复。旧的 `database.hangfire_path` 字段保留兼容性。
 

@@ -384,7 +384,7 @@ Row 1 (*):    3-Tab（运行中 / 历史 / 定时，Tab 头 = PathIcon + 文字�
 
 **定时 Tab（手动触发 + 下次执行）**：
 - **下次 / 上次执行时间**：`LoadScheduled` 注入 `JobStorage`，读 `conn.GetRecurringJobs()`（recurring job id = `config.Name`），用 Hangfire 调度器自己算出的 `NextExecution` / `LastExecution`（UTC → 本地）。比 Web 端只能匹配几种 cron 形状的启发式更准；读不到时回退 `CronValidator.GetDescription`。`ScheduledItemViewModel.NextRunText` 拼"MM-dd HH:mm · 约 N 后"，禁用 = "已禁用"。
-- **立即执行**：每行右侧"立即执行"按钮（`IconPlay`，仅 `Enabled` 任务可见），走 `BackgroundTasksViewModel.TriggerScheduledCommand` → `UnifiedTaskService.ExecuteScheduledTaskAsync(Type, ...)`。**在 `Task.Run` 后台线程跑**（该方法内部用 `ScheduledTaskFactory` 自建 DI 作用域，线程安全，不碰 VM 的 scoped DbContext）；`IsTriggering` 控制按钮置灰 + "执行中…"文案。任务进度照常进"运行中" Tab，完成后刷新本 Tab 更新上次/下次。桌面端无 toast，反馈靠按钮态 + 运行中 Tab。
+- **立即执行**：每行右侧"立即执行"按钮（`IconPlay`，仅 `Enabled` 任务可见），走 `BackgroundTasksViewModel.TriggerScheduledCommand` → `UnifiedTaskService.ExecuteScheduledTaskAsync(Type, ...)`。**在 `Task.Run` 后台线程跑**（该方法为每次运行创建独立的异步 DI 作用域，线程安全，不碰 VM 的 scoped DbContext）；`IsTriggering` 控制按钮置灰 + "执行中…"文案。任务进度照常进"运行中" Tab，完成后刷新本 Tab 更新上次/下次。桌面端无 toast，反馈靠按钮态 + 运行中 Tab。
 
 ### 设置页（SettingsPage，Phase 2.3）
 
@@ -590,14 +590,14 @@ A. 识别选项                       B. 进度 + 诊断                C. 结�
   - **取消按钮**：红框 outline + `SystemFillColorCriticalBrush` 着色，不用 Critical class（桌面端目前未定义此 class）；点取消触发 `CancellationTokenSource.Cancel()` + UI 切"正在取消..."
   - **节流**：VM 内 100ms `DispatcherTimer`，Reporter `OnProgress` handler 只 `_pendingEntry = entry` 覆盖式写入；Tick 在 UI 线程统一应用 + 增量同步 `Diagnostics.WebsiteAttempts` 到 `ObservableCollection<WebsiteAttemptItemVm>`（最后两条 `Refresh` 而非新增——活跃 attempt 状态会变更）
   - **不可关闭**：FAContentDialog 三组按钮全 Hide（`DefaultButton=None`），唯一关闭路径 = 内嵌"取消识别"按钮 / `dialog.Hide()`（由 flow service 在识别完成时调）
-- **C · 结果预览**：完全复用 `PendingMediaPreviewDialog`，用户点"确认入库"→ `FilesService.AddMediaToDatabase`，取消则丢弃（与 Web 一致）
+- **C · 结果预览**：完全复用 `PendingMediaPreviewDialog`，用户点"确认入库"→ `FilesService.CommitAsync(draft)`，取消则丢弃（与 Web 一致）
 - **共享流程编排**（`IdentificationFlowService.RunInteractiveAsync`）：
   1. A 对话框 await（阻塞）
   2. new `IdentificationDiagnostics` + `DialogProgressReporter`
   3. **必须** `using (IdentificationDiagnosticsContext.BeginScope(diagnostics))`——AsyncLocal 作用域是网站层 `RecordKeywords` / `RecordCandidates` / `MarkChosen` 上报的唯一入口
-  4. B 对话框 fire-and-forget show + await `FilesService.GetMediaByPath(...)`
+  4. B 对话框 fire-and-forget show + await `FilesService.IdentifyForPreviewAsync(...)`
   5. 完成后 `await handle.CloseAsync()` 关 B
-  6. 成功且 media != null → 弹 C 预览；用户确认 → AddMediaToDatabase
+  6. 取得可提交的草稿后打开 C 预览，用户确认时调用 `CommitAsync(draft)`
 - **返回结果**（`IdentificationFlowResult`）：Canceled / NoMatch / Failed / UserDeclined / Imported；调用方仅在 `Imported` 时 RefreshAsync 刷新列表
 
 **视觉细节**：

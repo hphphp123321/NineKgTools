@@ -812,8 +812,6 @@ scheduled_tasks:
     cron: 0 0 * * *  # 每天午夜执行
     enabled: true
     description: 清理未使用的图片缓存、更新图片哈希值并清理过期文件
-    parameters:
-      max_age_days: 0
   - name: TagVectorSync
     type: TagVectorSync
     cron: 0 0 */6 * *  # 每6小时执行
@@ -859,6 +857,8 @@ scheduled_tasks:
 缓存清理配置。
 
 #### cache_cleanup.max_age_days
+
+保留天数只在 `tasks.cache_cleanup.max_age_days` 设置。升级时请把 `CacheCleanup` 任务内的 `parameters.max_age_days` 移到这里。值为 `0` 时关闭按天数清理。
 
 - **类型**: `int`
 - **默认值**: `0`
@@ -1396,8 +1396,6 @@ tasks:
       cron: 0 0 * * *
       enabled: true
       description: 清理未使用的图片缓存
-      parameters:
-        max_age_days: 0
     - name: MediaCleanup
       type: MediaCleanup
       cron: 0 0 4 * *

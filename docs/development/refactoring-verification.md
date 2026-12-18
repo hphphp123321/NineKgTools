@@ -146,7 +146,7 @@ done
 
 | 检查 | 结果和复现位置 |
 |---|---|
-| V02–V03 保存与冲突 | [工作流测试](../../NineKgTools.Tests/IntegrationTests/Library/IdentificationWorkflowTests.cs) 用两个独立作用域提交同一版本的不同标题，只有一次成功。替换同名候选后，旧批准、重存、丢弃和兼容入口写入均被拒绝。模拟站点请求期间发生替换，迟到任务不能通过重试覆盖新结果。 |
+| V02–V03 保存与冲突 | [工作流测试](../../NineKgTools.Tests/IntegrationTests/Library/IdentificationWorkflowTests.cs) 用两个独立作用域提交同一版本的不同标题，只有一次成功。替换同名候选后，旧草稿的确认、重存和丢弃均被拒绝。模拟站点请求期间发生替换，迟到任务不能通过重试覆盖新结果。 |
 | V04–V06 缓存与来源 | 冷缓存并发和预热后的多路径读取互不影响。嵌套标签、声优别名和海报字节可独立修改。缓存未命中、站点抛错和取消不新增待识别来源或覆盖原候选。普通重扫与后台强制刷新保留人工标题和收藏。来源状态矛盾时停止查询。 |
 | V10 旧数据 | 音频、游戏、视频、图片和文本分别从缺少分类的旧 JSON 打开、改名并确认，重新读取的类型和简介一致。未知类型、类型名不符及空标题保留原文，不能被自动替换或过期清理。 |
 | V11、V14 桌面 | [Avalonia Headless](../../NineKgTools.Desktop.Tests/DesktopLifetimeTests.cs) 预热音频缓存，立即执行后台单项任务。通过待入库页面命令确认，添加到默认收藏夹并从收藏页读取。未启动 Hangfire 工作线程。 |
@@ -422,12 +422,27 @@ dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~DLsiteWebs
 
 **覆盖边界**　未连接在线 DLsite，未实际启动 Selenium 抓取动态评分或下载远程图片。样本未覆盖所有语言和页面变体。桌面测试使用 Linux 无头窗口，未测试 Windows 和 macOS 原生安装包。
 
+### 接口清理分支验证
+
+本批直接迁移仓库内的调用方，删除站点、识别缓存、草稿写入、批次和定时任务的旧接口。外部扩展迁移见[站点接入](README.md#接入识别站点)和[任务接口](../architecture/task-management-system.md#接口体系)。
+
+| 范围 | 验证结果 |
+|---|---|
+| Release 全量 | UTC 下通过 465 项，跳过 1 项需要 OpenAI 的 `TestVectorMatching_ShouldFindSimilarTags`。没有使用真实密钥 |
+| 站点与时区 | Asia/Shanghai、America/Los_Angeles 各通过 207 项，含 CI 时区集、三个站点、路由、定时任务和分类筛选 |
+| [站点路由](../../NineKgTools.Tests/IntegrationTests/Library/WebsiteRoutingTests.cs) | 错站、漏号、串号、非法 ID 均不缓存。扩展站点支持规范化 ID 和运行期间调整优先级 |
+| [调度](../../NineKgTools.Tests/IntegrationTests/Library/BatchSchedulingTests.cs)与[定时任务](../../NineKgTools.Tests/IntegrationTests/Library/ScheduledTaskTests.cs) | 批次取消分别统计失败和取消。手动触发的定时任务每次创建独立实例，执行后异步释放，参数字典彼此隔离 |
+| 媒体与数据库 | 五类媒体从作品资料生成独立预览。单选、多选和仅顶层分类在临时 SQLite 中验证。EF 无待生成的模型变更，空库迁移到最新版本 |
+| Web 与桌面 | Web Release 发布成功。Linux x64 的 Avalonia Headless 测试通过 13 项 |
+
+在隔离副本中以离线响应替代外站 HTTP。Chromium 检查站点配置、拦截无效编号、DLsite 直查、确认入库、平台字段、SQLite 完整性和外键，还打开定时任务页并验证音频分类多选和重置。桌面端另跑一次 DLsite 离线识别与确认。以上检查未访问真实站点，未运行 Selenium 评分和原生桌面安装包。
+
 ### 改动会触及哪些入口
 
 | 场景 | 应一起检查的现有文件 |
 |---|---|
 | 扫描或监控 | [FilesService](../../NineKgTools.Core/Core/Services/Files/FilesService.cs)、[MonitorService](../../NineKgTools.Core/Core/Services/Files/MonitorService.cs)、[批量任务](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/BatchSourceIdentificationTask.cs)、[单项任务](../../NineKgTools.Core/Core/Services/Tasks/IdentificationTasks/SingleSourceIdentificationTask.cs) |
-| 站点作品资料 | [查询与兼容入口](../../NineKgTools.Core/Core/Services/Websites/MetadataWebsiteProvider.cs)、[作品资料](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)、[预览转换](../../NineKgTools.Core/Core/Services/Websites/WebsiteMetadata.cs)、[Steam 游戏字段](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamService.Game.cs)、[Bangumi 作品分类](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiService.Base.cs)、[人物职责](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiCredits.cs)、[DLsite 页面](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteWorkPage.cs) |
+| 站点作品资料 | [站点接口](../../NineKgTools.Core/Core/Services/Websites/IWebsite.cs)、[作品资料](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)、[预览转换](../../NineKgTools.Core/Core/Services/Websites/WorkPreview.cs)、[Steam 游戏字段](../../NineKgTools.Core/Core/Services/Websites/Steam/SteamService.Game.cs)、[Bangumi 作品分类](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiService.Base.cs)、[人物职责](../../NineKgTools.Core/Core/Services/Websites/Bangumi/BangumiCredits.cs)、[DLsite 页面](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteWorkPage.cs) |
 | 指定站点识别 | [WebsiteDefinition](../../NineKgTools.Core/Core/Services/Websites/WebsiteDefinition.cs)、[WebsiteCatalog](../../NineKgTools.Core/Core/Services/Websites/WebsiteCatalog.cs)、[IdentificationOptions](../../NineKgTools.Core/Core/Models/Identification/IdentificationOptions.cs)、[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs)、[识别缓存](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs)、[识别设置](../../NineKgTools.Core/Core/Services/Configs/IdentificationConfig.cs) |
 | Web 识别、暂存与确认 | [来源列表](../../NineKgTools.Web/Pages/Sources/SourcesPage.razor.cs)、[来源详情](../../NineKgTools.Web/Pages/Sources/SourceDetailPage.razor.cs)、[待处理](../../NineKgTools.Web/Pages/Sources/UnknownPage.razor.cs)、[任务历史](../../NineKgTools.Web/Pages/Tasks/TaskExecutionHistoryPage.razor.cs)、[手动添加](../../NineKgTools.Web/Components/Medias/ManualAddMediaDialog.razor.cs) |
 | 桌面识别、暂存与确认 | [交互识别](../../NineKgTools.Desktop/Services/IdentificationFlowService.cs)、[待处理](../../NineKgTools.Desktop/ViewModels/Pages/PendingMediaViewModel.cs)、[手动添加](../../NineKgTools.Desktop/Views/Dialogs/ManualAddMediaDialog.axaml.cs)、[拖放](../../NineKgTools.Desktop/Services/DragDropDispatcher.cs) |
