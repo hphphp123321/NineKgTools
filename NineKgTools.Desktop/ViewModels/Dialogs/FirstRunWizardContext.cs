@@ -20,6 +20,7 @@ namespace NineKgTools.Desktop.ViewModels.Dialogs;
 /// </summary>
 public partial class FirstRunWizardContext : ObservableObject
 {
+    private readonly ConfigStore _store;
     private readonly Config _config;
     private readonly ScopedOperation<FilesService> _filesService;
 
@@ -29,9 +30,10 @@ public partial class FirstRunWizardContext : ObservableObject
     /// <summary>完成 / 跳过时触发，让 code-behind 关闭 FAContentDialog。</summary>
     public event Action? RequestClose;
 
-    public FirstRunWizardContext(Config config, ScopedOperation<FilesService> filesService, string dataDir)
+    public FirstRunWizardContext(ConfigStore store, ScopedOperation<FilesService> filesService, string dataDir)
     {
-        _config = config;
+        _store = store;
+        _config = store.Current;
         _filesService = filesService;
         DataDirectory = dataDir;
 
@@ -112,7 +114,7 @@ public partial class FirstRunWizardContext : ObservableObject
                 b.ApiKey = key;
                 // 填了 key 顺手启用 Bangumi（否则填了也不生效，违反用户预期）
                 if (!string.IsNullOrEmpty(key)) b.Enable = true;
-                await _config.SaveConfig();
+                await _store.SaveAsync();
             }
         }
         catch (Exception ex)
@@ -136,7 +138,7 @@ public partial class FirstRunWizardContext : ObservableObject
 
         try
         {
-            await _config.SaveConfig();
+            await _store.SaveAsync();
             // 与 WatchFoldersViewModel 一致：加入即扫已有 + 挂 FileSystemWatcher
             await _filesService.RunAsync(service => service.IdentifyBatchMedia(path));
         }

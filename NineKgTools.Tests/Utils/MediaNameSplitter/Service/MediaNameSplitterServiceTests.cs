@@ -18,10 +18,12 @@ public class MediaNameSplitterServiceTests
     {
         _output = output;
         
-        // 加载配置
-        _config = new Config();
-        _config.InitConfig().GetAwaiter().GetResult();
-        
+        _config = new Config
+        {
+            App = new() { Proxy = new() },
+            Ai = new() { OpenAi = new() }
+        };
+
         // 创建服务
         var httpService = new HttpService(_config);
         var openaiService = new OpenaiService(_config, httpService);

@@ -18,6 +18,7 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 /// </summary>
 public partial class WebsitesViewModel : PageViewModelBase
 {
+    private readonly ConfigStore _store;
     private readonly Config _config;
     public IReadOnlyList<WebsiteCardViewModel> Sites { get; }
     private bool _suppressSave;
@@ -76,11 +77,12 @@ public partial class WebsitesViewModel : PageViewModelBase
     /// <summary>6 行分类（视频/音频/游戏/图片/文字/未知）。每行独立持 Chips 集合，CollectionChanged 自动回写 Config + 防抖保存。</summary>
     public IReadOnlyList<PriorityRowViewModel> PriorityRows { get; }
 
-    public WebsitesViewModel(Config config, ScopedOperation<WebsiteService> websiteService)
+    public WebsitesViewModel(ConfigStore store, ScopedOperation<WebsiteService> websiteService)
     {
-        _config = config;
+        _store = store;
+        _config = store.Current;
         var catalog = websiteService.Run(service => service.Catalog);
-        Sites = catalog.Sites.Select(site => new WebsiteCardViewModel(site, config.Website, DebouncedSave)).ToList();
+        Sites = catalog.Sites.Select(site => new WebsiteCardViewModel(site, _config.Website, DebouncedSave)).ToList();
         LoadFromConfig();
         PriorityRows = BuildPriorityRows(catalog);
     }
@@ -184,7 +186,7 @@ public partial class WebsitesViewModel : PageViewModelBase
                 {
                     try
                     {
-                        await _config.SaveConfig();
+                        await _store.SaveAsync();
                         SaveStatusText = $"已保存 · {DateTime.Now:HH:mm:ss}";
                     }
                     catch (Exception ex)

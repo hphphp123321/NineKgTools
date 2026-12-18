@@ -69,7 +69,8 @@ public abstract class LibraryFixture : IAsyncLifetime
         };
         var services = new ServiceCollection();
         services.AddLogging();
-        AppBootstrap.ConfigureCoreServices(services, config, new LoggerService(config));
+        var store = new ConfigStore(Path.Combine(_root.FullName, "Config"), config);
+        AppBootstrap.ConfigureCoreServices(services, store, new LoggerService(config));
         services.RemoveAll<IWebsite>();
         services.AddSingleton<IWebsite>(Website);
         services.AddSingleton<IBackgroundJobClient>(new BackgroundJobClient(Storage));

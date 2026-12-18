@@ -28,7 +28,8 @@ public partial class SourcesPage : ComponentBase
 {
     [Inject] private ManualAddMediaHelper ManualAdd { get; set; } = null!;
     [Inject] private IdentificationDialogService IdentificationDialogs { get; set; } = null!;
-    [Inject] private Config Config { get; set; }
+    [Inject] private ConfigStore SettingsStore { get; set; } = null!;
+    private Config Config => SettingsStore.Current;
     [Inject] private ISnackbar Snackbar { get; set; }
     [Inject] private ScopedOperation<FilesService> FilesService { get; set; }
     [Inject] private MonitorService MonitorService { get; set; }
@@ -174,7 +175,7 @@ public partial class SourcesPage : ComponentBase
         }
 
         Config.Source.WatchFolders = _sourceConfig.WatchFolders.ToList();
-        await Config.SaveConfig();
+        await SettingsStore.SaveAsync();
 
         Snackbar.Add("删除成功", Severity.Success);
     }
@@ -201,7 +202,7 @@ public partial class SourcesPage : ComponentBase
         }
 
         Config.Source.WatchFolders = _sourceConfig.WatchFolders.ToList();
-        await Config.SaveConfig();
+        await SettingsStore.SaveAsync();
     }
 
     private async Task _saveConfig()
@@ -210,7 +211,7 @@ public partial class SourcesPage : ComponentBase
 
         Config.Source.WatchFolders = _sourceConfig.WatchFolders.ToList();
 
-        await Config.SaveConfig();
+        await SettingsStore.SaveAsync();
         Snackbar.Add("保存媒体源成功", Severity.Success);
     }
 

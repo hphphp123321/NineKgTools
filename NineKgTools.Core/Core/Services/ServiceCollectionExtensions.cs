@@ -152,7 +152,8 @@ public static class ServiceCollectionExtensions
     
     public static async Task<IServiceProvider> InitNineKgToolsService(this IServiceProvider services)
     {
-        await TagCatalog.SeedAsync(services.GetRequiredService<MediaDbContext>());
+        await TagCatalog.SeedAsync(services.GetRequiredService<MediaDbContext>(),
+            services.GetRequiredService<ConfigStore>().TagsPath);
         await services.GetRequiredService<TagVectorIndex>().InitializeAsync();
         await services.GetRequiredService<CategoryService>().InitializeCategoriesDb();
         await services.GetRequiredService<FavoriteService>().InitializeFavoritesDb();

@@ -47,7 +47,6 @@ for (var i = 0; i < args.Length; i++)
 }
 
 // ───────── 2. 切到仓库根 ─────────
-// 让 Config.FindConfigFile("tags.yaml") 找到 Config/tags.yaml
 var assemblyDir = Path.GetDirectoryName(typeof(Program).Assembly.Location)!;
 var repoRoot = FindRepoRoot(assemblyDir)
     ?? throw new InvalidOperationException("找不到含有 NineKgTools.Core 和 Config/tags.yaml 的仓库根目录");
@@ -77,7 +76,7 @@ var options = new DbContextOptionsBuilder<MediaDbContext>()
 await using var db = new MediaDbContext(options);
 await MediaDbContextMigrator.EnsureSchemaAsync(db);
 
-await TagCatalog.SeedAsync(db);
+await TagCatalog.SeedAsync(db, Path.Combine(repoRoot, "Config", "tags.yaml"));
 await new CategoryService(db).InitializeCategoriesDb();
 await new FavoriteService(db).InitializeFavoritesDb();
 

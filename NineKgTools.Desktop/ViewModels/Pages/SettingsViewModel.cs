@@ -19,6 +19,7 @@ public enum ThemeChoice { System, Light, Dark }
 
 public partial class SettingsViewModel : PageViewModelBase
 {
+    private readonly ConfigStore _store;
     private readonly Config _config;
     private readonly ImageCacheService _imageCache;
     private readonly DesktopPreferences _preferences;
@@ -169,10 +170,11 @@ public partial class SettingsViewModel : PageViewModelBase
     private readonly AutoStartService _autoStart;
     private readonly UpdateService _updateService;
 
-    public SettingsViewModel(Config config, ImageCacheService imageCache, DesktopPreferences preferences,
+    public SettingsViewModel(ConfigStore store, ImageCacheService imageCache, DesktopPreferences preferences,
         ShellIntegrationService shellIntegration, AutoStartService autoStart, UpdateService updateService)
     {
-        _config = config;
+        _store = store;
+        _config = store.Current;
         _imageCache = imageCache;
         _preferences = preferences;
         _shellIntegration = shellIntegration;
@@ -798,7 +800,7 @@ public partial class SettingsViewModel : PageViewModelBase
                 {
                     try
                     {
-                        await _config.SaveConfig();
+                        await _store.SaveAsync();
                         SaveStatusText = $"已保存 · {DateTime.Now:HH:mm:ss}";
                     }
                     catch (Exception ex)
@@ -861,32 +863,16 @@ public partial class SettingsViewModel : PageViewModelBase
     {
         var confirmed = await NineKgConfirmDialog.ShowAsync(null,
             title: "重置为默认",
-            message: "将把 config.yaml 全部字段恢复为初始 example 模板值。已配置的监视文件夹、网站 ApiKey、AI 设置等都会丢失。**数据库与媒体文件不受影响**。",
+            message: "将把 config.yaml 全部字段恢复为内置默认值。已配置的监视文件夹、网站 ApiKey、AI 设置等都会丢失。**数据库与媒体文件不受影响**。",
             intent: DialogIntent.Destructive,
             confirmText: "确认重置");
         if (!confirmed) return;
 
         try
         {
-            var configDir = Path.Combine(_dataDirectory, "Config");
-            var configPath = Path.Combine(configDir, "config.yaml");
-            var examplePath = Path.Combine(configDir, "config.example.yaml");
-
-            if (!File.Exists(examplePath))
-            {
-                Log.Warning("config.example.yaml 不存在，无法重置");
-                SaveStatusText = "重置失败：找不到 example 模板";
-                return;
-            }
-
-            var backupPath = Path.Combine(configDir, $"config.backup.{DateTime.Now:yyyyMMddHHmmss}.yaml");
-            File.Copy(configPath, backupPath, overwrite: true);
-            File.Copy(examplePath, configPath, overwrite: true);
-
-            await _config.InitConfig();
+            var backupPath = await _store.ResetAsync();
             LoadFromConfig();
-
-            SaveStatusText = $"已重置 · 旧配置备份至 config.backup.{DateTime.Now:yyyyMMddHHmmss}.yaml";
+            SaveStatusText = $"已重置 · 旧配置备份至 {Path.GetFileName(backupPath)}";
             Log.Information("Settings 触发重置默认，旧配置备份至 {Path}", backupPath);
         }
         catch (Exception ex)

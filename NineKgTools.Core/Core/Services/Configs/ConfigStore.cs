@@ -1,0 +1,152 @@
+using YamlDotNet.Core;
+using YamlDotNet.Serialization;
+using YamlDotNet.Serialization.NamingConventions;
+
+namespace NineKgTools.Core.Services.Configs;
+
+/// <summary>宿主指定唯一的配置目录。首次启动只补缺失的文件，保存与重置只替换 config.yaml。</summary>
+public sealed class ConfigStore
+{
+    private const string ConfigFile = "config.yaml";
+    private const string TagsFile = "tags.yaml";
+    private readonly SemaphoreSlim _writer = new(1, 1);
+
+    public string ConfigPath { get; }
+    public string TagsPath { get; }
+    public Config Current { get; }
+
+    internal ConfigStore(string directory, Config current)
+    {
+        var root = Path.GetFullPath(directory);
+        ConfigPath = Path.Combine(root, ConfigFile);
+        TagsPath = Path.Combine(root, TagsFile);
+        Current = current;
+    }
+
+    public static async Task<ConfigStore> OpenAsync(string directory, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var root = Path.GetFullPath(directory);
+        try
+        {
+            Directory.CreateDirectory(root);
+            var path = Path.Combine(root, ConfigFile);
+            await EnsureDefaultAsync(path, ct);
+            var store = new ConfigStore(root, Parse(await File.ReadAllTextAsync(path, ct), path));
+            await EnsureDefaultAsync(store.TagsPath, ct);
+            return store;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            throw new IOException($"无法初始化配置目录 {root}。请检查挂载路径、文件类型和运行用户的读写权限。", ex);
+        }
+    }
+
+    public async Task SaveAsync(CancellationToken ct = default)
+    {
+        await _writer.WaitAsync(ct);
+        try
+        {
+            var yaml = new SerializerBuilder()
+                .WithNamingConvention(UnderscoredNamingConvention.Instance)
+                .Build().Serialize(Current);
+            await WriteAsync(ConfigPath, yaml, overwrite: true, ct);
+        }
+        finally
+        {
+            _writer.Release();
+        }
+    }
+
+    public async Task<string> ResetAsync(CancellationToken ct = default)
+    {
+        await _writer.WaitAsync(ct);
+        try
+        {
+            var yaml = await ReadDefaultAsync(ConfigFile, ct);
+            var defaults = Parse(yaml, ConfigFile);
+            var backup = Path.Combine(Path.GetDirectoryName(ConfigPath)!,
+                $"config.backup.{DateTime.UtcNow:yyyyMMddHHmmss}.{Guid.NewGuid():N}.yaml");
+            await WriteAsync(ConfigPath, yaml, overwrite: true, ct, backup);
+            // 已注入业务服务的 Config 实例必须继续反映重置后的值。
+            Current.Apply(defaults);
+            return backup;
+        }
+        finally
+        {
+            _writer.Release();
+        }
+    }
+
+    private static Config Parse(string yaml, string path)
+    {
+        try
+        {
+            var config = new DeserializerBuilder()
+                .WithNamingConvention(UnderscoredNamingConvention.Instance)
+                .Build().Deserialize<Config>(yaml);
+            if (config?.App == null || config.Log == null || config.Ai == null || config.Source == null ||
+                config.Website == null || config.Files == null || config.Database == null || config.Cache == null ||
+                config.Search == null || config.Tasks == null || config.TagMatching == null || config.Identification == null)
+                throw new InvalidDataException($"配置文件 {path} 为空或缺少必要分节，请对照 config.example.yaml 检查。");
+            return config;
+        }
+        catch (YamlException ex)
+        {
+            // 解析器的原始错误可能包含密钥，启动日志只报告位置。
+            throw new InvalidDataException($"配置文件 {path} 无效，请检查第 {ex.Start.Line} 行第 {ex.Start.Column} 列。");
+        }
+    }
+
+    private static async Task<string> ReadDefaultAsync(string name, CancellationToken ct)
+    {
+        using var stream = typeof(ConfigStore).Assembly.GetManifestResourceStream($"NineKgTools.Defaults.{name}")
+            ?? throw new InvalidOperationException($"缺少内置配置模板 {name}。");
+        using var reader = new StreamReader(stream);
+        return await reader.ReadToEndAsync(ct);
+    }
+
+    private static async Task EnsureDefaultAsync(string path, CancellationToken ct)
+    {
+        if (File.Exists(path)) return;
+        var yaml = await ReadDefaultAsync(Path.GetFileName(path), ct);
+        await WriteAsync(path, yaml, overwrite: false, ct);
+    }
+
+    private static async Task WriteAsync(string path, string yaml, bool overwrite, CancellationToken ct,
+        string? backup = null)
+    {
+        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Options = FileOptions.Asynchronous };
+        if (!OperatingSystem.IsWindows())
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        try
+        {
+            await using (var writer = new StreamWriter(temp, options))
+                await writer.WriteAsync(yaml.AsMemory(), ct);
+            ct.ThrowIfCancellationRequested();
+            if (overwrite)
+            {
+                var file = new FileInfo(path);
+                if (file.LinkTarget != null || (file.Exists && file.IsReadOnly))
+                    throw new UnauthorizedAccessException($"无法替换符号链接或只读配置 {path}。");
+                if (file.Exists)
+                    File.Replace(temp, path, backup);
+                else if (backup == null)
+                    File.Move(temp, path);
+                else
+                    throw new FileNotFoundException("无法备份原配置。", path);
+            }
+            else
+            {
+                // 竞争首次启动时，只有一个进程发布完整文件。
+                try { File.Move(temp, path); }
+                catch (IOException) when (File.Exists(path)) { }
+            }
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
+    }
+}

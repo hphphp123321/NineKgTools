@@ -398,7 +398,8 @@ public partial class DesktopLifetimeTests(DesktopSession desktop) : IClassFixtur
             Search = new(), Identification = new(),
             Website = new() { Priority = new(), DLsite = new(), Bangumi = new() }
         };
-        await using var root = Program.BuildServices(config, new LoggerService(config), DesktopPreferences.Load(folder), configure);
+        var store = new ConfigStore(Path.Combine(folder, "Config"), config);
+        await using var root = Program.BuildServices(store, new LoggerService(config), DesktopPreferences.Load(folder), configure);
         Assert.Throws<InvalidOperationException>(() => root.GetRequiredService<MediaDbContext>());
         var factory = root.GetRequiredService<IDbContextFactory<MediaDbContext>>();
         await using (var db = await factory.CreateDbContextAsync(cancellationToken))

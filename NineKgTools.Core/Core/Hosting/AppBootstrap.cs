@@ -9,47 +9,9 @@ using Serilog;
 
 namespace NineKgTools.Core.Hosting;
 
-/// <summary>
-/// 桌面端 / Web 端共享的应用启动选项。
-/// </summary>
-public sealed class AppBootstrapOptions
-{
-    /// <summary>
-    /// 应用数据根目录。设置后会把进程工作目录切到该目录，让 Config / Logs / Database 等相对路径
-    /// 都归属此目录，达到"桌面端独立 db 文件"的效果。
-    /// Web 端通常不设置（沿用启动工作目录）；Desktop 端传入平台特定的 LocalAppData 子目录。
-    /// </summary>
-    public string? DataDirectory { get; init; }
-}
-
-/// <summary>
-/// Web 与 Desktop 共享的核心 Host 启动逻辑。覆盖：
-/// 1. Config 加载（含 DataDirectory 覆盖）
-/// 2. Serilog 初始化
-/// 3. MediaDbContext + DbContextFactory 注册
-/// 4. <see cref="ServiceCollectionExtensions.AddNineKgToolsService"/> 业务服务注册
-/// 5. 预检媒体库并按迁移链建库或升级，未就绪时停止启动
-/// 6. <see cref="ServiceCollectionExtensions.InitNineKgToolsService"/> Core 初始化
-/// 7. <see cref="ServiceCollectionExtensions.AfterAppStartup"/> 文件夹监控 / 定时任务启动
-/// 8. 关闭清理（停止文件夹监控 + 刷日志）
-///
-/// 不覆盖（由调用方按宿主框架自行处理）：Hangfire 注册、认证、UI 框架特定服务。
-/// </summary>
+/// <summary>Web 与 Desktop 共用的日志、服务注册和应用生命周期。</summary>
 public static class AppBootstrap
 {
-    public static async Task<Config> InitializeConfigAsync(AppBootstrapOptions? options = null)
-    {
-        if (!string.IsNullOrEmpty(options?.DataDirectory))
-        {
-            Directory.CreateDirectory(options.DataDirectory);
-            Environment.CurrentDirectory = options.DataDirectory;
-        }
-
-        var config = new Config();
-        await config.InitConfig();
-        return config;
-    }
-
     public static LoggerService ConfigureLogger(Config config)
     {
         var logger = new LoggerService(config);
@@ -60,10 +22,12 @@ public static class AppBootstrap
 
     /// <summary>
     /// 注册 Config / Logger / MediaDbContext / 业务服务到 DI 容器。
-    /// 调用前请先 <see cref="InitializeConfigAsync"/> + <see cref="ConfigureLogger"/>。
     /// </summary>
-    public static void ConfigureCoreServices(IServiceCollection services, Config config, LoggerService logger)
+    public static void ConfigureCoreServices(IServiceCollection services, ConfigStore store, LoggerService logger)
     {
+        var config = store.Current;
+        Directory.CreateDirectory(config.Cache.Path);
+        services.AddSingleton(store);
         services.AddSingleton(config);
         services.AddSingleton(logger);
 

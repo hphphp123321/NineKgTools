@@ -12,7 +12,8 @@ namespace NineKgTools.Pages.Settings;
 
 public partial class Settings : ComponentBase
 {
-    [Inject] private Config Config { get; set; }
+    [Inject] private ConfigStore SettingsStore { get; set; } = null!;
+    private Config Config => SettingsStore.Current;
     [Inject] private OpenaiService OpenaiService { get; set; }
     [Inject] private ScopedOperation<AuthService> AuthService { get; set; } = null!;
     [Inject] private NavigationManager NavigationManager { get; set; } = null!;
@@ -138,7 +139,7 @@ public partial class Settings : ComponentBase
             Config.Search = _searchConfig.Copy();
             Config.Identification = _identificationConfig.Copy();
 
-            await Config.SaveConfig();
+            await SettingsStore.SaveAsync();
             Snackbar.Add("所有配置保存成功", Severity.Success);
         }
         catch (Exception ex)
@@ -232,7 +233,7 @@ public partial class Settings : ComponentBase
                     throw new ArgumentException($"未知的配置标签页: {tabName}");
             }
 
-            await Config.SaveConfig();
+            await SettingsStore.SaveAsync();
             Snackbar.Add($"{_getTabDisplayName(tabName)}保存成功", Severity.Success);
         }
         catch (Exception ex)
@@ -267,7 +268,7 @@ public partial class Settings : ComponentBase
 
             // 保存配置
             Config.Ai = _aiConfig.Copy();
-            await Config.SaveConfig();
+            await SettingsStore.SaveAsync();
             Snackbar.Add("AI配置保存成功", Severity.Success);
 
             // 检测是否需要触发同步
@@ -590,7 +591,7 @@ public partial class Settings : ComponentBase
         {
             // 仅保存AI配置用于测试，不保存全部配置
             Config.Ai = _aiConfig.Copy();
-            await Config.SaveConfig();
+            await SettingsStore.SaveAsync();
 
             await OpenaiService.Init();
             var resp = await OpenaiService.Chat("hello")!;

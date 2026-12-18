@@ -53,19 +53,10 @@
              安装/卸载/更新 hook；UpdateManager + GithubSource 做增量更新。打包由 vpk CLI 在 CI 完成。 -->
         <PackageReference Include="Velopack" Version="1.2.0" />
 
-        <!-- Hangfire DI 注册需要的扩展（Hangfire.Core 在 NineKgTools.Core 已经引入） -->
-        <PackageReference Include="Hangfire.NetCore" Version="1.8.20" />
     </ItemGroup>
 
     <ItemGroup>
         <ProjectReference Include="..\NineKgTools.Core\NineKgTools.Core.csproj" />
-    </ItemGroup>
-
-    <ItemGroup>
-        <!-- 首次启动时 Program.EnsureConfigBootstrap 会把 yaml 模板复制到平台 LocalAppData/Config/。
-             不带 user 的 config.yaml（仅 example + tags 等模板），避免把开发机的 config.yaml 打进发布包。 -->
-        <None Include="..\Config\config.example.yaml" Link="Config\config.example.yaml" CopyToOutputDirectory="PreserveNewest" />
-        <None Include="..\Config\tags.yaml" Link="Config\tags.yaml" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 
     <ItemGroup>

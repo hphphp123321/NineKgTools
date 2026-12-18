@@ -1,6 +1,5 @@
 # NineKgTools 配置示例文件
-# 首次使用：复制为 Config/config.yaml 并按需修改
-#   cp Config/config.example.yaml Config/config.yaml
+# 首次启动自动生成 config.yaml，可在运行目录按需修改。
 # 敏感字段（api_key 等）可留空，通过同名环境变量覆盖（见字段注释）
 
 # Web应用设置
@@ -23,8 +22,6 @@ app:
 database:
   # 数据库文件保存路径
   path: Database/database.db
-  # 兼容旧配置。当前 Web 和桌面端使用内存队列，不读取此路径
-  hangfire_path: Database/hangfire.db
 # 日志配置
 log:
   # 日志输出类型, 可选值: Console, File, Server

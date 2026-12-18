@@ -1,10 +1,9 @@
 using System.Runtime.InteropServices;
 using Avalonia;
-using Hangfire;
-using Hangfire.MemoryStorage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using NineKgTools.Core.Hosting;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels;
 using NineKgTools.Desktop.ViewModels.Pages;
@@ -194,29 +193,29 @@ internal static class Program
     private static async Task BootstrapAsync()
     {
         var dataDir = GetPlatformDataDirectory();
-        EnsureConfigBootstrap(dataDir);
-
-        var config = await AppBootstrap.InitializeConfigAsync(
-            new AppBootstrapOptions { DataDirectory = dataDir });
+        Directory.CreateDirectory(dataDir);
+        Environment.CurrentDirectory = dataDir;
+        var store = await ConfigStore.OpenAsync("Config");
+        var config = store.Current;
         var logger = AppBootstrap.ConfigureLogger(config);
         Log.Information("桌面端数据目录：{DataDir}", dataDir);
 
         // 加载桌面端独有的 UI 偏好（关窗行为 / 主题 / 窗口位置等），与 config.yaml 解耦
         var preferences = DesktopPreferences.Load(dataDir);
 
-        Services = BuildServices(config, logger, preferences);
+        Services = BuildServices(store, logger, preferences);
         await AppBootstrap.RunStartupAsync(Services);
     }
 
     internal static ServiceProvider BuildServices(
-        NineKgTools.Core.Services.Configs.Config config,
+        ConfigStore store,
         NineKgTools.Core.Services.Logger.LoggerService logger,
         DesktopPreferences preferences, Action<IServiceCollection>? configure = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        AppBootstrap.ConfigureCoreServices(services, config, logger);
-        ConfigureHangfire(services, config);
+        AppBootstrap.ConfigureCoreServices(services, store, logger);
+        services.AddTaskWorkers("NineKgTools.Desktop", store.Current.Tasks);
         ConfigureDesktopServices(services, preferences);
         configure?.Invoke(services);
 
@@ -272,21 +271,6 @@ internal static class Program
         services.AddTransient<MediaDetailViewModel>();
     }
 
-    private static void ConfigureHangfire(IServiceCollection services, NineKgTools.Core.Services.Configs.Config config)
-    {
-        services.AddHangfire(c => c
-            .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
-            .UseSimpleAssemblyNameTypeSerializer()
-            .UseRecommendedSerializerSettings()
-            .UseSerilogLogProvider()
-            .UseMemoryStorage());
-
-        GlobalJobFilters.Filters.Add(new AutomaticRetryAttribute { Attempts = 0 });
-
-        services.AddHangfireServer(o => TaskWorkers.ConfigureGeneral(o, "NineKgTools.Desktop"));
-        services.AddHangfireServer(o => TaskWorkers.ConfigureIdentification(o, "NineKgTools.Desktop", config.Tasks));
-    }
-
     /// <summary>
     /// 平台特定数据目录：Win → LocalAppData，Mac → ~/Library/Application Support，Linux → $XDG_DATA_HOME。
     /// 该目录下会包含 Config/、Database/、Logs/、.cache/ 等子目录，与 Web 端独立隔离。
@@ -324,68 +308,5 @@ internal static class Program
                 ".local", "share");
         }
         return Path.Combine(xdg, "NineKgTools.Desktop");
-    }
-
-    /// <summary>
-    /// 首次启动时把 Config/ 下所有 yaml 模板（config.example.yaml / tags.yaml 等）复制到 dataDir/Config/。
-    /// 模板源优先来自可执行文件同目录的 Config/（发布场景，由 csproj <None Include="..\Config\*.yaml"> 提供），
-    /// dev 场景回退到 sln 根 Config/。
-    /// 已存在的目标文件不覆盖（保留用户修改）；config.yaml 不存在时由 config.example.yaml 复制一份作为初始值。
-    /// </summary>
-    private static void EnsureConfigBootstrap(string dataDir)
-    {
-        var sourceConfigDir = FindSourceConfigDir();
-        if (sourceConfigDir == null)
-        {
-            throw new DirectoryNotFoundException(
-                $"首次启动需要 Config/ 模板目录（含 config.example.yaml + tags.yaml 等），但未在 '{AppContext.BaseDirectory}' 或上游 sln 目录找到。");
-        }
-
-        var targetConfigDir = Path.Combine(dataDir, "Config");
-        Directory.CreateDirectory(targetConfigDir);
-
-        // 复制所有 yaml 模板（example + tags 等运行期数据），不覆盖已存在文件
-        foreach (var yamlSrc in Directory.GetFiles(sourceConfigDir, "*.yaml"))
-        {
-            var fileName = Path.GetFileName(yamlSrc);
-            // 跳过用户态的 config.yaml（避免覆盖用户改过的本地配置；首次启动会从 example 复制）
-            if (string.Equals(fileName, "config.yaml", StringComparison.OrdinalIgnoreCase)) continue;
-
-            var dst = Path.Combine(targetConfigDir, fileName);
-            if (!File.Exists(dst)) File.Copy(yamlSrc, dst, overwrite: false);
-        }
-
-        // 首次启动 config.yaml 不存在 → 从 example 复制一份作为初始
-        var targetConfig = Path.Combine(targetConfigDir, "config.yaml");
-        if (!File.Exists(targetConfig))
-        {
-            var example = Path.Combine(targetConfigDir, "config.example.yaml");
-            if (File.Exists(example))
-            {
-                File.Copy(example, targetConfig, overwrite: false);
-            }
-        }
-    }
-
-    private static string? FindSourceConfigDir()
-    {
-        // 1. 与可执行文件同级的 Config/（发布场景，由 csproj 的 None Include 复制过来）
-        var alongsideExe = Path.Combine(AppContext.BaseDirectory, "Config");
-        if (Directory.Exists(alongsideExe) && Directory.GetFiles(alongsideExe, "*.yaml").Any())
-            return alongsideExe;
-
-        // 2. 开发场景：从 BaseDirectory 向上查找 .sln，定位 sln_dir/Config/
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        for (int i = 0; i < 6 && dir != null; i++)
-        {
-            if (dir.GetFiles("*.sln").Any())
-            {
-                var devPath = Path.Combine(dir.FullName, "Config");
-                if (Directory.Exists(devPath)) return devPath;
-                break;
-            }
-            dir = dir.Parent;
-        }
-        return null;
     }
 }

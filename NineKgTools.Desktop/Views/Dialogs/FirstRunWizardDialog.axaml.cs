@@ -17,9 +17,9 @@ public partial class FirstRunWizardDialog : UserControl
     /// 弹出首次启动 3 步引导（无标准按钮，靠内部 上一步/跳过/下一步/完成 导航）。
     /// 完成 / 跳过都会 RequestClose 关闭；调用方在返回后落 FirstRunCompleted=true。
     /// </summary>
-    public static async Task ShowAsync(Config config, ScopedOperation<FilesService> files, string dataDir)
+    public static async Task ShowAsync(ConfigStore store, ScopedOperation<FilesService> files, string dataDir)
     {
-        var ctx = new FirstRunWizardContext(config, files, dataDir);
+        var ctx = new FirstRunWizardContext(store, files, dataDir);
         var view = new FirstRunWizardDialog { DataContext = ctx };
         var dialog = new FAContentDialog
         {

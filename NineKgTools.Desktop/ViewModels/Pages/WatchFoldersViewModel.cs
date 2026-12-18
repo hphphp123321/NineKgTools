@@ -24,6 +24,7 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 /// </summary>
 public partial class WatchFoldersViewModel : PageViewModelBase
 {
+    private readonly ConfigStore _store;
     private readonly Config _config;
     private readonly ScopedOperation<FilesService> _filesService;
     private readonly MonitorService _monitorService;
@@ -44,10 +45,11 @@ public partial class WatchFoldersViewModel : PageViewModelBase
     [ObservableProperty]
     private string? _statusMessage;
 
-    public WatchFoldersViewModel(Config config, ScopedOperation<FilesService> filesService,
+    public WatchFoldersViewModel(ConfigStore store, ScopedOperation<FilesService> filesService,
         MonitorService monitorService, NavigationService navigation)
     {
-        _config = config;
+        _store = store;
+        _config = store.Current;
         _filesService = filesService;
         _monitorService = monitorService;
         _navigation = navigation;
@@ -162,7 +164,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
         try
         {
             _config.Source.WatchFolders.Add(path);
-            await _config.SaveConfig();
+            await _store.SaveAsync();
 
             var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path, startMonitoringAfterCompletion: true));
             StatusMessage = $"已加入监视：{System.IO.Path.GetFileName(path.TrimEnd(System.IO.Path.DirectorySeparatorChar))}（任务 {taskId}）";
@@ -200,7 +202,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
             {
                 _config.Source.WatchFolders.RemoveAll(p =>
                     string.Equals(p, item.Path, StringComparison.OrdinalIgnoreCase));
-                await _config.SaveConfig();
+                await _store.SaveAsync();
             }
             Folders.Remove(item);
             ShowEmpty = Folders.Count == 0;

@@ -1,9 +1,9 @@
 using System.Net;
 using NineKgTools.Core.Hosting;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Auth;
 using MudBlazor.Services;
 using Hangfire;
-using Hangfire.MemoryStorage;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
@@ -12,8 +12,10 @@ using NineKgTools;
 using NineKgTools.Auth;
 using Serilog;
 
-// Config + Logger 由 AppBootstrap 统一初始化（与 Desktop 共享）
-var config = await AppBootstrap.InitializeConfigAsync();
+// dotnet run 的工作目录是 Web 项目，源码运行与发布运行各有一个明确的配置目录。
+var configDirectory = File.Exists("NineKgTools.Web.csproj") ? Path.Combine("..", "Config") : "Config";
+var store = await ConfigStore.OpenAsync(configDirectory);
+var config = store.Current;
 var logger = AppBootstrap.ConfigureLogger(config);
 
 var builder = WebApplication.CreateBuilder(args);
@@ -31,21 +33,9 @@ builder.WebHost.ConfigureKestrel(serverOptions =>
 });
 
 // 注册 Config / Logger / MediaDbContext / 业务服务
-AppBootstrap.ConfigureCoreServices(builder.Services, config, logger);
+AppBootstrap.ConfigureCoreServices(builder.Services, store, logger);
 
-// 配置hangfire后台服务
-builder.Services.AddHangfire(configuration => configuration
-    .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
-    .UseSimpleAssemblyNameTypeSerializer()
-    .UseRecommendedSerializerSettings()
-    .UseSerilogLogProvider()
-    .UseMemoryStorage());
-
-// 禁用Hangfire默认的自动重试，改用项目自定义重试逻辑
-GlobalJobFilters.Filters.Add(new AutomaticRetryAttribute { Attempts = 0 });
-
-builder.Services.AddHangfireServer(o => TaskWorkers.ConfigureGeneral(o, "NineKgTools"));
-builder.Services.AddHangfireServer(o => TaskWorkers.ConfigureIdentification(o, "NineKgTools", config.Tasks));
+builder.Services.AddTaskWorkers("NineKgTools", config.Tasks);
 
 builder.Services.AddMvc();
 

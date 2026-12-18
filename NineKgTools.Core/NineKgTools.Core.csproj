@@ -10,6 +10,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="../Config/config.example.yaml" LogicalName="NineKgTools.Defaults.config.yaml" />
+    <EmbeddedResource Include="../Config/tags.yaml" LogicalName="NineKgTools.Defaults.tags.yaml" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="NineKgTools.Tests" />
     <InternalsVisibleTo Include="NineKgTools.Desktop.Tests" />
   </ItemGroup>
@@ -17,7 +22,7 @@
   <ItemGroup>
 <PackageReference Include="Betalgo.Ranul.OpenAI" Version="9.1.0" />
     <PackageReference Include="DotNetSeleniumExtras.WaitHelpers" Version="3.11.0" />
-    <PackageReference Include="Hangfire.Core" Version="1.8.20" />
+    <PackageReference Include="Hangfire.NetCore" Version="1.8.20" />
     <PackageReference Include="Hangfire.MemoryStorage" Version="1.8.1.2" />
     <PackageReference Include="jieba.NET" Version="0.38.3" />
     <PackageReference Include="LibNMeCab" Version="0.10.2" />

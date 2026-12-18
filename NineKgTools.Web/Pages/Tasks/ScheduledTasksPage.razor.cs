@@ -9,7 +9,8 @@ namespace NineKgTools.Pages.Tasks;
 
 public partial class ScheduledTasksPage : ComponentBase
 {
-    [Inject] private Config Config { get; set; } = null!;
+    [Inject] private ConfigStore SettingsStore { get; set; } = null!;
+    private Config Config => SettingsStore.Current;
     [Inject] private UnifiedTaskService UnifiedTaskService { get; set; } = null!;
     [Inject] private ScheduledTaskCatalog ScheduledTasks { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
@@ -104,7 +105,7 @@ public partial class ScheduledTasksPage : ComponentBase
 
             // 更新配置
             Config.Tasks.ScheduledTasks = _taskConfigs;
-            await Config.SaveConfig();
+            await SettingsStore.SaveAsync();
 
             Snackbar.Add("定时任务配置保存成功", Severity.Success);
         }

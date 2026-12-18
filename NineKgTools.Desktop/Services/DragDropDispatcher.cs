@@ -21,6 +21,7 @@ namespace NineKgTools.Desktop.Services;
 /// </summary>
 public class DragDropDispatcher
 {
+    private readonly ConfigStore _store;
     private readonly Config _config;
     private readonly ScopedOperation<FilesService> _filesService;
 
@@ -31,9 +32,10 @@ public class DragDropDispatcher
     /// </summary>
     public event EventHandler<DropSubmittedEventArgs>? TaskSubmitted;
 
-    public DragDropDispatcher(Config config, ScopedOperation<FilesService> filesService)
+    public DragDropDispatcher(ConfigStore store, ScopedOperation<FilesService> filesService)
     {
-        _config = config;
+        _store = store;
+        _config = store.Current;
         _filesService = filesService;
     }
 
@@ -187,7 +189,7 @@ public class DragDropDispatcher
         if (!_config.Source.WatchFolders.Contains(path))
         {
             _config.Source.WatchFolders.Add(path);
-            await _config.SaveConfig();
+            await _store.SaveAsync();
         }
         var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path, startMonitoringAfterCompletion: true));
         if (!string.IsNullOrEmpty(taskId))

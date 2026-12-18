@@ -11,7 +11,8 @@ namespace NineKgTools.Pages.Websites;
 
 public partial class WebsitePage : ComponentBase
 {
-    [Inject] private Config Config { get; set; } = null!;
+    [Inject] private ConfigStore SettingsStore { get; set; } = null!;
+    private Config Config => SettingsStore.Current;
     [Inject] private ScopedOperation<WebsiteService> WebsiteService { get; set; } = null!;
 
     private WebsiteCatalog _catalog = null!;
@@ -130,7 +131,7 @@ public partial class WebsitePage : ComponentBase
 
             SaveSitePriority();
             Config.Website = _websiteConfig.Copy();
-            await Config.SaveConfig();
+            await SettingsStore.SaveAsync();
 
             Snackbar.Add("保存网站配置成功", Severity.Success);
         }

@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Tags;
-using NineKgTools.Core.Services.Configs;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -10,11 +9,10 @@ namespace NineKgTools.Core.Services.Tags;
 /// <summary>首次建库与演示库生成共用同一个标签导入入口。</summary>
 public static class TagCatalog
 {
-    public static async Task SeedAsync(MediaDbContext db)
+    public static async Task SeedAsync(MediaDbContext db, string tagsPath)
     {
         if (await db.Tags.AnyAsync()) return;
-        var path = Config.FindConfigFile("tags.yaml") ?? throw new FileNotFoundException("未找到标签配置 tags.yaml。");
-        var groups = await GetTagsFromYamlAsync(path);
+        var groups = await GetTagsFromYamlAsync(tagsPath);
         var existing = await db.TopTags.ToListAsync();
         foreach (var group in groups)
         {
