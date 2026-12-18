@@ -69,8 +69,9 @@ public partial class WebsitePage : ComponentBase
     private readonly List<SiteDropItem> _sitesItems = [];
 
     // 只在这里定制内置站点的品牌素材和专属设置。新站点默认使用通用卡片。
+    // 徽标只用随应用分发的图片或内置图标，不从站点的 CDN 外链，离线部署时卡片也能正常显示。
     private record SitePresentation(Color Color, string Theme, string? Logo = null, string? Url = null,
-        string? Description = null, Action? OpenSettings = null);
+        string? Description = null, Action? OpenSettings = null, string? Icon = null);
 
     private SitePresentation Presentation(string name) => name switch
     {
@@ -78,8 +79,9 @@ public partial class WebsitePage : ComponentBase
             "https://www.dlsite.com/maniax/", "可选用浏览器获取评分。", () => _dlsiteSettingsVisible = true),
         "Bangumi" => new(Color.Secondary, "secondary", "data/images/logo-bangumi.png",
             "https://bangumi.tv/", "使用个人 API Key 查询条目。", () => _bangumiSettingsVisible = true),
-        "Steam" => new(Color.Info, "info", "https://store.akamai.steamstatic.com/public/shared/images/header/logo_steam.svg",
-            "https://store.steampowered.com/", "使用公开 Storefront API，可设置语言和地区。", () => _steamSettingsVisible = true),
+        "Steam" => new(Color.Info, "info", null,
+            "https://store.steampowered.com/", "使用公开 Storefront API，可设置语言和地区。", () => _steamSettingsVisible = true,
+            Icons.Custom.Brands.Steam),
         _ => new(Color.Primary, "primary")
     };
 

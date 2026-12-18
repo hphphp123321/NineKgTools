@@ -53,8 +53,9 @@
                     <MudContainer Class="section-content pa-3">
                         @foreach (var item in SearchResult.MediaResults.Take(MaxItemsPerSection))
                         {
-                            <MudCard Class="ultra-modern-result-card media-result-card mb-2" Elevation="1" Square="false" 
-                                     Style="cursor: pointer;" >
+                            @* MudCard 没有 OnClick 参数，整张卡片的点击要用 @onclick 挂到根元素上。 *@
+                            <MudCard Class="ultra-modern-result-card media-result-card mb-2" Elevation="1" Square="false"
+                                     Style="cursor: pointer;" @onclick="@(() => NavigateToMedia(item.Entity.Id))">
                                 <MudCardContent Class="pa-3">
                                     <div class="d-flex align-center gap-3">
                                         <div class="position-relative">
@@ -115,8 +116,8 @@
                         <div class="d-flex flex-wrap gap-2">
                             @foreach (var item in SearchResult.TagResults.Take(MaxItemsPerSection))
                             {
-                                <MudCard Class="tag-result-card" Elevation="1" Square="false" 
-                                         Style="cursor: pointer;">
+                                <MudCard Class="tag-result-card" Elevation="1" Square="false"
+                                         Style="cursor: pointer;" @onclick="@(() => NavigateToTag(item.Entity.Id))">
                                     <MudCardContent Class="pa-2">
                                         <div class="d-flex align-center gap-2">
                                             <MudIcon Icon="@Icons.Material.Filled.LocalOffer" 
@@ -162,8 +163,8 @@
                     <MudContainer Class="section-content pa-3">
                         @foreach (var item in SearchResult.CircleResults.Take(MaxItemsPerSection))
                         {
-                            <MudCard Class="circle-result-card mb-2" Elevation="1" Square="false" 
-                                     Style="cursor: pointer;" OnClick="@(() => NavigateToCircle(item.Entity.Id))">
+                            <MudCard Class="circle-result-card mb-2" Elevation="1" Square="false"
+                                     Style="cursor: pointer;" @onclick="@(() => NavigateToCircle(item.Entity.Id))">
                                 <MudCardContent Class="pa-3">
                                     <div class="d-flex align-center gap-3">
                                         <MudAvatar Color="Color.Tertiary" Size="Size.Medium">
@@ -215,8 +216,8 @@
                     <MudContainer Class="section-content pa-3">
                         @foreach (var item in SearchResult.CreatorResults.Take(MaxItemsPerSection))
                         {
-                            <MudCard Class="creator-result-card mb-2" Elevation="1" Square="false" 
-                                     Style="cursor: pointer;" OnClick="@(() => NavigateToCreator(item.Entity.Id))">
+                            <MudCard Class="creator-result-card mb-2" Elevation="1" Square="false"
+                                     Style="cursor: pointer;" @onclick="@(() => NavigateToCreator(item.Entity.Id))">
                                 <MudCardContent Class="pa-3">
                                     <div class="d-flex align-center gap-3">
                                         <MudAvatar Color="Color.Info" Size="Size.Medium">
