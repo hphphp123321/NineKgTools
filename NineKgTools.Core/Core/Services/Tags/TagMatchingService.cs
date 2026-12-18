@@ -111,11 +111,14 @@ public class TagMatchingService
         if (string.IsNullOrWhiteSpace(tagName))
             return new List<TagMatchResult>();
             
-        var results = new List<TagMatchResult>();
-        
-        // 获取所有标签（用于模糊匹配）
         var allTags = await _context.Tags.Include(t => t.TopTag).ToListAsync();
-        
+        return MatchLocal(tagName, allTags, _config.TagMatching, CancellationToken.None);
+    }
+
+    internal static List<TagMatchResult> MatchLocal(string tagName, List<Tag> allTags,
+        TagMatchingConfig settings, CancellationToken ct)
+    {
+        var results = new List<TagMatchResult>();
         // 1. 精确匹配
         var exactMatches = allTags.Where(t => t.Name == tagName).ToList();
         results.AddRange(exactMatches.Select(t => new TagMatchResult
@@ -131,11 +134,11 @@ public class TagMatchingService
             return results;
             
         // 如果未启用模糊匹配，返回空结果
-        if (!_config.TagMatching.EnableFuzzyMatching)
+        if (!settings.EnableFuzzyMatching)
             return results;
         
         // 2. 规范化匹配
-        if (_config.TagMatching.EnableNormalizedMatching)
+        if (settings.EnableNormalizedMatching)
         {
             var normalizedQuery = NormalizeTagName(tagName);
             var normalizedMatches = allTags
@@ -152,7 +155,7 @@ public class TagMatchingService
         }
         
         // 3. 包含匹配
-        if (_config.TagMatching.EnableContainsMatching)
+        if (settings.EnableContainsMatching)
         {
             var containsMatches = allTags
                 .Where(t => t.Name.Contains(tagName) || tagName.Contains(t.Name))
@@ -168,36 +171,27 @@ public class TagMatchingService
         }
         
         // 4. 相似度匹配
-        var similarityResults = await PerformSimilarityMatchingAsync(tagName, allTags);
+        var similarityResults = SimilarityMatches(tagName, allTags, settings, ct);
         results.AddRange(similarityResults);
         
         // 去重并按置信度排序
-        var uniqueResults = results
+        return results
             .GroupBy(r => r.Tag?.Id)
             .Select(g => g.OrderByDescending(r => r.Confidence).First())
             .OrderByDescending(r => r.Confidence)
-            .Take(_config.TagMatching.MaxMatchResults)
+            .Take(settings.MaxMatchResults)
             .ToList();
-        
-        if (_config.TagMatching.LogMatchDetails && uniqueResults.Any())
-        {
-            Log.Debug("标签匹配结果 '{Query}': {Results}", 
-                tagName, 
-                string.Join(", ", uniqueResults.Select(r => $"{r.Tag?.Name}({r.Confidence:F2})")));
-        }
-        
-        return uniqueResults;
     }
-    
+
     /// <summary>
     /// 执行多级匹配（仅在启用模糊匹配时调用）
     /// </summary>
     private async Task<TagMatchResult?> PerformMultiLevelMatchingAsync(string tagName)
     {
         // 1. 先尝试向量匹配（如果启用）- 优先级最高，因为语义匹配更准确
-        if (_config?.Ai?.UseAi == true &&
-            _config?.Ai?.Vector?.Enable == true &&
-            _config?.Ai?.Vector?.Tag?.Enable == true &&
+        if (_config.Ai?.UseAi == true &&
+            _config.Ai?.Vector?.Enable == true &&
+            _config.Ai?.Vector?.Tag?.Enable == true &&
             _vectorDb != null &&
             _embeddingService != null)
         {
@@ -257,7 +251,7 @@ public class TagMatchingService
         }
         
         // 4. 相似度匹配
-        var similarityResults = await PerformSimilarityMatchingAsync(tagName, allTags);
+        var similarityResults = SimilarityMatches(tagName, allTags, _config.TagMatching, CancellationToken.None);
         var bestSimilarity = similarityResults.FirstOrDefault();
         if (bestSimilarity != null && bestSimilarity.Confidence >= _config.TagMatching.SimilarityThreshold)
         {
@@ -271,20 +265,15 @@ public class TagMatchingService
     /// <summary>
     /// 执行相似度匹配
     /// </summary>
-    private async Task<List<TagMatchResult>> PerformSimilarityMatchingAsync(string tagName, List<Tag>? allTags = null)
+    private static List<TagMatchResult> SimilarityMatches(string tagName, List<Tag> allTags,
+        TagMatchingConfig settings, CancellationToken ct)
     {
         var results = new List<TagMatchResult>();
-        
-        // 如果没有提供标签列表，从数据库获取
-        if (allTags == null)
-        {
-            allTags = await _context.Tags.Include(t => t.TopTag).ToListAsync();
-        }
-        
         foreach (var tag in allTags)
         {
+            ct.ThrowIfCancellationRequested();
             var similarity = StringSimilarityCalculator.GetAverageSimilarity(tagName, tag.Name);
-            if (similarity >= _config.TagMatching.SimilarityThreshold)
+            if (similarity >= settings.SimilarityThreshold)
             {
                 results.Add(new TagMatchResult
                 {
@@ -292,7 +281,7 @@ public class TagMatchingService
                     Confidence = similarity,
                     MatchType = Models.Tags.MatchType.Similarity,
                     OriginalQuery = tagName,
-                    MatchDetails = _config.TagMatching.LogMatchDetails ? $"相似度: {similarity:F3}" : null
+                    MatchDetails = settings.LogMatchDetails ? $"相似度: {similarity:F3}" : null
                 });
             }
         }
@@ -303,7 +292,7 @@ public class TagMatchingService
     /// <summary>
     /// 规范化标签名
     /// </summary>
-    private string NormalizeTagName(string name)
+    private static string NormalizeTagName(string name)
     {
         // 转换为小写
         name = name.ToLowerInvariant();
@@ -320,7 +309,7 @@ public class TagMatchingService
     /// <summary>
     /// 计算包含匹配的置信度
     /// </summary>
-    private double CalculateContainsConfidence(string tagName, string query)
+    private static double CalculateContainsConfidence(string tagName, string query)
     {
         // 如果完全包含，根据长度比例计算置信度
         if (tagName == query)
@@ -350,8 +339,8 @@ public class TagMatchingService
             // 在向量数据库中搜索相似标签
             var searchResults = await _vectorDb.SearchTagsAsync(
                 queryEmbedding,
-                topK: _config?.Ai?.Vector?.Tag?.SearchTopK ?? 3,
-                threshold: _config?.Ai?.Vector?.Tag?.SimilarityThreshold ?? 0.05
+                topK: _config.Ai?.Vector?.Tag?.SearchTopK ?? 3,
+                threshold: _config.Ai?.Vector?.Tag?.SimilarityThreshold ?? 0.05
             );
 
             if (!searchResults.Any())

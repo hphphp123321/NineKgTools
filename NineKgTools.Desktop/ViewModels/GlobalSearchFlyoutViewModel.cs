@@ -7,7 +7,6 @@ using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Search;
-using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Search;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Pages;
@@ -22,7 +21,7 @@ namespace NineKgTools.Desktop.ViewModels;
 /// </summary>
 public partial class GlobalSearchFlyoutViewModel : ObservableObject
 {
-    private readonly ScopedOperation<GlobalSearchService> _searchService;
+    private readonly GlobalSearchService _searchService;
     private readonly NavigationService _nav;
     private readonly DesktopPreferences _preferences;
     private CancellationTokenSource? _searchCts;
@@ -101,16 +100,21 @@ public partial class GlobalSearchFlyoutViewModel : ObservableObject
     public bool HasAnyResults => TotalCount > 0;
     public int TotalCount => MediaCount + TagCount + CreatorCount + CircleCount;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SummaryText))]
+    [NotifyPropertyChangedFor(nameof(EmptyText))]
+    private string _searchNotice = "";
+
     public string SummaryText => HasAnyResults
-        ? $"共 {TotalCount} 条 · {ElapsedMs}ms · Ctrl+Enter 查看全部"
+        ? $"共 {TotalCount} 条 · {ElapsedMs}ms{SearchNotice} · Ctrl+Enter 查看全部"
         : "";
 
     public bool ShowEmptyState => !IsLoading && !HasAnyResults && !HasError;
     public string EmptyText => string.IsNullOrEmpty(Query)
         ? "🔍 开始探索——输入关键词搜索媒体、标签、创作者、社团"
-        : $"未找到「{Query}」相关内容 · 试试更简短的关键词";
+        : $"未找到「{Query}」相关内容{SearchNotice}";
 
-    public GlobalSearchFlyoutViewModel(ScopedOperation<GlobalSearchService> searchService, NavigationService nav, DesktopPreferences preferences)
+    public GlobalSearchFlyoutViewModel(GlobalSearchService searchService, NavigationService nav, DesktopPreferences preferences)
     {
         _searchService = searchService;
         _nav = nav;
@@ -136,10 +140,10 @@ public partial class GlobalSearchFlyoutViewModel : ObservableObject
 
     private void ScheduleSearch()
     {
+        _searchCts?.Cancel();
         if (string.IsNullOrWhiteSpace(Query))
         {
             _debounceTimer?.Stop();
-            _searchCts?.Cancel();
             ClearResults();
             return;
         }
@@ -162,8 +166,9 @@ public partial class GlobalSearchFlyoutViewModel : ObservableObject
         if (string.IsNullOrEmpty(q)) { ClearResults(); return; }
 
         _searchCts?.Cancel();
-        _searchCts = new CancellationTokenSource();
-        var token = _searchCts.Token;
+        using var source = new CancellationTokenSource();
+        _searchCts = source;
+        var token = source.Token;
 
         IsLoading = true;
         ErrorMessage = null;
@@ -176,9 +181,10 @@ public partial class GlobalSearchFlyoutViewModel : ObservableObject
                 EntityTypes = SearchEntityTypes.All,
                 EnableVectorSearch = EnableVectorSearch,
             };
-            var result = await _searchService.RunAsync(service => service.SearchAsync(options, token));
+            var result = await _searchService.SearchAsync(options, token);
             if (token.IsCancellationRequested) return;
 
+            SearchNotice = result.Mode == SearchMode.TextFallback ? " · 语义搜索暂不可用，已按关键词搜索" : "";
             ElapsedMs = result.ElapsedMilliseconds;
             ErrorMessage = string.IsNullOrEmpty(result.ErrorMessage) ? null : result.ErrorMessage;
             ApplyResults(result);
@@ -192,7 +198,11 @@ public partial class GlobalSearchFlyoutViewModel : ObservableObject
         }
         finally
         {
-            IsLoading = false;
+            if (_searchCts == source)
+            {
+                _searchCts = null;
+                IsLoading = false;
+            }
         }
     }
 
@@ -234,6 +244,7 @@ public partial class GlobalSearchFlyoutViewModel : ObservableObject
         CreatorCount = 0;
         CircleCount = 0;
         _flatItems.Clear();
+        SearchNotice = "";
         ElapsedMs = 0;
     }
 

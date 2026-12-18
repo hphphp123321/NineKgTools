@@ -191,14 +191,10 @@ public class OpenaiService
         }
     }
 
-    public async Task<List<double>?>? Embed(string text, CancellationToken cancellationToken = default)
+    internal async Task<List<double>> EmbedAsync(string text, CancellationToken cancellationToken)
     {
-        if (_openAiService == null)
-        {
-            return null;
-        }
-
         cancellationToken.ThrowIfCancellationRequested();
+        if (_openAiService == null) throw new InvalidOperationException("未配置嵌入服务。");
 
         var result = await _openAiService.Embeddings.CreateEmbedding(
             new EmbeddingCreateRequest
@@ -206,60 +202,13 @@ public class OpenaiService
                 Input = text,
                 Model = Betalgo.Ranul.OpenAI.ObjectModels.Models.TextEmbeddingAdaV2
             },
-            cancellationToken: cancellationToken
-        );
-
-        if (!result.Successful || result.Data.Count == 0)
-        {
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                Log.Warning("OpenAI Embedding 返回空值, 错误信息: {ErrorMessage}", result.Error?.Message);
-            }
-            return null;
-        }
-
-        var data = result.Data.FirstOrDefault();
-        if (!result.Successful || data == null)
-        {
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                Log.Warning("OpenAI Embedding 返回空值, 错误信息: {ErrorMessage}", result.Error?.Message);
-            }
-            return null;
-        }
-
-        return data.Embedding;
-    }
-
-    public async Task<List<List<double>>?>? Embed(List<string> texts, CancellationToken cancellationToken = default)
-    {
-        if (_openAiService == null)
-        {
-            return null;
-        }
+            cancellationToken: cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
+        if (!result.Successful || result.Data is not [{ Embedding: { } values }])
+            throw new InvalidDataException("嵌入服务未返回单条有效结果。");
 
-        var result = await _openAiService.Embeddings.CreateEmbedding(
-            new EmbeddingCreateRequest
-            {
-                InputAsList = texts,
-                Model = Betalgo.Ranul.OpenAI.ObjectModels.Models.TextEmbeddingAdaV2,
-            },
-            cancellationToken: cancellationToken
-        );
-
-        var data = result.Data;
-        if (!result.Successful)
-        {
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                Log.Warning("OpenAI Embedding 返回空值, 错误信息: {ErrorMessage}", result.Error?.Message);
-            }
-            return null;
-        }
-
-        return data.Select(x => x.Embedding).ToList();
+        return values;
     }
 
     /// <summary>

@@ -80,34 +80,41 @@ public partial class VectorService
         }
     }
 
-    /// <summary>
-    /// 测试连接
-    /// </summary>
-    public async Task<bool> TestConnectionAsync(CancellationToken cancellationToken = default)
+    private static async Task<List<VectorSearchResult<T>>> SearchAsync<T>(
+        SqliteCollection<string, T> collection, ReadOnlyMemory<float> query, int topK, double threshold,
+        CancellationToken ct) where T : BaseVector
     {
-        try
-        {
-            if (_tagCollection == null)
-            {
-                await InitializeAsync(cancellationToken);
-            }
+        ct.ThrowIfCancellationRequested();
+        if (!VectorEmbeddingService.IsUsable(query.Span)) throw new ArgumentException("查询向量无效。", nameof(query));
 
-            var exists = await _tagCollection!.CollectionExistsAsync(cancellationToken);
-            return true;
-        }
-        catch (Exception ex)
+        var options = new Microsoft.Extensions.VectorData.VectorSearchOptions<T> { VectorProperty = r => r.Embedding };
+        var results = new List<VectorSearchResult<T>>();
+        await foreach (var hit in collection.SearchAsync(query, topK, options, ct))
         {
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                Log.Error(ex, "测试向量数据库连接失败");
-            }
-            return false;
+            ct.ThrowIfCancellationRequested();
+            // sqlite-vec 的 cosine 表返回距离。相同向量的距离是 0，相似度是 1。
+            if (hit.Score is not double distance || !double.IsFinite(distance)) continue;
+            var similarity = Math.Clamp(1 - distance, -1, 1);
+            if (similarity >= threshold) results.Add(new(hit.Record, similarity));
         }
+        return results;
     }
 
-    private string GenerateId(string prefix)
+    // 慢请求返回后在写锁内核对主库，避免覆盖更晚的编辑或恢复已删除的记录。
+    private async Task<bool> PublishAsync<T>(SqliteCollection<string, T> collection, T record,
+        Func<Task<bool>> isCurrent, CancellationToken ct) where T : BaseVector
     {
-        return $"{prefix.ToLower()}_{Guid.NewGuid():N}";
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            if (!await isCurrent()) return false;
+            await collection.UpsertAsync(record, cancellationToken: ct);
+            return true;
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
     }
 
     private string EnsureAbsolutePath(string connectionString)

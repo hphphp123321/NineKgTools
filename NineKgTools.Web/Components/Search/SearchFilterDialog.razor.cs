@@ -4,6 +4,7 @@ using NineKgTools.Components.Medias;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Search;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Categories;
 using NineKgTools.Core.Services.Tags;
@@ -13,6 +14,7 @@ namespace NineKgTools.Components.Search;
 
 public partial class SearchFilterDialog : ComponentBase
 {
+    [Inject] private Config Config { get; set; } = null!;
     [Inject] protected ScopedOperation<TagService> TagService { get; set; } = null!;
     [Inject] protected IDialogService DialogService { get; set; } = null!;
     [CascadingParameter] IMudDialogInstance MudDialog { get; set; } = null!;
@@ -26,7 +28,6 @@ public partial class SearchFilterDialog : ComponentBase
     protected List<Category> _selectedCategories = new();
     protected bool _onlyTopCategory = false;
     protected TopCategory _selectedTopCategory = TopCategory.Unknown;
-    protected FilterMode _categoryFilterMode = FilterMode.Union;
 
     // 标签相关
     protected List<Tag> _selectedTags = new();
@@ -40,7 +41,7 @@ public partial class SearchFilterDialog : ComponentBase
     protected override async Task OnInitializedAsync()
     {
         // 复制初始选项
-        CurrentOptions = CloneOptions(InitialOptions);
+        CurrentOptions = InitialOptions.Copy();
 
         // 从选项中恢复UI状态
         await RestoreUIFromOptions();
@@ -95,7 +96,7 @@ public partial class SearchFilterDialog : ComponentBase
         var dialog = await DialogService.ShowAsync<CategorySelectorDialog>("选择分类", parameters, options);
         var result = await dialog.Result;
 
-        if (!result.Canceled && result.Data is CategoryFilterResult categoryResult)
+        if (result is { Canceled: false } && result.Data is CategoryFilterResult categoryResult)
         {
             _onlyTopCategory = categoryResult.OnlyTopCategory;
             _selectedTopCategory = categoryResult.SelectedTopCategory;
@@ -245,19 +246,12 @@ public partial class SearchFilterDialog : ComponentBase
     /// </summary>
     protected void ResetFilters()
     {
-        CurrentOptions = new GlobalSearchOptions
-        {
-            EntityTypes = SearchEntityTypes.All,
-            EnableVectorSearch = false,
-            MaxResultsPerType = 20,
-            MinRelevanceScore = 0.3
-        };
+        CurrentOptions = new GlobalSearchOptions();
 
         // 清除分类筛选
         _selectedCategories.Clear();
         _onlyTopCategory = false;
         _selectedTopCategory = TopCategory.Unknown;
-        _categoryFilterMode = FilterMode.Union;
 
         // 清除标签筛选
         _selectedTags.Clear();
@@ -297,7 +291,6 @@ public partial class SearchFilterDialog : ComponentBase
                 CurrentOptions.CategoryFilter = new CategoryFilter
                 {
                     CategoryIds = categoryIds,
-                    Mode = FilterMode.Union // 按顶级分类筛选时使用 Union 模式
                 };
             }
             else
@@ -310,7 +303,6 @@ public partial class SearchFilterDialog : ComponentBase
             CurrentOptions.CategoryFilter = new CategoryFilter
             {
                 CategoryIds = _selectedCategories.Select(c => c.Id).ToList(),
-                Mode = _categoryFilterMode
             };
         }
         else
@@ -384,7 +376,6 @@ public partial class SearchFilterDialog : ComponentBase
                     _selectedCategories = categories;
                 }
 
-                _categoryFilterMode = CurrentOptions.CategoryFilter.Mode;
             }
         }
 
@@ -408,35 +399,5 @@ public partial class SearchFilterDialog : ComponentBase
             _minRating = CurrentOptions.RatingFilter.MinRating;
             _maxRating = CurrentOptions.RatingFilter.MaxRating;
         }
-    }
-
-    /// <summary>
-    /// 克隆搜索选项
-    /// </summary>
-    protected GlobalSearchOptions CloneOptions(GlobalSearchOptions source)
-    {
-        return new GlobalSearchOptions
-        {
-            Query = source.Query,
-            EnableVectorSearch = source.EnableVectorSearch,
-            EntityTypes = source.EntityTypes,
-            MaxResultsPerType = source.MaxResultsPerType,
-            MinRelevanceScore = source.MinRelevanceScore,
-            CategoryFilter = source.CategoryFilter != null ? new CategoryFilter
-            {
-                CategoryIds = source.CategoryFilter.CategoryIds.ToList(),
-                Mode = source.CategoryFilter.Mode
-            } : null,
-            TagFilter = source.TagFilter != null ? new TagFilter
-            {
-                TagIds = source.TagFilter.TagIds.ToList(),
-                Mode = source.TagFilter.Mode
-            } : null,
-            RatingFilter = source.RatingFilter != null ? new RatingFilter
-            {
-                MinRating = source.RatingFilter.MinRating,
-                MaxRating = source.RatingFilter.MaxRating
-            } : null
-        };
     }
 }

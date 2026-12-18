@@ -1,5 +1,3 @@
-using System.Collections.Generic;
-
 namespace NineKgTools.Core.Models.Search;
 
 /// <summary>
@@ -27,10 +25,7 @@ public class SearchResultItem<T>
     /// </summary>
     public string? MatchDetails { get; set; }
     
-    /// <summary>
-    /// 高亮文本片段
-    /// </summary>
-    public List<HighlightSnippet> Highlights { get; set; } = new();
+    public SearchHighlight? Highlight { get; set; }
 }
 
 /// <summary>
@@ -69,23 +64,5 @@ public enum SearchMatchType
     Description
 }
 
-/// <summary>
-/// 高亮文本片段
-/// </summary>
-public class HighlightSnippet
-{
-    /// <summary>
-    /// 字段名
-    /// </summary>
-    public string FieldName { get; set; } = string.Empty;
-    
-    /// <summary>
-    /// 高亮文本（包含HTML标记）
-    /// </summary>
-    public string HighlightedText { get; set; } = string.Empty;
-    
-    /// <summary>
-    /// 原始文本
-    /// </summary>
-    public string OriginalText { get; set; } = string.Empty;
-}
+/// <summary>标题或名称中命中关键词的位置。界面负责渲染文本。</summary>
+public readonly record struct SearchHighlight(int Start, int Length);

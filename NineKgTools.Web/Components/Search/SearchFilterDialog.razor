@@ -112,20 +112,6 @@
                                 }
                             </div>
 
-                            <!-- 分类筛选模式 -->
-                            @if (_selectedCategories.Count > 1)
-                            {
-                                <div class="mt-2">
-                                    <MudRadioGroup T="FilterMode" @bind-Value="_categoryFilterMode">
-                                        <MudRadio Value="FilterMode.Union" Color="Color.Primary">
-                                            满足任一分类 (或)
-                                        </MudRadio>
-                                        <MudRadio Value="FilterMode.Intersection" Color="Color.Primary">
-                                            同时满足所有分类 (与)
-                                        </MudRadio>
-                                    </MudRadioGroup>
-                                </div>
-                            }
                         }
                     </div>
                 }
@@ -221,19 +207,21 @@
             <div class="filter-section mb-4">
                 <MudText Typo="Typo.subtitle1" Class="mb-2">搜索设置</MudText>
                 <MudNumericField T="int"
-                                @bind-Value="CurrentOptions.MaxResultsPerType"
+                                @bind-Value:get="CurrentOptions.MaxResultsPerType ?? Config.Search.DefaultMaxResultsPerType"
+                                @bind-Value:set="v => CurrentOptions.MaxResultsPerType = v"
                                 Label="每类型最大结果数"
                                 Variant="Variant.Outlined"
                                 Min="1"
                                 Max="100"
                                 Class="mb-2" />
                 <MudSlider T="double"
-                          @bind-Value="CurrentOptions.MinRelevanceScore"
+                          @bind-Value:get="CurrentOptions.MinRelevanceScore ?? Config.Search.DefaultMinRelevanceScore"
+                          @bind-Value:set="v => CurrentOptions.MinRelevanceScore = v"
                           Min="0.0"
                           Max="1.0"
                           Step="0.05"
                           Color="Color.Primary">
-                    最小相关性: @CurrentOptions.MinRelevanceScore.ToString("P0")
+                    最小相关性: @((CurrentOptions.MinRelevanceScore ?? Config.Search.DefaultMinRelevanceScore).ToString("P0"))
                 </MudSlider>
             </div>
         </div>

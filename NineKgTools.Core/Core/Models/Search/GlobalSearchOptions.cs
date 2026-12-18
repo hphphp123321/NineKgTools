@@ -1,13 +1,12 @@
 using System;
 using System.Collections.Generic;
-using System.Threading;
 
 namespace NineKgTools.Core.Models.Search;
 
 /// <summary>
 /// 全局搜索选项
 /// </summary>
-public class GlobalSearchOptions
+public sealed record GlobalSearchOptions
 {
     /// <summary>
     /// 搜索关键词
@@ -42,17 +41,19 @@ public class GlobalSearchOptions
     /// <summary>
     /// 每种类型的最大结果数
     /// </summary>
-    public int MaxResultsPerType { get; set; } = 20;
+    public int? MaxResultsPerType { get; set; }
     
     /// <summary>
     /// 最小相关性分数阈值
     /// </summary>
-    public double MinRelevanceScore { get; set; } = 0.3;
+    public double? MinRelevanceScore { get; set; }
     
-    /// <summary>
-    /// 搜索取消令牌
-    /// </summary>
-    public CancellationToken CancellationToken { get; set; }
+    public GlobalSearchOptions Copy() => this with
+    {
+        CategoryFilter = CategoryFilter == null ? null : CategoryFilter with { CategoryIds = [.. CategoryFilter.CategoryIds] },
+        TagFilter = TagFilter == null ? null : TagFilter with { TagIds = [.. TagFilter.TagIds] },
+        RatingFilter = RatingFilter == null ? null : RatingFilter with { }
+    };
 }
 
 /// <summary>
@@ -72,16 +73,15 @@ public enum SearchEntityTypes
 /// <summary>
 /// 分类过滤器
 /// </summary>
-public class CategoryFilter
+public sealed record CategoryFilter
 {
     public List<int> CategoryIds { get; set; } = new();
-    public FilterMode Mode { get; set; } = FilterMode.Union;
 }
 
 /// <summary>
 /// 标签过滤器
 /// </summary>
-public class TagFilter
+public sealed record TagFilter
 {
     public List<int> TagIds { get; set; } = new();
     public FilterMode Mode { get; set; } = FilterMode.Union;
@@ -90,7 +90,7 @@ public class TagFilter
 /// <summary>
 /// 评分过滤器
 /// </summary>
-public class RatingFilter
+public sealed record RatingFilter
 {
     public float MinRating { get; set; } = 0;
     public float MaxRating { get; set; } = 10;

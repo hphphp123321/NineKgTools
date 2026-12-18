@@ -44,6 +44,40 @@ public partial class DesktopLifetimeTests(DesktopSession desktop) : IClassFixtur
         .With(new Avalonia.Media.FontManagerOptions { DefaultFamilyName = "avares://Avalonia.Fonts.Inter/Assets#Inter" });
 
     [Fact]
+    public Task SearchPageAndFlyout_KeepTextResultsWhenTheEndpointIsOffline() =>
+        RunDesktopAsync(async (root, folder, ct) =>
+        {
+            // 端口只绑定，不监听。故障请求留在本机，向量库创建在测试目录。
+            using var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+            socket.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+            var ai = root.GetRequiredService<Config>().Ai;
+            ai.UseAi = true;
+            ai.OpenAi.BaseDomain = $"http://127.0.0.1:{((System.Net.IPEndPoint)socket.LocalEndPoint!).Port}";
+            ai.OpenAi.ApiKey = "local-test";
+            ai.Vector.Db.ConnectionString = $"Data Source={Path.Combine(folder, "vectors.db")};Pooling=False";
+            var page = root.GetRequiredService<SearchResultViewModel>();
+            page.EnableVectorSearch = true;
+            page.Query = "演示音频 001";
+            await page.OnEnterAsync();
+            Assert.True(page.MediaCount > 0);
+            Assert.Null(page.ErrorMessage);
+            Assert.Contains("已按关键词搜索", page.SummaryText);
+            page.EnableVectorSearch = false;
+            await page.ExecuteSearchCommand.ExecuteAsync(null);
+            Assert.DoesNotContain("已按关键词搜索", page.SummaryText);
+            await page.OnLeaveAsync();
+
+            var flyout = root.GetRequiredService<GlobalSearchFlyoutViewModel>();
+            flyout.EnableVectorSearch = true;
+            flyout.Query = page.Query;
+            while (!flyout.HasAnyResults && !flyout.HasError) await Task.Delay(10, ct);
+            Assert.Null(flyout.ErrorMessage);
+            Assert.Contains("已按关键词搜索", flyout.SummaryText);
+            flyout.Query = "";
+            Assert.False(flyout.HasAnyResults);
+        });
+
+    [Fact]
     public Task DesktopHost_NavigationAndWindowsKeepStateWithoutHoldingAContext() =>
         RunDesktopAsync(ExerciseDesktopAsync);
 

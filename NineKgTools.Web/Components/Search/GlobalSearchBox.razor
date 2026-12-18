@@ -81,7 +81,9 @@
                                     <text>🔍 未找到结果</text>
                                 </MudText>
                                 <MudText Typo="Typo.body2" Color="Color.Secondary">
-                                    <text>尝试其他关键词或使用高级筛选</text>
+                                    @(_currentSearchResult?.Mode == SearchMode.TextFallback
+                                        ? "语义搜索暂不可用，已按关键词搜索"
+                                        : "尝试其他关键词或使用高级筛选")
                                 </MudText>
                             }
                         </MudCardContent>

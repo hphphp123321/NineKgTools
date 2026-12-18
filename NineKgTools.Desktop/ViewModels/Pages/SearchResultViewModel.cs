@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Search;
-using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Search;
 using NineKgTools.Desktop.Services;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,7 +16,7 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 /// </summary>
 public partial class SearchResultViewModel : PageViewModelBase
 {
-    private readonly ScopedOperation<GlobalSearchService> _searchService;
+    private readonly GlobalSearchService _searchService;
     private readonly ImageCacheService _imageCache;
     private CancellationTokenSource? _searchCts;
 
@@ -70,13 +69,14 @@ public partial class SearchResultViewModel : PageViewModelBase
     private int _circleCount;
 
     public bool HasAnyResults => MediaCount + TagCount + CreatorCount + CircleCount > 0;
+    private string _searchNotice = "";
     public string SummaryText => HasSearched
         ? (HasAnyResults
-            ? $"共 {MediaCount + TagCount + CreatorCount + CircleCount} 条结果 · {ElapsedMs}ms"
-            : $"未找到匹配 · {ElapsedMs}ms")
+            ? $"共 {MediaCount + TagCount + CreatorCount + CircleCount} 条结果 · {ElapsedMs}ms{_searchNotice}"
+            : $"未找到匹配 · {ElapsedMs}ms{_searchNotice}")
         : "";
 
-    public SearchResultViewModel(ScopedOperation<GlobalSearchService> searchService, ImageCacheService imageCache)
+    public SearchResultViewModel(GlobalSearchService searchService, ImageCacheService imageCache)
     {
         _searchService = searchService;
         _imageCache = imageCache;
@@ -95,6 +95,7 @@ public partial class SearchResultViewModel : PageViewModelBase
     {
         _searchCts?.Cancel();
         _searchCts = null;
+        IsLoading = false;
         return Task.CompletedTask;
     }
 
@@ -109,8 +110,9 @@ public partial class SearchResultViewModel : PageViewModelBase
         }
 
         _searchCts?.Cancel();
-        _searchCts = new CancellationTokenSource();
-        var token = _searchCts.Token;
+        using var source = new CancellationTokenSource();
+        _searchCts = source;
+        var token = source.Token;
 
         IsLoading = true;
         ErrorMessage = null;
@@ -125,8 +127,10 @@ public partial class SearchResultViewModel : PageViewModelBase
                 EnableVectorSearch = EnableVectorSearch,
             };
 
-            var result = await _searchService.RunAsync(service => service.SearchAsync(options, token));
+            var result = await _searchService.SearchAsync(options, token);
 
+            if (token.IsCancellationRequested) return;
+            _searchNotice = result.Mode == SearchMode.TextFallback ? " · 语义搜索暂不可用，已按关键词搜索" : "";
             ElapsedMs = result.ElapsedMilliseconds;
             ErrorMessage = string.IsNullOrEmpty(result.ErrorMessage) ? null : result.ErrorMessage;
 
@@ -165,7 +169,11 @@ public partial class SearchResultViewModel : PageViewModelBase
         }
         finally
         {
-            IsLoading = false;
+            if (_searchCts == source)
+            {
+                _searchCts = null;
+                IsLoading = false;
+            }
         }
     }
 

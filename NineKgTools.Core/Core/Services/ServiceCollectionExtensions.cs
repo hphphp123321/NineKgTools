@@ -1,5 +1,6 @@
 ﻿using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
+using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Services.AI;
 using NineKgTools.Core.Services.Cache;
 using NineKgTools.Core.Services.Categories;
@@ -81,7 +82,7 @@ public static class ServiceCollectionExtensions
             {
                 var openaiService = provider.GetRequiredService<OpenaiService>();
                 var cache = provider.GetRequiredService<IMemoryCache>();
-                return new VectorEmbeddingService(openaiService, cache, config.Ai.Vector.Db);
+                return new VectorEmbeddingService(openaiService, cache, config);
             }
             return null;
         });
@@ -103,6 +104,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<AudioMediaService>();
         services.AddScoped<TextMediaService>();
         services.AddScoped<MediaVectorIndex>();
+        services.AddScoped<TagVectorIndex>();
         services.AddScoped<MediaService>();
         services.AddScoped<PendingIdentificationService>();
         services.AddSingleton<PendingBatchService>();
@@ -130,10 +132,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<OpenaiService>();
         
         // 添加搜索服务
-        services.AddScoped<GlobalSearchService>();
-        services.AddScoped(sp => new CancellableSearchManager(sp.GetRequiredService<Config>().Search));
-        services.AddSingleton(sp => new SearchCacheManager(
-            sp.GetRequiredService<IMemoryCache>(), sp.GetRequiredService<Config>().Search));
+        services.AddSingleton<GlobalSearchService>();
+        services.AddSingleton<SearchCacheManager>();
         
         // 添加识别缓存服务
         services.AddSingleton<IdentificationCacheService>();
@@ -152,7 +152,8 @@ public static class ServiceCollectionExtensions
     
     public static async Task<IServiceProvider> InitNineKgToolsService(this IServiceProvider services)
     {
-        await services.GetRequiredService<TagService>().InitializeTagsDbFromYaml();
+        await TagCatalog.SeedAsync(services.GetRequiredService<MediaDbContext>());
+        await services.GetRequiredService<TagVectorIndex>().InitializeAsync();
         await services.GetRequiredService<CategoryService>().InitializeCategoriesDb();
         await services.GetRequiredService<FavoriteService>().InitializeFavoritesDb();
         
@@ -177,24 +178,6 @@ public static class ServiceCollectionExtensions
         
         Log.Debug("已注册识别网站 {Websites}", services.GetRequiredService<WebsiteService>().Catalog.Names);
         
-        // 预热搜索索引（如果启用）
-        if (config.Search?.EnableGlobalSearch == true)
-        {
-            var searchService = services.GetService<GlobalSearchService>();
-            if (searchService != null)
-            {
-                try
-                {
-                    await searchService.WarmupSearchIndexAsync();
-                    Log.Information("搜索索引预热成功");
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning(ex, "搜索索引预热失败");
-                }
-            }
-        }
-
         return services;
     }
 

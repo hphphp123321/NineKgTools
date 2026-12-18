@@ -1,9 +1,5 @@
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
@@ -16,47 +12,14 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tasks.ScheduledTasks;
 using NineKgTools.Core.Services.Vectors;
-using System.Net;
-using System.Text.Json;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
-public class MediaVectorRecoveryTests : LibraryFixture
+public class MediaVectorRecoveryTests : VectorLibraryFixture
 {
     private ScopedOperation<MediaService> Library => Root.GetRequiredService<ScopedOperation<MediaService>>();
     private ScopedOperation<MediaDbContext> Database => Root.GetRequiredService<ScopedOperation<MediaDbContext>>();
     private VectorService Vectors => Root.GetRequiredService<VectorService>();
-    private int _requests;
-
-    // 只替换网络端点。嵌入服务、缓存和 sqlite-vec 的读写均走生产路径。
-    private async Task<WebApplication> StartAsync(Func<string, Task<float[]>> respond)
-    {
-        var builder = WebApplication.CreateSlimBuilder();
-        builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0));
-        var app = builder.Build();
-        app.MapPost("/v1/embeddings", async (JsonElement body) =>
-        {
-            Interlocked.Increment(ref _requests);
-            var values = await respond(body.GetProperty("input").ToString());
-            return Results.Json(new { data = new[] { new { index = 0, embedding = values } } });
-        });
-        await app.StartAsync();
-        var ai = Root.GetRequiredService<Config>().Ai;
-        ai.UseAi = true;
-        ai.OpenAi.ApiKey = "local-test";
-        ai.OpenAi.BaseDomain = app.Urls.Single();
-        ai.Vector.Db.ConnectionString = $"Data Source={Path.Combine(Folder, "vectors.db")};Pooling=False";
-        return app;
-    }
-
-    private static float[] Valid()
-    {
-        var values = new float[1536];
-        values[0] = 1;
-        return values;
-    }
-
     private Task<TaskResult> SyncAsync(CancellationToken ct = default) =>
         Root.GetRequiredService<ScopedOperation<MediaVectorSyncTask>>().RunAsync(task =>
         {
@@ -69,10 +32,10 @@ public class MediaVectorRecoveryTests : LibraryFixture
     public async Task FailedSaveOfVector_RebuildsMissingAndStaleRecordsWithoutReplayingImport()
     {
         var offline = true;
-        await using var server = await StartAsync(_ => Task.FromResult(offline ? new float[1536] : Valid()));
+        await using var server = await StartAsync((_, _) => Task.FromResult(offline ? new float[1536] : Valid()));
         var album = Audio("track.mp3", "Old title", favorite: true);
         await SaveAsync(album);
-        Assert.Equal(1, _requests);
+        Assert.Equal(1, Requests);
         Assert.Null(await Vectors.GetMediaVectorByMediaIdAsync(album.Id));
         var time = await Database.RunAsync(db => db.MediaFavorites.Select(f => f.CreatedTime).SingleAsync());
         var failed = await SyncAsync();
@@ -97,12 +60,12 @@ public class MediaVectorRecoveryTests : LibraryFixture
         Assert.Equal("Changed title", updated!.MediaTitle);
         Assert.Equal($"media_{album.Id}", updated.Id);
 
-        var before = _requests;
+        var before = Requests;
         Assert.Equal(0, (await SyncAsync()).ProcessedItems);
         saved.Draft.Rating = 4;
         await Library.SaveEditAsync(saved);
         Assert.Equal(4, (await Vectors.GetMediaVectorByMediaIdAsync(album.Id))!.Rating);
-        Assert.Equal(before, _requests);
+        Assert.Equal(before, Requests);
         Assert.Equal(time, await Database.RunAsync(db => db.MediaFavorites.Select(f => f.CreatedTime).SingleAsync()));
         Assert.Equal(1, await Database.RunAsync(db => db.Medias.CountAsync()));
         Assert.Equal(1, await Database.RunAsync(db => db.MediaSources.CountAsync()));
@@ -112,12 +75,12 @@ public class MediaVectorRecoveryTests : LibraryFixture
     [Fact]
     public async Task ExistingZeroVectorAndCacheOnlyImport_AreRepairedBySyncInSeparateBatches()
     {
-        await using var server = await StartAsync(_ => Task.FromResult(Valid()));
+        await using var server = await StartAsync((_, _) => Task.FromResult(Valid()));
         var album = Audio("track.mp3", "First");
         await SaveAsync(album);
         var record = (await Vectors.GetMediaVectorByMediaIdAsync(album.Id))!;
         record.Embedding = new float[1536];
-        await Vectors.UpdateMediaVectorAsync(record);
+        Assert.True(await Vectors.PublishMediaAsync(record, () => Task.FromResult(true), CancellationToken.None));
 
         SeedCache(AudioWork("Second", "123"));
         var second = await Root.GetRequiredService<ScopedOperation<FilesService>>().RunAsync(async files =>
@@ -128,7 +91,7 @@ public class MediaVectorRecoveryTests : LibraryFixture
             });
             return await files.CommitAsync(preview.Draft!);
         });
-        Assert.Equal(1, _requests);
+        Assert.Equal(1, Requests);
         Assert.Null(await Vectors.GetMediaVectorByMediaIdAsync(second));
         var result = await SyncAsync();
         Assert.True(result.Success);
@@ -144,7 +107,7 @@ public class MediaVectorRecoveryTests : LibraryFixture
     [Fact]
     public async Task FailedDelete_KeepsTheVectorUntilTheMediaIsActuallyRemoved()
     {
-        await using var server = await StartAsync(_ => Task.FromResult(Valid()));
+        await using var server = await StartAsync((_, _) => Task.FromResult(Valid()));
         var album = Audio("keep.mp3", "Keep");
         await SaveAsync(album);
         await Database.RunAsync(db => db.Database.ExecuteSqlRawAsync("""
@@ -166,7 +129,7 @@ public class MediaVectorRecoveryTests : LibraryFixture
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var server = await StartAsync(async text =>
+        await using var server = await StartAsync(async (text, _) =>
         {
             if (text.Contains("Slow title"))
             {

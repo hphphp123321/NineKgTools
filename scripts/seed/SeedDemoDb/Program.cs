@@ -77,7 +77,7 @@ var options = new DbContextOptionsBuilder<MediaDbContext>()
 await using var db = new MediaDbContext(options);
 await MediaDbContextMigrator.EnsureSchemaAsync(db);
 
-await new TagService(db).InitializeTagsDbFromYaml();
+await TagCatalog.SeedAsync(db);
 await new CategoryService(db).InitializeCategoriesDb();
 await new FavoriteService(db).InitializeFavoritesDb();
 

@@ -56,14 +56,18 @@ public sealed class MediaVectorIndex(MediaDbContext db, Config config, SearchCac
         if (store == null) throw new InvalidOperationException("媒体向量库不可用。");
         var next = Describe(media);
         var previous = await store.GetMediaVectorByMediaIdAsync(media.Id, ct);
-        if (!force && previous?.Embedding is { } existing && Valid(existing))
+        if (!force && previous?.Embedding is { } existing && VectorEmbeddingService.IsUsable(existing.Span))
         {
             if (previous.HasSameData(next)) return MediaSyncResult.Current;
             // 只改评分、发布日期等非文本字段时，可以复用原嵌入。
             if (previous.Text == next.Text) next.Embedding = existing;
         }
 
-        next.Embedding ??= await GenerateAsync(next.Text, ct);
+        if (next.Embedding == null)
+        {
+            if (embeddings == null) throw new InvalidOperationException("媒体向量生成服务不可用。");
+            next.Embedding = await embeddings.GenerateEmbeddingAsync(next.Text, ct);
+        }
         async Task<bool> IsCurrent()
         {
             var latest = await Records.SingleOrDefaultAsync(m => m.Id == media.Id, ct);
@@ -73,25 +77,6 @@ public sealed class MediaVectorIndex(MediaDbContext db, Config config, SearchCac
         if (!await store.PublishMediaAsync(next, IsCurrent, ct)) return MediaSyncResult.Changed;
         searches.ClearAll();
         return previous == null ? MediaSyncResult.Added : MediaSyncResult.Updated;
-    }
-
-    internal async Task<MediaVector> CreateAsync(MediaBase media, CancellationToken ct)
-    {
-        var vector = Describe(media);
-        vector.Embedding = await GenerateAsync(vector.Text, ct);
-        return vector;
-    }
-
-    private static bool Valid(ReadOnlyMemory<float> values) =>
-        VectorEmbeddingService.IsUsable(values.Span, BaseVector.Dimensions);
-
-    private async Task<ReadOnlyMemory<float>> GenerateAsync(string text, CancellationToken ct)
-    {
-        if (embeddings == null) throw new InvalidOperationException("媒体向量生成服务不可用。");
-        var embedding = await embeddings.GenerateEmbeddingAsync(text, ct);
-        ct.ThrowIfCancellationRequested();
-        if (!Valid(embedding)) throw new InvalidOperationException("生成的媒体向量为空、维度错误或包含无效数值。");
-        return embedding;
     }
 
     private static MediaVector Describe(MediaBase media) => new()

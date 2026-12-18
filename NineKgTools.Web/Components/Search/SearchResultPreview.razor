@@ -17,12 +17,16 @@
                         Icon="@Icons.Material.Filled.Speed" Variant="Variant.Filled">
                     @SearchResult.ElapsedMilliseconds ms
                 </MudChip>
-                @if (SearchResult.UsedVectorSearch)
+                @if (SearchResult.Mode == SearchMode.Hybrid)
                 {
                     <MudChip T="string" Size="Size.Small" Color="Color.Info" 
                             Icon="@Icons.Material.Filled.Psychology" Variant="Variant.Filled">
                         AI语义搜索
                     </MudChip>
+                }
+                else if (SearchResult.Mode == SearchMode.TextFallback)
+                {
+                    <MudText Typo="Typo.caption">语义搜索暂不可用，已按关键词搜索</MudText>
                 }
             </div>
         </MudContainer>
@@ -60,7 +64,7 @@
                                         </div>
                                         <div class="flex-grow-1">
                                             <MudLink Typo="Typo.subtitle1" Class="font-weight-bold mb-1" Href="@item.Entity.GetMediaLink()">
-                                                @((MarkupString)GetHighlightedText(item.Entity.Title, item.Highlights))
+                                                @Highlight(item.Entity.Title, item.Highlight)
                                             </MudLink>
                                             <div class="d-flex align-center gap-2 mb-2">
                                                 <MudIcon Icon="@Icons.Material.Filled.Category" Size="Size.Small" Color="Color.Secondary" />
@@ -119,7 +123,7 @@
                                                    Size="Size.Small" 
                                                    Color="Color.Secondary" />
                                             <MudLink Typo="Typo.body2" Class="font-weight-medium" Href="@item.Entity.GetTagLink()">
-                                                @((MarkupString)GetHighlightedText(item.Entity.Name, item.Highlights))
+                                                @Highlight(item.Entity.Name, item.Highlight)
                                             </MudLink>
                                             <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Filled">
                                                 @item.RelevanceScore.ToString("P0")
@@ -167,7 +171,7 @@
                                         </MudAvatar>
                                         <div class="flex-grow-1">
                                             <MudText Typo="Typo.subtitle1" Class="font-weight-bold mb-1">
-                                                @((MarkupString)GetHighlightedText(item.Entity.Name, item.Highlights))
+                                                @Highlight(item.Entity.Name, item.Highlight)
                                             </MudText>
                                             <div class="d-flex align-center gap-2">
                                                 <MudChip T="string" Size="Size.Small" Color="@GetMatchTypeColor(item.MatchType)" Variant="Variant.Outlined">
@@ -220,7 +224,7 @@
                                         </MudAvatar>
                                         <div class="flex-grow-1">
                                             <MudText Typo="Typo.subtitle1" Class="font-weight-bold mb-1">
-                                                @((MarkupString)GetHighlightedText(item.Entity.Name, item.Highlights))
+                                                @Highlight(item.Entity.Name, item.Highlight)
                                             </MudText>
                                             <div class="d-flex align-center gap-2">
                                                 <MudChip T="string" Size="Size.Small" Color="@GetMatchTypeColor(item.MatchType)" Variant="Variant.Outlined">

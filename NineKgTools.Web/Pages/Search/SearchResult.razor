@@ -24,7 +24,7 @@
                             @if (_searchResult.TotalCount > 0)
                             {
                                 <span>找到 @_searchResult.TotalCount 个结果，耗时 @_searchResult.ElapsedMilliseconds ms</span>
-                                @if (_searchResult.UsedVectorSearch)
+                                @if (_searchResult.Mode == SearchMode.Hybrid)
                                 {
                                     <MudChip T="string" Size="Size.Small" Color="Color.Info"
                                             Icon="@Icons.Material.Filled.Psychology"
@@ -36,6 +36,10 @@
                             else
                             {
                                 <span>未找到相关结果</span>
+                            }
+                            @if (_searchResult.Mode == SearchMode.TextFallback)
+                            {
+                                <span class="ml-2">语义搜索暂不可用，已按关键词搜索</span>
                             }
                         }
                         else if (_isLoading)
@@ -94,6 +98,7 @@
                     
                     <MudSwitch T="bool" 
                               @bind-Value="_searchOptions.EnableVectorSearch"
+                              @bind-Value:after="SearchOptionsChanged"
                               Label="AI语义搜索"
                               Color="Color.Info"
                               Class="ml-3" />
@@ -214,9 +219,15 @@
                             </CardHeaderContent>
                         </MudCardHeader>
                         <MudCardContent>
-                            <MediaGrid Medias="@_searchResult.MediaResults.Select(r => r.Entity).ToList()"
-                                      Simple="false"
-                                      ShowEmptyState="false" />
+                            <MediaGrid @key="_mediaPage"
+                                       MediaIds="@_searchResult.MediaResults.Skip((_mediaPage - 1) * MediaPageSize).Take(MediaPageSize).Select(r => r.Entity.Id)"
+                                       Simple="false"
+                                       ShowEmptyState="false" />
+                            @if (MediaPageCount > 1)
+                            {
+                                <MudPagination Class="d-flex justify-center mt-4" Count="@MediaPageCount"
+                                               @bind-Selected="_mediaPage" Color="Color.Primary" />
+                            }
                         </MudCardContent>
                     </MudCard>
                 </MudItem>

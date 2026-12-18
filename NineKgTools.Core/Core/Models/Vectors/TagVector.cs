@@ -14,15 +14,6 @@ public class TagVector : BaseVector
     public int TagId { get; set; }
 
     /// <summary>
-    /// 标签名称（使用基类的Text存储）
-    /// </summary>
-    public string TagName
-    {
-        get => Text;
-        set => Text = value;
-    }
-
-    /// <summary>
     /// 标签描述
     /// </summary>
     [VectorStoreData]

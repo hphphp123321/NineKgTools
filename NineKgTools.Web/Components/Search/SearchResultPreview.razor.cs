@@ -4,6 +4,7 @@ using MudBlazor;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Search;
 using NineKgTools.Utils;
+using NineKgTools.Core.Services.Configs;
 
 namespace NineKgTools.Components.Search;
 
@@ -29,18 +30,27 @@ public partial class SearchResultPreview : ComponentBase
         return StaticStrings.ImageNotFound;
     }
     
-    /// <summary>
-    /// 获取高亮文本
-    /// </summary>
-    protected string GetHighlightedText(string originalText, List<HighlightSnippet> highlights)
+    [Inject] private Config Config { get; set; } = null!;
+
+    private RenderFragment Highlight(string text, SearchHighlight? highlight) => builder =>
     {
-        if (highlights == null || !highlights.Any())
-            return originalText;
-        
-        var highlightText = highlights.FirstOrDefault(h => h.HighlightedText != null)?.HighlightedText;
-        return highlightText ?? originalText;
-    }
-    
+        if (highlight is not { } hit)
+        {
+            builder.AddContent(0, text);
+            return;
+        }
+
+        var element = Config.Search.TextSearch.HighlightTag switch
+        {
+            "<strong>" => "strong", "<em>" => "em", "<b>" => "b", "<i>" => "i", _ => "mark"
+        };
+        builder.AddContent(1, text[..hit.Start]);
+        builder.OpenElement(2, element);
+        builder.AddContent(3, text.Substring(hit.Start, hit.Length));
+        builder.CloseElement();
+        builder.AddContent(4, text[(hit.Start + hit.Length)..]);
+    };
+
     /// <summary>
     /// 获取匹配类型颜色
     /// </summary>

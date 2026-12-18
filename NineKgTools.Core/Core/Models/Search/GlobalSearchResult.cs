@@ -45,18 +45,17 @@ public class GlobalSearchResult
     public int TotalCount => MediaResults.Count + TagResults.Count + 
                              CircleResults.Count + CreatorResults.Count;
     
-    /// <summary>
-    /// 是否使用了向量搜索
-    /// </summary>
-    public bool UsedVectorSearch { get; set; }
-    
-    /// <summary>
-    /// 搜索是否被取消
-    /// </summary>
-    public bool WasCancelled { get; set; }
-    
+    public SearchMode Mode { get; init; }
+
     /// <summary>
     /// 错误信息（如果有）
     /// </summary>
     public string? ErrorMessage { get; set; }
+}
+
+public enum SearchMode
+{
+    Text,
+    Hybrid,
+    TextFallback
 }

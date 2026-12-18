@@ -1,12 +1,8 @@
-using System.Text.Json;
-using System.Web;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
-using Microsoft.AspNetCore.WebUtilities;
 using MudBlazor;
 using NineKgTools.Components.Search;
 using NineKgTools.Core.Models.Search;
-using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Search;
 using Serilog;
 
@@ -14,21 +10,17 @@ namespace NineKgTools.Pages.Search;
 
 public partial class SearchResult : ComponentBase, IDisposable
 {
-    [Inject] protected ScopedOperation<GlobalSearchService> GlobalSearchService { get; set; } = null!;
+    [Inject] protected GlobalSearchService GlobalSearchService { get; set; } = null!;
     [Inject] protected NavigationManager NavigationManager { get; set; } = null!;
     [Inject] protected IDialogService DialogService { get; set; } = null!;
     [Inject] protected ISnackbar Snackbar { get; set; } = null!;
     
     // 搜索状态
-    protected GlobalSearchOptions _searchOptions = new()
-    {
-        EntityTypes = SearchEntityTypes.All,
-        EnableVectorSearch = false,
-        MaxResultsPerType = 50,
-        MinRelevanceScore = 0.3
-    };
-    
+    protected GlobalSearchOptions _searchOptions = new();
     protected GlobalSearchResult? _searchResult;
+    private const int MediaPageSize = 24;
+    private int _mediaPage = 1;
+    private int MediaPageCount => ((_searchResult?.MediaResults.Count ?? 0) + MediaPageSize - 1) / MediaPageSize;
     protected string _currentQuery = string.Empty;
     protected bool _isLoading = false;
     protected string _errorMessage = string.Empty;
@@ -37,164 +29,37 @@ public partial class SearchResult : ComponentBase, IDisposable
     // 取消令牌
     private CancellationTokenSource? _searchCancellationTokenSource;
 
-    protected override async Task OnInitializedAsync()
+    // 在搜索页内使用顶部搜索框时，Blazor 会复用当前页面实例。
+    [SupplyParameterFromQuery(Name = "q")] private string? SearchTerm { get; set; }
+    private string? _lastUri;
+
+    protected override async Task OnParametersSetAsync()
     {
-        // 从URL参数解析搜索选项
-        ParseUrlParameters();
-        
-        // 如果有查询参数，执行搜索
-        if (!string.IsNullOrWhiteSpace(_searchOptions.Query))
+        // 预渲染和交互阶段使用不同组件实例。只有交互实例可以发出外部嵌入请求。
+        if (!RendererInfo.IsInteractive)
         {
-            _currentQuery = _searchOptions.Query;
+            _isLoading = !string.IsNullOrWhiteSpace(SearchTerm);
+            return;
+        }
+        if (_lastUri == NavigationManager.Uri) return;
+        _lastUri = NavigationManager.Uri;
+        _searchOptions = SearchUrl.Read(new Uri(_lastUri));
+        _currentQuery = _searchOptions.Query;
+        if (!string.IsNullOrWhiteSpace(_currentQuery))
             await ExecuteSearchInternal();
+        else
+        {
+            _searchCancellationTokenSource?.Cancel();
+            _errorMessage = string.Empty;
+            _searchResult = null;
         }
     }
 
-    /// <summary>
-    /// 从URL参数解析搜索选项
-    /// </summary>
-    protected void ParseUrlParameters()
+    private void UpdateUrlParameters()
     {
-        try
-        {
-            var uri = NavigationManager.ToAbsoluteUri(NavigationManager.Uri);
-            var queryParams = QueryHelpers.ParseQuery(uri.Query);
-            
-            // 解析查询关键词
-            if (queryParams.TryGetValue("q", out var query))
-            {
-                _searchOptions.Query = query.FirstOrDefault() ?? string.Empty;
-            }
-            
-            // 解析实体类型
-            if (queryParams.TryGetValue("types", out var types))
-            {
-                if (Enum.TryParse<SearchEntityTypes>(types.FirstOrDefault(), out var entityTypes))
-                {
-                    _searchOptions.EntityTypes = entityTypes;
-                }
-            }
-            
-            // 解析向量搜索开关
-            if (queryParams.TryGetValue("vector", out var vectorSearch))
-            {
-                if (bool.TryParse(vectorSearch.FirstOrDefault(), out var enableVector))
-                {
-                    _searchOptions.EnableVectorSearch = enableVector;
-                }
-            }
-            
-            // 解析最大结果数
-            if (queryParams.TryGetValue("limit", out var limit))
-            {
-                if (int.TryParse(limit.FirstOrDefault(), out var maxResults) && maxResults > 0)
-                {
-                    _searchOptions.MaxResultsPerType = Math.Min(maxResults, 100); // 限制最大值
-                }
-            }
-            
-            // 解析最小相关性分数
-            if (queryParams.TryGetValue("score", out var score))
-            {
-                if (double.TryParse(score.FirstOrDefault(), out var minScore) && minScore >= 0 && minScore <= 1)
-                {
-                    _searchOptions.MinRelevanceScore = minScore;
-                }
-            }
-            
-            // 解析复杂筛选器（JSON格式）
-            if (queryParams.TryGetValue("filters", out var filtersJson))
-            {
-                try
-                {
-                    var decodedFilters = HttpUtility.UrlDecode(filtersJson.FirstOrDefault());
-                    if (!string.IsNullOrEmpty(decodedFilters))
-                    {
-                        var filters = JsonSerializer.Deserialize<SearchFilters>(decodedFilters);
-                        ApplyFilters(filters);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning(ex, "解析搜索筛选器失败");
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "解析URL参数失败");
-        }
-    }
-
-    /// <summary>
-    /// 应用筛选器到搜索选项
-    /// </summary>
-    protected void ApplyFilters(SearchFilters? filters)
-    {
-        if (filters == null) return;
-        
-        _searchOptions.CategoryFilter = filters.CategoryFilter;
-        _searchOptions.TagFilter = filters.TagFilter;
-        _searchOptions.RatingFilter = filters.RatingFilter;
-    }
-
-    /// <summary>
-    /// 更新URL参数
-    /// </summary>
-    protected void UpdateUrlParameters()
-    {
-        try
-        {
-            var queryParams = new Dictionary<string, string?>();
-            
-            // 基本参数
-            if (!string.IsNullOrWhiteSpace(_searchOptions.Query))
-                queryParams["q"] = _searchOptions.Query;
-            
-            if (_searchOptions.EntityTypes != SearchEntityTypes.All)
-                queryParams["types"] = _searchOptions.EntityTypes.ToString();
-            
-            if (_searchOptions.EnableVectorSearch)
-                queryParams["vector"] = "true";
-            
-            if (_searchOptions.MaxResultsPerType != 50)
-                queryParams["limit"] = _searchOptions.MaxResultsPerType.ToString();
-            
-            if (_searchOptions.MinRelevanceScore != 0.3)
-                queryParams["score"] = _searchOptions.MinRelevanceScore.ToString("F2");
-            
-            // 复杂筛选器
-            var filters = new SearchFilters
-            {
-                CategoryFilter = _searchOptions.CategoryFilter,
-                TagFilter = _searchOptions.TagFilter,
-                RatingFilter = _searchOptions.RatingFilter
-            };
-            
-            if (HasActiveFilters(filters))
-            {
-                var filtersJson = JsonSerializer.Serialize(filters);
-                queryParams["filters"] = HttpUtility.UrlEncode(filtersJson);
-            }
-            
-            // 构建新URL
-            var newUri = QueryHelpers.AddQueryString("/search", queryParams);
-            NavigationManager.NavigateTo(newUri, replace: true);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "更新URL参数失败");
-        }
-    }
-
-    /// <summary>
-    /// 检查是否有活动的筛选器
-    /// </summary>
-    protected bool HasActiveFilters(SearchFilters filters)
-    {
-        return filters.CategoryFilter?.CategoryIds.Any() == true ||
-               filters.TagFilter?.TagIds.Any() == true ||
-               filters.RatingFilter != null;
+        var path = SearchUrl.Build(_searchOptions);
+        _lastUri = NavigationManager.ToAbsoluteUri(path).AbsoluteUri;
+        NavigationManager.NavigateTo(path, replace: true);
     }
 
     /// <summary>
@@ -219,50 +84,27 @@ public partial class SearchResult : ComponentBase, IDisposable
     protected async Task ExecuteSearchInternal()
     {
         if (_disposed) return;
-        
+        _searchCancellationTokenSource?.Cancel();
+        using var source = new CancellationTokenSource();
+        _searchCancellationTokenSource = source;
+        _isLoading = true;
+        _mediaPage = 1;
+        _errorMessage = string.Empty;
+        _searchResult = null;
         try
         {
-            // 取消之前的搜索
-            _searchCancellationTokenSource?.Cancel();
-            _searchCancellationTokenSource = new CancellationTokenSource();
-            
-            _isLoading = true;
-            _errorMessage = string.Empty;
-            _searchResult = null;
-            StateHasChanged();
-            
-            // 设置取消令牌
-            _searchOptions.CancellationToken = _searchCancellationTokenSource.Token;
-            
-            // 执行搜索
-            _searchResult = await GlobalSearchService.RunAsync(service => service.SearchAsync(_searchOptions));
-            
-            if (_searchResult.TotalCount == 0)
-            {
-                Snackbar.Add($"未找到与 \"{_searchOptions.Query}\" 相关的内容", Severity.Info);
-            }
-            else
-            {
-                Snackbar.Add($"找到 {_searchResult.TotalCount} 个结果", Severity.Success);
-            }
+            var result = await GlobalSearchService.SearchAsync(_searchOptions, source.Token);
+            if (source.IsCancellationRequested) return;
+            if (result.ErrorMessage != null) _errorMessage = result.ErrorMessage;
+            else _searchResult = result;
         }
-        catch (OperationCanceledException)
-        {
-            // 搜索被取消，不显示错误
-            Log.Information("搜索被取消: {Query}", _searchOptions.Query);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "搜索失败: {Query}", _searchOptions.Query);
-            _errorMessage = $"搜索失败: {ex.Message}";
-            Snackbar.Add(_errorMessage, Severity.Error);
-        }
+        catch (OperationCanceledException) when (source.IsCancellationRequested) { }
         finally
         {
-            if (!_disposed)
+            if (_searchCancellationTokenSource == source)
             {
+                _searchCancellationTokenSource = null;
                 _isLoading = false;
-                StateHasChanged();
             }
         }
     }
@@ -292,7 +134,7 @@ public partial class SearchResult : ComponentBase, IDisposable
     /// <summary>
     /// 切换实体类型
     /// </summary>
-    protected void ToggleEntityType(SearchEntityTypes entityType)
+    protected async Task ToggleEntityType(SearchEntityTypes entityType)
     {
         if (_searchOptions.EntityTypes.HasFlag(entityType))
         {
@@ -309,8 +151,7 @@ public partial class SearchResult : ComponentBase, IDisposable
             _searchOptions.EntityTypes = entityType;
         }
         
-        UpdateUrlParameters();
-        StateHasChanged();
+        await SearchOptionsChanged();
     }
 
     /// <summary>
@@ -319,6 +160,11 @@ public partial class SearchResult : ComponentBase, IDisposable
     protected async Task EnableVectorSearch()
     {
         _searchOptions.EnableVectorSearch = true;
+        await SearchOptionsChanged();
+    }
+
+    private async Task SearchOptionsChanged()
+    {
         UpdateUrlParameters();
         
         if (!string.IsNullOrWhiteSpace(_searchOptions.Query))
@@ -350,7 +196,7 @@ public partial class SearchResult : ComponentBase, IDisposable
             var dialog = await DialogService.ShowAsync<SearchFilterDialog>("搜索筛选", parameters, options);
             var result = await dialog.Result;
             
-            if (!result.Canceled && result.Data is GlobalSearchOptions newOptions && !_disposed)
+            if (result is { Canceled: false } && result.Data is GlobalSearchOptions newOptions && !_disposed)
             {
                 _searchOptions = newOptions;
                 _searchOptions.Query = _currentQuery; // 保持当前查询
@@ -416,17 +262,6 @@ public partial class SearchResult : ComponentBase, IDisposable
     {
         _disposed = true;
         _searchCancellationTokenSource?.Cancel();
-        _searchCancellationTokenSource?.Dispose();
         GC.SuppressFinalize(this);
     }
-}
-
-/// <summary>
-/// 搜索筛选器数据传输对象
-/// </summary>
-public class SearchFilters
-{
-    public CategoryFilter? CategoryFilter { get; set; }
-    public TagFilter? TagFilter { get; set; }
-    public RatingFilter? RatingFilter { get; set; }
 }

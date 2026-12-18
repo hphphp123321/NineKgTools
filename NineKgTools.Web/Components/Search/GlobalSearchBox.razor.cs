@@ -3,7 +3,6 @@ using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
 using MudBlazor;
 using NineKgTools.Core.Models.Search;
-using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Search;
 using Serilog;
 
@@ -11,7 +10,7 @@ namespace NineKgTools.Components.Search;
 
 public partial class GlobalSearchBox : ComponentBase, IDisposable
 {
-    [Inject] protected ScopedOperation<GlobalSearchService> GlobalSearchService { get; set; } = null!;
+    [Inject] protected GlobalSearchService GlobalSearchService { get; set; } = null!;
     [Inject] protected IJSRuntime JSRuntime { get; set; } = null!;
     [Inject] protected IDialogService DialogService { get; set; } = null!;
     [Inject] protected NavigationManager NavigationManager { get; set; } = null!;
@@ -31,16 +30,9 @@ public partial class GlobalSearchBox : ComponentBase, IDisposable
     
     // 搜索结果相关状态
     protected GlobalSearchResult? _currentSearchResult;
-    protected GlobalSearchOptions _searchOptions = new()
-    {
-        EntityTypes = SearchEntityTypes.All,
-        EnableVectorSearch = false,
-        MaxResultsPerType = 20,
-        MinRelevanceScore = 0.3
-    };
-    
+    protected GlobalSearchOptions _searchOptions = new();
+    private CancellationTokenSource? _suggestions;
 
-    
     /// <summary>
     /// 搜索建议函数 - 执行搜索并返回结果用于ItemTemplate显示
     /// </summary>
@@ -48,66 +40,40 @@ public partial class GlobalSearchBox : ComponentBase, IDisposable
     {
         if (_disposed) return null;
 
-        // 保存用户实际输入的查询，避免被占位符覆盖
-        if (!string.IsNullOrWhiteSpace(value) && value != "search-results" && value != "search-error")
-        {
-            _userInputQuery = value;
-        }
-
-        // 拼音中间态（如 "ren"→"ren'q"→"ren'qi"）不要发搜索，等 compositionend
-        // 把汉字敲定后 MudAutocomplete 会自动再调一次 SearchFunc。
-        if (_isImeComposing)
-        {
-            return Enumerable.Empty<string?>();
-        }
-
+        _suggestions?.Cancel();
+        if (_isImeComposing) return [];
+        _userInputQuery = value;
         if (string.IsNullOrWhiteSpace(value) || value.Length < 2)
         {
             _currentSearchResult = null;
-            _lastSearchQuery = string.Empty; // 重置最后搜索查询
-            StateHasChanged();
-            // 返回空集合以触发NoItemsTemplate显示初始状态，而不是返回null
-            return Enumerable.Empty<string?>();
+            _lastSearchQuery = string.Empty;
+            return [];
         }
 
+        using var source = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _suggestions = source;
+        _isSearching = true;
+        _lastSearchQuery = value;
+        _searchOptions.Query = value;
         try
         {
-            _isSearching = true;
-            StateHasChanged();
-
-            // 执行搜索
-            _searchOptions.Query = value;
-            _lastSearchQuery = value; // 记录最后的搜索查询
-            _currentSearchResult = await GlobalSearchService.RunAsync(service => service.SearchAsync(_searchOptions));
-
-            // 返回一个项目以触发ItemTemplate显示搜索结果
-            if (_currentSearchResult?.TotalCount > 0)
-            {
-                return new[] { value }; // 返回占位符以显示ItemTemplate
-            }
-
-            // 重要：当无结果时返回空集合以触发 NoItemsTemplate，而不是返回 null
-            // 返回 null 会被 MudAutocomplete 视为不更新列表，导致 NoItemsTemplate 不显示
-            return Enumerable.Empty<string?>();
+            var result = await GlobalSearchService.SearchAsync(_searchOptions, source.Token);
+            if (source.IsCancellationRequested) return null;
+            _currentSearchResult = result;
+            return result.TotalCount > 0 || result.ErrorMessage != null ? [value] : [];
         }
-        catch (Exception ex)
-        {
-            // 记录错误但不阻断用户体验
-            Log.Error(ex, "搜索建议获取失败");
-            _currentSearchResult = new GlobalSearchResult
-            {
-                Query = value,
-                ErrorMessage = $"搜索失败: {ex.Message}"
-            };
-            return ["search-error"]; // 返回错误占位符
-        }
+        catch (OperationCanceledException) when (source.IsCancellationRequested) { return null; }
         finally
         {
-            _isSearching = false;
-            StateHasChanged();
+            if (_suggestions == source)
+            {
+                _suggestions = null;
+                _isSearching = false;
+                if (!_disposed) StateHasChanged();
+            }
         }
     }
-    
+
     /// <summary>
     /// IME 开始组合输入（用户开始敲拼音/日文罗马字等）。此阶段 MudAutocomplete 每次
     /// 按键都会以中间态文本触发 SearchFunc，SearchSuggestions 会检查这个标志直接返回空。
@@ -215,7 +181,7 @@ public partial class GlobalSearchBox : ComponentBase, IDisposable
             var dialog = await DialogService.ShowAsync<SearchFilterDialog>("搜索筛选", parameters, options);
             var result = await dialog.Result;
             
-            if (!result.Canceled && result.Data is GlobalSearchOptions newOptions && !_disposed)
+            if (result is { Canceled: false } && result.Data is GlobalSearchOptions newOptions && !_disposed)
             {
                 _searchOptions = newOptions;
                 
@@ -305,37 +271,8 @@ public partial class GlobalSearchBox : ComponentBase, IDisposable
     /// <summary>
     /// 导航到搜索结果页面
     /// </summary>
-    protected void NavigateToSearchResults(string query)
-    {
-        try
-        {
-            var queryParams = new Dictionary<string, string?>
-            {
-                ["q"] = query
-            };
-
-            // 添加搜索选项参数
-            if (_searchOptions.EntityTypes != SearchEntityTypes.All)
-                queryParams["types"] = _searchOptions.EntityTypes.ToString();
-
-            if (_searchOptions.EnableVectorSearch)
-                queryParams["vector"] = "true";
-
-            if (_searchOptions.MaxResultsPerType != 20)
-                queryParams["limit"] = _searchOptions.MaxResultsPerType.ToString();
-
-            if (_searchOptions.MinRelevanceScore != 0.3)
-                queryParams["score"] = _searchOptions.MinRelevanceScore.ToString("F2");
-
-            // 构建URL
-            var searchUrl = Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString("/search", queryParams);
-            NavigationManager.NavigateTo(searchUrl);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "导航到搜索结果页面失败");
-        }
-    }
+    protected void NavigateToSearchResults(string query) =>
+        NavigationManager.NavigateTo(SearchUrl.Build(_searchOptions with { Query = query }));
 
     /// <summary>
     /// 聚焦到搜索框
@@ -355,6 +292,7 @@ public partial class GlobalSearchBox : ComponentBase, IDisposable
     public void Dispose()
     {
         _disposed = true;
+        _suggestions?.Cancel();
         GC.SuppressFinalize(this);
     }
 }
