@@ -18,9 +18,22 @@ namespace NineKgTools.Desktop.Services;
 /// </summary>
 public class IpcService : IDisposable
 {
-    private readonly DragDropDispatcher _dragDispatcher;
-    private readonly TrayService _trayService;
-    private readonly DesktopShutdown _shutdown;
+    /// <summary>
+    /// 命令行转发等待现有进程的时间。现有进程可能还在启动（迁移数据库、启动后台服务），
+    /// 通道要过一会儿才出现，等得太短会把右键菜单发来的命令悄悄丢掉。
+    /// </summary>
+    public static readonly TimeSpan ForwardTimeout = TimeSpan.FromSeconds(30);
+
+    // 只有当前用户能连接：同一台机器上的其他账号不能让这个进程识别任意路径或退出。
+    private const PipeOptions ChannelOptions = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+
+    private readonly DragDropDispatcher? _dragDispatcher;
+    private readonly TrayService? _trayService;
+    private readonly DesktopShutdown? _shutdown;
+    private readonly string _pipeName;
+    private readonly Func<IpcCommand, Task> _handler;
+    // 识别命令会弹对话框，同一时间只处理一条。显示主窗、退出、重新扫描不排队。
+    private readonly SemaphoreSlim _interactive = new(1, 1);
 
     private CancellationTokenSource? _serverCts;
     private Task? _serverTask;
@@ -31,6 +44,15 @@ public class IpcService : IDisposable
         _dragDispatcher = dragDispatcher;
         _trayService = trayService;
         _shutdown = shutdown;
+        _pipeName = PipeName;
+        _handler = HandleAsync;
+    }
+
+    // 测试使用独立的通道名和命令处理，不需要拉起窗口。
+    internal IpcService(string pipeName, Func<IpcCommand, Task> handler)
+    {
+        _pipeName = pipeName;
+        _handler = handler;
     }
 
     /// <summary>
@@ -57,7 +79,7 @@ public class IpcService : IDisposable
             _serverCts = new CancellationTokenSource();
             var token = _serverCts.Token;
             _serverTask = Task.Run(() => RunServerLoopAsync(token), token);
-            Log.Information("IpcService server 已启动：{Pipe}", PipeName);
+            Log.Information("IpcService server 已启动：{Pipe}", _pipeName);
         }
         catch (Exception ex)
         {
@@ -76,21 +98,19 @@ public class IpcService : IDisposable
             try
             {
                 server = new NamedPipeServerStream(
-                    PipeName,
+                    _pipeName,
                     PipeDirection.In,
                     NamedPipeServerStream.MaxAllowedServerInstances,
                     PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous);
+                    ChannelOptions);
 
                 await server.WaitForConnectionAsync(token);
 
-                using var reader = new StreamReader(server, leaveOpen: false);
-                while (!token.IsCancellationRequested && !reader.EndOfStream)
-                {
-                    var line = await reader.ReadLineAsync(token);
-                    if (string.IsNullOrEmpty(line)) continue;
-                    await DispatchAsync(line);
-                }
+                // 连接交给独立的任务读取，本循环立刻回去等下一条。
+                // 上一条命令的对话框还开着时，后面的命令也必须连得上，否则发送方超时后命令就丢了。
+                var connection = server;
+                server = null;
+                _ = Task.Run(() => ReadConnectionAsync(connection, token), CancellationToken.None);
             }
             catch (OperationCanceledException) { /* 退出 */ }
             catch (Exception ex)
@@ -105,7 +125,27 @@ public class IpcService : IDisposable
         }
     }
 
-    private async Task DispatchAsync(string line)
+    private async Task ReadConnectionAsync(NamedPipeServerStream connection, CancellationToken token)
+    {
+        try
+        {
+            using var reader = new StreamReader(connection, leaveOpen: false);
+            while (!token.IsCancellationRequested)
+            {
+                var line = await reader.ReadLineAsync(token);
+                if (line is null) break;
+                if (line.Length == 0) continue;
+                await DispatchAsync(line, token);
+            }
+        }
+        catch (OperationCanceledException) { /* 退出 */ }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "IpcService 读取命令失败");
+        }
+    }
+
+    private async Task DispatchAsync(string line, CancellationToken token)
     {
         IpcCommand? cmd;
         try
@@ -121,6 +161,28 @@ public class IpcService : IDisposable
 
         Log.Information("IpcService 收到命令：{Cmd} {Path}", cmd.Cmd, cmd.Path);
 
+        var interactive = string.Equals(cmd.Cmd, "identify", StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            if (interactive) await _interactive.WaitAsync(token);
+            try
+            {
+                await _handler(cmd);
+            }
+            finally
+            {
+                if (interactive) _interactive.Release();
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { /* 退出 */ }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "IpcService 处理命令失败：{Cmd}", cmd.Cmd);
+        }
+    }
+
+    private async Task HandleAsync(IpcCommand cmd)
+    {
         switch (cmd.Cmd?.ToLowerInvariant())
         {
             case "identify":
@@ -129,24 +191,23 @@ public class IpcService : IDisposable
                     // 切回 UI 线程后再调 dispatcher（HandleDropAsync 会弹对话框）
                     await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(async () =>
                     {
-                        _trayService.ShowMainWindow(); // 拉起主窗
-                        await _dragDispatcher.HandleDropAsync(new[] { cmd.Path });
+                        _trayService!.ShowMainWindow(); // 拉起主窗
+                        await _dragDispatcher!.HandleDropAsync(new[] { cmd.Path });
                     });
                 }
                 break;
             case "rescan-folder":
                 if (!string.IsNullOrEmpty(cmd.Path))
                 {
-                    // 强制 SkipCache 重识别——绕过 IdentifyAsync 短路，让 DLsite 重新爬取
-                    // + 重新下载 Poster/Pictures，修复历史脏数据（Media.Poster=null 等）
-                    await _dragDispatcher.RescanFolderAsync(cmd.Path);
+                    // 忽略识别缓存重新扫描：重试未入库的来源，已入库的作品只补回缺失的图片。
+                    await _dragDispatcher!.RescanFolderAsync(cmd.Path);
                 }
                 break;
             case "show-main":
-                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => _trayService.ShowMainWindow());
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => _trayService!.ShowMainWindow());
                 break;
             case "quit":
-                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(_shutdown.RequestExit);
+                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(_shutdown!.RequestExit);
                 break;
             default:
                 Log.Warning("IpcService 未识别命令：{Cmd}", cmd.Cmd);
@@ -156,14 +217,17 @@ public class IpcService : IDisposable
 
     /// <summary>
     /// 客户端：尝试连接已有进程的 IPC 通道并转发命令。
-    /// 2 秒超时——超时即认为没有现有进程，调用方应继续启动新进程自行处理命令。
+    /// 默认只等 2 秒，适合界面上的连通性测试。命令行转发应传入 <see cref="ForwardTimeout"/>。
     /// </summary>
-    public static async Task<bool> TrySendAsync(IpcCommand cmd, TimeSpan? timeout = null)
+    public static Task<bool> TrySendAsync(IpcCommand cmd, TimeSpan? timeout = null) =>
+        TrySendAsync(cmd, timeout, PipeName);
+
+    internal static async Task<bool> TrySendAsync(IpcCommand cmd, TimeSpan? timeout, string pipeName)
     {
         timeout ??= TimeSpan.FromSeconds(2);
         try
         {
-            using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.Out, PipeOptions.Asynchronous);
+            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out, ChannelOptions);
             using var connectCts = new CancellationTokenSource(timeout.Value);
             await client.ConnectAsync(connectCts.Token);
 

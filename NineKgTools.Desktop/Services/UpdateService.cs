@@ -18,12 +18,16 @@ public class UpdateService(DesktopShutdown shutdown)
     /// <summary>更新源仓库——与 CI <c>vpk upload github --repoUrl</c> 一致。</summary>
     public const string RepoUrl = "https://github.com/hphphp123321/NineKgTools";
 
+#if DEBUG
     /// <summary>
-    /// 本地调试开关：设了此环境变量（指向本地 Releases 目录或自托管 feed URL）就用它当更新源，
-    /// 免去每次都推 GitHub。仍需先用 <c>vpk</c> 真装一次应用（否则 <see cref="IsSupported"/> 仍 false）。
+    /// 本地调试开关，只在 Debug 构建中有效：设了此环境变量（指向本地 Releases 目录或自托管 feed URL）
+    /// 就用它当更新源，免去每次都推 GitHub。正式发布的构建只从 <see cref="RepoUrl"/> 更新，
+    /// 不能被一个环境变量改到别的更新源。
+    /// 调试时需用 Debug 配置发布并用 <c>vpk</c> 真装一次（否则 <see cref="IsSupported"/> 仍 false）。
     /// 例：<c>set NINEKG_UPDATE_FEED=D:\NineKg\Releases</c>。
     /// </summary>
     private const string FeedEnvVar = "NINEKG_UPDATE_FEED";
+#endif
 
     private UpdateManager? _mgr;
 
@@ -31,6 +35,7 @@ public class UpdateService(DesktopShutdown shutdown)
 
     private static UpdateManager BuildManager()
     {
+#if DEBUG
         var localFeed = Environment.GetEnvironmentVariable(FeedEnvVar);
         if (!string.IsNullOrWhiteSpace(localFeed))
         {
@@ -38,6 +43,7 @@ public class UpdateService(DesktopShutdown shutdown)
             Log.Information("更新源使用本地 feed（{EnvVar}）：{Feed}", FeedEnvVar, localFeed);
             return new UpdateManager(localFeed);
         }
+#endif
         return new UpdateManager(new GithubSource(RepoUrl, accessToken: null, prerelease: false));
     }
 

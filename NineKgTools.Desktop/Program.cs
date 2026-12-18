@@ -44,15 +44,17 @@ internal static class Program
             mutex.Dispose();
             if (pendingCommand is not null)
             {
-                // 转发命令；失败也只能算了——用户至少看到现有进程仍活
-                var ok = IpcService.TrySendAsync(pendingCommand).GetAwaiter().GetResult();
+                // 现有进程可能还在启动，通道稍后才出现，所以多等一会儿。
+                // 仍然失败时用退出码告诉调用方命令没有送达（WinExe 没有控制台回显）。
+                var ok = IpcService.TrySendAsync(pendingCommand, IpcService.ForwardTimeout).GetAwaiter().GetResult();
                 Console.WriteLine(ok ? "已转发命令到现有进程" : "转发命令失败（连接超时）");
+                if (!ok) return 2;
             }
             else if (!startHidden)
             {
                 // 双击启动 / 无命令——让现有进程把主窗显示出来。
                 // 但 --autostart 自启场景下若已有实例（如手动开过）则静默退出，不打扰已运行的窗口。
-                _ = IpcService.TrySendAsync(new IpcCommand { Cmd = "show-main" }).GetAwaiter().GetResult();
+                _ = IpcService.TrySendAsync(new IpcCommand { Cmd = "show-main" }, IpcService.ForwardTimeout).GetAwaiter().GetResult();
             }
             return 0;
         }
