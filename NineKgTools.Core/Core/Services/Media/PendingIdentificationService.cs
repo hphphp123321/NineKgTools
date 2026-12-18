@@ -95,18 +95,12 @@ public partial class PendingIdentificationService(MediaDbContext db)
         return entry == null ? null : ReadDraft(entry);
     }
 
-    public async Task<MediaBase?> LoadAsync(int mediaSourceId, CancellationToken ct = default) =>
-        (await LoadDraftAsync(mediaSourceId, ct))?.Preview;
-
     public async Task<List<MediaDraft>> GetDraftsAsync(CancellationToken ct = default)
     {
         var result = new List<MediaDraft>();
         await ReadInboxAsync(null, result, null, ct);
         return result;
     }
-
-    public async Task<List<(MediaSource source, MediaBase media)>> GetAllPendingAsync(CancellationToken ct = default) =>
-        (await GetDraftsAsync(ct)).Select(d => (d.Source, d.Preview)).ToList();
 
     public async Task DiscardAsync(MediaDraft draft, CancellationToken ct = default)
     {

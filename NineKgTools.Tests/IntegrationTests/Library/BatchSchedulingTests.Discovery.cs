@@ -31,7 +31,7 @@ public partial class BatchSchedulingTests
     {
         var album = Audio("pending.mp3", "Reviewed title");
         await Root.GetRequiredService<ScopedOperation<FilesService>>()
-            .RunAsync(s => s.SaveIdentifiedButPendingAsync(album));
+            .RunAsync(s => s.SavePendingAsync(new MediaDraft(album)));
         var before = await Database.RunAsync(db => db.PendingIdentifications.SingleAsync());
         var pending = await Root.GetRequiredService<ScopedOperation<PendingIdentificationService>>()
             .RunAsync(s => s.LoadDraftAsync(before.MediaSourceId));
@@ -60,11 +60,11 @@ public partial class BatchSchedulingTests
         Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
         var lookup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Website.RespondAsync = async (source, token) =>
+        Website.RespondAsync = async (query, token) =>
         {
             lookup.TrySetResult();
             await release.Task.WaitAsync(TimeSpan.FromSeconds(45), token);
-            return new AudioMedia { Title = "Single lookup", Source = source, Category = StaticCategories.OtherAudio };
+            return AudioWork("Single lookup", query.ExternalId);
         };
         using var general = Server("default");
         using var workers = Server("identification", 2);
@@ -126,11 +126,11 @@ public partial class BatchSchedulingTests
         Source("cancel.mp3");
         var lookup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Website.RespondAsync = async (source, token) =>
+        Website.RespondAsync = async (query, token) =>
         {
             lookup.TrySetResult();
             await release.Task.WaitAsync(TimeSpan.FromSeconds(15), token);
-            return new AudioMedia { Title = "Original", Source = source, Category = StaticCategories.OtherAudio };
+            return AudioWork("Original", query.ExternalId);
         };
 
         async Task<TaskResult> RunScan(CancellationToken ct = default) =>

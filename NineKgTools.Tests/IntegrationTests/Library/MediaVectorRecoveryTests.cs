@@ -114,13 +114,12 @@ public class MediaVectorRecoveryTests : LibraryFixture
         record.Embedding = new float[1536];
         await Vectors.UpdateMediaVectorAsync(record);
 
-        await Root.GetRequiredService<IdentificationCacheService>().SetAsync(Website.Name, "123",
-            Audio("cached.mp3", "Second"));
+        SeedCache(AudioWork("Second", "123"));
         var second = await Root.GetRequiredService<ScopedOperation<FilesService>>().RunAsync(async files =>
         {
             var preview = await files.IdentifyForPreviewAsync(Source("second.mp3").FullPath, new IdentificationOptions
             {
-                PreferredWebsite = Website.Name, WebsiteSpecificId = "123", Strategy = IdentificationStrategy.CacheOnly
+                PreferredWebsite = Website.Definition.Name, WebsiteSpecificId = "123", Strategy = IdentificationStrategy.CacheOnly
             });
             return await files.CommitAsync(preview.Draft!);
         });

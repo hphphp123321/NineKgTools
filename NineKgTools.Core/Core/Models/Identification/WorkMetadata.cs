@@ -58,5 +58,4 @@ public abstract record WorkDetails
         ImmutableArray<WorkCreator> Actors, ImmutableArray<WorkCreator> Illustrators) : WorkDetails;
     public sealed record Text(int BookNum, int WordCount, WorkCreator? Author,
         ImmutableArray<WorkCreator> Illustrators) : WorkDetails;
-    public sealed record Unknown : WorkDetails;
 }

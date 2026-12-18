@@ -212,11 +212,6 @@ public class FilesService
     internal Task RememberUnmatchedAsync(IdentificationOutcome.NoMatch miss, CancellationToken ct) =>
         miss.SourceId == 0 ? _sourceService.RememberUnmatchedAsync(miss.Path, ct) : Task.CompletedTask;
 
-    /// <summary>兼容旧调用方。新界面应保留预览中的原始草稿用于确认。</summary>
-    public async Task<MediaBase?> GetMediaByPath(string path, IdentificationOptions? options,
-        IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default) =>
-        (await IdentifyForPreviewAsync(path, options, progressReporter, cancellationToken)).Media;
-
     public async Task<IdentificationPreview> IdentifyForPreviewAsync(string path, IdentificationOptions? options,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default,
         MediaSource? expectedSource = null)
@@ -269,12 +264,6 @@ public class FilesService
         draft.Accept(saved, saved.Revision?.MediaId ?? 0);
         return saved.Id;
     }
-
-    public Task AddMediaToDatabase(MediaBase media, CancellationToken cancellationToken = default) =>
-        CommitAsync(new MediaDraft(media), cancellationToken);
-
-    public Task SaveIdentifiedButPendingAsync(MediaBase media, CancellationToken cancellationToken = default) =>
-        SavePendingAsync(new MediaDraft(media), cancellationToken);
 
     /// <summary>
     /// 用户明确要求按路径移除库记录时调用。监控事件不能证明用户要删除记录。

@@ -10,14 +10,18 @@ using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Hosting;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Favorites;
+using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media.Game;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Audio;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Cache;
 using NineKgTools.Core.Services.Categories;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Logger;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tasks.Interfaces;
 using NineKgTools.Core.Services.Websites;
 
@@ -59,7 +63,7 @@ public abstract class LibraryFixture : IAsyncLifetime
             Search = new(), Identification = new(),
             Website = new()
             {
-                Priority = new() { Audio = [Website.Name], Unknown = [Website.Name] },
+                Priority = new() { Audio = [Website.Definition.Name], Unknown = [Website.Definition.Name] },
                 DLsite = new(), Bangumi = new()
             }
         };
@@ -104,40 +108,55 @@ public abstract class LibraryFixture : IAsyncLifetime
     protected async Task SaveAsync(MediaBase media)
     {
         using var scope = Root.CreateScope();
-        await scope.ServiceProvider.GetRequiredService<FilesService>().AddMediaToDatabase(media);
+        await scope.ServiceProvider.GetRequiredService<FilesService>().CommitAsync(new MediaDraft(media));
     }
 
-    protected class TestWebsite : IWebsite
+    protected static WorkMetadata CreateWork(Category category, WorkDetails details, string title, string? id) =>
+        new("Test", id, title, details)
+        {
+            CategoryId = category.Id, CategoryName = category.Name, Category = category.TopCategory,
+            Summary = "", Description = ""
+        };
+
+    protected static WorkMetadata AudioWork(string title, string? id = null) =>
+        CreateWork(StaticCategories.OtherAudio, new WorkDetails.Audio([],
+            [new WorkCreator("Actor", [], [], null, null, null)], [], [], []), title, id);
+
+    protected static WorkMetadata SampleWork(TopCategory type, string id)
+    {
+        (Category Category, WorkDetails Details) sample = type switch
+        {
+            TopCategory.Audio => (StaticCategories.Asmr, new WorkDetails.Audio([],
+                [new WorkCreator("Voice", [], ["Alias"], null, null, null)], [], [], [])),
+            TopCategory.Game => (StaticCategories.RpgGame, new WorkDetails.Game([Platform.Linux], [], [], [], [], [])),
+            TopCategory.Picture => (StaticCategories.Manga, new WorkDetails.Picture(43, [], [], [])),
+            TopCategory.Text => (StaticCategories.Novel, new WorkDetails.Text(3, 12345,
+                new WorkCreator("Writer", [], [], null, null, null), [])),
+            TopCategory.Video => (StaticCategories.OtherVideo, new WorkDetails.Video(12,
+                [new WorkCircle("Studio", [], null, null, null)], [], [], [], [], [])),
+            _ => throw new ArgumentOutOfRangeException(nameof(type))
+        };
+        return CreateWork(sample.Category, sample.Details, "Website title", id);
+    }
+
+    protected void SeedCache(WorkMetadata work)
+    {
+        var cache = Root.GetRequiredService<IdentificationCacheService>();
+        cache.Store(work, cache.Generation);
+    }
+
+    protected sealed class TestWebsite : IWebsite
     {
         private int _calls;
         public int Calls => _calls;
-        public Func<MediaSource, CancellationToken, Task<MediaBase?>>? RespondAsync { get; set; }
-        public string Name => "Test";
-        public bool Enable { get; set; } = true;
-        public List<TopCategory> TopCategories => [TopCategory.Audio];
+        public WebsiteDefinition Definition { get; } = new("Test", [TopCategory.Audio], EnabledByDefault: true);
+        public Func<WebsiteQuery, CancellationToken, Task<WorkMetadata?>>? RespondAsync { get; set; }
 
-        public MediaBase GetMediaInfo(MediaSource source)
-        {
-            Interlocked.Increment(ref _calls);
-            return new AudioMedia
-            {
-                Source = source, Category = StaticCategories.OtherAudio, Title = "Online",
-                VoiceActors = [new Creator { Name = "Actor", Types = [] }]
-            };
-        }
-
-        public Task<MediaBase?> GetMediaInfoAsync(MediaSource source, IProgressReporter? reporter = null,
+        public Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
             CancellationToken ct = default)
         {
-            if (RespondAsync == null) return Task.FromResult<MediaBase?>(GetMediaInfo(source));
             Interlocked.Increment(ref _calls);
-            return RespondAsync(source, ct);
+            return RespondAsync?.Invoke(query, ct) ?? Task.FromResult<WorkMetadata?>(AudioWork("Online", query.ExternalId));
         }
-
-        public Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? source, IProgressReporter? reporter = null,
-            CancellationToken ct = default) => GetMediaInfoAsync(source!, reporter, ct);
-
-        public Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource source,
-            CancellationToken ct = default) => throw new InvalidOperationException("测试站点不执行搜索");
     }
 }

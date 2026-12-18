@@ -20,7 +20,7 @@ public class MediaTransactionTests : LibraryFixture
         draft.Circle = new Circle { Name = "Test Circle" };
         using (var scope = Root.CreateScope())
         {
-            await scope.ServiceProvider.GetRequiredService<FilesService>().SaveIdentifiedButPendingAsync(draft);
+            await scope.ServiceProvider.GetRequiredService<FilesService>().SavePendingAsync(new MediaDraft(draft));
             var db = scope.ServiceProvider.GetRequiredService<MediaDbContext>();
             await db.Database.ExecuteSqlRawAsync(afterInsert
                 ? "CREATE TRIGGER reject BEFORE DELETE ON PendingIdentifications BEGIN SELECT RAISE(ABORT, 'test failure'); END"
@@ -59,14 +59,14 @@ public class MediaTransactionTests : LibraryFixture
         var first = Audio("A.mp3", "Candidate");
         using var scope = Root.CreateScope();
         var files = scope.ServiceProvider.GetRequiredService<FilesService>();
-        await files.SaveIdentifiedButPendingAsync(first);
+        await files.SavePendingAsync(new MediaDraft(first));
         var pending = scope.ServiceProvider.GetRequiredService<PendingIdentificationService>();
-        var late = await pending.LoadAsync(first.Source!.Id);
+        var late = await pending.LoadDraftAsync(first.Source!.Id);
         Assert.NotNull(late);
 
         first.Title = "Approved";
         await SaveAsync(first);
-        await Assert.ThrowsAsync<MediaConflictException>(() => SaveAsync(late));
+        await Assert.ThrowsAsync<MediaConflictException>(() => files.CommitAsync(late));
         using var verify = Root.CreateScope();
         var db = verify.ServiceProvider.GetRequiredService<MediaDbContext>();
         Assert.Equal("Approved", (await db.Medias.SingleAsync()).Title);
@@ -79,10 +79,10 @@ public class MediaTransactionTests : LibraryFixture
         var draft = Audio("A.mp3", "Removed");
         using var scope = Root.CreateScope();
         var files = scope.ServiceProvider.GetRequiredService<FilesService>();
-        await files.SaveIdentifiedButPendingAsync(draft);
+        await files.SavePendingAsync(new MediaDraft(draft));
         await files.RemoveMediaByPath(draft.Source!.FullPath);
         await Assert.ThrowsAsync<MediaConflictException>(() => SaveAsync(draft));
-        await Assert.ThrowsAsync<MediaConflictException>(() => files.SaveIdentifiedButPendingAsync(draft));
+        await Assert.ThrowsAsync<MediaConflictException>(() => files.SavePendingAsync(new MediaDraft(draft)));
         using var verify = Root.CreateScope();
         var db = verify.ServiceProvider.GetRequiredService<MediaDbContext>();
         Assert.False(await db.MediaSources.AnyAsync());

@@ -7,6 +7,7 @@ using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Cache;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 using NineKgTools.Core.Services.Tasks.Interfaces;
@@ -25,32 +26,20 @@ public class WebsiteRoutingTests : LibraryFixture
     private IdentificationCacheService Cache => Root.GetRequiredService<IdentificationCacheService>();
     private WebsiteService Route(params IWebsite[] sites) => new(Config, sites, Cache);
 
-    private sealed class Probe(string name) : IWebsite
+    private sealed class Probe(string name, TopCategory category = TopCategory.Audio,
+        bool enabled = true, WebsiteIdRule? rule = null) : IWebsite
     {
-        public string Name => name;
-        public List<TopCategory> TopCategories { get; init; } = [TopCategory.Audio];
-        public bool Enable { get; set; } = true;
+        public WebsiteDefinition Definition { get; } = new(name, [category], rule, enabled);
         public List<string> Calls { get; } = [];
-        public Func<CancellationToken, Task<MediaBase?>> Respond { get; set; } =
-            _ => Task.FromResult<MediaBase?>(null);
+        public Func<CancellationToken, Task<WorkMetadata?>> Respond { get; init; } =
+            _ => Task.FromResult<WorkMetadata?>(null);
 
-        public Task<MediaBase?> GetMediaInfoAsync(MediaSource source, IProgressReporter? reporter = null,
+        public Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
             CancellationToken ct = default)
         {
-            Calls.Add("search");
+            Calls.Add(query.ExternalId ?? "search");
             return Respond(ct);
         }
-
-        public Task<MediaBase?> GetMediaInfoAsync(string id, MediaSource? source,
-            IProgressReporter? reporter = null, CancellationToken ct = default)
-        {
-            Calls.Add(id);
-            return Respond(ct);
-        }
-
-        public MediaBase? GetMediaInfo(MediaSource source) => throw new NotSupportedException();
-        public Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource source,
-            CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     [Fact]
@@ -59,7 +48,7 @@ public class WebsiteRoutingTests : LibraryFixture
         var requested = new Probe("Fourth");
         var site = Route(Website, requested);
         var options = new IdentificationOptions { PreferredWebsite = "Fourth" };
-        Assert.Null(await site.GetMediaInfoAsync(Source("single.mp3"), options));
+        Assert.IsType<IdentificationOutcome.NoMatch>(await site.IdentifyAsync(Source("single.mp3"), options));
         Assert.Equal(["search"], requested.Calls);
         Assert.Equal(0, Website.Calls);
     }
@@ -67,11 +56,12 @@ public class WebsiteRoutingTests : LibraryFixture
     [Fact]
     public async Task InvalidId_DoesNotReachAutomaticOrDirectLookup()
     {
-        var steam = new Probe("Steam");
+        var steam = new Probe("Steam", rule: SteamService.Site.IdRule);
         var site = Route(steam);
-        var options = new IdentificationOptions { PreferredWebsite = steam.Name, WebsiteSpecificId = "broken" };
-        Assert.Null(await site.GetMediaInfoAsync(Source("bad.mp3"), options));
-        Assert.Null(await site.IdentifyBySpecificWebsiteAsync("Steam", "broken"));
+        var options = new IdentificationOptions { PreferredWebsite = steam.Definition.Name, WebsiteSpecificId = "broken" };
+        Assert.IsType<IdentificationOutcome.Unavailable>(await site.IdentifyAsync(Source("bad.mp3"), options));
+        options.Strategy = IdentificationStrategy.Manual;
+        Assert.IsType<IdentificationOutcome.Unavailable>(await site.IdentifyAsync(Source("bad.mp3"), options));
         Assert.Empty(steam.Calls);
     }
 
@@ -91,33 +81,70 @@ public class WebsiteRoutingTests : LibraryFixture
     }
 
     [Fact]
-    public async Task DirectLookup_UsesExplicitArgumentsEvenWithManualOptions()
+    public async Task ManualLookup_NormalizesIdAndValidatesTimeoutBeforeDispatch()
     {
         var service = Route(Website);
-        var options = new IdentificationOptions { Strategy = IdentificationStrategy.Manual };
-        var result = await service.IdentifyBySpecificWebsiteAsync("test", " 456 ", options: options);
-        Assert.Equal("Online", result?.Title);
-        Assert.NotNull(result);
-        Assert.Null(result.Source);
-        Assert.NotNull(await Cache.GetAsync("Test", "456"));
+        var options = IdentificationOptions.CreateManual("test", " 456 ");
+        var result = await service.IdentifyAsync(Source("manual.mp3"), options);
+        var match = Assert.IsType<IdentificationOutcome.Matched>(result);
+        Assert.Equal("Online", match.Metadata.Title);
+        Assert.Equal("456", match.Metadata.ExternalId);
+        Assert.Same(match.Metadata, Cache.Find(Website.Definition, "456"));
         options.Timeout = TimeSpan.Zero;
-        Assert.Null(await service.IdentifyBySpecificWebsiteAsync("Test", "789", options: options));
+        Assert.IsType<IdentificationOutcome.Unavailable>(await service.IdentifyAsync(Source("manual.mp3"), options));
         Assert.Equal(1, Website.Calls);
     }
 
+    [Theory]
+    [InlineData("Other", "123")]
+    [InlineData("Test", null)]
+    [InlineData("Test", "456")]
+    [InlineData("Test", "invalid")]
+    public async Task ManualLookup_RejectsMismatchedIdentityBeforeCaching(string website, string? id)
+    {
+        var probe = new Probe("Test", rule: SteamService.Site.IdRule)
+        {
+            Respond = _ => Task.FromResult<WorkMetadata?>(AudioWork("Wrong", id) with { Website = website })
+        };
+        var result = await Route(probe).IdentifyAsync(Source("manual.mp3"), IdentificationOptions.CreateManual("Test", "00123"));
+        Assert.IsType<IdentificationOutcome.Unavailable>(result);
+        Assert.Equal(["123"], probe.Calls);
+        Assert.Null(Cache.Find(probe.Definition, "123"));
+        Assert.Null(Cache.Find(probe.Definition, "456"));
+        Assert.Null(Cache.Find(probe.Definition with { Name = "Other" }, "123"));
+    }
+
     [Fact]
-    public async Task ExtensionSwitch_FromYamlControlsLegacyRegistrationAndLookup()
+    public async Task Search_CanonicalizesExtensionIdsAndReadsLatestPriority()
+    {
+        var probe = new Probe("Fourth", rule: SteamService.Site.IdRule)
+        {
+            Respond = _ => Task.FromResult<WorkMetadata?>(AudioWork("Found", "00123") with { Website = "Fourth" })
+        };
+        var service = Route(Website, probe);
+        Config.Website.Priority.Audio = ["Fourth", "Test"];
+        var result = await service.IdentifyAsync(Source("search.mp3"));
+        var match = Assert.IsType<IdentificationOutcome.Matched>(result);
+        Assert.Equal("123", match.Metadata.ExternalId);
+        Assert.Same(match.Metadata, Cache.Find(probe.Definition, "000123"));
+        Assert.Equal(["search"], probe.Calls);
+        Assert.Equal(0, Website.Calls);
+    }
+
+    [Fact]
+    public async Task ExtensionSwitch_FromYamlControlsRegistrationAndLookup()
     {
         var probe = new Probe("Fourth");
         var service = Route(probe);
         Config.Website = new DeserializerBuilder().Build().Deserialize<WebsiteConfig>("extensions: { fourth: false }");
         Assert.Empty(service.EnabledCatalog.Sites);
-        Assert.Null(await service.IdentifyBySpecificWebsiteAsync("Fourth", "123"));
+        var options = IdentificationOptions.CreateManual("Fourth", "123");
+        Assert.IsType<IdentificationOutcome.Unavailable>(await service.IdentifyAsync(Source("off.mp3"), options));
         Assert.Empty(probe.Calls);
         service.Catalog.Find("FOURTH")!.SetEnabled(Config.Website, true);
         Assert.Single(Config.Website.Extensions!);
         Assert.Equal("Fourth", Assert.Single(service.EnabledCatalog.Names));
-        await service.IdentifyBySpecificWebsiteAsync("Fourth", "123");
+        await service.IdentifyAsync(Source("on.mp3"), options);
         Assert.Equal(["123"], probe.Calls);
     }
 
@@ -135,8 +162,8 @@ public class WebsiteRoutingTests : LibraryFixture
         };
         var diagnostics = new IdentificationDiagnostics();
         using var scope = IdentificationDiagnosticsContext.BeginScope(diagnostics);
-        var result = await site.GetMediaInfoAsync(Source("hybrid.mp3"), options);
-        Assert.Equal("Online", result?.Title);
+        var result = await site.IdentifyAsync(Source("hybrid.mp3"), options);
+        Assert.Equal("Online", Assert.IsType<IdentificationOutcome.Matched>(result).Metadata.Title);
         Assert.Equal(["123", "search"], requested.Calls);
         Assert.Equal(1, Website.Calls);
         Assert.Empty(other.Calls);
@@ -152,7 +179,7 @@ public class WebsiteRoutingTests : LibraryFixture
             {
                 try { await Task.Delay(TimeSpan.FromSeconds(2), token); }
                 catch (OperationCanceledException) { }
-                return new AudioMedia { Title = "Late", Category = StaticCategories.OtherAudio };
+                return AudioWork("Late", "123") with { Website = "Slow" };
             }
         };
         var site = Route(slow, Website);
@@ -163,10 +190,10 @@ public class WebsiteRoutingTests : LibraryFixture
         };
         var diagnostics = new IdentificationDiagnostics();
         using var scope = IdentificationDiagnosticsContext.BeginScope(diagnostics);
-        var result = await site.GetMediaInfoAsync(Source("timeout.mp3"), options);
-        Assert.Equal("Online", result?.Title);
+        var result = await site.IdentifyAsync(Source("timeout.mp3"), options);
+        Assert.Equal("Online", Assert.IsType<IdentificationOutcome.Matched>(result).Metadata.Title);
         Assert.Equal(["123"], slow.Calls);
-        Assert.Null(await Cache.GetAsync("Slow", "123"));
+        Assert.Null(Cache.Find(slow.Definition, "123"));
         Assert.Contains("超时", diagnostics.WebsiteAttempts.First().Reason);
         Assert.Equal("Test", diagnostics.FinalChoice?.WebsiteName);
     }
@@ -204,7 +231,7 @@ public class WebsiteRoutingTests : LibraryFixture
         BangumiService.Site.SetEnabled(edit, true);
         Assert.True(legacy.DLsite.Enable);
         Assert.False(legacy.Bangumi.Enable);
-        var additional = new WebsiteDefinition("Fourth", [TopCategory.Game], new SteamIdValidator());
+        var additional = new WebsiteDefinition("Fourth", [TopCategory.Game], SteamService.Site.IdRule);
         Assert.False(additional.IsEnabled(edit));
         additional.SetEnabled(edit, true);
         var reloaded = reader.Deserialize<WebsiteConfig>(writer.Serialize(edit));
@@ -229,7 +256,7 @@ public class WebsiteRoutingTests : LibraryFixture
     {
         var catalog = new WebsiteCatalog([SteamService.Site, BangumiService.Site, DLsiteService.Site]);
         var site = Assert.IsType<WebsiteDefinition>(catalog.Find(name.ToLowerInvariant()));
-        Assert.True(site.IsValidId(site.IdExample));
+        Assert.Equal(site.IdExample, site.NormalizeId(site.IdExample));
         Assert.Null(catalog.Validate(IdentificationOptions.CreateManual(name, valid)));
         Assert.Contains(site.IdExample, catalog.Validate(IdentificationOptions.CreateManual(name, invalid)));
         var options = new IdentificationOptions
@@ -251,20 +278,21 @@ public class WebsiteRoutingTests : LibraryFixture
     [Fact]
     public async Task DisabledOrUnsupportedSites_AreSkippedUntilFirstSuccess()
     {
-        var disabled = new Probe("Disabled") { Enable = false };
-        var game = new Probe("Game") { TopCategories = [TopCategory.Game] };
+        var disabled = new Probe("Disabled", enabled: false);
+        var game = new Probe("Game", TopCategory.Game);
         var last = new Probe("Last");
         Config.Website.Priority.Audio = ["disabled", "Game", "Test", "Last"];
         var service = Route(last, Website, disabled, game);
         var diagnostics = new IdentificationDiagnostics();
         using var scope = IdentificationDiagnosticsContext.BeginScope(diagnostics);
-        Assert.Equal("Online", (await service.GetMediaInfoAsync(Source("audio.mp3")))?.Title);
+        Assert.Equal("Online", Assert.IsType<IdentificationOutcome.Matched>(await service.IdentifyAsync(Source("audio.mp3"))).Metadata.Title);
         Assert.Equal(["Disabled", "Game", "Test"], diagnostics.WebsiteAttempts.Select(a => a.WebsiteName));
         Assert.Empty(disabled.Calls);
         Assert.Empty(game.Calls);
         Assert.Empty(last.Calls);
         Assert.Equal(1, Website.Calls);
-        Assert.Null(await service.GetMediaInfoAsync(Source("disabled.mp3"), new() { PreferredWebsite = disabled.Name }));
+        Assert.IsType<IdentificationOutcome.Unavailable>(await service.IdentifyAsync(Source("disabled.mp3"),
+            new() { PreferredWebsite = disabled.Definition.Name }));
         Assert.Equal(1, Website.Calls);
     }
 
@@ -277,14 +305,14 @@ public class WebsiteRoutingTests : LibraryFixture
             Respond = _ =>
             {
                 cancel.Cancel();
-                return Task.FromResult<MediaBase?>(null);
+                return Task.FromResult<WorkMetadata?>(null);
             }
         };
         var diagnostics = new IdentificationDiagnostics();
         using var scope = IdentificationDiagnosticsContext.BeginScope(diagnostics);
         var options = new IdentificationOptions { WebsitePriorityOverride = ["First", "Test"] };
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Route(slow, Website)
-            .GetMediaInfoAsync(Source("cancel.mp3"), options, cancellationToken: cancel.Token));
+            .IdentifyAsync(Source("cancel.mp3"), options, cancellationToken: cancel.Token));
         Assert.Equal(0, Website.Calls);
         Assert.Contains("取消", Assert.Single(diagnostics.WebsiteAttempts).Reason);
     }
@@ -307,11 +335,11 @@ public class WebsiteRoutingTests : LibraryFixture
         Assert.Equal(IdentificationStrategy.Quick, options.Strategy);
         Assert.Equal(TimeSpan.FromSeconds(10), options.Timeout);
         options.WebsitePriorityOverride = ["First", "Test"];
-        var lookup = Route(slow, Website).GetMediaInfoAsync(Source("quick.mp3"), options);
+        var lookup = Route(slow, Website).IdentifyAsync(Source("quick.mp3"), options);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(0, Website.Calls);
         release.SetResult();
-        Assert.Equal("Online", (await lookup)?.Title);
+        Assert.Equal("Online", Assert.IsType<IdentificationOutcome.Matched>(await lookup).Metadata.Title);
         Assert.Equal(1, Website.Calls);
     }
 }

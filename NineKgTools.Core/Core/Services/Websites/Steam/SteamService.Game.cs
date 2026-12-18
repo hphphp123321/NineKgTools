@@ -50,12 +50,12 @@ public partial class SteamService
 
         var tagNames = (data.Genres ?? []).Select(g => g.Description)
             .Concat((data.Categories ?? []).Select(c => c.Description));
-        var tags = await ResolveTagsAsync(tagService, tagNames, ct);
+        var tags = await tagService.ResolveWorkTagsAsync(tagNames, ct);
         if (reporter != null)
             await reporter.DebugAsync($"[Steam/Game] {data.Name}，平台 {string.Join(", ", game.Platforms)}，标签 {tags.Length} 个");
 
         ct.ThrowIfCancellationRequested();
-        return new WorkMetadata(Name, appId, data.Name, game)
+        return new WorkMetadata(Site.Name, appId, data.Name, game)
         {
             Locale = locale,
             CategoryId = category.Id,

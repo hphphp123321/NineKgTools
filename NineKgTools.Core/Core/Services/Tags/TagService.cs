@@ -1,4 +1,6 @@
-﻿using NineKgTools.Core.DbContexts;
+using System.Collections.Immutable;
+using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Models.Vectors;
 using Microsoft.EntityFrameworkCore;
@@ -640,5 +642,19 @@ public class TagService
         }
         
         return string.Join(" ", parts);
+    }
+
+    internal async Task<ImmutableArray<WorkTag>> ResolveWorkTagsAsync(
+        IEnumerable<string?> names, CancellationToken ct)
+    {
+        var tags = ImmutableArray.CreateBuilder<WorkTag>();
+        foreach (var name in names.OfType<string>().Where(n => !string.IsNullOrWhiteSpace(n))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            ct.ThrowIfCancellationRequested();
+            var tag = await GetTagByNameAsync(name);
+            if (tag != null) tags.Add(new WorkTag(tag.Name, tag.Description, tag.TopTag?.Name));
+        }
+        return tags.ToImmutable();
     }
 }

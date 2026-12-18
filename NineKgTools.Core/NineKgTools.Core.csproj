@@ -10,6 +10,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="NineKgTools.Tests" />
+    <InternalsVisibleTo Include="NineKgTools.Desktop.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
 <PackageReference Include="Betalgo.Ranul.OpenAI" Version="9.1.0" />
     <PackageReference Include="DotNetSeleniumExtras.WaitHelpers" Version="3.11.0" />
     <PackageReference Include="Hangfire.Core" Version="1.8.20" />

@@ -22,7 +22,7 @@ public class PendingInboxTests : LibraryFixture
     private async Task<MediaDraft> StageAsync(string name, string title)
     {
         var audio = Audio(name, title);
-        await Use<FilesService>().RunAsync(s => s.SaveIdentifiedButPendingAsync(audio));
+        await Use<FilesService>().RunAsync(s => s.SavePendingAsync(new MediaDraft(audio)));
         return (await Pending.RunAsync(s => s.LoadDraftAsync(audio.Source!.Id)))!;
     }
 

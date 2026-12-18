@@ -92,7 +92,7 @@ public partial class BatchSchedulingTests : LibraryFixture
     {
         Source("one.mp3");
         Root.GetRequiredService<Config>().Tasks.RetryCount = 1;
-        Website.Enable = false;
+        Website.Definition.SetEnabled(Root.GetRequiredService<Config>().Website, false);
         var batch = Batch();
         await Assert.ThrowsAsync<ArgumentException>(() => Tasks.ExecuteTaskImmediatelyAsync(batch));
         var job = await Tasks.SubmitParentTaskAsync(batch);

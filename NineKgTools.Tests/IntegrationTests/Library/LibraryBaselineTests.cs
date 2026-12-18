@@ -38,6 +38,6 @@ public class LibraryBaselineTests : LibraryFixture
         Assert.Equal(25, await db.Medias.CountAsync());
         Assert.Equal(18, await db.MediaFavorites.CountAsync(x => x.CreatedTime > DateTime.MinValue));
         Assert.Equal(4, (await scope.ServiceProvider.GetRequiredService<PendingIdentificationService>()
-            .GetAllPendingAsync()).Count);
+            .GetDraftsAsync()).Count);
     }
 }

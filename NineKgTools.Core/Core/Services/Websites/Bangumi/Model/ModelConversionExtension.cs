@@ -1,10 +1,9 @@
-﻿using NineKgTools.Core.Models.Categories;
-using NineKgTools.Core.Models.Identification;
+﻿using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 
 namespace NineKgTools.Core.Services.Websites.Bangumi.Model;
 
-public static class ModelConversionExtension
+internal static class ModelConversionExtension
 {
     private static Uri? ImageUrl(BangumiImage? image)
     {
@@ -17,19 +16,6 @@ public static class ModelConversionExtension
 
     internal static WorkImage? ToWorkImage(this BangumiImage? image) =>
         ImageUrl(image) is { } uri ? new WorkImage("", uri, null, null, 0, 0) : null;
-
-    public static Image? ToImage(this BangumiImage? bangumiImage) =>
-        ImageUrl(bangumiImage) is { } uri ? new Image(uri) : null;
-
-    public static Circle ToCircle(this PersonDetail person)
-    {
-        return new Circle
-        {
-            Name = person.Name,
-            Avatar = person.Images.ToImage(),
-            Description = person.Summary
-        };
-    }
 
     internal static CreatorType? CreatorRole(string relation) => relation switch
     {
@@ -44,41 +30,12 @@ public static class ModelConversionExtension
         _ => null
     };
 
-    public static Creator ToCreator(this PersonDetail person)
-    {
-        var creatorType = CreatorRole(person.Relation) ?? CreatorType.Author;
-        return new Creator
-        {
-            Name = person.Name,
-            Avatar = person.Images.ToImage(),
-            Description = person.Summary,
-            Types = new List<CreatorType> { creatorType }
-        };
-    }
-
-    public static Category ToCategory(this SubjectType type)
-    {
-        return type switch
-        {
-            SubjectType.Book => StaticCategories.Novel,
-            SubjectType.Animation => StaticCategories.HAnime,
-            SubjectType.Music => StaticCategories.OtherAudio, // 后续细分
-            SubjectType.Game => StaticCategories.OtherGame, // 后续细分
-            SubjectType.Real => StaticCategories.Unknown, // 三次元先分为未知
-            _ => StaticCategories.Unknown
-        };
-    }
-
-    public static MediaSearchResult ToMediaSearchResult(this BangumiSearchResultInstance instance, string searchKey)
-    {
-        return new MediaSearchResult
+    internal static MediaSearchResult ToMediaSearchResult(this BangumiSearchResultInstance instance, string searchKey) =>
+        new()
         {
             SearchKey = searchKey,
             Title = instance.Name,
             Url = instance.Url,
-            Id = Convert.ToString(instance.Id),
-            Category = instance.Type.ToCategory(),
-            Poster = instance.Images.ToImage()
+            Id = instance.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
         };
-    }
 }

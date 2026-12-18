@@ -27,7 +27,7 @@ public sealed class WebsiteCatalog
     public string? ValidateId(string? name, string? id)
     {
         if (Find(name) is not { } site) return "请选择可用的网站";
-        if (site.IsValidId(id)) return null;
+        if (site.NormalizeId(id) != null) return null;
         var example = site.IdExample.Length == 0 ? "" : $"，例如 {site.IdExample}";
         return $"{site.Name} 的 ID 无效。{site.IdFormat}{example}";
     }

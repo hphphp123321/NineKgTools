@@ -44,22 +44,26 @@ public partial class DesktopLifetimeTests
             FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
             var path = Path.Combine(folder, "pending" + extension);
             await File.WriteAllTextAsync(path, "fixture", ct);
-            MediaBase metadata = type switch
+            (Category Category, WorkDetails Details, Type Expected) sample = type switch
             {
-                TopCategory.Audio => new AudioMedia
-                {
-                    Category = StaticCategories.OtherAudio, VoiceActors = [new Creator { Name = "声优", Types = [] }]
-                },
-                TopCategory.Game => new GameMedia { Category = StaticCategories.RpgGame, Platforms = [Platform.Linux] },
-                TopCategory.Picture => new PictureMedia { Category = StaticCategories.Manga, PageNum = 42 },
-                TopCategory.Text => new TextMedia { Category = StaticCategories.Novel, BookNum = 2, WordCount = 3500 },
-                TopCategory.Video => new VideoMedia { Category = StaticCategories.OtherVideo, Episodes = 11 },
+                TopCategory.Audio => (StaticCategories.OtherAudio, new WorkDetails.Audio([],
+                    [new WorkCreator("声优", [], [], null, null, null)], [], [], []), typeof(AudioMedia)),
+                TopCategory.Game => (StaticCategories.RpgGame, new WorkDetails.Game([Platform.Linux], [], [], [], [], []), typeof(GameMedia)),
+                TopCategory.Picture => (StaticCategories.Manga, new WorkDetails.Picture(42, [], [], []), typeof(PictureMedia)),
+                TopCategory.Text => (StaticCategories.Novel, new WorkDetails.Text(2, 3500, null, []), typeof(TextMedia)),
+                TopCategory.Video => (StaticCategories.OtherVideo, new WorkDetails.Video(11, [], [], [], [], [], []), typeof(VideoMedia)),
                 _ => throw new ArgumentOutOfRangeException(nameof(type))
             };
-            metadata.Title = "缓存结果";
+            var (category, details, expected) = sample;
             const string externalId = "RJ12345678";
+            var work = new WorkMetadata("DLsite", externalId, "缓存结果", details)
+            {
+                CategoryId = category.Id, CategoryName = category.Name, Category = type,
+                Summary = "", Description = ""
+            };
             root.GetRequiredService<Config>().Website.DLsite.Enable = true;
-            await root.GetRequiredService<IdentificationCacheService>().SetAsync("DLsite", externalId, metadata);
+            var cache = root.GetRequiredService<IdentificationCacheService>();
+            cache.Store(work, cache.Generation);
             var task = new SingleSourceIdentificationTask(root.GetRequiredService<IServiceScopeFactory>(), path,
                 new IdentificationOptions
                 {
@@ -75,7 +79,7 @@ public partial class DesktopLifetimeTests
             var pending = Assert.IsType<PendingMediaViewModel>(navigation.CurrentPage);
             var item = Assert.Single(pending.PendingDatabaseItems, row => row.FullPath == path);
             var preview = Assert.IsAssignableFrom<MediaBase>(item.IdentifiedMedia);
-            Assert.Equal(metadata.GetType(), preview.GetType());
+            Assert.Equal(expected, preview.GetType());
             if (preview is AudioMedia audio) Assert.Equal("声优", Assert.Single(audio.VoiceActors!).Name);
             preview.Title = "确认后的作品";
             await pending.ApproveDatabaseCommand.ExecuteAsync(item);
@@ -91,7 +95,7 @@ public partial class DesktopLifetimeTests
             await EditAndReopenAsync(manager, preview.Id, type, "确认后的作品", ct);
             var media = root.GetRequiredService<ScopedOperation<MediaService>>();
             var saved = (await media.LoadEditAsync(preview.Id))!.Draft;
-            Assert.Equal(metadata.GetType(), saved.GetType());
+            Assert.Equal(expected, saved.GetType());
             Assert.NotEmpty(saved.Favorites);
             switch (saved)
             {
@@ -126,7 +130,7 @@ public partial class DesktopLifetimeTests
             Assert.NotEqual(preview.Id, id);
             await EditAndReopenAsync(manager, id, type, "手动作品", ct);
             var created = (await media.LoadEditAsync(id))!.Draft;
-            Assert.Equal(metadata.GetType(), created.GetType());
+            Assert.Equal(expected, created.GetType());
             Assert.Equal("手动简介", created.Summary);
             Assert.Equal(manual, created.Source!.FullPath);
         });

@@ -170,8 +170,8 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         Assert.Equal("44", Assert.Single(diagnostics.FinalChoice!.TopCandidates, c => c.Chosen).Id);
         Assert.Single(_responses.Requests, uri => uri.AbsolutePath == "/v0/subjects/45");
         Assert.DoesNotContain(_responses.Requests, uri => uri.AbsolutePath == "/v0/subjects/45/persons");
-        Assert.NotNull(await Cache.GetAsync("Bangumi", "44"));
-        Assert.Null(await Cache.GetAsync("Bangumi", "45"));
+        Assert.NotNull(Cache.Find(BangumiService.Site, "44"));
+        Assert.Null(Cache.Find(BangumiService.Site, "45"));
     }
 
     [Fact]
@@ -181,7 +181,7 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         Assert.IsType<IdentificationOutcome.Unavailable>(
             await Identify("Orbit.mp4", "42", IdentificationStrategy.Manual));
         Assert.Single(_responses.Requests);
-        Assert.Null(await Cache.GetAsync("Bangumi", "42"));
+        Assert.Null(Cache.Find(BangumiService.Site, "42"));
     }
 
     [Theory]
@@ -326,7 +326,7 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         _json["/v0/subjects/42"] = JsonSerializer.Serialize(new { id = 42, type, name = "Orbit" });
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.mp4", "42", IdentificationStrategy.Manual));
         Assert.Single(_responses.Requests);
-        Assert.Null(await Cache.GetAsync("Bangumi", "42"));
+        Assert.Null(Cache.Find(BangumiService.Site, "42"));
     }
 
     [Theory]
@@ -345,7 +345,7 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         Assert.True(result.CanRetry);
         Assert.Equal(WebsiteAttemptStatus.Exception, Assert.Single(diagnostics.WebsiteAttempts).Status);
         Assert.Null(diagnostics.FinalChoice);
-        Assert.Null(await Cache.GetAsync("Bangumi", "42"));
+        Assert.Null(Cache.Find(BangumiService.Site, "42"));
     }
 
     [Fact]
@@ -375,24 +375,22 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => Identify("Orbit.mp4", "42", IdentificationStrategy.Manual, cancel.Token));
         Assert.Equal("/v0/persons/10", _responses.Requests.Last().AbsolutePath);
-        Assert.Null(await Cache.GetAsync("Bangumi", "42"));
+        Assert.Null(Cache.Find(BangumiService.Site, "42"));
     }
 
     [Fact]
-    public async Task LegacyProviderApi_NoSourceOrToken_StillSupportsDirectAndRankedLookups()
+    public async Task Provider_DirectAndRankedLookupsWithoutTokenOmitAuthorization()
     {
         Config.Website.Bangumi.ApiKey = "";
         using var scope = Root.CreateScope();
         var services = scope.ServiceProvider;
-        var site = Assert.Single(services.GetServices<IWebsite>().OfType<BangumiService>());
-        var direct = Assert.IsType<VideoMedia>(await site.GetMediaInfoAsync("42", null));
-        Assert.Null(direct.Source);
-        Assert.Equal(0, direct.Size);
-        var queue = await site.SearchMediaAsync(Source("Orbit.epub"));
-        Assert.Equal(2, queue.Count);
-        Assert.Equal("45", queue.Dequeue().Id);
-        var search = ActivatorUtilities.CreateInstance<BangumiSearch>(services);
-        await search.SearchSubjectsByKeyword("a/b?#");
+        IWebsite site = Assert.Single(services.GetServices<IWebsite>().OfType<BangumiService>());
+        var direct = await site.GetWorkAsync(new("", TopCategory.Unknown, "42"));
+        Assert.IsType<WorkDetails.Video>(direct?.Details);
+        var book = await site.GetWorkAsync(new("Orbit.epub", TopCategory.Text));
+        Assert.Equal("45", book?.ExternalId);
+        var api = new BangumiApi(services.GetRequiredService<HttpService>(), "");
+        await api.SearchAsync("a/b?#", CancellationToken.None);
         Assert.Equal("/search/subject/a%2Fb%3F%23", _responses.Requests.Last().AbsolutePath);
         Assert.All(_responses.Authorization, Assert.Null);
     }

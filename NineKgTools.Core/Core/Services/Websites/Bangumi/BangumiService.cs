@@ -1,7 +1,6 @@
 using System.Globalization;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
-using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Http;
 using NineKgTools.Core.Services.Tags;
@@ -12,19 +11,18 @@ using NineKgTools.Core.Services.Websites.Bangumi.Model;
 namespace NineKgTools.Core.Services.Websites.Bangumi;
 
 public partial class BangumiService(Config config, HttpService http, TagService tagService,
-    MediaNameSplitterService splitterService) : MetadataWebsiteProvider(config, BangumiService.Site)
+    MediaNameSplitterService splitterService) : IWebsite
 {
-    private readonly Config _config = config;
-
-    public static WebsiteDefinition Site { get; } = new(BangumiIdValidator.WebsiteName,
+    public WebsiteDefinition Definition => Site;
+    public static WebsiteDefinition Site { get; } = new("Bangumi",
         [TopCategory.Video, TopCategory.Game, TopCategory.Text, TopCategory.Picture],
-        new BangumiIdValidator(), Settings: static website => website.Bangumi);
+        new("纯数字ID", "22905", PositiveWebsiteId.Normalize), Settings: static website => website.Bangumi);
 
-    public override async Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query,
+    public async Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var api = new BangumiApi(http, Settings.Bangumi.ApiKey);
+        var api = new BangumiApi(http, config.Website.Bangumi.ApiKey);
         SubjectInfo? subject;
         if (query.ExternalId is { } id)
         {
@@ -43,10 +41,10 @@ public partial class BangumiService(Config config, HttpService http, TagService 
             await progressReporter.DebugAsync($"[Bangumi] 条目 {subject.Id} {subject.Name}，分类 {category.Name}");
 
         var credits = await BangumiCredits.LoadAsync(api, subject.Id, category.TopCategory, cancellationToken);
-        var tags = await ResolveTagsAsync(tagService, (subject.Tags ?? []).Select(t => t.Name), cancellationToken);
+        var tags = await tagService.ResolveWorkTagsAsync((subject.Tags ?? []).Select(t => t.Name), cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var details = CreateDetails(subject, category.TopCategory, fields, credits);
-        return new WorkMetadata(Name, subject.Id.ToString(CultureInfo.InvariantCulture), subject.Name, details)
+        return new WorkMetadata(Site.Name, subject.Id.ToString(CultureInfo.InvariantCulture), subject.Name, details)
         {
             CategoryId = category.Id, CategoryName = category.Name, Category = category.TopCategory,
             AliasTitles = fields.Aliases(subject.Name_Cn, subject.Name),
@@ -62,16 +60,11 @@ public partial class BangumiService(Config config, HttpService http, TagService 
         };
     }
 
-    public override Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource,
-        CancellationToken cancellationToken = default) =>
-        new BangumiSearch(_config, http, splitterService)
-            .SearchCandidatesAsync(mediaSource.GetFileName(), TopCategory.Unknown, cancellationToken);
-
     private async Task<SubjectInfo?> FindSubjectAsync(BangumiApi api, WebsiteQuery query, CancellationToken ct)
     {
-        var search = new BangumiSearch(_config, api, splitterService);
-        var queue = await search.SearchCandidatesAsync(query.FileName, query.Category, ct);
-        while (queue.TryDequeue(out var item, out var priority))
+        var search = new BangumiSearch(config, api, splitterService);
+        var candidates = await search.SearchCandidatesAsync(query.FileName, query.Category, ct);
+        foreach (var (item, score) in candidates)
         {
             ct.ThrowIfCancellationRequested();
             if (!PositiveWebsiteId.TryParse(item.Id, out var id)) continue;
@@ -82,7 +75,7 @@ public partial class BangumiService(Config config, HttpService http, TagService 
                 await IdentificationDiagnosticsContext.DebugAsync($"[Bangumi] 跳过 {id}，详情分类为 {category.Name}");
                 continue;
             }
-            IdentificationDiagnosticsContext.MarkChosen(item.Id, item.Title, -priority);
+            IdentificationDiagnosticsContext.MarkChosen(item.Id, score);
             return subject;
         }
         return null;

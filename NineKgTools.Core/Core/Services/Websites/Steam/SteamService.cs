@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text.Json;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
-using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Http;
 using NineKgTools.Core.Services.Media;
@@ -16,21 +15,23 @@ namespace NineKgTools.Core.Services.Websites.Steam;
 /// Steam网站服务，通过公开Storefront API获取游戏数据
 /// </summary>
 public partial class SteamService(Config config, HttpService http, TagService tagService, MediaNameSplitterService splitterService)
-    : MetadataWebsiteProvider(config, SteamService.Site)
+    : IWebsite
 {
     private readonly SteamSearch _steamSearch = new(config, http, splitterService);
 
     private const string StorefrontBaseUrl = "https://store.steampowered.com/api";
 
-    public static WebsiteDefinition Site { get; } = new(SteamIdValidator.WebsiteName,
+    public WebsiteDefinition Definition => Site;
+    public static WebsiteDefinition Site { get; } = new("Steam",
         [TopCategory.Game, TopCategory.Unknown],
-        new SteamIdValidator(), Settings: static website => website.Steam);
+        new("Steam AppID（纯数字）", "730", PositiveWebsiteId.Normalize), Settings: static website => website.Steam,
+        Locale: static website => website.Steam.GetLocale());
 
-    public override async Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query,
+    public async Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var locale = Settings.Steam.GetLocale();
+        var locale = config.Website.Steam.GetLocale();
         int appId;
         if (query.ExternalId is { } id)
         {
@@ -43,9 +44,8 @@ public partial class SteamService(Config config, HttpService http, TagService ta
         else
         {
             if (progressReporter != null) await progressReporter.DebugAsync($"[Steam] 开始解析: {query.FileName}");
-            var candidates = await _steamSearch.SearchCandidatesAsync(query.FileName, cancellationToken);
-            appId = await SteamSearch.ChooseAppIdAsync(candidates);
-            if (appId == 0) return null;
+            if (await _steamSearch.FindAppIdAsync(query.FileName, cancellationToken) is not { } found) return null;
+            appId = found;
         }
 
         if (progressReporter != null) await progressReporter.DebugAsync($"[Steam] 获取 AppID {appId} 的详情");
@@ -58,10 +58,6 @@ public partial class SteamService(Config config, HttpService http, TagService ta
 
         return await CreateGameAsync(data, locale, progressReporter, cancellationToken);
     }
-
-    public override Task<PriorityQueue<MediaSearchResult, double>> SearchMediaAsync(MediaSource mediaSource,
-        CancellationToken cancellationToken = default) =>
-        _steamSearch.SearchCandidatesAsync(mediaSource.GetFileName(), cancellationToken);
 
     private async Task<SteamAppData?> FetchAppDetailsAsync(int appId, WebsiteLocale locale, CancellationToken ct)
     {

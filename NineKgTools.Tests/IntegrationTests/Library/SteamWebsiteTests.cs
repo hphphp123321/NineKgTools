@@ -95,10 +95,10 @@ public sealed class SteamWebsiteTests : LibraryFixture
         };
         var result = Assert.IsType<IdentificationOutcome.Matched>(await Identify("Orbit.exe", ById()));
         Assert.Contains("cc=us&l=schinese", Assert.Single(_responses.Requests).Query);
-        Assert.Null(await Cache.GetAsync("Steam", "730"));
+        Assert.Null(Cache.Find(SteamService.Site, "730"));
         Config.Website.Steam.CountryCode = "us";
         Config.Website.Steam.Language = "schinese";
-        Assert.Equal(result.Metadata.Title, (await Cache.GetAsync("Steam", "730"))?.Title);
+        Assert.Equal(result.Metadata.Title, Cache.Find(SteamService.Site, "730")?.Title);
     }
 
     [Fact]
@@ -106,8 +106,8 @@ public sealed class SteamWebsiteTests : LibraryFixture
     {
         _responses.Reply = (_, _) => Task.FromResult(Game.Replace("steam_appid\":730", "steam_appid\":99"));
         Assert.IsType<IdentificationOutcome.Unavailable>(await Identify("Orbit.exe", ById(IdentificationStrategy.Manual)));
-        Assert.Null(await Cache.GetAsync("Steam", "730"));
-        Assert.Null(await Cache.GetAsync("Steam", "99"));
+        Assert.Null(Cache.Find(SteamService.Site, "730"));
+        Assert.Null(Cache.Find(SteamService.Site, "99"));
     }
 
     [Fact]
@@ -163,10 +163,10 @@ public sealed class SteamWebsiteTests : LibraryFixture
         var fresh = Assert.IsType<IdentificationOutcome.Matched>(
             await Identify("Orbit.exe", ById(IdentificationStrategy.ForceRefresh)));
         Assert.Equal("Revised edition", fresh.Metadata.Title);
-        Assert.Equal("Revised edition", (await Cache.GetAsync("Steam", "730"))?.Title);
+        Assert.Equal("Revised edition", Cache.Find(SteamService.Site, "730")?.Title);
         Assert.Equal("Orbit", original.Draft.Preview.Title);
         Config.Website.Steam.Language = "english";
-        Assert.Equal("English edition", (await Cache.GetAsync("Steam", "730"))?.Title);
+        Assert.Equal("English edition", Cache.Find(SteamService.Site, "730")?.Title);
         Assert.Equal(3, _responses.Requests.Count);
     }
 
@@ -280,9 +280,9 @@ public sealed class SteamWebsiteTests : LibraryFixture
         var result = Assert.IsType<IdentificationOutcome.Matched>(await Identify("Orbit.exe", ById()));
         Assert.Contains(query, Assert.Single(_responses.Requests).Query);
         Assert.Equal(new DateTime(2007, 10, 10), result.Metadata.ReleaseDate);
-        Assert.NotNull(await Cache.GetAsync("Steam", "730"));
+        Assert.NotNull(Cache.Find(SteamService.Site, "730"));
         Config.Website.Steam.CountryCode = "de";
-        Assert.Null(await Cache.GetAsync("Steam", "730"));
+        Assert.Null(Cache.Find(SteamService.Site, "730"));
     }
 
     [Theory]
@@ -293,7 +293,7 @@ public sealed class SteamWebsiteTests : LibraryFixture
         _responses.Reply = (_, _) => Task.FromResult(response);
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.exe", ById(IdentificationStrategy.Manual)));
         Assert.Single(_responses.Requests);
-        Assert.Null(await Cache.GetAsync("Steam", "730"));
+        Assert.Null(Cache.Find(SteamService.Site, "730"));
     }
 
     [Theory]
@@ -312,7 +312,7 @@ public sealed class SteamWebsiteTests : LibraryFixture
             await Identify("Orbit.exe", ById(IdentificationStrategy.Manual)));
         Assert.True(error.CanRetry);
         Assert.Equal(WebsiteAttemptStatus.Exception, Assert.Single(diagnostics.WebsiteAttempts).Status);
-        Assert.Null(await Cache.GetAsync("Steam", "730"));
+        Assert.Null(Cache.Find(SteamService.Site, "730"));
         Assert.Null(diagnostics.FinalChoice);
     }
 
@@ -353,24 +353,20 @@ public sealed class SteamWebsiteTests : LibraryFixture
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         Assert.True(httpToken.IsCancellationRequested);
         Assert.Contains("取消", Assert.Single(diagnostics.WebsiteAttempts).Reason);
-        Assert.Null(await Cache.GetAsync("Steam", "730"));
+        Assert.Null(Cache.Find(SteamService.Site, "730"));
         Assert.Equal(0, Website.Calls);
     }
 
     [Fact]
-    public async Task LegacyProviderApi_NoSourceDoesNotCreateTemporaryFile()
+    public async Task Provider_DirectAndFileNameQueriesReturnTheSameGame()
     {
         using var scope = Root.CreateScope();
-        var steam = Assert.Single(scope.ServiceProvider.GetServices<IWebsite>().OfType<SteamService>());
-        var direct = Assert.IsType<GameMedia>(await steam.GetMediaInfoAsync("730", null));
-        Assert.Null(direct.Source);
-        Assert.Equal(0, direct.Size);
-        var source = Source("Orbit.exe");
-        var preview = Assert.IsType<GameMedia>(await steam.GetMediaInfoAsync(source));
-        Assert.Equal(source.FullPath, preview.Source?.FullPath);
-        Assert.Equal(4, preview.Size);
-        Assert.NotSame(source, preview.Source);
-        var candidates = await steam.SearchMediaAsync(source);
-        Assert.Equal("730", candidates.Dequeue().Id);
+        IWebsite steam = Assert.Single(scope.ServiceProvider.GetServices<IWebsite>().OfType<SteamService>());
+        var direct = await steam.GetWorkAsync(new("", TopCategory.Unknown, "730"));
+        Assert.IsType<WorkDetails.Game>(direct?.Details);
+        Assert.Equal("730", direct.ExternalId);
+        var search = await steam.GetWorkAsync(new("Orbit.exe", TopCategory.Game));
+        Assert.Equal(direct.ExternalId, search?.ExternalId);
+        Assert.Equal(direct.Title, search?.Title);
     }
 }

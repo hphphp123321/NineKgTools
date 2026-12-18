@@ -152,7 +152,7 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         var match = Assert.IsType<IdentificationOutcome.Matched>(await Identify("Orbit [rj123456].mp4"));
         Assert.Equal("RJ123456", match.Metadata.ExternalId);
         Assert.Equal("/maniax/work/=/product_id/RJ123456.html", Assert.Single(_responses.Requests).AbsolutePath);
-        Assert.NotNull(await Cache.GetAsync("DLsite", "rj123456"));
+        Assert.NotNull(Cache.Find(DLsiteService.Site, "rj123456"));
     }
 
     [Fact]
@@ -169,7 +169,7 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
     {
         _responses.Reply = (_, _) => Task.FromResult(Video);
         Assert.IsType<IdentificationOutcome.Unavailable>(await Identify("Orbit.mp4", "RJ999999", IdentificationStrategy.Manual));
-        Assert.Null(await Cache.GetAsync("DLsite", "RJ999999"));
+        Assert.Null(Cache.Find(DLsiteService.Site, "RJ999999"));
     }
 
     [Theory]
@@ -264,7 +264,9 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         Assert.Same(first.Metadata, second.Metadata);
         Assert.Equal(2, Count(first.Draft.Preview));
         Assert.Equal(3, Count(second.Draft.Preview));
-        Assert.Equal(0, Count((await Cache.GetAsync("DLsite", "RJ123456"))!));
+        var details = Cache.Find(DLsiteService.Site, "RJ123456")!.Details;
+        Assert.Equal(0, video ? Assert.IsType<WorkDetails.Video>(details).Episodes
+            : Assert.IsType<WorkDetails.Picture>(details).PageNum);
         Assert.Single(_responses.Requests);
     }
 
@@ -356,8 +358,8 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         Assert.All(_responses.Requests, uri => Assert.Equal("www.dlsite.com", uri.Host));
         Assert.Single(_responses.Requests, uri => uri.AbsolutePath.EndsWith("RJ123456.html"));
         Assert.Single(_responses.Requests, uri => uri.PathAndQuery.EndsWith("BJ566243.html?locale=zh-CN"));
-        Assert.Null(await Cache.GetAsync("DLsite", "RJ123456"));
-        Assert.NotNull(await Cache.GetAsync("DLsite", "BJ566243"));
+        Assert.Null(Cache.Find(DLsiteService.Site, "RJ123456"));
+        Assert.NotNull(Cache.Find(DLsiteService.Site, "BJ566243"));
     }
 
     [Fact]
@@ -399,7 +401,7 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         Assert.True(error.CanRetry);
         Assert.Equal(WebsiteAttemptStatus.Exception, Assert.Single(diagnostics.WebsiteAttempts).Status);
         Assert.Null(diagnostics.FinalChoice);
-        Assert.Null(await Cache.GetAsync("DLsite", "RJ123456"));
+        Assert.Null(Cache.Find(DLsiteService.Site, "RJ123456"));
     }
 
     [Fact]
@@ -409,8 +411,8 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
             """<link rel="canonical" href="/maniax/work/=/product_id/RJ654321.html">""");
         Assert.IsType<IdentificationOutcome.Unavailable>(
             await Identify("Orbit.mp4", "RJ123456", IdentificationStrategy.Manual));
-        Assert.Null(await Cache.GetAsync("DLsite", "RJ123456"));
-        Assert.Null(await Cache.GetAsync("DLsite", "RJ654321"));
+        Assert.Null(Cache.Find(DLsiteService.Site, "RJ123456"));
+        Assert.Null(Cache.Find(DLsiteService.Site, "RJ654321"));
     }
 
     [Fact]
@@ -418,7 +420,7 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
     {
         _responses.Reply = (_, _) => Task.FromResult(Video.Replace("视频", "其他").Replace("MP4", "unknown"));
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.mp4", "RJ123456", IdentificationStrategy.Manual));
-        Assert.Null(await Cache.GetAsync("DLsite", "RJ123456"));
+        Assert.Null(Cache.Find(DLsiteService.Site, "RJ123456"));
     }
 
     [Fact]
@@ -433,24 +435,22 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         };
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Identify("Orbit.jpg", ct: cancel.Token));
         Assert.Single(_responses.Requests);
-        Assert.Null(await Cache.GetAsync("DLsite", "BJ566243"));
+        Assert.Null(Cache.Find(DLsiteService.Site, "BJ566243"));
     }
 
     [Fact]
-    public async Task LegacyProviderApi_DoesNotCreateTempFileAndReturnsRankedCandidates()
+    public async Task Provider_RejectsBadIdsAndResolvesDirectEmbeddedAndRankedLookups()
     {
         using var scope = Root.CreateScope();
-        var site = Assert.Single(scope.ServiceProvider.GetServices<IWebsite>().OfType<DLsiteService>());
-        Assert.Null(await site.GetMediaInfoAsync("xxxRJ123456", null));
+        IWebsite site = Assert.Single(scope.ServiceProvider.GetServices<IWebsite>().OfType<DLsiteService>());
+        Assert.Null(await site.GetWorkAsync(new("", TopCategory.Video, "xxxRJ123456")));
         Assert.Empty(_responses.Requests);
-        var direct = Assert.IsType<VideoMedia>(await site.GetMediaInfoAsync("RJ123456", null));
-        Assert.Null(direct.Source);
-        Assert.Equal(0, direct.Size);
-        Assert.Equal(0, direct.Episodes);
-        var queue = await site.SearchMediaAsync(Source("Orbit.jpg"));
-        Assert.Equal("BJ566243", queue.Dequeue().Id);
-        var byCode = await site.SearchMediaAsync(Source("Orbit [rj123456].mp4"));
-        Assert.Equal("RJ123456", byCode.Dequeue().Id);
+        var direct = await site.GetWorkAsync(new("", TopCategory.Video, "RJ123456"));
+        Assert.Equal(0, Assert.IsType<WorkDetails.Video>(direct?.Details).Episodes);
+        var comic = await site.GetWorkAsync(new("Orbit.jpg", TopCategory.Picture));
+        Assert.Equal("BJ566243", comic?.ExternalId);
+        var byCode = await site.GetWorkAsync(new("Orbit [rj123456].mp4", TopCategory.Video));
+        Assert.Equal("RJ123456", byCode?.ExternalId);
     }
 
     [Theory]
@@ -462,7 +462,7 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         var outcome = await Identify("Orbit.mp4", "RJ123456", IdentificationStrategy.Manual);
         if (retry) Assert.True(Assert.IsType<IdentificationOutcome.Unavailable>(outcome).CanRetry);
         else Assert.IsType<IdentificationOutcome.NoMatch>(outcome);
-        Assert.Null(await Cache.GetAsync("DLsite", "RJ123456"));
+        Assert.Null(Cache.Find(DLsiteService.Site, "RJ123456"));
     }
 
     [Fact]
@@ -491,6 +491,6 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         Assert.Equal("Test", match.Metadata.Website);
         Assert.Equal(1, Website.Calls);
         Assert.Equal(["DLsite", "DLsite", "Test"], diagnostics.WebsiteAttempts.Select(attempt => attempt.WebsiteName));
-        Assert.Null(await Cache.GetAsync("DLsite", "RJ123456"));
+        Assert.Null(Cache.Find(DLsiteService.Site, "RJ123456"));
     }
 }

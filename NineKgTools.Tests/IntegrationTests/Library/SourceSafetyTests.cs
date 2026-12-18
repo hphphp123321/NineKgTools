@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Tasks.ScheduledTasks;
 
@@ -18,7 +19,7 @@ public class SourceSafetyTests : LibraryFixture
         using (var scope = Root.CreateScope())
         {
             await scope.ServiceProvider.GetRequiredService<FilesService>()
-                .SaveIdentifiedButPendingAsync(Audio("B.mp3", "Other"));
+                .SavePendingAsync(new MediaDraft(Audio("B.mp3", "Other")));
         }
 
         var path = offline ? Folder : Path.Combine(Folder, "A.mp3");

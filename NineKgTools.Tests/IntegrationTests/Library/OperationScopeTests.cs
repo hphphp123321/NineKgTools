@@ -76,12 +76,12 @@ public class OperationScopeTests : LibraryFixture
         var pending = Root.GetRequiredService<ScopedOperation<PendingIdentificationService>>();
         var media = Audio("pending.mp3", "Pending");
         await Root.GetRequiredService<ScopedOperation<FilesService>>()
-            .RunAsync(s => s.SaveIdentifiedButPendingAsync(media));
+            .RunAsync(s => s.SavePendingAsync(new MediaDraft(media)));
         var source = media.Source!;
         var draft = (await pending.RunAsync(s => s.LoadDraftAsync(source.Id)))!;
         await Assert.ThrowsAsync<MediaConflictException>(() => sources.RunAsync(s => s.RemoveUnidentifiedAsync(source.Id)));
         await pending.RunAsync(s => s.DiscardAsync(draft));
-        Assert.Null(await pending.RunAsync(s => s.LoadAsync(source.Id)));
+        Assert.Null(await pending.RunAsync(s => s.LoadDraftAsync(source.Id)));
         var remaining = await sources.RunAsync(s => s.GetDetailsAsync(source.Id));
         Assert.False(remaining!.Identified);
         if (removeSource)
@@ -99,7 +99,7 @@ public class OperationScopeTests : LibraryFixture
         var pending = Root.GetRequiredService<ScopedOperation<PendingIdentificationService>>();
         var media = Audio("imported.mp3", "Imported");
         await Root.GetRequiredService<ScopedOperation<FilesService>>()
-            .RunAsync(s => s.SaveIdentifiedButPendingAsync(media));
+            .RunAsync(s => s.SavePendingAsync(new MediaDraft(media)));
         var draft = (await pending.RunAsync(s => s.LoadDraftAsync(media.Source!.Id)))!;
         await SaveAsync(media);
         var source = (await sources.RunAsync(s => s.GetDetailsAsync(media.Source!.Id)))!;

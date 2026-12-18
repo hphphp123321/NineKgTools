@@ -8,7 +8,7 @@ namespace NineKgTools.Core.Services.Media;
 /// </summary>
 public sealed class MediaDraft
 {
-    /// <summary>兼容现有预览组件。只包含本次操作独占的对象，写入前再复制一份。</summary>
+    /// <summary>预览只包含本次操作独占的对象，写入前再复制一份。</summary>
     public MediaBase Preview { get; }
     public bool CacheOnly { get; }
     public MediaSource Source => _source.Copy();

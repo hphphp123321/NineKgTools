@@ -90,7 +90,7 @@ public class ManualAddTests : LibraryFixture
 
         var late = Audio("later.mp3", "Later");
         var early = await BeginAsync(late.Source!.FullPath);
-        await Files.RunAsync(s => s.SaveIdentifiedButPendingAsync(late));
+        await Files.RunAsync(s => s.SavePendingAsync(new MediaDraft(late)));
         await Assert.ThrowsAsync<MediaConflictException>(() =>
             Files.RunAsync(s => s.CommitAsync(early.CreateDraft("Early", TopCategory.Audio))));
         var target = await BeginAsync(late.Source.FullPath);
@@ -102,7 +102,7 @@ public class ManualAddTests : LibraryFixture
         await Assert.ThrowsAsync<MediaConflictException>(() =>
             Files.RunAsync(s => s.CommitAsync(target.CreateDraft("Late", TopCategory.Audio))));
         await Assert.ThrowsAsync<MediaConflictException>(() =>
-            Files.RunAsync(s => s.SaveIdentifiedButPendingAsync(Audio("later.mp3", "Unversioned"))));
+            Files.RunAsync(s => s.SavePendingAsync(new MediaDraft(Audio("later.mp3", "Unversioned")))));
         var current = Assert.Single(await pending.RunAsync(s => s.GetDraftsAsync()));
         Assert.Equal("Replacement", current.Preview.Title);
         var confirmed = await BeginAsync(late.Source.FullPath);
@@ -130,7 +130,7 @@ public class ManualAddTests : LibraryFixture
         var before = await Files.RunAsync(s => s.IdentifyForPreviewAsync(source.FullPath, null, expectedSource: source));
         Assert.IsType<IdentificationOutcome.Unavailable>(before.Outcome);
 
-        await Files.RunAsync(s => s.SaveIdentifiedButPendingAsync(Audio("row.mp3", "Pending")));
+        await Files.RunAsync(s => s.SavePendingAsync(new MediaDraft(Audio("row.mp3", "Pending"))));
         var draft = Assert.Single(await Use<PendingIdentificationService>().RunAsync(s => s.GetDraftsAsync()));
         var detail = (await Use<SourceService>().RunAsync(s => s.GetDetailsAsync(draft.Source.Id)))!;
         var row = draft.Source;
@@ -160,14 +160,10 @@ public class ManualAddTests : LibraryFixture
         Assert.Equal(original.Id, existing.Media!.Id);
         Assert.Equal(0, Website.Calls);
 
-        Website.RespondAsync = (_, _) =>
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork("Site", query.ExternalId) with
         {
-            var match = Audio("match.mp3", "Site");
-            match.Rating = 5;
-            match.Summary = "Other";
-            match.Description = "From site";
-            return Task.FromResult<MediaBase?>(match);
-        };
+            Rating = 5, Summary = "Other", Description = "From site"
+        });
         var preview = await Files.RunAsync(s => s.IdentifyForPreviewAsync(path,
             new IdentificationOptions { Strategy = IdentificationStrategy.ForceRefresh }));
         var draft = Assert.IsType<MediaDraft>(preview.Draft);
@@ -227,7 +223,7 @@ public class ManualAddTests : LibraryFixture
     public async Task Restaging_KeepsTheLatestSourceCategoryAndEntry()
     {
         var media = Audio("source.mp3", "Candidate");
-        await Files.RunAsync(s => s.SaveIdentifiedButPendingAsync(media));
+        await Files.RunAsync(s => s.SavePendingAsync(new MediaDraft(media)));
         var draft = Assert.Single(await Use<PendingIdentificationService>().RunAsync(s => s.GetDraftsAsync()));
         var sources = Use<SourceService>();
         await sources.RunAsync(s => s.SetCategoryAsync(draft.Source, TopCategory.Game));

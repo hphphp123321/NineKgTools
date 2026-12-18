@@ -9,13 +9,13 @@ public static class DLsiteUtils
 
     public static string? GetUrlByDLsiteCode(string dlsiteCode)
     {
-        var id = DLsiteIdValidator.Normalize(dlsiteCode);
+        var id = DLsiteId.Normalize(dlsiteCode);
         if (id == null) return null;
         var section = id[0] switch { 'R' => "maniax", 'B' => "books", 'V' => "pro", _ => throw new InvalidDataException() };
         return $"{Origin}{section}/work/=/product_id/{id}.html?locale={DLsiteService.CnLang}";
     }
 
-    public static string? TryGetDLsiteCodeByName(string name) => DLsiteIdValidator.Extract(name);
+    public static string? TryGetDLsiteCodeByName(string name) => DLsiteId.Extract(name);
 
     // 只接受本站作品页。编号必须来自路径，搜索参数和推荐作品中的编号不代表当前作品。
     internal static (string Id, Uri Link)? ProductLink(string? value)
@@ -26,7 +26,7 @@ public static class DLsiteUtils
         var parts = url.AbsolutePath.Trim('/').Split('/');
         if (parts is not [var section, "work", "=", "product_id", var file] ||
             !section.All(char.IsAsciiLetter) || !file.EndsWith(".html", StringComparison.OrdinalIgnoreCase) ||
-            DLsiteIdValidator.Normalize(file[..^5]) is not { } id)
+            DLsiteId.Normalize(file[..^5]) is not { } id)
             return null;
         return (id, new Uri(Origin, $"{section}/work/=/product_id/{id}.html"));
     }

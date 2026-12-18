@@ -175,7 +175,7 @@ public static class ServiceCollectionExtensions
             }
         }
         
-        services.GetRequiredService<WebsiteService>().LogWebsites();
+        Log.Debug("已注册识别网站 {Websites}", services.GetRequiredService<WebsiteService>().Catalog.Names);
         
         // 预热搜索索引（如果启用）
         if (config.Search?.EnableGlobalSearch == true)

@@ -77,10 +77,10 @@ public enum WebsiteAttemptStatus
 
 public enum WebsiteAttemptSource
 {
-    /// <summary>通过 IWebsite.GetMediaInfoAsync(MediaSource) 自动搜索 + 选最佳。</summary>
+    /// <summary>按文件名搜索作品。</summary>
     Search,
 
-    /// <summary>通过 IWebsite.GetMediaInfoAsync(string id, ...) 用网站特定 ID 直查。</summary>
+    /// <summary>按站点作品 ID 直查。</summary>
     ById,
 
     /// <summary>从 IdentificationCacheService 命中。</summary>

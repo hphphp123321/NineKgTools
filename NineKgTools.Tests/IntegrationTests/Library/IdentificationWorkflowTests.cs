@@ -13,6 +13,7 @@ using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Models.Tasks;
+using NineKgTools.Core.Services.Websites.Steam;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Cache;
 using NineKgTools.Core.Services.Configs;
@@ -33,7 +34,7 @@ public class IdentificationWorkflowTests : LibraryFixture
     private ScopedOperation<FilesService> Files => Use<FilesService>();
 
     private IdentificationOptions ById(IdentificationStrategy strategy = IdentificationStrategy.Auto) =>
-        new() { Strategy = strategy, WebsiteSpecificId = "123", PreferredWebsite = Website.Name, AutoAddToDatabase = false };
+        new() { Strategy = strategy, WebsiteSpecificId = "123", PreferredWebsite = Website.Definition.Name, AutoAddToDatabase = false };
 
     private Task<TaskResult> RunAsync(string path, IdentificationOptions options) =>
         Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(
@@ -101,7 +102,7 @@ public class IdentificationWorkflowTests : LibraryFixture
     public async Task EditingPreview_DoesNotOverrideTheSourceOrNetworkPolicy()
     {
         var path = Source("protected.mp3").FullPath;
-        await Root.GetRequiredService<IdentificationCacheService>().SetAsync(Website.Name, "123", Audio("old.mp3", "Album"));
+        SeedCache(AudioWork("Album", "123"));
         var match = Assert.IsType<IdentificationOutcome.Matched>(
             await Files.RunAsync(s => s.IdentifyAsync(path, ById(IdentificationStrategy.CacheOnly))));
         match.Draft.Preview.Source = Source("different.mp3");
@@ -121,31 +122,7 @@ public class IdentificationWorkflowTests : LibraryFixture
     public async Task WebsiteMatch_PreservesTypedFieldsThroughApprovalAndReopening(TopCategory type, string filename)
     {
         var path = Source(filename).FullPath;
-        MediaBase metadata = type switch
-        {
-            TopCategory.Audio => new AudioMedia
-            {
-                Category = StaticCategories.Asmr, VoiceActors = [new Creator { Name = "Voice", Types = [] }]
-            },
-            TopCategory.Game => new GameMedia { Category = StaticCategories.RpgGame, Platforms = [Platform.Linux] },
-            TopCategory.Picture => new PictureMedia { Category = StaticCategories.Manga, PageNum = 43 },
-            TopCategory.Text => new TextMedia
-            {
-                Category = StaticCategories.Novel, Author = new Creator { Name = "Writer", Types = [] },
-                BookNum = 3, WordCount = 12345
-            },
-            TopCategory.Video => new VideoMedia
-            {
-                Category = StaticCategories.OtherVideo, Episodes = 12, Makers = [new Circle { Name = "Studio" }]
-            },
-            _ => throw new ArgumentOutOfRangeException(nameof(type))
-        };
-        metadata.Title = "Website title";
-        Website.RespondAsync = (source, _) =>
-        {
-            metadata.Source = source;
-            return Task.FromResult<MediaBase?>(metadata);
-        };
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(SampleWork(type, query.ExternalId!));
 
         void Check(MediaBase item, string title)
         {
@@ -229,12 +206,13 @@ public class IdentificationWorkflowTests : LibraryFixture
     [Fact]
     public async Task Lookup_IsReadOnlyAndDoesNotLeakNestedStateOrUserTitleIntoTheCache()
     {
-        var original = Audio("site.mp3", "Original", favorite: true);
-        original.VoiceActors = [new Creator { Name = "Voice", Types = [], AliasNames = ["Alias"] }];
-        original.Tags = [new Tag { Name = "Tag" }];
-        original.Poster = new Image([1, 2, 3]) { Media = original };
-        Website.RespondAsync = (_, _) => Task.FromResult<MediaBase?>(original);
-        var manual = IdentificationOptions.CreateManual(Website.Name, " 123 ", "Local title");
+        var original = SampleWork(TopCategory.Audio, "123") with
+        {
+            Title = "Original", Tags = [new WorkTag("Tag", null, null)],
+            Poster = new WorkImage("", null, [1, 2, 3], null, 0, 0)
+        };
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(original);
+        var manual = IdentificationOptions.CreateManual(Website.Definition.Name, " 123 ", "Local title");
         var first = Assert.IsType<IdentificationOutcome.Matched>(
             await Files.RunAsync(s => s.IdentifyAsync(Source("one.mp3").FullPath, manual)));
         Assert.Equal("123", first.Metadata.ExternalId);
@@ -242,9 +220,7 @@ public class IdentificationWorkflowTests : LibraryFixture
         Assert.Equal("Local title", first.Draft.Preview.Title);
         Assert.Empty(first.Draft.Preview.Favorites);
         Assert.Equal("Voice", Assert.IsType<WorkDetails.Audio>(first.Metadata.Details).VoiceActors.Single().Name);
-        original.Tags.Clear();
-        original.Poster.Content![0] = 7;
-        original.VoiceActors[0].AliasNames.Clear();
+        Assert.Same(original, first.Metadata);
         first.Draft.Preview.Poster!.Content![0] = 9;
         first.Draft.Preview.Tags.Clear();
         Assert.IsType<AudioMedia>(first.Draft.Preview).VoiceActors![0].AliasNames.Clear();
@@ -274,11 +250,11 @@ public class IdentificationWorkflowTests : LibraryFixture
     {
         var paths = new[] { Source("left.mp3").FullPath, Source("right.mp3").FullPath };
         var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Website.RespondAsync = async (source, ct) =>
+        Website.RespondAsync = async (query, ct) =>
         {
             if (Website.Calls == 2) bothStarted.TrySetResult();
             await bothStarted.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
-            return new AudioMedia { Title = "Shared", Category = StaticCategories.OtherAudio, Source = source };
+            return AudioWork("Shared", query.ExternalId);
         };
         var results = await Task.WhenAll(paths.Select(path => Files.RunAsync(s => s.IdentifyAsync(path, ById()))));
         var first = Assert.IsType<IdentificationOutcome.Matched>(results[0]).Draft;
@@ -339,7 +315,7 @@ public class IdentificationWorkflowTests : LibraryFixture
         var path = Source("replace.mp3").FullPath;
         var first = await StageAsync(path);
         var stale = Assert.Single(await Pending.RunAsync(s => s.GetDraftsAsync()));
-        var legacy = (await Pending.RunAsync(s => s.LoadAsync(first.Source.Id)))!;
+        var byId = (await Pending.RunAsync(s => s.LoadDraftAsync(first.Source.Id)))!;
         var newer = await StageAsync(path);
         Assert.Equal(first.Source.Id, newer.Source.Id);
         Assert.Equal(first.Preview.Title, newer.Preview.Title);
@@ -347,7 +323,7 @@ public class IdentificationWorkflowTests : LibraryFixture
         await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.CommitAsync(stale)));
         await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.SavePendingAsync(stale)));
         await Assert.ThrowsAsync<MediaConflictException>(() => Pending.RunAsync(s => s.DiscardAsync(stale)));
-        await Assert.ThrowsAsync<MediaConflictException>(() => SaveAsync(legacy));
+        await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.CommitAsync(byId)));
         Assert.False(await Database.RunAsync(db => db.Medias.AnyAsync()));
         var latest = Assert.Single(await Pending.RunAsync(s => s.GetDraftsAsync()));
         Assert.Equal("Online", latest.Preview.Title);
@@ -363,11 +339,11 @@ public class IdentificationWorkflowTests : LibraryFixture
     {
         var path = Source("delayed.mp3").FullPath;
         await StageAsync(path);
-        Website.RespondAsync = async (source, _) =>
+        Website.RespondAsync = async (query, _) =>
         {
             Website.RespondAsync = null;
             await StageAsync(path);
-            return new AudioMedia { Title = "Late", Category = StaticCategories.OtherAudio, Source = source };
+            return AudioWork("Late", query.ExternalId);
         };
         var options = ById(IdentificationStrategy.ForceRefresh);
         options.AutoAddToDatabase = true;
@@ -382,7 +358,7 @@ public class IdentificationWorkflowTests : LibraryFixture
     [Fact]
     public async Task BackgroundManual_AlwaysRequiresConfirmationEvenWithAutoAddEnabled()
     {
-        var options = IdentificationOptions.CreateManual(Website.Name, "123", "Manual title");
+        var options = IdentificationOptions.CreateManual(Website.Definition.Name, "123", "Manual title");
         options.AutoAddToDatabase = true;
         var result = await RunAsync(Source("manual.mp3").FullPath, options);
         Assert.True(result.Success, result.ErrorMessage);
@@ -401,13 +377,13 @@ public class IdentificationWorkflowTests : LibraryFixture
         Assert.Equal(0, Website.Calls);
 
         Website.RespondAsync = (_, _) => throw new HttpRequestException("offline");
-        var outage = await RunAsync(path, new IdentificationOptions { PreferredWebsite = Website.Name });
+        var outage = await RunAsync(path, new IdentificationOptions { PreferredWebsite = Website.Definition.Name });
         Assert.Equal("Unavailable", outage.ResultData!["outcome"]);
         Assert.True(outage.Retryable);
         Assert.Equal(1, Website.Calls);
         Assert.False(await Database.RunAsync(db => db.MediaSources.AnyAsync()));
 
-        Website.RespondAsync = (_, _) => Task.FromResult<MediaBase?>(null);
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
         Assert.IsType<IdentificationOutcome.NoMatch>(await Files.RunAsync(s => s.IdentifyAsync(path)));
         Assert.False(await Database.RunAsync(db => db.MediaSources.AnyAsync()));
         var miss = await RunAsync(path, new IdentificationOptions());
@@ -425,10 +401,10 @@ public class IdentificationWorkflowTests : LibraryFixture
         Website.RespondAsync = (_, ct) =>
         {
             stop.Cancel();
-            return Task.FromCanceled<MediaBase?>(ct);
+            return Task.FromCanceled<WorkMetadata?>(ct);
         };
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Files.RunAsync(s =>
-            s.IdentifyAsync(path, IdentificationOptions.CreateManual(Website.Name, "123"), cancellationToken: stop.Token)));
+            s.IdentifyAsync(path, IdentificationOptions.CreateManual(Website.Definition.Name, "123"), cancellationToken: stop.Token)));
         await Files.RunAsync(s => s.CommitAsync(saved));
         Assert.Equal("Online", await Database.RunAsync(db => db.Medias.Select(m => m.Title).SingleAsync()));
     }
@@ -457,13 +433,17 @@ public class IdentificationWorkflowTests : LibraryFixture
     }
 
     [Fact]
-    public void CacheKey_UsesSteamLocaleAndIgnoresPresentationTitles()
+    public void Cache_UsesSteamLocaleAndCanonicalId()
     {
         var cache = Root.GetRequiredService<IdentificationCacheService>();
         var config = Root.GetRequiredService<Config>();
-        var key = cache.GenerateCacheKey("Steam", "730", null);
-        Assert.Equal(key, cache.GenerateCacheKey(" steam ", " 730 ", new() { CustomIdentificationName = "Local" }));
+        var work = SampleWork(TopCategory.Game, "730") with
+        {
+            Website = SteamService.Site.Name, Locale = config.Website.Steam.GetLocale()
+        };
+        SeedCache(work);
+        Assert.Same(work, cache.Find(SteamService.Site, " 00730 "));
         config.Website.Steam.Language = "english";
-        Assert.NotEqual(key, cache.GenerateCacheKey("Steam", "730", null));
+        Assert.Null(cache.Find(SteamService.Site, "730"));
     }
 }
