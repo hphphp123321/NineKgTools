@@ -22,6 +22,8 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <None Include="../NineKgTools.Core/Core/Services/Websites/DLsite/html-examples/*.html"
+          Link="dlsite/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../docs/assets/seed/demo.db" Link="seed/demo.db" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
