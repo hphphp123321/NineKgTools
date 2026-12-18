@@ -100,7 +100,7 @@ Web 和桌面端都从 [AppBootstrap.RunStartupAsync](../../NineKgTools.Core/Cor
 | 历史是连续前缀，结构匹配 | 只补缺少的版本。没有待执行迁移时返回 `AlreadyUpToDate` |
 | 未知结构、历史冲突、超前版本、未释放的迁移锁、文件不可用 | 停止启动，核对程序版本、路径、其他写入进程和备份 |
 
-[MediaDatabaseSchema](../../NineKgTools.Core/Core/DbContexts/MediaDatabaseSchema.cs) 在独立的内存 SQLite 库逐个运行程序集中的迁移，缓存各版结构。预检核对表、列类型与可空性、默认值、复合主键、外键及索引。兼容旧版 `EnsureCreated` 缺少 `MediaFavorite.CreatedTime` 的 SQL 默认值这一差异。无历史库的推断范围限定为两个已知版本，后续新增迁移即使只修改数据，也不得凭结构自动登记。`V0_3_0_ListColumnsAsJson` 就是这样的迁移：它把别名、链接和附加信息从分号拼接改成 JSON 文本，表结构不变，所以不参与结构推断，补登历史之后照常执行。它的转换语句跳过已经是 JSON 的行，重复执行不会改坏数据。
+[MediaDatabaseSchema](../../NineKgTools.Core/Core/DbContexts/MediaDatabaseSchema.cs) 在独立的内存 SQLite 库逐个运行程序集中的迁移，缓存各版结构。预检核对表、列类型与可空性、默认值、复合主键、外键及索引。兼容旧版 `EnsureCreated` 缺少 `MediaFavorite.CreatedTime` 的 SQL 默认值这一差异。无历史库的推断范围限定为两个已知版本，后续新增迁移即使只修改数据，也不得凭结构自动登记。`V0_3_0_ListColumnsAsJson` 就是这样的迁移：它把别名、链接和附加信息从分号拼接改成 JSON 文本，表结构不变，所以不参与结构推断，补登历史之后照常执行。它把所有行都按旧格式解码，是否已经转换只看迁移历史，不看内容：旧库里字面写成 `[2024]`、`["A","B"]` 的别名碰巧也是合法的 JSON，凭内容判断会改掉它们的原意。
 
 SQLite 写事务覆盖结构核对、历史补登、EF 迁移、版本复核及变更后的 `integrity_check` 和 `foreign_key_check`。迁移中断时回滚。需要在事务之外执行的后续迁移必须单独设计和验证。开发重置 `NINEKG_RESET_DB=true` 会先删除已识别的媒体库文件，无法随迁移事务撤销。
 
