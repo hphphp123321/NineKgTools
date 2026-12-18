@@ -483,6 +483,31 @@ dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~DLsiteWebs
 
 双进程检查使用临时脚本和回环嵌入端点，两个进程复用 Core 服务，未实际同时操作 Web 与桌面界面。测试覆盖同机 SQLite 文件，未测试跨机器挂载、运行中替换数据库文件或断电。主库和向量库分别提交，清理中断后可重跑。构建仍有既有警告。
 
+### 阶段 E3 配置与部署
+
+对应 `617b49c`、`6e16ae6`、`20f2129`。验证使用 Linux x64、.NET SDK 10.0.405、运行时与 EF Core 10.0.16。Avalonia 12.0.2 和 FluentAvaloniaUI 3.0.0-preview2 沿用当前桌面依赖。两个宿主共用 Hangfire 1.8.20 和 MemoryStorage 1.8.1.2。测试使用临时数据库、临时账户与空媒体目录。
+
+| 范围 | 验证结果 |
+|---|---|
+| 主测试与桌面端 | Release 主测试 514 项、Avalonia Headless 14 项通过。桌面端 `runtimeconfig.json` 只要求 `Microsoft.NETCore.App`，Web 通过共享框架获得 MVC 与 Identity。 |
+| V15 配置 | [ConfigStoreTests](../../NineKgTools.Tests/Services/Configs/ConfigStoreTests.cs) 覆盖并发首次启动、独立目录、缺一文件、保留自定义内容、无效配置、只读替换失败与临时文件清理、重置备份及深复制。旧 `hangfire_path` 会被拒绝。Linux 发布版拒绝该配置时，主库与配置字节不变。 |
+| V15 迁移与重启 | EF 无待生成的模型变更。两条迁移在新 SQLite 库执行成功。发布版空目录启动后 `/healthz` 正常，标签 375 个、用户 1 个。换用新生成的演示库副本后 25 条媒体、18 条收藏关联、4 条待入库记录、375 个标签均保留。SQLite 完整性检查通过。 |
+| V15 HTTP | [宿主检查](../../scripts/publish/smoke-hosts.sh) 实测错误密码、登录、当前用户、五个页面返回 200、修改用户名与密码、原密码失效、退出后返回 401。匿名图片读写均被拒绝，登录后上传的 PNG 与读回数据逐字节一致。额外用临时程序覆盖无上下文、远端、回环与代理头等 8 种本机操作判定。 |
+| V15 Windows Web 便携包 | Linux 分别用 Bash 和 PowerShell 7.6.0 交叉发布 `win-x64` 自包含 ReadyToRun 包。已有输出目录时两者都拒绝覆盖，原文件保留。两份 ZIP 通过完整性检查，排除目录项后文件清单一致，均有入口 EXE 且没有 YAML、数据库、日志或缓存目录。尚未在 Windows 上启动。 |
+| V17 容器 | Docker 构建上下文的 `Config` 仅有两个模板。用该上下文按 Dockerfile 参数发布 Linux ReadyToRun。将发布文件与本机 .NET 10 运行时装入临时镜像，使用 [Compose 检查](../../scripts/publish/smoke-docker.sh) 两轮验证。非 root 用户在空挂载首次启动和重建后均通过 `/healthz`。自定义文件 SHA-256 不变，单独移除任一文件可补齐，空目录只读时进程非零退出并提示权限。 |
+
+**复核命令**　在仓库根还原并构建两个 Release 宿主后执行。最后两条需要可访问的微软镜像源与 Docker 引擎。
+
+```bash
+dotnet test NineKgTools.Tests -c Release
+dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
+bash scripts/publish/smoke-hosts.sh
+docker buildx build --load --platform linux/amd64 -t ninekg:verify .
+bash scripts/publish/smoke-docker.sh ninekg:verify
+```
+
+**覆盖边界**　微软容器仓库的镜像元数据请求两次返回 HTTP 403，未在此环境执行官方基础镜像中的安装与完整多阶段构建。正式镜像在 [Docker 发布工作流](../../.github/workflows/docker.yml) 推送前执行同一冒烟检查。HTTP 路由检查只验证响应和会话，没有操作浏览器界面。原生安装器、跨版本恢复、macOS/Windows 运行和真实挂载故障仍待单独验证。
+
 ### 改动会触及哪些入口
 
 | 场景 | 应一起检查的现有文件 |

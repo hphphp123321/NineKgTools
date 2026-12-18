@@ -137,7 +137,7 @@ tar -czf "preupgrade-$ts.tgz" data config cache .env docker-compose.yml
 tar -tzf "preupgrade-$ts.tgz"
 ```
 
-备份后再更新 Compose 文件，保留自己的挂载路径、端口和用户设置。检查 `config/config.yaml` 的 `database` 分节，**删除 `hangfire_path` 一行，保留 `path`**。配置加载器会拒绝已移除的字段。确认缓存和配置可由运行用户读写。
+备份后再更新 Compose 文件，保留自己的挂载路径、端口和用户设置。Compose 现在按项目命名容器和网络。若代理或监控依赖旧容器名 `ninekg-web` 或旧网络名 `ninekg`，请在自己的部署文件中明确配置网络和服务地址。检查 `config/config.yaml` 的 `database` 分节，**删除 `hangfire_path` 一行，保留 `path`**。配置加载器会拒绝已移除的字段。确认缓存和配置可由运行用户读写。
 
 ```bash
 docker compose config --quiet

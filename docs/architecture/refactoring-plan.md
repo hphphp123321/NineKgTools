@@ -6,7 +6,7 @@
 
 **数据边界**　接口可以删除。已有 SQLite 媒体库、待入库记录、本地文件和用户配置要有明确的读取或迁移路径。变更存储格式时，提供迁移、备份和恢复验证。
 
-**接下来**　进入 E3。先核对容器启动、配置挂载与升级说明，再核对 Web、桌面端和 CI 的运行时、依赖版本及发布流程。现有发布条件和未验证的故障场景见下文。
+**E3 进度**　已完成共用配置入口、容器与便携包的首次启动和升级调整、后台队列注册、Web 与桌面端运行时拆分。Linux Web 发布版、临时镜像和两种 Windows 打包脚本的结果见[部署验证](../development/refactoring-verification.md#阶段-e3-配置与部署)。下一步在可访问微软镜像仓库的环境跑正式 Dockerfile，并在原生系统测试安装、升级与恢复。
 
 **发布前**　仍需处理 ImageSharp 的安全公告，并补测真实挂载故障、文件监控缓冲区溢出、原生安装包及整个桌面应用在保存期间退出等场景。完成后再按照第 8 节安排发布。
 
@@ -78,7 +78,7 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 | 保留或调整 | 决定与理由 |
 |---|---|
-| 保留 [IFileExplorerService](../../NineKgTools.Core/Core/Services/Files/Interfaces/IFileExplorerService.cs)、[`ISpecification<T>`](../../NineKgTools.Core/Core/Services/Media/QueryParameters/ISpecification.cs) | 一个隔离真实的平台差异，一个支持查询组合。保留收藏时间排序和现有筛选。 |
+| 保留 [IFileExplorerService](../../NineKgTools.Web/HostFiles/IFileExplorerService.cs)、[`ISpecification<T>`](../../NineKgTools.Core/Core/Services/Media/QueryParameters/ISpecification.cs) | 一个隔离真实的平台差异，一个支持查询组合。保留收藏时间排序和现有筛选。 |
 | 保留并简化 [IWebsite](../../NineKgTools.Core/Core/Services/Websites/IWebsite.cs) | 保留异步自动匹配、按站点 ID 查询、只读分类信息、取消和诊断。站点返回资料，内部可以使用自己的排序算法。 |
 | 将 HTML 解析收回 [DLsite](../../NineKgTools.Core/Core/Services/Websites/DLsite/DLsiteWorkPage.cs) | 已移除只有 DLsite 使用的 `ScraperInterfaces` 及按媒体类型分派的扩展方法。页面读取与四类专有资料分文件实现。出现第二个真实复用方后再提取共享解析器。 |
 | 任务按执行能力分开 | [IExecutableTask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/ITask.cs) 执行单项工作，[IParentTask](../../NineKgTools.Core/Core/Services/Tasks/Interfaces/IParentTask.cs) 枚举子任务和接收最终结果。删除了要求两者互相实现的 `IIdentificationTask`。 |
@@ -294,9 +294,13 @@ Web 页面 / Avalonia ViewModel / 单项后台任务
 
 ### E3　部署与维护收尾
 
-[Dockerfile](../../Dockerfile) 将只读模板放到 [Compose](../../docker-compose.yml) 挂载目录之外。入口分别补齐缺失的 `config.yaml` 和 `tags.yaml`，保留用户文件，目录不可写时输出处理提示。这个修复可单独提前发布。
+**配置已统一**　`617b49c` 把模板嵌入 Core，`ConfigStore` 按宿主指定的目录分别补齐缺失文件。已移除配置搜索、旧的初始化和写回方法、外部默认模板、`AppBootstrapOptions` 与 `database.hangfire_path`。旧 YAML 需先备份，删除废弃字段，再用新版本启动。两个宿主调用 `TaskWorkers.AddTaskWorkers` 注册 Hangfire 内存队列。
 
-同步[媒体识别流程](media-identification-flow.md)、[任务管理](task-management-system.md)、[开发者指南](../development/README.md)、[部署说明](../operations/deployment.md)、[配置参考](../reference/config.md)和两端操作指南。核对 .NET 10、Avalonia、EF 包实际版本和内存队列。最后再清理重复入口、无消费者的抽象和误导性注释，避免把大范围移动文件与业务变更混在同一提交。
+**发布流程已调整**　`6e16ae6` 让 [Dockerfile](../../Dockerfile) 直接运行 Web。保留四个数据挂载，新增图片缓存挂载和宿主机绑定设置。发布工作流先加载并检查本地镜像，再推送验证过的标签。Windows Web 便携包用全新输出目录构建，避免误收录用户资料。[升级步骤](../operations/deployment.md#升级到新版本)包含取回旧容器图片、权限和配置迁移。
+
+**宿主已拆分**　`20f2129` 将控制器、认证和 Web 本机操作移到 Web。桌面端移除 ASP.NET Core 运行时依赖。测试用的 HTTP 服务器显式引用对应框架。[开发者指南](../development/README.md#宿主边界)、[后台任务](task-management-system.md)、[配置参考](../reference/config.md)和[桌面端设计](../development/desktop-design.md)同步了新入口。
+
+**尚待验证**　正式基础镜像的整条构建链、已发布版本到新版的原生安装与回滚、真实脱敏数据和故障场景仍需验收。迁移数据库和启动 Web 时均使用隔离副本。保留旧版本、原始 YAML 及与其配套的数据库备份，回退时一起还原。
 
 **发布条件**　通过 V05、V10、V14–V17。单站故障可禁用该站点，搜索有问题时可关闭搜索缓存，部署脚本保留现有挂载路径。
 
