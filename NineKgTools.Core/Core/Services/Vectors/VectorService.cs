@@ -1,3 +1,4 @@
+using Microsoft.Data.Sqlite;
 using Microsoft.SemanticKernel.Connectors.SqliteVec;
 using NineKgTools.Core.Models.Vectors;
 using NineKgTools.Core.Services.Configs;
@@ -8,9 +9,8 @@ namespace NineKgTools.Core.Services.Vectors;
 /// <summary>
 /// SQLite 向量数据库服务（Singleton，线程安全）
 /// </summary>
-public partial class VectorService
+public sealed partial class VectorService : IDisposable
 {
-    private readonly VectorDbConfig _config;
     private readonly SqliteVectorStore _vectorStore;
 
     // 具体的集合实例
@@ -22,28 +22,18 @@ public partial class VectorService
 
     // 初始化信号量：保证 InitializeAsync 线程安全
     private readonly SemaphoreSlim _initLock = new(1, 1);
-    private bool _isInitialized;
+    private volatile bool _isInitialized;
 
     public VectorService(VectorDbConfig config)
     {
-        _config = config;
-
-        try
+        var options = new SqliteConnectionStringBuilder(config.ConnectionString);
+        if (options.Mode != SqliteOpenMode.Memory && options.DataSource is not ("" or ":memory:") &&
+            !options.DataSource.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
         {
-            // 确保数据库文件路径是绝对路径
-            var connectionString = EnsureAbsolutePath(_config.ConnectionString);
-
-            // 确保数据库目录存在
-            EnsureDatabaseDirectoryExists(connectionString);
-
-            // 创建 SQLite 向量存储
-            _vectorStore = new SqliteVectorStore(connectionString);
+            options.DataSource = Path.GetFullPath(options.DataSource);
+            Directory.CreateDirectory(Path.GetDirectoryName(options.DataSource)!);
         }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "初始化 SQLite 向量数据库失败");
-            throw;
-        }
+        _vectorStore = new SqliteVectorStore(options.ToString());
     }
 
     /// <summary>
@@ -117,64 +107,10 @@ public partial class VectorService
         }
     }
 
-    private string EnsureAbsolutePath(string connectionString)
+    public void Dispose()
     {
-        var dataSourcePattern = @"Data Source=([^;]+)";
-        var match = System.Text.RegularExpressions.Regex.Match(connectionString, dataSourcePattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        
-        if (match.Success && match.Groups.Count > 1)
-        {
-            var dbPath = match.Groups[1].Value.Trim().Trim('"', '\'');
-            
-            // 跳过内存数据库
-            if (dbPath == ":memory:")
-            {
-                return connectionString;
-            }
-            
-            // 如果不是绝对路径，转换为绝对路径
-            if (!Path.IsPathRooted(dbPath))
-            {
-                var absolutePath = Path.GetFullPath(dbPath);
-                var newConnectionString = connectionString.Replace(match.Groups[1].Value, absolutePath);
-                return newConnectionString;
-            }
-        }
-        
-        return connectionString;
-    }
-    
-    private void EnsureDatabaseDirectoryExists(string connectionString)
-    {
-        try
-        {
-            var dataSourcePattern = @"Data Source=([^;]+)";
-            var match = System.Text.RegularExpressions.Regex.Match(connectionString, dataSourcePattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-            
-            if (match.Success && match.Groups.Count > 1)
-            {
-                var dbPath = match.Groups[1].Value.Trim().Trim('"', '\'');
-                
-                // 跳过内存数据库
-                if (dbPath == ":memory:")
-                {
-                    return;
-                }
-                
-                // 获取目录路径
-                var directory = Path.GetDirectoryName(dbPath);
-                
-                if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
-                {
-                    Directory.CreateDirectory(directory);
-                    Log.Information("创建向量数据库目录: {Directory}", directory);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "创建数据库目录时出错");
-            throw;
-        }
+        _vectorStore.Dispose();
+        _initLock.Dispose();
+        _writeLock.Dispose();
     }
 }

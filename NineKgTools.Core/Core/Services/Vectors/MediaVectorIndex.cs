@@ -8,7 +8,7 @@ using Serilog;
 
 namespace NineKgTools.Core.Services.Vectors;
 
-internal enum MediaSyncResult { Added, Updated, Current, Changed }
+internal enum VectorSyncResult { Added, Updated, Current, Changed }
 
 /// <summary>主库是唯一数据源。保存后的即时更新和定时修复走同一路径，不重放入库请求。</summary>
 public sealed class MediaVectorIndex(MediaDbContext db, Config config, VectorService? store = null,
@@ -41,7 +41,7 @@ public sealed class MediaVectorIndex(MediaDbContext db, Config config, VectorSer
         if (!Enabled || store == null) return;
         try
         {
-            await store.DeleteMediaVectorAsync($"media_{id}");
+            await store.RemoveMissingMediaAsync(db, [id], CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -49,7 +49,10 @@ public sealed class MediaVectorIndex(MediaDbContext db, Config config, VectorSer
         }
     }
 
-    internal async Task<MediaSyncResult> SyncAsync(MediaBase media, bool force, CancellationToken ct)
+    internal Task<int> CleanAsync(int size, CancellationToken ct) =>
+        (store ?? throw new InvalidOperationException("媒体向量库不可用。")).CleanMediaAsync(db, size, ct);
+
+    internal async Task<VectorSyncResult> SyncAsync(MediaBase media, bool force, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (store == null) throw new InvalidOperationException("媒体向量库不可用。");
@@ -57,7 +60,7 @@ public sealed class MediaVectorIndex(MediaDbContext db, Config config, VectorSer
         var previous = await store.GetMediaVectorByMediaIdAsync(media.Id, ct);
         if (!force && previous?.Embedding is { } existing && VectorEmbeddingService.IsUsable(existing.Span))
         {
-            if (previous.HasSameData(next)) return MediaSyncResult.Current;
+            if (previous.HasSameData(next)) return VectorSyncResult.Current;
             // 只改评分、发布日期等非文本字段时，可以复用原嵌入。
             if (previous.Text == next.Text) next.Embedding = existing;
         }
@@ -73,8 +76,11 @@ public sealed class MediaVectorIndex(MediaDbContext db, Config config, VectorSer
             return latest != null && next.HasSameData(Describe(latest));
         }
 
-        if (!await store.PublishMediaAsync(next, IsCurrent, ct)) return MediaSyncResult.Changed;
-        return previous == null ? MediaSyncResult.Added : MediaSyncResult.Updated;
+        // 嵌入生成不持锁。只在最终复核、发布期间与主库写入和清理互斥。
+        await using var guard = await db.Database.BeginTransactionAsync(ct);
+        if (!await store.PublishMediaAsync(next, IsCurrent, ct)) return VectorSyncResult.Changed;
+        await guard.CommitAsync(ct);
+        return previous == null ? VectorSyncResult.Added : VectorSyncResult.Updated;
     }
 
     private static MediaVector Describe(MediaBase media) => new()

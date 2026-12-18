@@ -1,39 +1,18 @@
 using System.Numerics.Tensors;
 using Microsoft.Extensions.VectorData;
 using NineKgTools.Core.Models.Vectors;
-using Serilog;
 
 namespace NineKgTools.Core.Services.Vectors;
 
 /// <summary>
 /// VectorService - 媒体相关功能
 /// </summary>
-public partial class VectorService
+public sealed partial class VectorService
 {
     internal async Task<bool> PublishMediaAsync(MediaVector record, Func<Task<bool>> isCurrent, CancellationToken ct)
     {
         await InitializeAsync(ct);
         return await PublishAsync(_mediaCollection!, record, isCurrent, ct);
-    }
-
-    /// <summary>
-    /// 删除媒体向量记录
-    /// </summary>
-    public async Task DeleteMediaVectorAsync(string id, CancellationToken cancellationToken = default)
-    {
-        await InitializeAsync(cancellationToken);
-
-        await _writeLock.WaitAsync(cancellationToken);
-        try
-        {
-            await _mediaCollection!.DeleteAsync(id, cancellationToken: cancellationToken);
-        }
-        finally
-        {
-            _writeLock.Release();
-        }
-
-        Log.Debug("删除媒体向量记录: {Id}", id);
     }
 
     /// <summary>

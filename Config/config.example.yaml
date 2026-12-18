@@ -222,6 +222,7 @@ tasks:
     parameters:
       batch_size: 100
       force_update: false
+      # 只在完整同步成功后回收已确认失去归属的向量。默认关闭。
       cleanup_orphans: false
     # 覆盖默认超时时间(分钟)
     timeout_override:
@@ -241,6 +242,7 @@ tasks:
     parameters:
       batch_size: 100
       force_update: false
+      # 只在完整同步成功后回收已确认失去归属的向量。默认关闭。
       cleanup_orphans: false
     # 覆盖默认超时时间(分钟)
     timeout_override:

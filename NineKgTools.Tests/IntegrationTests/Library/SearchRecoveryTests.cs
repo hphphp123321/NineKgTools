@@ -1,10 +1,12 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.SemanticKernel.Connectors.SqliteVec;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Search;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Models.Tasks;
+using NineKgTools.Core.Models.Vectors;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Tasks.ScheduledTasks;
 using NineKgTools.Core.Services;
@@ -33,9 +35,11 @@ public class SearchRecoveryTests : VectorLibraryFixture
         await using var server = await StartAsync((_, _) => Task.FromResult(Valid()));
         var album = Audio("other.mp3", "Comet");
         await SaveAsync(album);
-        var writer = new VectorService(Config.Ai.Vector.Db);
+        using var writer = new VectorService(Config.Ai.Vector.Db);
         var record = (await writer.GetMediaVectorByMediaIdAsync(album.Id))!;
-        await writer.DeleteMediaVectorAsync(record.Id);
+        using var external = new SqliteVectorStore(Config.Ai.Vector.Db.ConnectionString);
+        var media = external.GetCollection<string, MediaVector>("Media");
+        await media.DeleteAsync(record.Id);
         Assert.Empty((await SearchAsync(Options())).MediaResults);
 
         var text = Options() with { Query = "Comet", EnableVectorSearch = false };
@@ -46,7 +50,7 @@ public class SearchRecoveryTests : VectorLibraryFixture
         var repaired = await SearchAsync(Options());
         Assert.Equal(SearchMode.Hybrid, repaired.Mode);
         Assert.Equal(album.Id, Assert.Single(repaired.MediaResults).Entity.Id);
-        await writer.DeleteMediaVectorAsync(record.Id);
+        await media.DeleteAsync(record.Id);
         Assert.Empty((await SearchAsync(Options())).MediaResults);
     }
 

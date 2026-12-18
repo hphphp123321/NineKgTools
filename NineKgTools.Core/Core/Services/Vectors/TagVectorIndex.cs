@@ -30,7 +30,7 @@ public sealed class TagVectorIndex(MediaDbContext db, Config config,
     internal async Task AfterDeleteAsync(int id)
     {
         if (!Enabled || store == null) return;
-        try { await store.DeleteTagVectorAsync($"tag_{id}"); }
+        try { await store.RemoveMissingTagsAsync(db, [id], CancellationToken.None); }
         catch (Exception ex) { Log.Warning(ex, "删除标签 {TagId} 的向量失败", id); }
     }
 
@@ -47,9 +47,12 @@ public sealed class TagVectorIndex(MediaDbContext db, Config config,
         }
     }
 
-    internal async Task<(int Written, int Failed)> SyncAllAsync(int size, bool force, CancellationToken ct)
+    internal Task<int> CleanAsync(int size, CancellationToken ct) =>
+        (store ?? throw new InvalidOperationException("标签向量库不可用。")).CleanTagsAsync(db, size, ct);
+
+    internal async Task<(int Written, int Failed, int Changed)> SyncAllAsync(int size, bool force, CancellationToken ct)
     {
-        int after = 0, written = 0, failed = 0;
+        int after = 0, written = 0, failed = 0, changed = 0;
         while (true)
         {
             var batch = await Records.Where(t => t.Id > after).OrderBy(t => t.Id).Take(size).ToListAsync(ct);
@@ -58,7 +61,9 @@ public sealed class TagVectorIndex(MediaDbContext db, Config config,
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    if (!await SyncAsync(tag, force, ct)) continue;
+                    var result = await SyncAsync(tag, force, ct);
+                    if (result == VectorSyncResult.Current) continue;
+                    if (result == VectorSyncResult.Changed) { changed++; continue; }
                     if (++written % 10 == 0) await Task.Delay(100, ct);
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -68,18 +73,18 @@ public sealed class TagVectorIndex(MediaDbContext db, Config config,
                 }
             }
             ct.ThrowIfCancellationRequested();
-            if (batch.Count < size) return (written, failed);
+            if (batch.Count < size) return (written, failed, changed);
             after = batch[^1].Id;
         }
     }
 
-    private async Task<bool> SyncAsync(Tag tag, bool force, CancellationToken ct)
+    private async Task<VectorSyncResult> SyncAsync(Tag tag, bool force, CancellationToken ct)
     {
         if (store == null || embeddings == null) throw new InvalidOperationException("标签向量服务不可用。");
         var previous = await store.GetTagAsync(tag.Id, ct);
         var text = BuildText(tag);
         if (!force && previous?.Text == text && previous.TopTagId == tag.TopTag?.Id &&
-            previous.Embedding is { } existing && VectorEmbeddingService.IsUsable(existing.Span)) return false;
+            previous.Embedding is { } existing && VectorEmbeddingService.IsUsable(existing.Span)) return VectorSyncResult.Current;
 
         var record = new TagVector
         {
@@ -92,8 +97,10 @@ public sealed class TagVectorIndex(MediaDbContext db, Config config,
             var latest = await Records.SingleOrDefaultAsync(t => t.Id == tag.Id, ct);
             return latest != null && latest.TopTag?.Id == record.TopTagId && BuildText(latest) == text;
         }
-        if (!await store.PublishTagAsync(record, IsCurrent, ct)) return false;
-        return true;
+        await using var guard = await db.Database.BeginTransactionAsync(ct);
+        if (!await store.PublishTagAsync(record, IsCurrent, ct)) return VectorSyncResult.Changed;
+        await guard.CommitAsync(ct);
+        return previous == null ? VectorSyncResult.Added : VectorSyncResult.Updated;
     }
 
     private static string BuildText(Tag tag)
