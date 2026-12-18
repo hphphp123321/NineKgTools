@@ -21,10 +21,13 @@ public sealed class ListColumnMigrationTests : IDisposable
             DataSource = Path.Combine(_folder.FullName, "library.db"), Pooling = false
         }.ToString()).Options);
 
+    // 表名和列名是测试里写死的常量，查找的名称以参数传入。
+#pragma warning disable EF1002
     private static Task<string> Raw(MediaDbContext db, string column, string table, string name) =>
         db.Database.SqlQueryRaw<string>(
             $"SELECT \"{column}\" AS Value FROM \"{table}\" WHERE {(table == "Medias" ? "Title" : "Name")} = {{0}}", name)
             .SingleAsync();
+#pragma warning restore EF1002
 
     // 用上一版结构写入旧格式文本，再执行本次数据迁移。
     private async Task<string[]> SeedLegacyAsync(params (string Title, string Aliases, string Links, string Infos)[] rows)

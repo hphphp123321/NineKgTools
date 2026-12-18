@@ -366,6 +366,8 @@ public class CreatorService
             throw new MediaConflictException("创作者已被删除或合并，请刷新后重试。");
 
         // 表名和列名取自模型：通用关联表、每种媒体各自的职责表，以及文本作者列。
+        // 拼进 SQL 的只有这些来自模型的标识符，两个 ID 仍然以参数传入。
+#pragma warning disable EF1002
         var creators = _dbContext.Model.FindEntityType(typeof(Creator))!;
         foreach (var reference in creators.GetReferencingForeignKeys())
         {
@@ -388,6 +390,7 @@ public class CreatorService
                     [targetId, sourceId], ct);
             }
         }
+#pragma warning restore EF1002
 
         target.Merge(source);
         _dbContext.Creators.Remove(source);
