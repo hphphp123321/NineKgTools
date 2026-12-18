@@ -43,7 +43,7 @@ public static class ServiceCollectionExtensions
         // 添加统一任务服务
         services.AddSingleton<UnifiedTaskService>();
         services.AddSingleton<TaskMetadataStore>();
-        services.AddSingleton<ScheduledTaskFactory>();
+        services.AddSingleton<ScheduledTaskCatalog>();
         services.AddSingleton<SourceDiscovery>();
         services.AddSingleton<MonitorService>();  // 添加文件夹监控服务
         services.AddScoped<HttpService>();
@@ -142,11 +142,11 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<TaskProgressService>();
         
         // 添加定时任务实现
-        services.AddTransient<CacheCleanupTask>();
-        services.AddTransient<MediaCleanupTask>();
-        services.AddTransient<TagVectorSyncTask>();
-        services.AddTransient<MediaVectorSyncTask>();
-        services.AddTransient<PendingIdentificationCleanupTask>();
+        services.AddScheduledTask<CacheCleanupTask>("CacheCleanup", "缓存清理");
+        services.AddScheduledTask<MediaCleanupTask>("MediaCleanup", "媒体清理");
+        services.AddScheduledTask<TagVectorSyncTask>("TagVectorSync", "标签向量同步");
+        services.AddScheduledTask<MediaVectorSyncTask>("MediaVectorSync", "媒体向量同步");
+        services.AddScheduledTask<PendingIdentificationCleanupTask>("PendingIdentificationCleanup", "待入库记录清理");
         return services;
     }
     

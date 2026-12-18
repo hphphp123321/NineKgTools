@@ -22,7 +22,7 @@ namespace NineKgTools.Core.Services.Tasks.IdentificationTasks;
 /// <summary>
 /// 单媒体源识别任务 - 处理单个媒体源（文件或文件夹）
 /// </summary>
-public class SingleSourceIdentificationTask : IIdentificationTask
+public class SingleSourceIdentificationTask : IExecutableTask
 {
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly string _filePath;
@@ -33,18 +33,11 @@ public class SingleSourceIdentificationTask : IIdentificationTask
     public TaskType TaskType => TaskType.SingleSourceIdentification;
     public string? Description => $"识别文件: {Path.GetFileName(_filePath)}";
     public TaskPriority Priority { get; set; }
-    public Dictionary<string, object>? Parameters { get; set; }
 
-    // 父子任务关系（来自 ITask 接口）
     public string? ParentTaskId { get; set; }
-    public List<string> ChildTaskIds { get; } = new();
-    public string? HangfireBatchId { get; set; }
 
     internal bool IsDiscovery { get; init; }
     internal int? ExpectedUnidentifiedId { get; init; }
-    public string TargetPath => _filePath;
-    public IdentificationOptions? Options => _options;
-    public bool IsBatch => false;
 
     public SingleSourceIdentificationTask(
         IServiceScopeFactory serviceScopeFactory,
@@ -58,16 +51,6 @@ public class SingleSourceIdentificationTask : IIdentificationTask
         Priority = priority;
         TaskId = Guid.NewGuid().ToString();
         TaskName = $"识别: {Path.GetFileName(filePath)}";
-
-        Parameters = new Dictionary<string, object>
-        {
-            ["path"] = filePath
-        };
-
-        if (options != null)
-        {
-            Parameters["options"] = options;
-        }
     }
     
     public async Task<TaskResult> ExecuteAsync(IProgressReporter progressReporter, CancellationToken cancellationToken = default)
@@ -206,22 +189,6 @@ public class SingleSourceIdentificationTask : IIdentificationTask
         }
     }
 
-    // 旧任务接口只负责投影，识别和写入均复用同一流程。
-    public async Task<MediaBase?> IdentifyAsync(IProgressReporter progressReporter, CancellationToken cancellationToken = default)
-    {
-        await using var scope = _serviceScopeFactory.CreateAsyncScope();
-        var outcome = await ProcessAsync(scope.ServiceProvider, progressReporter, cancellationToken);
-        return outcome switch
-        {
-            IdentificationOutcome.Pending pending => pending.Preview,
-            IdentificationOutcome.Matched match => match.Draft.Preview,
-            IdentificationOutcome.Existing existing =>
-                await scope.ServiceProvider.GetRequiredService<FilesService>().ReadExistingAsync(
-                    existing, _options?.Strategy == IdentificationStrategy.CacheOnly, cancellationToken),
-            _ => null
-        };
-    }
-
     private async Task<IdentificationOutcome> ProcessAsync(IServiceProvider services, IProgressReporter reporter, CancellationToken ct)
     {
         await reporter.StartAsync($"识别媒体: {Path.GetFileName(_filePath)}", 1);
@@ -269,18 +236,6 @@ public class SingleSourceIdentificationTask : IIdentificationTask
         return match;
     }
 
-    public Task<BatchIdentificationResult> IdentifyBatchAsync(IProgressReporter progressReporter, CancellationToken cancellationToken = default)
-    {
-        // 单文件识别不支持批量
-        throw new NotSupportedException("单文件识别任务不支持批量识别");
-    }
-    
-    public Task<List<string>> GetFilesToIdentifyAsync()
-    {
-        // 单文件识别只返回一个文件
-        return Task.FromResult(new List<string> { _filePath });
-    }
-    
     public bool ValidateParameters()
     {
         if (string.IsNullOrEmpty(_filePath))
@@ -298,18 +253,5 @@ public class SingleSourceIdentificationTask : IIdentificationTask
         using var scope = _serviceScopeFactory.CreateScope();
         var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
         return filesService.IsValidMediaSource(_filePath);
-    }
-    
-    public TimeSpan? GetEstimatedDuration()
-    {
-        // 根据识别选项估算时间
-        if (_options?.Strategy == IdentificationStrategy.Manual)
-        {
-            // 手动识别通常更快
-            return TimeSpan.FromSeconds(5);
-        }
-        
-        // 自动识别可能需要查询多个网站
-        return TimeSpan.FromSeconds(15);
     }
 }

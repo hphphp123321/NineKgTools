@@ -67,7 +67,6 @@ public sealed class TaskMetadataStore : IDisposable
     public Task WaitForCompletionAsync(string taskId, TimeSpan timeout) =>
         Find(taskId)?.Completion.Task.WaitAsync(timeout) ?? Task.CompletedTask;
 
-    public Task<ITask?> GetTaskAsync(string taskId) => Task.FromResult(Find(taskId)?.Task);
     public bool TaskExists(string taskId) => _tasks.ContainsKey(taskId);
     public string[] GetActiveTaskIds() => _tasks.Keys.ToArray();
     public string? GetTaskIdByJobId(string jobId) => _jobs.GetValueOrDefault(jobId);

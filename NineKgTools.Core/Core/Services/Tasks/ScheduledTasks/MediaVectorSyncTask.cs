@@ -6,20 +6,19 @@ using Serilog;
 
 namespace NineKgTools.Core.Services.Tasks.ScheduledTasks;
 
-[ScheduledTask("MediaVectorSync", "媒体向量同步", TaskType.MediaVectorSync)]
 public class MediaVectorSyncTask(MediaVectorIndex index, Config config) : ScheduledTaskBase
 {
     public override TaskType TaskType => TaskType.MediaVectorSync;
     public override string TaskName => "媒体向量数据库同步任务";
-    public override string TaskDescription => "按媒体编号检查并修复缺失、失效或过期的媒体向量";
+    public override string Description => "按媒体编号检查并修复缺失、失效或过期的媒体向量";
 
-    public override async Task<TaskResult> ExecuteAsync(Dictionary<string, object>? parameters = null,
-        CancellationToken cancellationToken = default)
+    protected override async Task<TaskResult> RunAsync(CancellationToken cancellationToken)
     {
+        var parameters = Parameters;
         cancellationToken.ThrowIfCancellationRequested();
         if (!index.Enabled)
             return TaskResult.CreateSuccess(TaskId, TaskName, "向量存储未启用，跳过媒体同步任务");
-        if (!ValidateParameters(parameters))
+        if (!ValidateParameters())
             return TaskResult.CreateFailure(TaskId, TaskName, "媒体向量同步参数无效。");
 
         var batchSize = parameters?.TryGetValue("batch_size", out var size) == true
@@ -77,8 +76,9 @@ public class MediaVectorSyncTask(MediaVectorIndex index, Config config) : Schedu
         return result;
     }
 
-    public override bool ValidateParameters(Dictionary<string, object>? parameters)
+    public override bool ValidateParameters()
     {
+        var parameters = Parameters;
         if (parameters == null || !parameters.Any())
         {
             return true;

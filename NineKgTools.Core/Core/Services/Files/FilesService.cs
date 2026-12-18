@@ -196,7 +196,7 @@ public class FilesService
         return await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
     }
 
-    internal async Task<MediaBase> ReadExistingAsync(IdentificationOutcome.Existing existing, bool cacheOnly,
+    private async Task<MediaBase> ReadExistingAsync(IdentificationOutcome.Existing existing, bool cacheOnly,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

@@ -10,7 +10,6 @@ namespace NineKgTools.Core.Services.Tasks.ScheduledTasks;
 /// <summary>
 /// 向量数据库同步任务
 /// </summary>
-[ScheduledTask("TagVectorSync", "标签向量同步", TaskType.TagVectorSync)]
 public class TagVectorSyncTask : ScheduledTaskBase
 {
     private readonly TagService _tagService;
@@ -19,7 +18,7 @@ public class TagVectorSyncTask : ScheduledTaskBase
     
     public override TaskType TaskType => TaskType.TagVectorSync;
     public override string TaskName => "向量数据库同步任务";
-    public override string? TaskDescription => "同步媒体数据库和向量数据库中的标签数据，确保向量数据的完整性和一致性";
+    public override string? Description => "同步媒体数据库和向量数据库中的标签数据，确保向量数据的完整性和一致性";
     
     public TagVectorSyncTask(
         TagService tagService,
@@ -31,8 +30,9 @@ public class TagVectorSyncTask : ScheduledTaskBase
         _vectorDb = vectorDb;
     }
     
-    public override async Task<TaskResult> ExecuteAsync(Dictionary<string, object>? parameters = null, CancellationToken cancellationToken = default)
+    protected override async Task<TaskResult> RunAsync(CancellationToken cancellationToken)
     {
+        var parameters = Parameters;
         try
         {
             // 检查向量存储是否启用
@@ -118,8 +118,9 @@ public class TagVectorSyncTask : ScheduledTaskBase
         }
     }
     
-    public override bool ValidateParameters(Dictionary<string, object>? parameters)
+    public override bool ValidateParameters()
     {
+        var parameters = Parameters;
         if (parameters == null || !parameters.Any())
         {
             return true;

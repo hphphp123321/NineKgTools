@@ -12,7 +12,6 @@ namespace NineKgTools.Core.Services.Tasks.ScheduledTasks;
 /// 并把对应 MediaSource 的 Identified 标记置回 false，使其回到"待识别"状态。
 /// 用户可以在 Settings 里修改 PendingRetentionDays；0 表示永不清理，此时任务执行即视为空操作。
 /// </summary>
-[ScheduledTask("PendingIdentificationCleanup", "待入库记录清理", TaskType.PendingIdentificationCleanup)]
 public class PendingIdentificationCleanupTask : ScheduledTaskBase
 {
     private readonly PendingIdentificationService _pendingIdentificationService;
@@ -20,7 +19,7 @@ public class PendingIdentificationCleanupTask : ScheduledTaskBase
 
     public override TaskType TaskType => TaskType.PendingIdentificationCleanup;
     public override string TaskName => "待入库记录清理任务";
-    public override string? TaskDescription => "清理超过保留期限的待入库识别结果，把对应媒体源回到待识别状态";
+    public override string? Description => "清理超过保留期限的待入库识别结果，把对应媒体源回到待识别状态";
 
     public PendingIdentificationCleanupTask(
         PendingIdentificationService pendingIdentificationService,
@@ -30,10 +29,9 @@ public class PendingIdentificationCleanupTask : ScheduledTaskBase
         _config = config;
     }
 
-    public override async Task<TaskResult> ExecuteAsync(
-        Dictionary<string, object>? parameters = null,
-        CancellationToken cancellationToken = default)
+    protected override async Task<TaskResult> RunAsync(CancellationToken cancellationToken)
     {
+        var parameters = Parameters;
         try
         {
             // 优先使用 parameters 覆盖值（便于 UI 手动触发时临时指定），否则走 Config 默认
@@ -68,8 +66,9 @@ public class PendingIdentificationCleanupTask : ScheduledTaskBase
         }
     }
 
-    public override bool ValidateParameters(Dictionary<string, object>? parameters)
+    public override bool ValidateParameters()
     {
+        var parameters = Parameters;
         if (parameters == null || parameters.Count == 0) return true;
 
         if (parameters.TryGetValue("retention_days", out var value))

@@ -10,6 +10,7 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services.Cache;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Media;
@@ -57,8 +58,12 @@ public class MediaVectorRecoveryTests : LibraryFixture
     }
 
     private Task<TaskResult> SyncAsync(CancellationToken ct = default) =>
-        Root.GetRequiredService<ScopedOperation<MediaVectorSyncTask>>().RunAsync(t =>
-            t.ExecuteAsync(new Dictionary<string, object> { ["batch_size"] = "1" }, ct));
+        Root.GetRequiredService<ScopedOperation<MediaVectorSyncTask>>().RunAsync(task =>
+        {
+            task.Parameters = new() { ["batch_size"] = "1" };
+            var progress = Root.GetRequiredService<TaskProgressService>().CreateProgressReporter(task.TaskId, task.TaskName);
+            return task.ExecuteAsync(progress, ct);
+        });
 
     [Fact]
     public async Task FailedSaveOfVector_RebuildsMissingAndStaleRecordsWithoutReplayingImport()

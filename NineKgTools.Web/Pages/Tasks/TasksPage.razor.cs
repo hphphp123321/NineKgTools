@@ -16,7 +16,7 @@ public partial class TasksPage : ComponentBase, IDisposable
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
     [Inject] private IDialogService DialogService { get; set; } = null!;
     [Inject] private MonitorService MonitorService { get; set; } = null!;
-    [Inject] private ScheduledTaskFactory ScheduledTaskFactory { get; set; } = null!;
+    [Inject] private ScheduledTaskCatalog ScheduledTasks { get; set; } = null!;
 
     // 运行中的任务
     private List<TaskProgress> _runningTasks = new();
@@ -84,7 +84,7 @@ public partial class TasksPage : ComponentBase, IDisposable
             _statistics = TaskService.GetStatistics();
 
             // 获取定时任务数量
-            _scheduledTaskCount = ScheduledTaskFactory.GetAllTaskMetadata().Count;
+            _scheduledTaskCount = ScheduledTasks.Count;
 
             // 加载后台任务
             LoadBackgroundTasks();

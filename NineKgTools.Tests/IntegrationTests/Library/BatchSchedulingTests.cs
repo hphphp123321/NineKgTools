@@ -56,21 +56,19 @@ public partial class BatchSchedulingTests : LibraryFixture
     {
         public override TaskType TaskType => TaskType.SingleSourceIdentification;
         public override string TaskName => "Test item";
-        public override bool ValidateParameters(Dictionary<string, object>? parameters) => true;
-        public override async Task<TaskResult> ExecuteAsync(Dictionary<string, object>? parameters,
-            CancellationToken cancellationToken = default)
+        protected override async Task<TaskResult> RunAsync(CancellationToken cancellationToken)
         {
             if (body != null) await body(cancellationToken);
             return TaskResult.CreateSuccess(TaskId, TaskName, processedItems: 1);
         }
     }
 
-    private sealed class Group(params ITask[] children) : Work, IParentTask
+    private sealed class Group(params IExecutableTask[] children) : Work, IParentTask
     {
         public override TaskType TaskType => TaskType.BatchSourceIdentification;
         public int Finalizations { get; private set; }
         public List<TaskResult> Results { get; private set; } = [];
-        public Task<List<ITask>> CreateChildTasksAsync(CancellationToken cancellationToken = default) =>
+        public Task<List<IExecutableTask>> CreateChildTasksAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(children.ToList());
 
         public Task OnAllChildTasksCompletedAsync(List<TaskResult> results)
@@ -94,7 +92,7 @@ public partial class BatchSchedulingTests : LibraryFixture
         Root.GetRequiredService<Config>().Tasks.RetryCount = 1;
         Website.Definition.SetEnabled(Root.GetRequiredService<Config>().Website, false);
         var batch = Batch();
-        await Assert.ThrowsAsync<ArgumentException>(() => Tasks.ExecuteTaskImmediatelyAsync(batch));
+        Assert.False(typeof(IExecutableTask).IsAssignableFrom(batch.GetType()));
         var job = await Tasks.SubmitParentTaskAsync(batch);
         var monitor = Storage.GetMonitoringApi();
         Assert.Contains(job, monitor.EnqueuedJobs("default", 0, 10).Select(j => j.Key));
@@ -105,7 +103,7 @@ public partial class BatchSchedulingTests : LibraryFixture
         Assert.True(Metadata.TaskExists(batch.TaskId));
         Assert.Equal(0, Tasks.GetQueueStatus()["default"].ProcessingCount);
         Assert.Equal(1, Tasks.GetQueueStatus()["identification"].PendingCount);
-        var childId = Assert.Single(batch.ChildTaskIds);
+        var childId = Assert.Single(Metadata.GetActiveTaskIds(), id => id != batch.TaskId);
         Assert.Contains(Metadata.GetJobIdByTaskId(childId), monitor.EnqueuedJobs("identification", 0, 10).Select(j => j.Key));
         using var identification = Server("identification");
         await UntilAsync(() => !Metadata.TaskExists(batch.TaskId));
@@ -241,13 +239,13 @@ public partial class BatchSchedulingTests : LibraryFixture
         var batch = Batch(monitor: true);
         await Tasks.SubmitParentTaskAsync(batch);
         await Tasks.ExecuteParentTaskAsync(batch.TaskId, null);
-        Assert.Single(batch.ChildTaskIds);
+        Assert.Single(Metadata.GetActiveTaskIds(), id => id != batch.TaskId);
         Assert.True(await Tasks.CancelByIdAsync(batch.TaskId));
 
-        var result = await batch.IdentifyBatchAsync(Progress.CreateProgressReporter(batch.TaskId, batch.TaskName));
+        var result = Progress.GetProgress(batch.TaskId)!;
         Assert.Equal(TaskExecutionStatus.Cancelled, result.Status);
         Assert.Equal(1, result.CancelledItems);
-        Assert.Empty(result.FailedFiles);
+        Assert.All(Tasks.GetExecutionHistory(), item => Assert.Equal(TaskExecutionStatus.Cancelled, item.Status));
         Assert.Equal(0, result.FailedItems);
         Assert.Empty(Metadata.GetActiveTaskIds());
     }
@@ -463,7 +461,7 @@ public partial class BatchSchedulingTests : LibraryFixture
         using var general = Server("default");
         await Tasks.SubmitParentTaskAsync(batch);
         await UntilAsync(() => Metadata.GetActiveTaskIds().Length == 2);
-        var child = Assert.Single(batch.ChildTaskIds);
+        var child = Assert.Single(Metadata.GetActiveTaskIds(), id => id != batch.TaskId);
         Progress.Subscribe(child, observer);
         using var worker = Server("identification");
         await Metadata.WaitForCompletionAsync(batch.TaskId, TimeSpan.FromSeconds(45));

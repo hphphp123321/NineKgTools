@@ -27,10 +27,7 @@ public class FolderMonitorTask : IBackgroundTask
     public TaskType TaskType => TaskType.FolderMonitor;
     public string? Description => $"监控文件夹: {Path.GetFileName(_folderPath)}";
     public TaskPriority Priority { get; set; }
-    public Dictionary<string, object>? Parameters { get; set; }
     public string? ParentTaskId { get; set; }
-    public List<string> ChildTaskIds { get; } = new();
-    public string? HangfireBatchId { get; set; }
 
     // IBackgroundTask properties
     public bool IsRunning { get; private set; }
@@ -50,18 +47,6 @@ public class FolderMonitorTask : IBackgroundTask
         Priority = priority;
         TaskId = Guid.NewGuid().ToString();
         TaskName = $"监控文件夹: {Path.GetFileName(folderPath)}";
-
-        Parameters = new Dictionary<string, object>
-        {
-            ["path"] = folderPath,
-            ["folderPath"] = folderPath,
-            ["type"] = "FolderMonitor"
-        };
-
-        if (options != null)
-        {
-            Parameters["options"] = options;
-        }
     }
 
     /// <summary>
@@ -133,24 +118,6 @@ public class FolderMonitorTask : IBackgroundTask
             return false;
 
         return Directory.Exists(_folderPath);
-    }
-
-    public TimeSpan? GetEstimatedDuration()
-    {
-        // 监控任务立即返回，估算执行时间很短
-        return TimeSpan.FromSeconds(1);
-    }
-
-    public Task OnBeforeExecuteAsync(CancellationToken cancellationToken = default)
-    {
-        // 监控任务无需前置准备
-        return Task.CompletedTask;
-    }
-
-    public Task OnAfterExecuteAsync(TaskResult result, CancellationToken cancellationToken = default)
-    {
-        // 监控任务的清理由MonitorService负责
-        return Task.CompletedTask;
     }
 
     /// <summary>

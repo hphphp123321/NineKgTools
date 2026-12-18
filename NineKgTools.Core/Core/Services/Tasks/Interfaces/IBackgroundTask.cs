@@ -9,7 +9,7 @@ namespace NineKgTools.Core.Services.Tasks.Interfaces;
 /// 用于标识真正在后台持续运行的任务（如文件夹监控）
 /// 与普通识别任务的区别：ExecuteAsync立即返回，任务在后台持续运行
 /// </summary>
-public interface IBackgroundTask : ITask
+public interface IBackgroundTask : IExecutableTask
 {
     /// <summary>
     /// 任务是否正在运行

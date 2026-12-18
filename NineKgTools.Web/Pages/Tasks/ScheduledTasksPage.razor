@@ -61,7 +61,7 @@
             <MudStack Spacing="3">
                 @foreach (var task in _taskConfigs)
                 {
-                    var metadata = _taskMetadata.GetValueOrDefault(task.Type);
+                    var metadata = ScheduledTasks.Find(task.Type);
                     var isExecuting = _executingTasks.Contains(task.Type);
 
                     <MudPaper Class="@GetTaskCardClass(task.Enabled)" Elevation="3">

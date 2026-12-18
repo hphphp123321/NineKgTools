@@ -10,7 +10,6 @@ namespace NineKgTools.Core.Services.Tasks.ScheduledTasks;
 /// <summary>
 /// 缓存清理任务
 /// </summary>
-[ScheduledTask("CacheCleanup", "缓存清理", TaskType.CacheCleanup)]
 public class CacheCleanupTask : ScheduledTaskBase
 {
     private readonly ImageService _imageService;
@@ -18,7 +17,7 @@ public class CacheCleanupTask : ScheduledTaskBase
     
     public override TaskType TaskType => TaskType.CacheCleanup;
     public override string TaskName => "缓存清理任务";
-    public override string? TaskDescription => "清理未使用的图片缓存、更新图片哈希值并清理过期文件";
+    public override string? Description => "清理未使用的图片缓存、更新图片哈希值并清理过期文件";
     
     public CacheCleanupTask(ImageService imageService, Config config)
     {
@@ -26,11 +25,11 @@ public class CacheCleanupTask : ScheduledTaskBase
         _config = config;
     }
     
-    public override async Task<TaskResult> ExecuteAsync(Dictionary<string, object>? parameters = null, CancellationToken cancellationToken = default)
+    protected override async Task<TaskResult> RunAsync(CancellationToken cancellationToken)
     {
         try
         {
-            var maxAgeDays = GetMaxAgeDays(parameters);
+            var maxAgeDays = _config.Tasks?.CacheCleanup?.MaxAgeDays ?? 0;
             var cachePath = _config.Cache?.Path ?? "Cache";
 
             int deletedFiles = 0;
@@ -89,45 +88,6 @@ public class CacheCleanupTask : ScheduledTaskBase
             Log.Error(ex, "缓存清理任务执行失败");
             return TaskResult.CreateFailure(TaskId, TaskName, $"任务执行失败: {ex.Message}", ex);
         }
-    }
-    
-    public override bool ValidateParameters(Dictionary<string, object>? parameters)
-    {
-        if (parameters == null || !parameters.Any())
-        {
-            return true;
-        }
-        
-        if (parameters.TryGetValue("max_age_days", out var value))
-        {
-            return value is int || value is long || value is double;
-        }
-        
-        return true;
-    }
-    
-    private int GetMaxAgeDays(Dictionary<string, object>? parameters)
-    {
-        // 1. 优先使用 TaskConfig 中的配置
-        var configValue = _config.Tasks?.CacheCleanup?.MaxAgeDays ?? 0;
-        if (configValue > 0)
-        {
-            return configValue;
-        }
-
-        // 2. 向后兼容：从 parameters 获取
-        if (parameters?.TryGetValue("max_age_days", out var value) == true)
-        {
-            if (value is int intValue)
-                return intValue;
-            if (value is long longValue)
-                return (int)longValue;
-            if (value is double doubleValue)
-                return (int)doubleValue;
-        }
-
-        // 默认不清理过期文件，只清理未使用的缓存
-        return 0;
     }
     
     private async Task<(int deleted, long size)> CleanupExpiredImageCache(DateTime cutoffDate, CancellationToken cancellationToken)

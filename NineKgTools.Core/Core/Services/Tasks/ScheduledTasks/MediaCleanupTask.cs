@@ -9,16 +9,15 @@ namespace NineKgTools.Core.Services.Tasks.ScheduledTasks;
 /// <summary>
 /// 沿用已有的定时任务键。文件系统探测只能给出候选，移除媒体必须由用户确认。
 /// </summary>
-[ScheduledTask("MediaCleanup", "媒体清理", TaskType.MediaCleanup)]
 public class MediaCleanupTask(MediaService mediaService, Config config) : ScheduledTaskBase
 {
     public override TaskType TaskType => TaskType.MediaCleanup;
     public override string TaskName => "媒体清理任务";
-    public override string TaskDescription => "检查疑似缺失、孤立和重复的媒体，保留库记录";
+    public override string Description => "检查疑似缺失、孤立和重复的媒体，保留库记录";
 
-    public override async Task<TaskResult> ExecuteAsync(Dictionary<string, object>? parameters = null,
-        CancellationToken cancellationToken = default)
+    protected override async Task<TaskResult> RunAsync(CancellationToken cancellationToken)
     {
+        var parameters = Parameters;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -93,5 +92,4 @@ public class MediaCleanupTask(MediaService mediaService, Config config) : Schedu
         return false;
     }
 
-    public override bool ValidateParameters(Dictionary<string, object>? parameters) => true;
 }

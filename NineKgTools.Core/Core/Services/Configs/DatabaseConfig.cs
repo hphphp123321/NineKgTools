@@ -16,11 +16,6 @@ public class DatabaseConfig
     /// </summary>
     public string GetConnectionString() => new SqliteConnectionStringBuilder { DataSource = Path }.ToString();
 
-    /// <summary>
-    /// 获取Hangfire数据库的连接字符串
-    /// </summary>
-    public string GetHangfireConnectionString() => $"Data Source={HangfirePath}";
-
     public DatabaseConfig Copy()
     {
         return new DatabaseConfig

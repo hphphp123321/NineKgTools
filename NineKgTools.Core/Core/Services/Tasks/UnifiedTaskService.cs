@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Hangfire;
 using Hangfire.Server;
+using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Hosting;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Models.Tasks.Diagnostics;
@@ -29,7 +30,8 @@ public class UnifiedTaskService : IDisposable
     private readonly IRecurringJobManager _recurringJobManager;
     private readonly TaskProgressService _progressService;
     private readonly TaskMetadataStore _metadataStore;
-    private readonly ScheduledTaskFactory _taskFactory;
+    private readonly ScheduledTaskCatalog _scheduledTasks;
+    private readonly IServiceScopeFactory _scopes;
     private readonly Config _config;
 
     // 任务执行历史
@@ -46,7 +48,8 @@ public class UnifiedTaskService : IDisposable
         IRecurringJobManager recurringJobManager,
         TaskProgressService progressService,
         TaskMetadataStore metadataStore,
-        ScheduledTaskFactory taskFactory,
+        ScheduledTaskCatalog scheduledTasks,
+        IServiceScopeFactory scopes,
         Config config,
         MonitorService monitors,
         TimeProvider? clock = null)
@@ -55,13 +58,14 @@ public class UnifiedTaskService : IDisposable
         _recurringJobManager = recurringJobManager;
         _progressService = progressService;
         _metadataStore = metadataStore;
-        _taskFactory = taskFactory;
+        _scheduledTasks = scheduledTasks;
+        _scopes = scopes;
         _config = config;
         _monitors = monitors;
         _clock = clock ?? TimeProvider.System;
         _identificationSlots = new SemaphoreSlim(TaskWorkers.IdentificationLimit(config.Tasks));
         _executionHistory = new ConcurrentDictionary<string, TaskExecutionInfo>();
-        _scheduledTaskConfigs = new ConcurrentDictionary<string, ScheduledTaskConfig>();
+        _scheduledTaskConfigs = new ConcurrentDictionary<string, ScheduledTaskConfig>(StringComparer.OrdinalIgnoreCase);
 
         // 初始化定时任务配置
         InitializeScheduledTaskConfigs();
@@ -69,8 +73,7 @@ public class UnifiedTaskService : IDisposable
     
     #region 任务提交与执行
 
-    public Task<string> SubmitTaskAsync(ITask task) =>
-        task is IParentTask parent ? SubmitParentTaskAsync(parent) : SubmitAsync(task);
+    public Task<string> SubmitTaskAsync(IExecutableTask task) => SubmitAsync(task);
 
     public Task<string> SubmitParentTaskAsync(IParentTask parentTask, CancellationToken cancellationToken = default)
     {
@@ -115,7 +118,7 @@ public class UnifiedTaskService : IDisposable
             : _backgroundJobClient.Enqueue(BuildTaskExpression(queue, id)));
     }
 
-    public async Task<TaskResult> ExecuteTaskImmediatelyAsync(ITask task, CancellationToken cancellationToken = default)
+    public async Task<TaskResult> ExecuteTaskImmediatelyAsync(IExecutableTask task, CancellationToken cancellationToken = default)
     {
         if (task is IParentTask)
             throw new ArgumentException("批次请使用 SubmitParentTaskAsync", nameof(task));
@@ -136,7 +139,7 @@ public class UnifiedTaskService : IDisposable
 
     private async Task<TaskResult> ExecuteAttemptAsync(TaskRun run, CancellationToken shutdown, bool allowRetry)
     {
-        var task = run.Task;
+        var task = (IExecutableTask)run.Task;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(shutdown, run.Stop.Token,
             run.Parent?.Stop.Token ?? default);
         var token = linked.Token;
@@ -154,7 +157,6 @@ public class UnifiedTaskService : IDisposable
                     p.Status = TaskExecutionStatus.Running;
                     p.CurrentMessage = run.RetryCount == 0 ? "开始执行" : $"正在第 {run.RetryCount} 次重试";
                 });
-                await task.OnBeforeExecuteAsync(token);
                 result = await task.ExecuteAsync(reporter, token);
             }
             finally
@@ -243,17 +245,6 @@ public class UnifiedTaskService : IDisposable
         result.EndTime = DateTime.UtcNow;
         try
         {
-            await task.OnAfterExecuteAsync(result, CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "任务完成回调失败: {TaskId}", task.TaskId);
-            result.Success = result.Cancelled = false;
-            result.ErrorMessage = $"任务完成回调失败: {ex.Message}";
-        }
-
-        try
-        {
             await _progressService.FinishAsync(result);
             UpdateExecutionHistory(task.TaskId, result);
         }
@@ -281,14 +272,13 @@ public class UnifiedTaskService : IDisposable
         {
             var reporter = _progressService.CreateAttemptReporter(parent);
             await reporter.StartAsync("正在创建子任务");
-            await parent.OnBeforeExecuteAsync(token);
+            token.ThrowIfCancellationRequested();
             var children = await parent.CreateChildTasksAsync(token);
             if (children.Any(c => c is IParentTask || c.TaskId == parentTaskId) ||
                 children.Select(c => c.TaskId).Distinct().Count() != children.Count)
                 throw new InvalidOperationException("批次中含有嵌套批次或重复的任务 ID");
 
-            parent.ChildTaskIds.AddRange(children.Select(c => c.TaskId));
-            run.Batch = new BatchState(parent.ChildTaskIds);
+            run.Batch = new BatchState(children.Select(c => c.TaskId));
             await _progressService.UpdateProgressAsync(parentTaskId, p =>
             {
                 p.TotalItems = children.Count;
@@ -330,17 +320,7 @@ public class UnifiedTaskService : IDisposable
     {
         var parent = (IParentTask)run.Task;
         var batch = run.Batch!;
-        var results = await batch.RecordAsync(result, async child =>
-        {
-            try
-            {
-                await parent.OnChildTaskCompletedAsync(child.TaskId, child);
-            }
-            catch (Exception ex)
-            {
-                Log.Warning(ex, "批次 {TaskId} 的子任务回调失败", parent.TaskId);
-            }
-        });
+        var results = batch.Record(result);
 
         if (results == null)
         {
@@ -389,23 +369,14 @@ public class UnifiedTaskService : IDisposable
     /// </summary>
     public async Task ExecuteScheduledTaskAsync(string taskKey, CancellationToken cancellationToken)
     {
-        // 1. 尝试从工厂创建任务实例（使用键名，支持自动发现的任务）
-        var task = _taskFactory.CreateTask(taskKey) as IScheduledTask;
-        if (task == null)
-        {
-            Log.Error("无法创建任务实例: {TaskKey}", taskKey);
-            return;
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_scheduledTasks.Find(taskKey) is not { } definition)
+            throw new InvalidOperationException($"定时任务未注册: {taskKey}");
 
-        // 2. 尝试从配置中获取任务配置（获取参数等）
-        if (_scheduledTaskConfigs.TryGetValue(taskKey, out var config))
-        {
-            // 设置任务参数
-            if (config.Parameters != null)
-            {
-                task.Parameters = config.Parameters;
-            }
-        }
+        await using var scope = _scopes.CreateAsyncScope();
+        var task = definition.Create(scope.ServiceProvider);
+        if (_scheduledTaskConfigs.TryGetValue(taskKey, out var config) && config.Parameters != null)
+            task.Parameters = new(config.Parameters);
 
         await ExecuteTaskImmediatelyAsync(task, cancellationToken);
     }
@@ -509,13 +480,12 @@ public class UnifiedTaskService : IDisposable
             foreach (var taskConfig in _config.Tasks.ScheduledTasks)
             {
                 // 验证任务类型是否存在
-                if (!_taskFactory.TaskExists(taskConfig.Type))
+                if (_scheduledTasks.Find(taskConfig.Type) == null)
                 {
                     Log.Warning("配置中的任务类型未注册: {Type}，跳过注册", taskConfig.Type);
                     continue;
                 }
 
-                // 使用 type 作为配置的 key（与工厂的 key 一致）
                 _scheduledTaskConfigs[taskConfig.Type] = taskConfig;
 
                 // 如果任务启用且有Cron表达式，注册到Hangfire

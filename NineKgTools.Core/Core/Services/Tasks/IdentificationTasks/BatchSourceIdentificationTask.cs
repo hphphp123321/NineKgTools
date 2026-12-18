@@ -19,7 +19,7 @@ namespace NineKgTools.Core.Services.Tasks.IdentificationTasks;
 /// 批量媒体源识别任务 - 使用并发子任务处理
 /// 将每个文件作为独立的 SingleSourceIdentificationTask 子任务并行处理
 /// </summary>
-public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
+public class BatchSourceIdentificationTask : IParentTask
 {
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly string _folderPath;
@@ -28,24 +28,14 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
     private readonly string[]? _extensions;
     private readonly bool _startMonitoringAfterCompletion;
     private readonly IdentificationOptions? _monitorOptions;
-    private BatchIdentificationResult? _batchResult;
 
     public string TaskId { get; }
     public string TaskName { get; }
     public TaskType TaskType => TaskType.BatchSourceIdentification;
     public string? Description => $"批量识别文件夹: {Path.GetFileName(_folderPath)}";
     public TaskPriority Priority { get; set; }
-    public Dictionary<string, object>? Parameters { get; set; }
 
-    // 父子任务关系（来自 ITask 接口）
     public string? ParentTaskId { get; set; }
-    public List<string> ChildTaskIds { get; } = new();
-    public string? HangfireBatchId { get; set; }
-
-    // IIdentificationTask 属性
-    public string TargetPath => _folderPath;
-    public IdentificationOptions? Options => _options;
-    public bool IsBatch => true;
 
     public BatchSourceIdentificationTask(
         IServiceScopeFactory serviceScopeFactory,
@@ -67,32 +57,14 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
         Priority = priority;
         TaskId = Guid.NewGuid().ToString();
         TaskName = $"批量识别: {Path.GetFileName(folderPath)}";
-
-        Parameters = new Dictionary<string, object>
-        {
-            ["path"] = folderPath,
-            ["maxDepth"] = maxDepth,
-            ["startMonitoring"] = startMonitoringAfterCompletion
-        };
-
-        if (extensions != null)
-        {
-            Parameters["extensions"] = extensions;
-        }
     }
-
-    /// <summary>
-    /// 父任务自身不执行实际识别，只是作为子任务的容器
-    /// </summary>
-    public Task<TaskResult> ExecuteAsync(IProgressReporter progressReporter, CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException("批量任务必须通过 SubmitParentTaskAsync 派发");
 
     #region IParentTask 接口实现
 
     /// <summary>
     /// 创建子任务列表 - 为每个文件创建独立的 SingleSourceIdentificationTask
     /// </summary>
-    public async Task<List<ITask>> CreateChildTasksAsync(CancellationToken cancellationToken = default)
+    public async Task<List<IExecutableTask>> CreateChildTasksAsync(CancellationToken cancellationToken = default)
     {
         Log.Information("开始为文件夹 {FolderPath} 创建子任务", _folderPath);
 
@@ -102,11 +74,11 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
         if (files.Count == 0)
         {
             Log.Warning("文件夹 {FolderPath} 中没有找到需要识别的文件", _folderPath);
-            return new List<ITask>();
+            return new List<IExecutableTask>();
         }
 
         // 为每个文件创建独立的子任务
-        var childTasks = new List<ITask>();
+        var childTasks = new List<IExecutableTask>();
         foreach (var filePath in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -122,67 +94,7 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
 
         Log.Information("为文件夹 {FolderPath} 创建了 {Count} 个子任务", _folderPath, childTasks.Count);
 
-        // 初始化批量结果对象
-        _batchResult = new BatchIdentificationResult
-        {
-            TaskId = TaskId,
-            TaskName = TaskName
-        };
-
         return childTasks;
-    }
-
-    /// <summary>
-    /// 单个子任务完成时的回调
-    /// </summary>
-    public Task OnChildTaskCompletedAsync(string childTaskId, TaskResult result)
-    {
-        if (_batchResult == null) return Task.CompletedTask;
-
-        // 实时更新批量结果
-        if (result.Success)
-        {
-            // 如果子任务成功，记录到 IdentifiedMedias
-            if (result.ResultData != null &&
-                result.ResultData.TryGetValue("mediaId", out var mediaIdObj) &&
-                result.ResultData.TryGetValue("title", out var titleObj) &&
-                result.ResultData.TryGetValue("mediaType", out var mediaTypeObj))
-            {
-                var filePath = result.ResultData.ContainsKey("filePath")
-                    ? result.ResultData["filePath"]?.ToString()
-                    : "Unknown";
-
-                _batchResult.IdentifiedMedias.Add(new IdentifiedMedia
-                {
-                    FilePath = filePath ?? "Unknown",
-                    MediaId = mediaIdObj switch
-                    {
-                        int id => id,
-                        string str when int.TryParse(str, out var id) => id,
-                        _ => 0
-                    },
-                    Title = titleObj?.ToString() ?? "Unknown",
-                    MediaType = mediaTypeObj?.ToString() ?? "Unknown"
-                });
-            }
-        }
-        else if (!result.Cancelled)
-        {
-            // 如果子任务失败，记录到 FailedFiles
-            var filePath = result.ResultData?.ContainsKey("filePath") == true
-                ? result.ResultData["filePath"]?.ToString()
-                : "Unknown";
-
-            _batchResult.FailedFiles.Add(new FailedIdentification
-            {
-                FilePath = filePath ?? "Unknown",
-                Reason = result.ErrorMessage ?? result.Message ?? "识别失败",
-                Exception = result.Exception
-            });
-        }
-
-        Log.Debug("子任务 {ChildTaskId} 完成，状态: {Status}", childTaskId, result.Status);
-        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -227,44 +139,7 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
 
     #endregion
 
-    #region IIdentificationTask 接口实现
-
-    /// <summary>
-    /// 单文件识别（不支持）
-    /// </summary>
-    public Task<MediaBase?> IdentifyAsync(IProgressReporter progressReporter, CancellationToken cancellationToken = default)
-    {
-        throw new NotSupportedException("文件夹批量识别任务不支持单文件识别，请使用子任务模式");
-    }
-
-    /// <summary>
-    /// 批量识别 - 返回汇总结果
-    /// </summary>
-    public Task<BatchIdentificationResult> IdentifyBatchAsync(IProgressReporter progressReporter, CancellationToken cancellationToken = default)
-    {
-        // 父任务不直接执行批量识别，而是通过子任务
-        if (_batchResult != null)
-        {
-            return Task.FromResult(_batchResult);
-        }
-
-        return Task.FromResult(new BatchIdentificationResult
-        {
-            TaskId = TaskId,
-            TaskName = TaskName,
-            Success = false,
-            Message = "批量识别由子任务完成"
-        });
-    }
-
-    #endregion
-
     #region 辅助方法
-
-    /// <summary>
-    /// 获取待识别的文件列表
-    /// </summary>
-    public Task<List<string>> GetFilesToIdentifyAsync() => GetFilesToIdentifyAsync(CancellationToken.None);
 
     private Task<List<string>> GetFilesToIdentifyAsync(CancellationToken cancellationToken)
     {
@@ -303,43 +178,6 @@ public class BatchSourceIdentificationTask : IParentTask, IIdentificationTask
             return false;
 
         return Directory.Exists(_folderPath);
-    }
-
-    public TimeSpan? GetEstimatedDuration()
-    {
-        // 估算：每个文件约15秒（实际会并发处理，但这里返回理论总时间）
-        var searchOption = _maxDepth == 0 ? SearchOption.TopDirectoryOnly : SearchOption.AllDirectories;
-        var fileCount = Directory.Exists(_folderPath) ?
-            Directory.GetFiles(_folderPath, "*.*", searchOption).Length : 0;
-
-        // 并发情况下，预估时间会更短
-        return TimeSpan.FromSeconds(fileCount * 15 / 5); // 假设5个并发
-    }
-
-    public Task OnBeforeExecuteAsync(CancellationToken cancellationToken = default)
-    {
-        // 父任务执行前的准备工作（如果需要）
-        return Task.CompletedTask;
-    }
-
-    public Task OnAfterExecuteAsync(TaskResult result, CancellationToken cancellationToken = default)
-    {
-        // 取消、超时或枚举失败也走这里。兼容接口和进度、历史使用同一份最终统计。
-        _batchResult ??= new BatchIdentificationResult { TaskId = TaskId, TaskName = TaskName };
-        _batchResult.TaskType = TaskType;
-        _batchResult.Success = result.Success;
-        _batchResult.Cancelled = result.Cancelled;
-        _batchResult.ProcessedItems = result.ProcessedItems;
-        _batchResult.FailedItems = result.FailedItems;
-        _batchResult.CancelledItems = result.CancelledItems;
-        _batchResult.Message = result.Message;
-        _batchResult.ErrorMessage = result.ErrorMessage;
-        _batchResult.Exception = result.Exception;
-        _batchResult.StartTime = result.StartTime;
-        _batchResult.EndTime = result.EndTime;
-        Log.Information("文件夹批量识别任务结束: {FolderPath}, 成功: {Success}, 失败: {Failed}, 取消: {Cancelled}",
-            _folderPath, result.ProcessedItems, result.FailedItems, result.CancelledItems);
-        return Task.CompletedTask;
     }
 
     /// <summary>

@@ -11,12 +11,11 @@ public partial class ScheduledTasksPage : ComponentBase
 {
     [Inject] private Config Config { get; set; } = null!;
     [Inject] private UnifiedTaskService UnifiedTaskService { get; set; } = null!;
-    [Inject] private ScheduledTaskFactory ScheduledTaskFactory { get; set; } = null!;
+    [Inject] private ScheduledTaskCatalog ScheduledTasks { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
 
     // 任务配置列表
     private List<ScheduledTaskConfig>? _taskConfigs;
-    private Dictionary<string, ScheduledTaskMetadata> _taskMetadata = new();
     private Dictionary<string, DateTime?> _lastExecutionTimes = new();
     private readonly HashSet<string> _executingTasks = new();
 
@@ -41,10 +40,6 @@ public partial class ScheduledTasksPage : ComponentBase
         {
             // 从配置加载任务
             _taskConfigs = Config.Tasks.ScheduledTasks?.ToList() ?? new List<ScheduledTaskConfig>();
-
-            // 从工厂获取任务元数据
-            var allMetadata = ScheduledTaskFactory.GetAllTaskMetadata();
-            _taskMetadata = allMetadata.ToDictionary(m => m.Key, m => m);
 
             // 获取执行历史
             LoadExecutionHistory();
@@ -93,22 +88,18 @@ public partial class ScheduledTasksPage : ComponentBase
     /// </summary>
     private async Task SaveConfigAsync()
     {
+        if (_taskConfigs == null) return;
         _isSaving = true;
         StateHasChanged();
 
         try
         {
             // 验证所有启用任务的 Cron 表达式
-            if (_taskConfigs != null)
+            foreach (var task in _taskConfigs.Where(t => t.Enabled))
             {
-                foreach (var task in _taskConfigs.Where(t => t.Enabled))
-                {
-                    if (!CronValidator.IsValid(task.CronExpression))
-                    {
-                        Snackbar.Add($"任务「{task.Name}」的 Cron 表达式格式不正确，已禁用", Severity.Warning);
-                        task.Enabled = false;
-                    }
-                }
+                if (CronValidator.IsValid(task.CronExpression)) continue;
+                Snackbar.Add($"任务「{task.Name}」的 Cron 表达式格式不正确，已禁用", Severity.Warning);
+                task.Enabled = false;
             }
 
             // 更新配置

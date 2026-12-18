@@ -5,6 +5,7 @@ using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Tasks.ScheduledTasks;
+using NineKgTools.Core.Services.Tasks;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
@@ -29,7 +30,7 @@ public class SourceSafetyTests : LibraryFixture
         using (var scope = Root.CreateScope())
         {
             var cleanup = scope.ServiceProvider.GetRequiredService<MediaCleanupTask>();
-            var result = await cleanup.ExecuteAsync(parameters: null);
+            var result = await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(cleanup);
             Assert.True(result.Success);
             Assert.Contains(offline ? "跳过 1" : "疑似缺失 1", result.Message);
         }
@@ -40,7 +41,8 @@ public class SourceSafetyTests : LibraryFixture
         Assert.Single(await db.Medias.ToListAsync());
         Assert.Single(await db.MediaFavorites.ToListAsync());
         Assert.Single(await db.PendingIdentifications.ToListAsync());
-        var recovered = await verify.ServiceProvider.GetRequiredService<MediaCleanupTask>().ExecuteAsync(parameters: null);
+        var recovered = await Root.GetRequiredService<UnifiedTaskService>()
+            .ExecuteTaskImmediatelyAsync(verify.ServiceProvider.GetRequiredService<MediaCleanupTask>());
         Assert.Contains("疑似缺失 0", recovered.Message);
 
         await verify.ServiceProvider.GetRequiredService<FilesService>().RemoveMediaByPath(Path.Combine(Folder, "A.mp3"));

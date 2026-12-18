@@ -187,9 +187,6 @@ tasks:
     enabled: true
     # 任务描述
     description: 清理未使用的图片缓存、更新图片哈希值并清理过期文件
-    # 任务参数
-    parameters:
-      max_age_days: 0
     # 覆盖默认超时时间(分钟)
     timeout_override:
     # 任务优先级
