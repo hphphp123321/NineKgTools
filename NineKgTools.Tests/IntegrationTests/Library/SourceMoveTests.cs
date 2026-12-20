@@ -602,4 +602,88 @@ public class SourceMoveTests : LibraryFixture
         // 入口文件还在就跟到新位置；不在了就清空，由用户重新选择，不能留下一个打不开的路径。
         Assert.Equal(entrySurvives ? Path.Combine(renamed, "disc1", "start.mp3") : null, source.EntryFilePath);
     }
+
+    // 监控目录本身读得到，里面单独挂载的存储却可能离线。原文件其实还在，不能把记录改挂到另一份拷贝上。
+    [Theory]
+    [InlineData("empty-mount-point")] // 挂载点还在，里面是空的
+    [InlineData("broken-link")] // 存储经目录链接接入，链接的目标暂时不可达
+    [InlineData("folder-on-the-volume")] // 来源在存储上的子文件夹里，那个文件夹跟着存储一起不见了
+    public async Task OriginalOnAnOfflineVolumeInsideTheWatchFolder_IsNotTreatedAsMoved(string kind)
+    {
+        var link = kind == "broken-link";
+        // 创建目录链接在 Windows 上需要额外的权限。
+        if (link && OperatingSystem.IsWindows()) return;
+        Respond("One work", Page);
+        var mount = Path.Combine(Folder, "volume");
+        var online = link ? Folder + "-remote" : mount;
+        var detached = Folder + "-detached";
+        Directory.CreateDirectory(online);
+        if (link) Directory.CreateSymbolicLink(mount, online);
+        var relative = Path.Combine("volume", "A.mp3");
+        if (kind == "folder-on-the-volume")
+        {
+            Directory.CreateDirectory(Path.Combine(online, "Album"));
+            relative = Path.Combine("volume", "Album", "A.mp3");
+        }
+        var original = Path.Combine(Folder, relative);
+        var id = await ImportEditedAsync(relative);
+
+        // 存储离线。监控目录和里面的另一份拷贝仍然读得到。
+        Directory.Move(online, detached);
+        if (!link) Directory.CreateDirectory(mount);
+        TaskResult result;
+        try
+        {
+            // 系统的回答和文件被移走时一样是“没有这个名字”，要看它的上一级目录才分辨得出来。
+            Assert.Equal(PathState.Missing, SourcePresence.Probe(original));
+            Assert.False(SourcePresence.IsConfirmedMissing(original, [Folder]));
+            result = await IdentifyAsync(Source("B.mp3").FullPath);
+        }
+        finally
+        {
+            if (!link) Directory.Delete(mount);
+            Directory.Move(detached, online);
+        }
+
+        // 存储恢复后原文件还在，记录仍然指向它。另一份拷贝按标题冲突留作待确认，由用户处理。
+        Assert.True(File.Exists(original));
+        Assert.False(result.Success);
+        Assert.Contains("标题", result.ErrorMessage);
+        var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+        Assert.Equal((id, original, "我自己写的简介"), (media.Id, media.Source!.FullPath, media.Summary));
+        Assert.EndsWith("B.mp3", await Database.RunAsync(db =>
+            db.PendingIdentifications.Select(p => p.MediaSource!.FullPath).SingleAsync()));
+    }
+
+    // 上面这种保守判断的代价：原来所在的文件夹已经空了时，无法和存储离线区分，不再自动跟随。
+    // 文件夹里还有别的内容时照常跟随。
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OfflineMove_OutOfASubfolder_FollowsOnlyWhileThatFolderStillHasContent(bool folderKeepsContent)
+    {
+        Respond("Online", Page);
+        var folder = Directory.CreateDirectory(Path.Combine(Folder, "inbox")).FullName;
+        if (folderKeepsContent) await File.WriteAllTextAsync(Path.Combine(folder, "other.mp3"), "test");
+        var id = await ImportEditedAsync(Path.Combine("inbox", "A.mp3"));
+        var oldPath = Path.Combine(folder, "A.mp3");
+        var newPath = Path.Combine(Folder, "B.mp3");
+        File.Move(oldPath, newPath);
+
+        var result = await IdentifyAsync(newPath);
+        var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+        Assert.Equal(id, media.Id);
+        if (folderKeepsContent)
+        {
+            Assert.True(result.Success, result.ErrorMessage);
+            Assert.Equal("Relinked", result.ResultData!["outcome"]);
+            Assert.Equal(newPath, media.Source!.FullPath);
+        }
+        else
+        {
+            Assert.False(result.Success);
+            Assert.Contains("标题", result.ErrorMessage);
+            Assert.Equal(oldPath, media.Source!.FullPath);
+        }
+    }
 }

@@ -55,10 +55,11 @@ public class MediaCleanupTask(MediaService mediaService, Config config) : Schedu
                     continue;
                 }
 
-                // 路径本身读不到（没有权限、I/O 出错）时无法判断，和监控目录不可用一样跳过。
+                // 路径本身读不到（没有权限、I/O 出错），或它所在的那一级目录不可用
+                //（监控目录里单独挂载的存储离线后是空目录或失效的链接）时无法判断，和监控目录不可用一样跳过。
                 var state = SourcePresence.Probe(path);
                 if (state == PathState.Present) continue;
-                if (state == PathState.Unknown)
+                if (state == PathState.Unknown || !SourcePresence.CanInspectParent(path))
                 {
                     skipped++;
                     continue;

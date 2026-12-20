@@ -72,18 +72,32 @@ internal static class SourcePresence
     }
 
     /// <summary>
+    /// 来源所在的那一级目录当前读得到，并且里面还有别的内容。
+    /// 监控目录本身可读时，里面单独挂载的存储仍可能离线：挂载点只剩一个空目录，或者是一个目标暂时不可达的目录链接。
+    /// 这时系统对来源路径的回答同样是“没有这个名字”，只有看它的上一级目录才分辨得出来。
+    /// </summary>
+    public static bool CanInspectParent(string path)
+    {
+        var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path));
+        return !string.IsNullOrEmpty(parent) && CanInspect(parent, out _);
+    }
+
+    /// <summary>
     /// 系统明确回答路径不存在，并且能确认它所在的位置当前是读得到的，才算来源已被移走或删除。
     /// 路径本身读不到（所在子目录没有权限、I/O 出错）时无法判断，不算缺失。
-    /// 参照物是它所在的监控目录；不在任何监控目录下的路径（拖入识别的移动硬盘、已从配置移除的目录）
-    /// 以它的上一级目录为准。参照目录不存在、读不了或是空的，都可能只是磁盘没接上，同样不算。
+    /// 先看来源的上一级目录，它还位于某个监控目录之下时再看最近的那个监控目录。
+    /// 任何一个不存在、读不了或是空的，都可能只是磁盘没接上，同样不算。
+    /// 代价是：移走某个文件夹里最后一个来源、或连同上一级文件夹一起移走时，也无法确认，需要用户自己处理。
     /// </summary>
     public static bool IsConfirmedMissing(string path, IEnumerable<string> watchFolders)
     {
-        if (Probe(path) != PathState.Missing) return false;
-        var reference = watchFolders.Where(folder => !string.IsNullOrWhiteSpace(folder)).Select(Path.GetFullPath)
-            .Where(folder => IsInside(folder, path)).OrderByDescending(folder => folder.Length).FirstOrDefault()
-            ?? Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path));
-        return !string.IsNullOrEmpty(reference) && CanInspect(reference, out _);
+        if (Probe(path) != PathState.Missing || !CanInspectParent(path)) return false;
+        var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path))!;
+        var root = watchFolders.Where(folder => !string.IsNullOrWhiteSpace(folder))
+            .Select(folder => Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)))
+            .Where(folder => IsInside(folder, path)).OrderByDescending(folder => folder.Length).FirstOrDefault();
+        // 上一级目录就是监控目录时已经检查过了。
+        return root == null || SourceDiscovery.PathComparer.Equals(root, parent) || CanInspect(root, out _);
     }
 
     /// <summary>把位于 <paramref name="from"/> 之下（或就是它）的路径换到 <paramref name="to"/>，其余路径原样返回。</summary>

@@ -79,6 +79,32 @@ public class SourceSafetyTests : LibraryFixture
     }
 
     [Fact]
+    public async Task Cleanup_SourceOnAnOfflineVolumeInsideTheWatchFolder_IsSkippedRatherThanReportedMissing()
+    {
+        var mount = Directory.CreateDirectory(Path.Combine(Folder, "volume")).FullName;
+        await SaveAsync(Audio(Path.Combine("volume", "A.mp3"), "Song"));
+        // 监控目录里还有别的内容，目录本身是读得到的。
+        Source("other.mp3");
+        // 单独挂载的存储离线后，挂载点只剩一个空目录。
+        var detached = Folder + "-detached";
+        Directory.Move(mount, detached);
+        Directory.CreateDirectory(mount);
+        try
+        {
+            using var scope = Root.CreateScope();
+            var result = await Root.GetRequiredService<UnifiedTaskService>()
+                .ExecuteTaskImmediatelyAsync(scope.ServiceProvider.GetRequiredService<MediaCleanupTask>());
+            Assert.True(result.Success);
+            Assert.Contains("疑似缺失 0，跳过 1", result.Message);
+        }
+        finally
+        {
+            Directory.Delete(mount);
+            Directory.Move(detached, mount);
+        }
+    }
+
+    [Fact]
     public async Task Watcher_DeleteEventOnlyReportsMissingFile()
     {
         var media = Audio("A.mp3", "Song", favorite: true);

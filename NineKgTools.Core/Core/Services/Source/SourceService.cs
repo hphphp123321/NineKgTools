@@ -145,7 +145,7 @@ public class SourceService
         return state;
     }
 
-    /// <summary>来源路径确认已不存在。所在监控目录离线或为空时不算。</summary>
+    /// <summary>来源路径确认已不存在。它所在的目录或监控目录读不到、为空时不算。</summary>
     internal bool IsConfirmedMissing(MediaSource source) =>
         SourcePresence.IsConfirmedMissing(source.FullPath, _config.Source.WatchFolders);
 
