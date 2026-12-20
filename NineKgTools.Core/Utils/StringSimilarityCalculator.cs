@@ -17,8 +17,8 @@ public static partial class StringSimilarityCalculator
     /// </summary>
     public static double GetAverageSimilarity(string firstWord, string secondWord)
     {
-        PreprocessString(ref firstWord, ref secondWord);
-        
+        if (!PreprocessString(ref firstWord, ref secondWord)) return 0;
+
         // 全部new一遍，不用担心线程安全问题
         var overlapCoefficientSimilarity = new OverlapCoefficient().GetSimilarity(firstWord, secondWord);
         var cosineSimilarity = new CosineSimilarity().GetSimilarity(firstWord, secondWord);
@@ -36,7 +36,7 @@ public static partial class StringSimilarityCalculator
     /// </summary>
     public static double GetOverlapCoefficientSimilarity(string firstWord, string secondWord)
     {
-        PreprocessString(ref firstWord, ref secondWord);
+        if (!PreprocessString(ref firstWord, ref secondWord)) return 0;
         return Overlap.GetSimilarity(firstWord, secondWord);
     }
 
@@ -45,7 +45,7 @@ public static partial class StringSimilarityCalculator
     /// </summary>
     public static double GetCosineSimilarity(string firstWord, string secondWord)
     {
-        PreprocessString(ref firstWord, ref secondWord);
+        if (!PreprocessString(ref firstWord, ref secondWord)) return 0;
         return Cosine.GetSimilarity(firstWord, secondWord);
     }
 
@@ -54,7 +54,7 @@ public static partial class StringSimilarityCalculator
     /// </summary>
     public static double GetLevenshteinSimilarity(string firstWord, string secondWord)
     {
-        PreprocessString(ref firstWord, ref secondWord);
+        if (!PreprocessString(ref firstWord, ref secondWord)) return 0;
         return Levenshtein.GetSimilarity(firstWord, secondWord);
     }
 
@@ -63,7 +63,7 @@ public static partial class StringSimilarityCalculator
     /// </summary>
     public static double GetJaroWinklerSimilarity(string firstWord, string secondWord)
     {
-        PreprocessString(ref firstWord, ref secondWord);
+        if (!PreprocessString(ref firstWord, ref secondWord)) return 0;
         return JaroWinkler.GetSimilarity(firstWord, secondWord);
     }
 
@@ -72,7 +72,7 @@ public static partial class StringSimilarityCalculator
     /// </summary>
     public static double GetJaccardSimilarity(string firstWord, string secondWord)
     {
-        PreprocessString(ref firstWord, ref secondWord);
+        if (!PreprocessString(ref firstWord, ref secondWord)) return 0;
         return Jaccard.GetSimilarity(firstWord, secondWord);
     }
 
@@ -81,17 +81,23 @@ public static partial class StringSimilarityCalculator
     /// </summary>
     public static double GetQGramsSimilarity(string firstWord, string secondWord)
     {
-        PreprocessString(ref firstWord, ref secondWord);
+        if (!PreprocessString(ref firstWord, ref secondWord)) return 0;
         return QGrams.GetSimilarity(firstWord, secondWord);
     }
 
 
     # region 私有方法
 
-    private static void PreprocessString(ref string firstWord, ref string secondWord)
+    /// <summary>
+    /// 规范化两个字符串。任何一个规范化后为空（纯符号，或韩文、西里尔字母等不在保留范围内的文字）时返回 false：
+    /// 没有可比较的内容，相似度按 0 处理。SimMetrics 的 QGrams 遇到空串会抛空引用，重叠系数和余弦相似度返回 NaN，
+    /// 一条这样的别名或标签名就会让整次搜索或标签匹配失败。
+    /// </summary>
+    private static bool PreprocessString(ref string firstWord, ref string secondWord)
     {
-        firstWord = NormalizeString(firstWord);
-        secondWord = NormalizeString(secondWord);
+        firstWord = NormalizeString(firstWord ?? "");
+        secondWord = NormalizeString(secondWord ?? "");
+        return firstWord.Length > 0 && secondWord.Length > 0;
     }
 
     private static string NormalizeString(string input)

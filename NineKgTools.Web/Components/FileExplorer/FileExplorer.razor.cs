@@ -92,10 +92,28 @@ public partial class FileExplorer : ComponentBase
     // 否则慢盘、网络盘、权限探测等场景会冻结整个 Blazor Server circuit
     private async Task SetDirectoryAsync(string path, bool clearHistory = true)
     {
+        // 地址栏可以被清空或填入无法解析的内容。这里不拦住的话，异常会一路抛到 Blazor 回路，整个页面都得刷新。
+        string fullPath;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("路径为空", nameof(path));
+            fullPath = Path.GetFullPath(path.Trim());
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException
+                                       or System.Security.SecurityException)
+        {
+            Log.Debug(ex, "忽略无法解析的路径输入");
+            _directoryAccessError = "路径无效，请输入完整的目录路径。";
+            _subDirs = [];
+            _files = [];
+            StateHasChanged();
+            return;
+        }
+
         if (clearHistory)
             PopHistory();
 
-        _currentDirectory = Path.GetFullPath(path);
+        _currentDirectory = fullPath;
         _isAtRoot = Directory.GetParent(_currentDirectory) == null;
 
         if (clearHistory)

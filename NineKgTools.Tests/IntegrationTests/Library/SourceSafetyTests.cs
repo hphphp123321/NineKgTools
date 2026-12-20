@@ -52,6 +52,59 @@ public class SourceSafetyTests : LibraryFixture
     }
 
     [Fact]
+    public async Task Cleanup_SourceInAnUnreadableSubfolder_IsSkippedRatherThanReportedMissing()
+    {
+        // Windows 的目录权限不是这套模型。
+        if (OperatingSystem.IsWindows()) return;
+        var folder = Directory.CreateDirectory(Path.Combine(Folder, "volume")).FullName;
+        await SaveAsync(Audio(Path.Combine("volume", "A.mp3"), "Song"));
+        // 监控目录里还有别的内容，目录本身是读得到的。
+        Source("other.mp3");
+        var mode = File.GetUnixFileMode(folder);
+        try
+        {
+            File.SetUnixFileMode(folder, UnixFileMode.None);
+            // 特权进程（root）不受目录权限限制，无法模拟这种情形。
+            if (File.Exists(Path.Combine(folder, "A.mp3"))) return;
+            using var scope = Root.CreateScope();
+            var result = await Root.GetRequiredService<UnifiedTaskService>()
+                .ExecuteTaskImmediatelyAsync(scope.ServiceProvider.GetRequiredService<MediaCleanupTask>());
+            Assert.True(result.Success);
+            Assert.Contains("疑似缺失 0，跳过 1", result.Message);
+        }
+        finally
+        {
+            File.SetUnixFileMode(folder, mode);
+        }
+    }
+
+    [Fact]
+    public async Task Cleanup_SourceOnAnOfflineVolumeInsideTheWatchFolder_IsSkippedRatherThanReportedMissing()
+    {
+        var mount = Directory.CreateDirectory(Path.Combine(Folder, "volume")).FullName;
+        await SaveAsync(Audio(Path.Combine("volume", "A.mp3"), "Song"));
+        // 监控目录里还有别的内容，目录本身是读得到的。
+        Source("other.mp3");
+        // 单独挂载的存储离线后，挂载点只剩一个空目录。
+        var detached = Folder + "-detached";
+        Directory.Move(mount, detached);
+        Directory.CreateDirectory(mount);
+        try
+        {
+            using var scope = Root.CreateScope();
+            var result = await Root.GetRequiredService<UnifiedTaskService>()
+                .ExecuteTaskImmediatelyAsync(scope.ServiceProvider.GetRequiredService<MediaCleanupTask>());
+            Assert.True(result.Success);
+            Assert.Contains("疑似缺失 0，跳过 1", result.Message);
+        }
+        finally
+        {
+            Directory.Delete(mount);
+            Directory.Move(detached, mount);
+        }
+    }
+
+    [Fact]
     public async Task Watcher_DeleteEventOnlyReportsMissingFile()
     {
         var media = Audio("A.mp3", "Song", favorite: true);

@@ -199,6 +199,68 @@ public class IdentificationTests : LibraryFixture
         Assert.Equal(0, Website.Calls);
     }
 
+    [Theory]
+    [InlineData(IdentificationStrategy.ForceRefresh, false)]
+    [InlineData(IdentificationStrategy.Auto, true)]
+    [InlineData(IdentificationStrategy.Manual, false)]
+    public async Task ForcedRescan_KeepsImportedMediaWithoutContactingTheWebsite(IdentificationStrategy strategy, bool skipCache)
+    {
+        // 后台任务不会改写已入库的记录，所以也不该为它去查询站点。
+        var original = Audio("A.mp3", "Song", favorite: true);
+        await SaveAsync(original);
+        var options = ById(strategy);
+        options.SkipCache = skipCache;
+        options.AutoAddToDatabase = true;
+        var task = new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(),
+            original.Source!.FullPath, options);
+        var result = await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(task);
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal("Existing", result.ResultData!["outcome"]);
+        Assert.Equal(original.Id, result.ResultData["mediaId"]);
+        Assert.Equal(0, Website.Calls);
+        using var scope = Root.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MediaDbContext>();
+        Assert.Equal("Song", (await db.Medias.SingleAsync()).Title);
+        Assert.False(await db.PendingIdentifications.AnyAsync());
+    }
+
+    [Fact]
+    public async Task RoutineScan_SkipsSourcesThatFoundNothingBefore_UntilTheUserAsksAgain()
+    {
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        Source("mystery.mp3");
+        var tasks = Root.GetRequiredService<UnifiedTaskService>();
+        async Task<NineKgTools.Core.Models.Tasks.TaskResult> ScanAsync(bool routine, bool skipCache = false)
+        {
+            var scan = new BatchSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), Folder,
+                new IdentificationOptions { SkipCache = skipCache }, maxDepth: 0,
+                startMonitoringAfterCompletion: false) { SkipKnownUnmatched = routine };
+            return await tasks.ExecuteTaskImmediatelyAsync(Assert.Single(await scan.CreateChildTasksAsync()));
+        }
+
+        // 第一次见到的文件照常查询，没有结果后记入待识别列表。
+        var first = await ScanAsync(routine: true);
+        Assert.False(first.Success);
+        Assert.Equal(1, Website.Calls);
+
+        // 之后每次启动的例行扫描不再为它联网。
+        var routine = await ScanAsync(routine: true);
+        Assert.True(routine.Success, routine.ErrorMessage);
+        Assert.Equal("KnownUnmatched", routine.ResultData!["outcome"]);
+        Assert.Equal(1, Website.Calls);
+
+        // 用户主动扫描、或要求跳过缓存时仍然重试。
+        Assert.False((await ScanAsync(routine: false)).Success);
+        Assert.Equal(2, Website.Calls);
+        Assert.False((await ScanAsync(routine: true, skipCache: true)).Success);
+        Assert.Equal(3, Website.Calls);
+
+        using var scope = Root.CreateScope();
+        var source = await scope.ServiceProvider.GetRequiredService<MediaDbContext>().MediaSources.SingleAsync();
+        Assert.False(source.Identified || source.InDatabase);
+    }
+
     [Fact]
     public async Task LateDraftCannotDemoteAnAlreadyApprovedSource()
     {

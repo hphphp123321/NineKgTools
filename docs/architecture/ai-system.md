@@ -263,7 +263,7 @@ tasks:
   scheduled_tasks:
     - name: MediaVectorSync
       type: MediaVectorSync
-      cron: "0 6 */6 * *"
+      cron: "6 */6 * * *"
       enabled: true
       parameters:
         batch_size: 100

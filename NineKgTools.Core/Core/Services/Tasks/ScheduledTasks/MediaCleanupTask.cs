@@ -1,5 +1,6 @@
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tasks.Base;
 using Serilog;
@@ -47,14 +48,22 @@ public class MediaCleanupTask(MediaService mediaService, Config config) : Schedu
                 }
 
                 var path = item.Source.FullPath;
-                var root = roots.FirstOrDefault(r => IsInside(r.Path, path));
+                var root = roots.FirstOrDefault(r => SourcePresence.IsInside(r.Path, path));
                 if (!root.Available)
                 {
                     skipped++;
                     continue;
                 }
 
-                if (File.Exists(path) || Directory.Exists(path)) continue;
+                // 路径本身读不到（没有权限、I/O 出错），或它所在的那一级目录不可用
+                //（监控目录里单独挂载的存储离线后是空目录或失效的链接）时无法判断，和监控目录不可用一样跳过。
+                var state = SourcePresence.Probe(path);
+                if (state == PathState.Present) continue;
+                if (state == PathState.Unknown || !SourcePresence.CanInspectParent(path))
+                {
+                    skipped++;
+                    continue;
+                }
                 missing++;
                 Log.Warning("媒体源疑似缺失，保留库记录，媒体 ID {MediaId}", item.Id);
             }
@@ -70,26 +79,10 @@ public class MediaCleanupTask(MediaService mediaService, Config config) : Schedu
         }
     }
 
-    private static bool IsInside(string root, string path)
-    {
-        var relative = Path.GetRelativePath(root, path);
-        return !Path.IsPathRooted(relative) && relative != ".." &&
-               !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
-    }
-
     private static bool CanInspect(string root)
     {
-        try
-        {
-            // NAS 断开时挂载点本身可能仍存在，但呈现为空目录。
-            if (Directory.EnumerateFileSystemEntries(root).Any()) return true;
-            Log.Warning("监控目录为空，跳过缺失检查");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Log.Warning("监控目录不可访问，跳过缺失检查 ({Reason})", ex.GetType().Name);
-        }
+        if (SourcePresence.CanInspect(root, out var reason)) return true;
+        Log.Warning("监控目录为空或不可访问，跳过缺失检查 ({Reason})", reason);
         return false;
     }
-
 }

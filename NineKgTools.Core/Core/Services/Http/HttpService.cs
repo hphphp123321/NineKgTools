@@ -41,11 +41,12 @@ public class HttpService
         {
             Timeout = TimeSpan.FromSeconds(30),
             UserAgent = config.App.UserAgent,
-            Proxy = config.App.Proxy.ProxyAddr != null ? new HttpClientOptions.ProxySettings
+            // 清空代理输入框后保存的是空字符串，按没有配置处理，否则每个请求都会在解析地址时失败。
+            Proxy = config.App.Proxy is { IsConfigured: true } proxy ? new HttpClientOptions.ProxySettings
             {
-                Address = config.App.Proxy.ProxyAddr,
-                Username = config.App.Proxy.ProxyUser,
-                Password = config.App.Proxy.ProxyPassword
+                Address = proxy.ProxyAddr!.Trim(),
+                Username = string.IsNullOrEmpty(proxy.ProxyUser) ? null : proxy.ProxyUser,
+                Password = string.IsNullOrEmpty(proxy.ProxyPassword) ? null : proxy.ProxyPassword
             } : null
         };
 

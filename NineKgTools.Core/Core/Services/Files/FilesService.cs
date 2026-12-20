@@ -54,7 +54,12 @@ public class FilesService
     /// <param name="maxDepth">识别深度，0即directoryPath下的一层所有子文件夹</param>
     /// <param name="startMonitoringAfterCompletion">完成后是否启动监控</param>
     /// <returns>任务ID，可用于查询进度或取消任务</returns>
-    public async Task<string> IdentifyBatchMedia(string directoryPath, IdentificationOptions? options = null, int maxDepth = 0, bool startMonitoringAfterCompletion = true)
+    public Task<string> IdentifyBatchMedia(string directoryPath, IdentificationOptions? options = null, int maxDepth = 0, bool startMonitoringAfterCompletion = true) =>
+        IdentifyBatchMediaAsync(directoryPath, options, maxDepth, startMonitoringAfterCompletion, automatic: false);
+
+    /// <param name="automatic">启动时的例行扫描。此前没有匹配结果的来源不再联网重查，用户主动扫描时才重试。</param>
+    private async Task<string> IdentifyBatchMediaAsync(string directoryPath, IdentificationOptions? options, int maxDepth,
+        bool startMonitoringAfterCompletion, bool automatic)
     {
         Log.Information("开始解析文件夹: {DirectoryPath}", directoryPath);
 
@@ -77,7 +82,7 @@ public class FilesService
             TaskPriority.Normal,
             startMonitoringAfterCompletion,
             options  // monitorOptions
-        );
+        ) { SkipKnownUnmatched = automatic };
 
         // 提交任务到队列。SubmitParentTaskAsync 返回 Hangfire JobId（仅 Hangfire 内部用），
         // 调用方需要的是真正能查 TaskProgressService 的 TaskId——直接用 task.TaskId。
@@ -153,9 +158,12 @@ public class FilesService
         IProgressReporter? reporter = null, CancellationToken cancellationToken = default) =>
         IdentifyAsync(path, options, reporter, cancellationToken, null);
 
+    /// <param name="keepImported">后台任务没有用户确认，不会改写已入库的记录，因此也不为它查询站点。</param>
+    /// <param name="skipKnownUnmatched">例行扫描遇到此前没有匹配结果的来源时不再联网重查。</param>
     internal async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options,
         IProgressReporter? reporter, CancellationToken cancellationToken, int? expectedUnidentifiedId,
-        MediaSource? expectedSource = null, bool preservePending = false)
+        MediaSource? expectedSource = null, bool preservePending = false, bool keepImported = false,
+        bool skipKnownUnmatched = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path) || options?.Strategy != IdentificationStrategy.Manual && !IsValidMediaSource(path))
@@ -189,8 +197,11 @@ public class FilesService
 
         var refresh = options?.SkipCache == true ||
             options?.Strategy is IdentificationStrategy.ForceRefresh or IdentificationStrategy.Manual;
-        if (!refresh && source.MediaBase is { } media)
+        if ((keepImported || !refresh) && source.MediaBase is { } media)
             return new IdentificationOutcome.Existing(media.Id, media.Title, media.GetType().Name);
+        // 到这里状态已核对一致：有记录、没有正式媒体也没有待确认结果，就是此前未匹配的来源。
+        if (skipKnownUnmatched && !refresh && source.Id > 0 && source.MediaBase == null && pending == null)
+            return new IdentificationOutcome.KnownUnmatched(source.FullPath, source.Id);
 
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
         return await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
@@ -249,9 +260,10 @@ public class FilesService
         }
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<MediaService>();
-        var saved = await writer.ImportAsync(draft.PrepareImport(), cancellationToken);
+        var (saved, movedFrom) = await writer.ImportAsync(draft.PrepareImport(), cancellationToken);
         if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
-        draft.Accept(saved.Source, saved.Id);
+        if (movedFrom != null) draft.AcceptMoved(saved, movedFrom);
+        else draft.Accept(saved.Source, saved.Id);
         return saved.Id;
     }
 
@@ -500,7 +512,7 @@ public class FilesService
             // Step 2: 异步扫描已有文件（监控只负责新增/删除事件）；不再由批量识别负责起监控。
             try
             {
-                await IdentifyBatchMedia(folder, startMonitoringAfterCompletion: false);
+                await IdentifyBatchMediaAsync(folder, null, 0, startMonitoringAfterCompletion: false, automatic: true);
             }
             catch (Exception ex)
             {

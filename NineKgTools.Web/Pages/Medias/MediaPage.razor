@@ -719,7 +719,7 @@ else
                                                     {
                                                         <MudChip Color="Color.Info" Size="Size.Medium" Variant="Variant.Filled" Class="platform-chip" T="string">
                                                             <span class="d-flex align-center">
-                                                                <i class="fa-brands @GetPlatformIconClass(platform) platform-icon"></i>
+                                                                <MudIcon Icon="@GetPlatformIcon(platform)" Class="platform-icon" />
                                                                 @platform.ToString()
                                                             </span>
                                                         </MudChip>

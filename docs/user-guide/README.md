@@ -46,7 +46,7 @@
 | `config.yaml` 的某个字段干啥用 | [`docs/config-reference.md`](../reference/config.md) |
 | `tags.yaml` 怎么改 / 默认标签是哪来的 | [`docs/tags-yaml-reference.md`](../reference/tags-yaml.md) |
 | 识别 / AI / 任务的内部架构 | [`docs/architecture/`](../architecture/) |
-| 项目工程约定（命名、CSS 位置等） | [`CLAUDE.md`](../../CLAUDE.md) |
+| 项目工程约定（命名、CSS 位置等） | [前端设计规范](../development/frontend-design.md)、[`CONTRIBUTING.md`](../../CONTRIBUTING.md) |
 
 ---
 

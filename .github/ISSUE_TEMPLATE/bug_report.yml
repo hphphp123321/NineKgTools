@@ -38,7 +38,7 @@ body:
         - Docker (docker compose)
         - Docker (docker run)
         - dotnet run（本地开发）
-        - Desktop (MAUI) — v1.1+
+        - Desktop（Avalonia 桌面端）
         - 其他
     validations:
       required: true

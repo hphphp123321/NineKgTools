@@ -38,10 +38,12 @@ public static class TagCatalog
             .Build();
 
         var yamlData = await File.ReadAllTextAsync(yamlFilePath);
-        var yamlTags = deserializer.Deserialize<YamlTags>(yamlData);
+        // 空文件、只有注释或没写 tags 的文件解析结果是 null，按“没有预置标签”处理，不能让首次启动崩在这里。
+        var yamlTags = deserializer.Deserialize<YamlTags?>(yamlData);
 
-        foreach (var yamlTagType in yamlTags.Tags)
+        foreach (var yamlTagType in yamlTags?.Tags ?? [])
         {
+            if (yamlTagType == null || string.IsNullOrWhiteSpace(yamlTagType.Name)) continue;
             var tagType = new TopTag
             {
                 Id = yamlTagType.Id,
@@ -50,8 +52,9 @@ public static class TagCatalog
 
             tagTypes.Add(tagType);
 
-            foreach (var yamlTag in yamlTagType.Tags)
+            foreach (var yamlTag in yamlTagType.Tags ?? [])
             {
+                if (yamlTag == null || string.IsNullOrWhiteSpace(yamlTag.Name)) continue;
                 var tag = new Tag(yamlTag.Id, yamlTag.Name, yamlTag.Description)
                 {
                     TopTag = tagType,

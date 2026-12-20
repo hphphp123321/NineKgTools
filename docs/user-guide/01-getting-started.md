@@ -8,15 +8,19 @@
 
 ## 第一次进来的 5 件事
 
-### 1. 用默认账号登录
+### 1. 登录
 
 ```
 URL:      http://localhost:23333
-账号:     admin
-密码:     admin
+账号:     admin（或你设置的 NT_USER）
+密码:     首次启动前通过 NT_PASSWORD 设置的密码
 ```
 
-> 想改默认账号？设环境变量 `NT_USER` / `NT_PASSWORD` 后让 dotnet 重启**且数据库为空**（`NINEKG_RESET_DB=true` 一次）。详见 [DEPLOYMENT.md](../operations/deployment.md#环境变量参考)。
+没有设置 `NT_PASSWORD`？新版不再有固定的默认密码。首次启动会生成一个随机密码，写在配置目录的 `initial-admin-password.txt` 里（Docker 部署即 `./config/initial-admin-password.txt`），启动日志里有一行提示它的位置。登录后到「设置 → 账号管理」改成自己的密码（至少 8 位），改完这个文件会自动删除。
+
+> `NT_USER` / `NT_PASSWORD` 只在数据库里还没有用户时生效，已有账号请在设置页修改。详见 [DEPLOYMENT.md](../operations/deployment.md#环境变量参考)。
+>
+> 连续输错会被限制：同一地址每分钟最多尝试 10 次，超过后页面提示“尝试次数过多，请稍后再试”，等一分钟即可。
 
 ### 2. 检查 OpenAI Key 是否就位
 
@@ -64,7 +68,7 @@ URL:      http://localhost:23333
 
 最简单的验证：随便找一个 DLsite RJ 号文件夹（如 `D:\test\RJ01081508`）：
 
-1. 进 `/source/pending` 点"扫描新文件"或者放进 watch_folders
+1. 进 `/sources` 找到它，点这一行的"加入识别队列"，或者把它放进 watch_folders
 2. 等几秒，自动识别完成（看 `/tasks` 实时进度）
 3. 进 `/media/overview` 看到这条媒体出现在媒体库
 
@@ -105,9 +109,9 @@ URL:      http://localhost:23333
 - Docker 部署：确认 ASPNETCORE_ENVIRONMENT 没设成 Production（影响 StaticWebAssets，但 v1.0 镜像已修）
 - 本地：清浏览器缓存重试
 
-### Q：admin/admin 登录失败
+### Q：不知道初始密码 / 登录失败
 
-数据库被清过但环境变量 `NT_USER` / `NT_PASSWORD` 改了 → 用新密码登录。还不行：清库重建（`NINEKG_RESET_DB=true`）。
+新版没有 `admin/admin` 这个默认密码。首次启动时设置了 `NT_PASSWORD` 就用它；没设置就看配置目录里的 `initial-admin-password.txt`。改过密码后以新密码为准。提示“尝试次数过多”时等一分钟再试。实在找不回，只能清库重建（`NINEKG_RESET_DB=true`，**会删除整个媒体库**）。
 
 ### Q：左侧菜单"媒体源管理"和"待处理"看着像两个东西
 

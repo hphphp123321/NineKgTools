@@ -14,6 +14,9 @@ public sealed class MediaDraft
     public MediaSource Source => _source.Copy();
     private MediaSource _source;
 
+    /// <summary>提交后不为空时，本次没有新建记录：库里已有的同一作品从这个旧路径跟随到了当前来源。</summary>
+    public string? MovedFrom { get; private set; }
+
     public string? OriginalTitle => _source.Revision?.Title;
     public string? SuggestedTitle { get; private set; }
     public string? RefreshNotice
@@ -58,6 +61,14 @@ public sealed class MediaDraft
         _source = source.Copy();
         Preview.Source = source.Copy();
         Preview.Id = mediaId;
+    }
+
+    // 原记录的资料（包括用户改过的标题）保持不变，预览只是用来找到它。
+    internal void AcceptMoved(MediaBase existing, string movedFrom)
+    {
+        Accept(existing.Source!, existing.Id);
+        Preview.Title = existing.Title;
+        MovedFrom = movedFrom;
     }
 
     internal static MediaBase ForImport(MediaBase media) => MediaSnapshot.Import.Copy(media);

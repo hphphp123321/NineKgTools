@@ -39,6 +39,13 @@ public class UnifiedTaskService : IDisposable
     private readonly ConcurrentDictionary<string, ScheduledTaskConfig> _scheduledTaskConfigs;
     private readonly object _statsLock = new();
 
+    // 已登记到 Hangfire 的定时任务（键为任务名称），用来在配置变化时找出需要更新和取消的项。
+    private readonly Dictionary<string, (string Type, string Cron, string Queue)> _registeredSchedules = new(StringComparer.Ordinal);
+    // 被调度器拒绝的写法。配置没改之前不必在每次保存时重试并再报一遍错。
+    private readonly Dictionary<string, (string Type, string Cron, string Queue)> _rejectedSchedules = new(StringComparer.Ordinal);
+    private readonly object _scheduleLock = new();
+    private readonly ConfigStore? _store;
+
     private readonly SemaphoreSlim _identificationSlots;
     private readonly MonitorService _monitors;
     private readonly TimeProvider _clock;
@@ -52,7 +59,8 @@ public class UnifiedTaskService : IDisposable
         IServiceScopeFactory scopes,
         Config config,
         MonitorService monitors,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        ConfigStore? store = null)
     {
         _backgroundJobClient = backgroundJobClient;
         _recurringJobManager = recurringJobManager;
@@ -67,8 +75,10 @@ public class UnifiedTaskService : IDisposable
         _executionHistory = new ConcurrentDictionary<string, TaskExecutionInfo>();
         _scheduledTaskConfigs = new ConcurrentDictionary<string, ScheduledTaskConfig>(StringComparer.OrdinalIgnoreCase);
 
-        // 初始化定时任务配置
-        InitializeScheduledTaskConfigs();
+        // 启动时登记一次，之后每次保存配置都重新套用，改动不需要重启。
+        ApplyScheduledTaskConfigs();
+        _store = store;
+        if (_store != null) _store.Saved += ApplyScheduledTaskConfigs;
     }
     
     #region 任务提交与执行
@@ -381,6 +391,33 @@ public class UnifiedTaskService : IDisposable
         await ExecuteTaskImmediatelyAsync(task, cancellationToken);
     }
 
+    /// <summary>
+    /// 在后台依次执行若干定时任务并立即返回，界面不必等它们跑完。
+    /// 单个任务失败不影响后面的任务，进度和结果照常出现在任务列表与执行历史里。
+    /// </summary>
+    /// <returns>全部任务结束时完成的 Task，调用方通常不需要等待。</returns>
+    public Task RunScheduledTasksInBackground(params string[] taskKeys)
+    {
+        foreach (var key in taskKeys)
+            if (_scheduledTasks.Find(key) == null)
+                throw new InvalidOperationException($"定时任务未注册: {key}");
+
+        return Task.Run(async () =>
+        {
+            foreach (var key in taskKeys)
+            {
+                try
+                {
+                    await ExecuteScheduledTaskAsync(key, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "后台执行定时任务失败: {TaskKey}", key);
+                }
+            }
+        });
+    }
+
     #endregion
     
     #region 任务监控与统计
@@ -470,63 +507,84 @@ public class UnifiedTaskService : IDisposable
     #region 辅助方法
     
     /// <summary>
-    /// 初始化定时任务配置
+    /// 按当前配置重新登记定时任务：启用且 Cron 被调度器接受的新增或更新调度，被禁用、被删除或表达式无效的取消调度，
+    /// 手动执行时使用的参数也一并换成最新的。启动时和每次保存配置后调用，没有变化的任务不会被重新登记。
     /// </summary>
-    private void InitializeScheduledTaskConfigs()
+    public void ApplyScheduledTaskConfigs()
     {
-        // 从配置文件加载定时任务
-        if (_config.Tasks?.ScheduledTasks != null)
+        lock (_scheduleLock)
         {
-            foreach (var taskConfig in _config.Tasks.ScheduledTasks)
+            var wanted = new Dictionary<string, (string Type, string Cron, string Queue)>(StringComparer.Ordinal);
+            _scheduledTaskConfigs.Clear();
+            foreach (var task in _config.Tasks?.ScheduledTasks ?? [])
             {
                 // 验证任务类型是否存在
-                if (_scheduledTasks.Find(taskConfig.Type) == null)
+                if (task?.Type == null || _scheduledTasks.Find(task.Type) == null)
                 {
-                    Log.Warning("配置中的任务类型未注册: {Type}，跳过注册", taskConfig.Type);
+                    Log.Warning("配置中的任务类型未注册: {Type}，跳过注册", task?.Type);
                     continue;
                 }
 
-                _scheduledTaskConfigs[taskConfig.Type] = taskConfig;
+                _scheduledTaskConfigs[task.Type] = task;
+                if (!task.Enabled || string.IsNullOrWhiteSpace(task.Name) || string.IsNullOrWhiteSpace(task.CronExpression))
+                    continue;
 
-                // 如果任务启用且有Cron表达式，注册到Hangfire
-                if (taskConfig.Enabled && !string.IsNullOrEmpty(taskConfig.CronExpression))
+                var priority = Enum.TryParse<TaskPriority>(task.Priority, out var p) ? p : TaskPriority.Normal;
+                wanted[task.Name] = (task.Type, task.CronExpression.Trim(), GetQueueName(priority));
+            }
+
+            foreach (var name in _registeredSchedules.Keys.Except(wanted.Keys).ToList())
+            {
+                try
                 {
-                    RegisterScheduledTask(taskConfig);
+                    _recurringJobManager.RemoveIfExists(name);
+                    _registeredSchedules.Remove(name);
+                    Log.Information("已取消定时任务的调度: {TaskName}", name);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error(ex, "取消定时任务调度失败: {TaskName}", name);
                 }
             }
-        }
 
-        Log.Information("初始化了 {Count} 个定时任务配置", _scheduledTaskConfigs.Count);
-    }
-    
-    /// <summary>
-    /// 注册定时任务到Hangfire
-    /// </summary>
-    private void RegisterScheduledTask(ScheduledTaskConfig config)
-    {
-        try
-        {
-            var priority = Enum.TryParse<TaskPriority>(config.Priority, out var p) ? p : TaskPriority.Normal;
-            var queueName = GetQueueName(priority);
+            foreach (var name in _rejectedSchedules.Keys.Except(wanted.Keys).ToList()) _rejectedSchedules.Remove(name);
 
-            // 使用 config.Type 作为任务 key（与工厂的 key 一致）
-            // 队列通过"调用哪个带 [Queue] 特性的包装方法"来确定，而非 AddOrUpdate 的 queue 参数
-            // （MemoryStorage 不支持动态 queue）。ScheduledByQueue 按 queueName 返回对应表达式。
-            _recurringJobManager.AddOrUpdate<UnifiedTaskService>(
-                config.Name,
-                BuildScheduledExpression(queueName, config.Type),
-                config.CronExpression,
-                new RecurringJobOptions
+            foreach (var (name, plan) in wanted)
+            {
+                if (_registeredSchedules.TryGetValue(name, out var current) && current == plan) continue;
+                if (_rejectedSchedules.TryGetValue(name, out var rejected) && rejected == plan) continue;
+                try
                 {
-                    TimeZone = TimeZoneInfo.Local
-                });
+                    // 使用任务类型作为 key（与工厂的 key 一致）。
+                    // 队列通过"调用哪个带 [Queue] 特性的包装方法"来确定，而非 AddOrUpdate 的 queue 参数
+                    // （MemoryStorage 不支持动态 queue）。
+                    _recurringJobManager.AddOrUpdate<UnifiedTaskService>(
+                        name,
+                        BuildScheduledExpression(plan.Queue, plan.Type),
+                        plan.Cron,
+                        new RecurringJobOptions
+                        {
+                            TimeZone = TimeZoneInfo.Local
+                        });
+                    _registeredSchedules[name] = plan;
+                    _rejectedSchedules.Remove(name);
+                    Log.Information("注册定时任务: {TaskName} (Type: {TaskType}, Cron: {CronExpression})",
+                        name, plan.Type, plan.Cron);
+                }
+                catch (Exception ex)
+                {
+                    // 表达式是否有效由调度器自己判断（它接受 MON、JAN 这类名称和带秒的六段写法）。
+                    // 登记失败时连同之前的调度一起取消，不能让任务继续按改动前的时间执行。
+                    Log.Error(ex, "注册定时任务失败，已取消它的调度: {TaskName} ({CronExpression})", name, plan.Cron);
+                    try { _recurringJobManager.RemoveIfExists(name); }
+                    catch (Exception removal) { Log.Error(removal, "取消定时任务调度失败: {TaskName}", name); }
+                    _registeredSchedules.Remove(name);
+                    _rejectedSchedules[name] = plan;
+                }
+            }
 
-            Log.Information("注册定时任务: {TaskName} (Type: {TaskType}, Cron: {CronExpression})",
-                config.Name, config.Type, config.CronExpression);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "注册定时任务失败: {TaskName}", config.Name);
+            Log.Debug("当前有 {Count} 个定时任务配置，其中 {Scheduled} 个已登记调度",
+                _scheduledTaskConfigs.Count, _registeredSchedules.Count);
         }
     }
     
@@ -790,6 +848,7 @@ public class UnifiedTaskService : IDisposable
 
     public void Dispose()
     {
+        if (_store != null) _store.Saved -= ApplyScheduledTaskConfigs;
         _identificationSlots.Dispose();
     }
 }

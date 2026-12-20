@@ -206,9 +206,9 @@ public class DragDropDispatcher
     }
 
     /// <summary>
-    /// 强制 SkipCache 重新识别整个文件夹——给 IPC 命令 / SourcesPage Rescan 用。
-    /// 绕过 IdentifyAsync 的"已存在"短路，让 DLsite 重新爬取 + 重新下载图片。
-    /// 修复历史脏数据（Media.Poster=null / cache 文件丢失）。
+    /// 以 SkipCache 重新扫描整个文件夹——给 IPC 命令 / SourcesPage Rescan 用。
+    /// 未入库和此前未匹配的来源会忽略识别缓存重新查询站点。
+    /// 已入库的作品不重新查询、资料保持不变，只把丢失的图片缓存按原地址重新下载回来。
     /// 返回提交后的父任务 TaskId（失败返回 null）。CLI 一次性命令的调用方可拿来轮询完成。
     /// </summary>
     public async Task<string?> RescanFolderAsync(string folderPath)

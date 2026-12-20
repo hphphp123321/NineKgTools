@@ -1,5 +1,6 @@
 using NineKgTools.Core.Services.Configs;
 using Serilog;
+using Serilog.Core;
 using Serilog.Enrichers.CallerInfo;
 using Serilog.Events;
 using Serilog.Formatting.Compact;
@@ -8,25 +9,40 @@ namespace NineKgTools.Core.Services.Logger;
 
 public class LoggerService
 {
-    private readonly LogConfig _config;
+    // 设置页保存时会整体替换 Config.Log，这里必须每次从根配置读取，不能留住启动时的那份。
+    private readonly Config _root;
+    private LogConfig _config => _root.Log;
+    private readonly LoggingLevelSwitch _level = new();
 
     public LoggerService(Config config)
     {
-        _config = config.Log;
+        _root = config;
     }
 
     public void ConfigureLogger()
     {
         Log.CloseAndFlush();
+        _level.MinimumLevel = _config.LogLevel;
         var loggerConfiguration = ConfigureLogging();
         Log.Logger = loggerConfiguration.CreateLogger();
+    }
+
+    /// <summary>
+    /// 配置保存后调用：日志级别立即生效，不需要重启。输出方式、路径、模板和日志服务器仍在下次启动时生效。
+    /// </summary>
+    public void ApplyLevel()
+    {
+        var level = _config.LogLevel;
+        if (_level.MinimumLevel == level) return;
+        _level.MinimumLevel = level;
+        Log.Information("日志级别已切换为 {Level}", level);
     }
 
     /// 配置日志输出
     private LoggerConfiguration ConfigureLogging()
     {
         var loggerConfiguration = new LoggerConfiguration()
-            .MinimumLevel.Is(_config.LogLevel)
+            .MinimumLevel.ControlledBy(_level)
             .MinimumLevel.Override("Microsoft", LogEventLevel.Warning) // 仅记录来自'Microsoft'命名空间的警告或更高级别的日志
             .MinimumLevel.Override("System", LogEventLevel.Warning) // 同上，适用于'System'命名空间
             .MinimumLevel.Override("Hangfire", LogEventLevel.Information) // 同上，适用于'Hangfire'命名空间

@@ -240,7 +240,7 @@ wwwroot/css/
 #### 设计特点
 - **左右布局** - 左侧收藏夹列表（创建 / 重命名 / 删除走 Popover），右侧 `MediaShownView` 展示选中收藏夹内媒体
 - **默认按收藏时间排序** - 选中收藏夹时 `InitialQueryParameters.SortOption = FavoriteTimeDesc`（最近收藏的排最前）
-- **收藏时间排序选项** - `MediaShownView` 的排序下拉仅在收藏场景（`InitialQueryParameters.FavoriteNames` 非空）显示"收藏时间↓/↑"两项（`MediaSortOption.FavoriteTimeDesc/Asc`），其他页面（媒体库 / 标签等）不出现该选项；数据来源见 CLAUDE.md §2.8（MediaFavorite.CreatedTime）
+- **收藏时间排序选项** - `MediaShownView` 的排序下拉仅在收藏场景（`InitialQueryParameters.FavoriteNames` 非空）显示"收藏时间↓/↑"两项（`MediaSortOption.FavoriteTimeDesc/Asc`），其他页面（媒体库 / 标签等）不出现该选项；数据来源是 `MediaFavorite.CreatedTime`
 
 ### 设置页面 (Settings.razor)
 

@@ -37,6 +37,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
     public string? ParentTaskId { get; set; }
 
     internal bool IsDiscovery { get; init; }
+    internal bool SkipKnownUnmatched { get; init; }
     internal int? ExpectedUnidentifiedId { get; init; }
 
     public SingleSourceIdentificationTask(
@@ -93,12 +94,20 @@ public class SingleSourceIdentificationTask : IExecutableTask
                 string message;
                 if (outcome is IdentificationOutcome.Existing existing)
                 {
+                    // 已入库的作品不重新查询站点。用户要求忽略缓存重新扫描时，缺失的图片可以按原地址重新下载。
+                    var redownload = _options is { Strategy: not IdentificationStrategy.CacheOnly } and
+                        ({ SkipCache: true } or { Strategy: IdentificationStrategy.ForceRefresh });
                     await scope.ServiceProvider.GetRequiredService<ImageService>()
-                        .RestoreLocalImagesAsync(existing.MediaId, cancellationToken);
+                        .RestoreImagesAsync(existing.MediaId, redownload, cancellationToken);
                     data["mediaId"] = existing.MediaId;
                     data["title"] = existing.Title;
                     data["mediaType"] = existing.MediaType;
                     message = $"已入库，保留原记录: {existing.Title}";
+                }
+                else if (outcome is IdentificationOutcome.KnownUnmatched known)
+                {
+                    data["sourceId"] = known.SourceId;
+                    message = "此前未匹配到结果，例行扫描不再重复查询。可在待识别列表中手动识别，或对文件夹重新扫描";
                 }
                 else if (outcome is IdentificationOutcome.Pending pending)
                 {
@@ -117,8 +126,9 @@ public class SingleSourceIdentificationTask : IExecutableTask
                     data["mediaId"] = preview.Id;
                     data["title"] = preview.Title;
                     data["mediaType"] = preview.GetType().Name;
-                    data["outcome"] = draft.Source.InDatabase ? "Imported" : "Pending";
-                    message = draft.Source.InDatabase ? $"已入库: {preview.Title}" : $"已暂存待确认: {preview.Title}";
+                    data["outcome"] = draft.MovedFrom != null ? "Relinked" : draft.Source.InDatabase ? "Imported" : "Pending";
+                    message = draft.MovedFrom != null ? $"来源已移动，原记录已跟随到新路径: {preview.Title}"
+                        : draft.Source.InDatabase ? $"已入库: {preview.Title}" : $"已暂存待确认: {preview.Title}";
                 }
                 await progressReporter.CompleteAsync(message, 1, 0);
                 result = TaskResult.CreateSuccess(TaskId, TaskName, message, 1);
@@ -200,18 +210,15 @@ public class SingleSourceIdentificationTask : IExecutableTask
 
     private async Task<IdentificationOutcome> IdentifyAndSaveAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)
     {
+        // 后台没有用户确认，不能覆盖已入库记录的字段，所以已入库的来源直接保留，不为它查询站点。
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
-            preservePending: IsDiscovery);
+            preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched);
         ct.ThrowIfCancellationRequested();
         if (outcome is IdentificationOutcome.NoMatch miss && _options?.Strategy != IdentificationStrategy.Manual)
             await files.RememberUnmatchedAsync(miss, ct);
         if (outcome is not IdentificationOutcome.Matched match) return outcome;
 
         var draft = match.Draft;
-        // 已入库来源的强制刷新只生成预览，后台没有用户确认，不能覆盖原有字段。
-        if (draft.Source.Revision is { MediaId: int existingId, Title: { } original, MediaType: { } type })
-            return new IdentificationOutcome.Existing(existingId, original, type);
-
         if (_options is { AutoAddToDatabase: true, Strategy: not IdentificationStrategy.Manual })
         {
             await reporter.PhaseAsync("正在保存到数据库", 90);

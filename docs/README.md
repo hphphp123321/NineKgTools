@@ -120,12 +120,9 @@ dotnet test
 #### 识别配置 (`identification`)
 系统支持配置全局默认的媒体识别选项，包括：
 - **skip_cache**: 是否跳过缓存强制重新识别（默认：false）
-- **max_retries**: 识别失败时的最大重试次数（默认：3）
 - **timeout_seconds**: 单个网站的识别超时时间（默认：30秒）
 - **min_similarity**: 最小相似度阈值，低于此值的搜索结果将被忽略
 - **strategy**: 识别策略（Auto、Manual、Hybrid等，默认：Auto）
-- **enable_parallel_query**: 是否并行查询多个网站（默认：false）
-- **max_parallelism**: 并行查询时的最大并发数（默认：3）
 - **auto_add_to_database**: 后台识别任务完成后是否自动入库（默认：true）。关闭时结果进入"待处理/待入库"列表等待人工确认；不影响手动识别，手动识别始终需要人工确认入库
 - **pending_retention_days**: 待入库识别结果保留天数（默认：30；0 表示永不清理）。由定时任务 `PendingIdentificationCleanupTask`（与 `CacheCleanupTask`、`MediaCleanupTask` 等同属 ScheduledTask 系统）按 Cron 触发执行，默认每天凌晨 3 点；超期记录会被删除并把对应媒体源回到"待识别"状态。可在 Tasks 页面手动触发或禁用
 
