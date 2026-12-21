@@ -1,0 +1,39 @@
+name: Cross-platform library tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [refactor/media-library-safety]
+    paths:
+      - .github/workflows/platform-tests.yml
+      - NineKgTools.Core/**
+      - NineKgTools.Tests/**
+      - Directory.Build.props
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  library:
+    name: Library on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet --info
+      - run: dotnet test NineKgTools.Tests -c Release
+        env:
+          TZ: UTC
