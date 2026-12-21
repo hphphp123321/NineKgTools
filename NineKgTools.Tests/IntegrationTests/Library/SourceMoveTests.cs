@@ -686,6 +686,49 @@ public class SourceMoveTests : LibraryFixture
         }
     }
 
+#if SMB_ACCEPTANCE
+    // scripts/verify/smb.sh 在独立虚拟机里控制挂载，测试进程只以普通用户身份操作媒体库。
+    [Fact]
+    public async Task SmbRemount_OfflineApprovalMustNotReplaceOriginal()
+    {
+        var work = Environment.GetEnvironmentVariable("SMB_WORK")!;
+        async Task RequestAsync(string action)
+        {
+            var marker = Path.Combine(work, action);
+            await File.WriteAllTextAsync(marker, "");
+            await UntilAsync(() => Task.FromResult(File.Exists(marker + ".done")), 90);
+        }
+
+        Respond("One work", Page);
+        var volume = Path.Combine(work, "volume");
+        Root.GetRequiredService<Config>().Source.WatchFolders.Add(volume);
+        var original = Path.Combine(volume, "A.mp3");
+        var id = await ImportEditedAsync(original);
+        var before = await Database.RunAsync(db => db.MediaSources.SingleAsync());
+        await RequestAsync("detach");
+        Assert.False(File.Exists(original));
+        Assert.True(File.Exists(Path.Combine(volume, "README.txt")));
+
+        var candidate = Source("B.mp3").FullPath;
+        var result = await IdentifyAsync(candidate);
+        Assert.False(result.Success);
+        Assert.Contains("标题", result.ErrorMessage);
+        var staged = await Database.RunAsync(db => db.PendingIdentifications.SingleAsync());
+        var draft = await Use<PendingIdentificationService>().RunAsync(s => s.LoadDraftAsync(staged.MediaSourceId));
+        await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.CommitAsync(draft!)));
+        Assert.Null(draft!.MovedFrom);
+
+        await RequestAsync("reconnect");
+        Assert.Equal("test", await File.ReadAllTextAsync(original));
+        var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+        Assert.Equal((id, "我自己写的简介"), (media.Id, media.Summary));
+        Assert.Equal((before.Id, original, before.EntryFilePath, before.FileKey),
+            (media.Source!.Id, media.Source.FullPath, media.Source.EntryFilePath, media.Source.FileKey));
+        var pending = await Database.RunAsync(db => db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync());
+        Assert.Equal((candidate, staged.MediaBaseJson), (pending.MediaSource!.FullPath, pending.MediaBaseJson));
+    }
+#endif
+
     [Theory]
     [InlineData(true, false, ".gitkeep")]
     [InlineData(true, false, "README.txt")]

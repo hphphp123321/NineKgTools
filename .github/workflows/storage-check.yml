@@ -1,0 +1,30 @@
+name: SMB storage check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [refactor/media-library-safety]
+    paths:
+      - .github/workflows/storage-check.yml
+      - scripts/verify/smb.sh
+      - NineKgTools.Tests/IntegrationTests/Library/SourceMoveTests.cs
+      - NineKgTools.Core/Core/Services/Source/**
+
+permissions:
+  contents: read
+
+jobs:
+  remount:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test source binding across a real SMB unmount and remount
+        env:
+          QUALIFICATION_RUNNER: ${{ runner.environment }}
+        run: bash scripts/verify/smb.sh
