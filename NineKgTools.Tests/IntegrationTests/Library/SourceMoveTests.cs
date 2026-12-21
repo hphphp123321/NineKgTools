@@ -720,6 +720,12 @@ public class SourceMoveTests : LibraryFixture
 
         await RequestAsync("reconnect");
         Assert.Equal("test", await File.ReadAllTextAsync(original));
+        var calls = Website.Calls;
+        var rescan = await IdentifyAsync(original);
+        Assert.True(rescan.Success, rescan.ErrorMessage);
+        Assert.Equal("Existing", rescan.ResultData!["outcome"]);
+        Assert.Equal(id, rescan.ResultData["mediaId"]);
+        Assert.Equal(calls, Website.Calls);
         var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
         Assert.Equal((id, "我自己写的简介"), (media.Id, media.Summary));
         Assert.Equal((before.Id, original, before.EntryFilePath, before.FileKey),
