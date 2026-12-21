@@ -39,9 +39,17 @@ public partial class DesktopLifetimeTests(DesktopSession desktop) : IClassFixtur
 {
     public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>()
         .UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
-        .WithInterFont()
-        // 弹窗浮层不一定继承 Window 字体，Headless 的默认字体无法渲染半粗体。
-        .With(new Avalonia.Media.FontManagerOptions { DefaultFamilyName = "avares://Avalonia.Fonts.Inter/Assets#Inter" });
+        .WithAppFonts();
+
+    [Fact]
+    public Task DefaultFont_CanRenderPopupDemiBold() =>
+        RunDesktopAsync((_, _, _) =>
+        {
+            var typeface = new Avalonia.Media.Typeface(Avalonia.Media.FontFamily.Default,
+                weight: Avalonia.Media.FontWeight.DemiBold);
+            Assert.NotNull(typeface.GlyphTypeface);
+            return Task.CompletedTask;
+        });
 
     [Fact]
     public Task SearchPageAndFlyout_KeepTextResultsWhenTheEndpointIsOffline() =>

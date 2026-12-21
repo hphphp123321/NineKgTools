@@ -189,8 +189,15 @@ internal static class Program
     public static AppBuilder BuildAvaloniaApp() =>
         AppBuilder.Configure<App>()
             .UsePlatformDetect()
-            .WithInterFont()
+            .WithAppFonts()
             .LogToTrace();
+
+    // 弹窗和浮层不一定继承 Window 的字体。系统默认字体可能无法加载半粗体。
+    internal static AppBuilder WithAppFonts(this AppBuilder builder) =>
+        builder.WithInterFont().With(new Avalonia.Media.FontManagerOptions
+        {
+            DefaultFamilyName = "avares://Avalonia.Fonts.Inter/Assets#Inter"
+        });
 
     private static async Task BootstrapAsync()
     {
