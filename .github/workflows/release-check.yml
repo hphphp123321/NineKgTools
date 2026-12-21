@@ -10,7 +10,6 @@ on:
       - scripts/publish/smoke-*
       - Dockerfile
       - NineKgTools.Desktop/**
-      - NineKgTools.Desktop.Tests/**
       - NineKgTools.Core/Core/DbContexts/**
       - NineKgTools.Core/Core/Services/Files/**
 
@@ -57,13 +56,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Desktop lifecycle, fonts and IPC
-        if: ${{ !cancelled() }}
-        run: dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=${{ matrix.rid }}
       - name: Build native desktop and start twice
         env:
           QUALIFICATION_RUNNER: ${{ runner.environment }}
-        if: ${{ !cancelled() }}
         shell: bash
         run: |
           dotnet publish NineKgTools.Desktop -c Release -r "$RID" --self-contained true \
@@ -76,7 +71,6 @@ jobs:
           dotnet tool install -g vpk --version 1.2.0
           bash scripts/publish/smoke-installers.sh "$RID"
       - name: Install 0.2.2 and upgrade in place using the new MSI or PKG
-        if: ${{ !cancelled() }}
         env:
           QUALIFICATION_RUNNER: ${{ runner.environment }}
         shell: bash

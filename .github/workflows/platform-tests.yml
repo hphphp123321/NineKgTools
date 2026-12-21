@@ -1,4 +1,4 @@
-name: Cross-platform library tests
+name: Cross-platform tests
 
 on:
   workflow_dispatch:
@@ -8,6 +8,8 @@ on:
       - .github/workflows/platform-tests.yml
       - NineKgTools.Core/**
       - NineKgTools.Tests/**
+      - NineKgTools.Desktop/**
+      - NineKgTools.Desktop.Tests/**
       - Directory.Build.props
 
 permissions:
@@ -18,14 +20,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  library:
-    name: Library on ${{ matrix.os }}
+  tests:
+    name: Tests on ${{ matrix.rid }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15, macos-15-intel]
+        include:
+          - {os: ubuntu-latest, rid: linux-x64}
+          - {os: windows-latest, rid: win-x64}
+          - {os: macos-15, rid: osx-arm64}
+          - {os: macos-15-intel, rid: osx-x64}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,3 +43,6 @@ jobs:
       - run: dotnet test NineKgTools.Tests -c Release
         env:
           TZ: UTC
+      - name: Desktop lifecycle, fonts and IPC
+        if: ${{ !cancelled() }}
+        run: dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=${{ matrix.rid }}

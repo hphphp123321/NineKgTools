@@ -8,6 +8,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from contextlib import closing, contextmanager
@@ -27,15 +28,28 @@ def check_db(db):
         assert con.execute("select count(*) from MediaSources where FileKey is not null or EntryFileKey is not null").fetchone() == (0,)
 
 
+def report_startup_errors(lines):
+    # Keep authentication material, app settings and normal startup chatter out of CI logs.
+    for line in lines.splitlines():
+        if re.search(r"Exception|^ +at NineKgTools\.|\[FATL\]|桌面端启动失败", line):
+            print(line[:350])
+
+
 @contextmanager
 def running(exe, env):
-    p = subprocess.Popen([exe], env=env, cwd=exe.parent)
-    try:
-        yield p
-    finally:
-        if p.poll() is None:
-            p.terminate()
-            p.wait(timeout=30)
+    # Windows GUI executables need explicit standard handles for startup diagnostics.
+    with tempfile.TemporaryFile() as log:
+        p = subprocess.Popen([exe], env=env, cwd=exe.parent, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            yield p
+        except BaseException:
+            log.seek(0)
+            report_startup_errors(log.read().decode("utf-8", errors="replace"))
+            raise
+        finally:
+            if p.poll() is None:
+                p.terminate()
+                p.wait(timeout=30)
 
 
 def ready(process, probe):
@@ -189,7 +203,24 @@ def upgrade(rid):
     installed = install(Path("Releases").resolve() / filename)
     dll = "NineKgTools.Desktop.dll"
     assert (installed / dll).read_bytes() == (Path("publish/native") / dll).read_bytes()
-    desktop(installed, False, existing=True)
+    try:
+        desktop(installed, False, existing=True)
+    except Exception:
+        for log in sorted((desktop_home() / "Logs").glob("log-*.log"))[-2:]:
+            report_startup_errors(log.read_text(encoding="utf-8", errors="replace"))
+        # An MSI upgrade can leave an older dependency even when the main DLL is current.
+        for source in native.glob("*.dll"):
+            target = installed / source.name
+            if not target.is_file() or source.read_bytes() != target.read_bytes():
+                print("Installed dependency missing or different:", source.name)
+        if os.name == "nt":
+            try:
+                retry = subprocess.run(["dotnet", installed / dll], cwd=installed, timeout=40,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                report_startup_errors(retry.stdout.decode("utf-8", errors="replace"))
+            except subprocess.TimeoutExpired:
+                print("The managed host remained running for 40s")
+        raise
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
         assert con.execute("SELECT Summary FROM Medias WHERE Id=1").fetchone() == (marker,)
     assert config.read_bytes() == updated
