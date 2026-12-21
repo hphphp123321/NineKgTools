@@ -203,13 +203,19 @@ public partial class MediaService
         MediaBase saved;
         string? movedFrom = null;
         // 探测文件系统放在写事务之前。原路径可能在响应很慢甚至挂起的网络盘上，不能占着数据库写锁等它。
-        var movedCandidate = await FindMovedCandidateAsync(media, cancellationToken);
+        var source = media.Source ?? throw new ArgumentException("媒体缺少来源", nameof(media));
+        var fileKey = FileIdentity.Read(source.FullPath);
+        var movedCandidate = await FindMovedCandidateAsync(media, fileKey, cancellationToken);
+        var entry = movedCandidate?.Entry ?? source.EntryFilePath;
+        var entryKey = source.IsFolder ? FileIdentity.Read(entry) : null;
+        if (movedCandidate != null && (fileKey != FileIdentity.Read(source.FullPath) ||
+            (!movedCandidate.Original.IsFolder && source.IsFolder && movedCandidate.Original.FileKey != entryKey)))
+            throw new MediaConflictException("移动目标已变化，请重新识别。");
         // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
         await using (var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken))
         {
             try
             {
-                var source = media.Source ?? throw new ArgumentException("媒体缺少来源", nameof(media));
                 var current = await _sourceService.FindMediaSourceAsync(source);
                 var pending = current == null ? null : await _dbContext.PendingIdentifications
                     .SingleOrDefaultAsync(p => p.MediaSourceId == current.Id, cancellationToken);
@@ -219,12 +225,14 @@ public partial class MediaService
                     await ConfirmMovedAsync(candidate, media, current, cancellationToken) is { Source: { } old } moved)
                 {
                     movedFrom = old.FullPath;
+                    old.FileKey = fileKey;
+                    old.EntryFileKey = entryKey;
                     await _sourceService.RelinkAsync(old, current, source, candidate.Entry, cancellationToken);
                     saved = moved;
                 }
                 else
                 {
-                    saved = await SaveMediaAsync(media, current);
+                    saved = await SaveMediaAsync(media, current, fileKey, entryKey);
                     if (pending != null)
                     {
                         _dbContext.PendingIdentifications.Remove(pending);
@@ -256,18 +264,17 @@ public partial class MediaService
     }
 
     /// <param name="Entry">原记录跟随到新路径后使用的入口文件，已在磁盘上核对过；没有可用的为 null。</param>
-    private sealed record MovedCandidate(int MediaId, string OldPath, string? Entry);
+    private sealed record MovedCandidate(int MediaId, MediaSource Original, string? Entry);
 
     /// <summary>
     /// 程序没在运行时被改名或移动的来源，会以新路径再次被识别。库里已有同一作品、
-    /// 而它登记的路径确认已不存在时，找出那条原记录，稍后在写事务里让它跟随到新路径，
+    /// 原路径缺失且文件系统身份匹配时，稍后在写事务里让它跟随到新路径，
     /// 不再报标题冲突，也不另建重复记录。这里只读数据库并探测文件系统，不做任何修改。
     /// </summary>
-    private async Task<MovedCandidate?> FindMovedCandidateAsync(MediaBase media, CancellationToken ct)
+    private async Task<MovedCandidate?> FindMovedCandidateAsync(MediaBase media, string? fileKey, CancellationToken ct)
     {
         var source = media.Source;
-        if (media.Id != 0 || source == null || string.IsNullOrEmpty(source.FullPath) ||
-            !SourcePresence.Exists(source.FullPath))
+        if (media.Id != 0 || source == null || fileKey == null)
             return null;
 
         // 没有作品页就无从认定是哪一部作品，按原流程入库或提示标题冲突。
@@ -278,12 +285,26 @@ public partial class MediaService
         // 用不跟踪的副本筛选，绝大多数入库不会命中，不能让无关的媒体留在本次写入的上下文里。
         var candidates = await _dbContext.Medias.AsNoTracking().Include(m => m.Source)
             .Where(m => ids.Contains(m.Id)).ToListAsync(ct);
-        var moved = candidates.Where(m => IsSameWorkElsewhere(m, media) && _sourceService.IsConfirmedMissing(m.Source!))
-            .ToList();
-        // 多条记录都符合时无法判断是哪一条，保持原有的冲突提示，由用户处理。
-        if (moved.Count != 1) return null;
-        var old = moved[0].Source!;
-        return new MovedCandidate(moved[0].Id, old.FullPath, SourcePresence.ResolveEntry(old, source));
+        MovedCandidate? match = null;
+        foreach (var candidate in candidates.Where(m => IsSameWorkElsewhere(m, media)))
+        {
+            var old = candidate.Source!;
+            if (old.FileKey == null || !_sourceService.IsConfirmedMissing(old)) continue;
+
+            // 挂载点即使只剩占位文件也能列举。同作品的另一份拷贝不具备原文件的身份。
+            // 文件和文件夹相互转换时，必须核对实际的入口文件，不能只看同名。
+            var entry = SourcePresence.ResolveEntry(old, source);
+            var sameObject = (old.IsFolder, source.IsFolder) switch
+            {
+                (false, true) => old.FileKey == FileIdentity.Read(entry),
+                (true, false) => old.EntryFileKey == fileKey,
+                _ => old.FileKey == fileKey
+            };
+            if (!sameObject) continue;
+            if (match != null) return null;
+            match = new MovedCandidate(candidate.Id, old, entry);
+        }
+        return match;
     }
 
     /// <summary>
@@ -296,7 +317,12 @@ public partial class MediaService
         if (current?.MediaBase != null) return null;
         var existing = await _dbContext.Medias.Include(m => m.Source)
             .SingleOrDefaultAsync(m => m.Id == candidate.MediaId, ct);
-        return existing?.Source?.FullPath == candidate.OldPath && IsSameWorkElsewhere(existing, media) ? existing : null;
+        var original = candidate.Original;
+        if (existing?.Source is not { } source || source.Id != original.Id || source.FullPath != original.FullPath ||
+            source.FileKey != original.FileKey || source.EntryFileKey != original.EntryFileKey ||
+            source.EntryFilePath != original.EntryFilePath || !IsSameWorkElsewhere(existing, media))
+            throw new MediaConflictException("原来源或入口已变化，请重新识别。");
+        return existing;
     }
 
     /// <summary>
@@ -313,7 +339,8 @@ public partial class MediaService
         !SourceDiscovery.PathComparer.Equals(old.FullPath, incoming.Source!.FullPath) &&
         WorkPage(incoming) is { } page && page.Equals(WorkPage(existing));
 
-    private async Task<MediaBase> SaveMediaAsync(MediaBase media, MediaSource? dbSource)
+    private async Task<MediaBase> SaveMediaAsync(MediaBase media, MediaSource? dbSource,
+        string? fileKey, string? entryKey)
     {
         var source = media.Source!;
         var existing = dbSource?.MediaBase;
@@ -360,6 +387,8 @@ public partial class MediaService
 
         media.Source = dbSource ?? source.Copy();
         if (dbSource == null) media.Source.Id = 0;
+        media.Source.FileKey = fileKey;
+        media.Source.EntryFileKey = media.Source.EntryFilePath == source.EntryFilePath ? entryKey : null;
         media.Source.MarkImported();
         await UpdateMediaBaseInfoAsync(media);
 

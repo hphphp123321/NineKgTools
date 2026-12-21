@@ -21,6 +21,8 @@ public partial class MediaDbContext
             entity.Property(e => e.IsFolder).IsRequired();
             entity.Property(e => e.PossibleTopCategory).HasConversion<int>();
             entity.Property(e => e.EntryFilePath);
+            entity.Property(e => e.FileKey);
+            entity.Property(e => e.EntryFileKey);
             entity.Property(e => e.Identified);
             entity.Property(e => e.InDatabase);
 

@@ -99,16 +99,20 @@ public class SourceService
         }
         // 文件系统的探测都在写事务开始之前完成。
         var isFolder = Directory.Exists(newPath);
+        var newKey = FileIdentity.Read(newPath);
 
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         SourceState? state = null;
         var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
             .SingleOrDefaultAsync(s => s.FullPath == oldPath, ct);
+        // 拒绝迟到的改名事件。旧库没有凭证时仍可依据系统的成对改名事件。
+        if (source?.FileKey != null && source.FileKey != newKey) return null;
         if (source != null && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == newPath, ct))
         {
             var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
             source.EntryFilePath = SourcePresence.Rebase(source.EntryFilePath, oldPath, newPath);
             source.FullPath = newPath;
+            source.FileKey = newKey;
             // 还没识别成功的单个文件：分类是按扩展名猜的，换了扩展名就要重新猜，接下来的识别才会去找对的站点。
             // 用户手动改过分类的（与按旧名字猜的不一致）保持不动。已入库和待确认的来源不改。
             if (!source.IsFolder && source.MediaBase == null && !hasPending &&
@@ -251,9 +255,11 @@ public class SourceService
 
     public async Task SetEntryFileAsync(MediaSource snapshot, string path)
     {
+        var entryKey = snapshot.IsFolder ? FileIdentity.Read(path) : null;
         var changed = await _dbContext.MediaSources
-            .Where(s => s.Id == snapshot.Id && s.EntryFilePath == snapshot.EntryFilePath)
-            .ExecuteUpdateAsync(set => set.SetProperty(s => s.EntryFilePath, path));
+            .Where(s => s.Id == snapshot.Id && s.FullPath == snapshot.FullPath && s.EntryFilePath == snapshot.EntryFilePath)
+            .ExecuteUpdateAsync(set => set.SetProperty(s => s.EntryFilePath, path)
+                .SetProperty(s => s.EntryFileKey, entryKey));
         if (changed != 1) throw new MediaConflictException("来源入口已变更，请刷新后重试。");
     }
 

@@ -509,7 +509,13 @@ namespace NineKgTools.Core.DbContexts.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("EntryFileKey")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("EntryFilePath")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("FileKey")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("FullPath")

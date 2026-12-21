@@ -312,7 +312,7 @@ public class SourceMoveTests : LibraryFixture
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task OriginalOutsideAnyWatchFolder_FollowsOnlyWhileItsOwnFolderIsStillReadable(bool folderPresent)
+    public async Task OriginalOutsideAnyWatchFolder_RealMoveNeedsReadableParent(bool folderPresent)
     {
         Respond("Online", Page);
         // 不在监控目录里的来源（比如从移动硬盘拖入识别的）没有监控目录可参照，以它所在的目录为准。
@@ -325,11 +325,10 @@ public class SourceMoveTests : LibraryFixture
             Assert.True((await IdentifyAsync(original)).Success);
             var id = await Database.RunAsync(db => db.Medias.Select(m => m.Id).SingleAsync());
 
-            // 目录还在、只是这个文件没了：确实被移走了。整个目录都不见了：可能只是硬盘没接上。
-            if (folderPresent) File.Delete(original);
-            else Directory.Delete(outside, recursive: true);
+            var newPath = Path.Combine(Folder, "B.mp3");
+            File.Move(original, newPath);
+            if (!folderPresent) Directory.Delete(outside, recursive: true);
 
-            var newPath = Source("B.mp3").FullPath;
             var result = await IdentifyAsync(newPath);
             var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
             Assert.Equal(id, media.Id);
@@ -685,5 +684,103 @@ public class SourceMoveTests : LibraryFixture
             Assert.Contains("标题", result.ErrorMessage);
             Assert.Equal(oldPath, media.Source!.FullPath);
         }
+    }
+
+    [Theory]
+    [InlineData(true, false, ".gitkeep")]
+    [InlineData(true, false, "README.txt")]
+    [InlineData(true, false, "other.mp3")]
+    [InlineData(false, false, ".gitkeep")]
+    [InlineData(false, true, ".gitkeep")]
+    public async Task OfflineMountWithPlaceholder_OriginalRecordShouldStayOnVolume(
+        bool autoAdd, bool approveWhileOffline, string placeholder)
+    {
+        Respond("One work", Page);
+        var mount = Directory.CreateDirectory(Path.Combine(Folder, "volume")).FullName;
+        var detached = Folder + "-detached";
+        var original = Path.Combine(mount, "A.mp3");
+        var id = await ImportEditedAsync(Path.Combine("volume", "A.mp3"));
+        var before = await Database.RunAsync(db => db.MediaSources.SingleAsync());
+        Directory.Move(mount, detached);
+        Directory.CreateDirectory(mount);
+        var marker = Path.Combine(mount, placeholder);
+        await File.WriteAllTextAsync(marker, "");
+        try
+        {
+            Assert.True(File.Exists(Path.Combine(detached, "A.mp3")));
+            Assert.False(File.Exists(original));
+            var result = await IdentifyAsync(Source("B.mp3").FullPath, autoAdd);
+            Assert.Equal(!autoAdd, result.Success);
+            if (autoAdd) Assert.Contains("标题", result.ErrorMessage);
+            var staged = await Database.RunAsync(db => db.PendingIdentifications.SingleAsync());
+            if (approveWhileOffline)
+            {
+                var draft = await Use<PendingIdentificationService>().RunAsync(s => s.LoadDraftAsync(staged.MediaSourceId));
+                await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.CommitAsync(draft!)));
+                Assert.Null(draft!.MovedFrom);
+                Assert.Equal(staged.MediaBaseJson, await Database.RunAsync(db =>
+                    db.PendingIdentifications.Select(p => p.MediaBaseJson).SingleAsync()));
+            }
+        }
+        finally
+        {
+            File.Delete(marker);
+            Directory.Delete(mount);
+            Directory.Move(detached, mount);
+        }
+
+        Assert.EndsWith("B.mp3", await Database.RunAsync(db =>
+            db.PendingIdentifications.Select(m => m.MediaSource!.FullPath).SingleAsync()));
+        Assert.True(File.Exists(original));
+        var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+        Assert.Equal((id, "我自己写的简介"), (media.Id, media.Summary));
+        Assert.Equal((before.Id, original, before.EntryFilePath, before.FileKey),
+            (media.Source!.Id, media.Source.FullPath, media.Source.EntryFilePath, media.Source.FileKey));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SameDirectory_IdenticalCopyOrMissingIdentity_DoesNotTakeOver(bool legacy)
+    {
+        Respond("One work", Page);
+        var id = await ImportEditedAsync("A.mp3");
+        var original = Path.Combine(Folder, "A.mp3");
+        var other = Path.Combine(Folder, "B.mp3");
+        if (legacy)
+        {
+            await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set =>
+                set.SetProperty(s => s.FileKey, (string?)null)));
+            File.Move(original, other);
+        }
+        else
+        {
+            File.Copy(original, other);
+            File.Move(original, Folder + "-offline.mp3");
+            Assert.Null(await Sources.RunAsync(s => s.MoveAsync(original, other, default)));
+        }
+
+        Assert.False((await IdentifyAsync(other)).Success);
+        var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+        Assert.Equal((id, original), (media.Id, media.Source!.FullPath));
+        Assert.Equal(1, await Database.RunAsync(db => db.PendingIdentifications.CountAsync()));
+    }
+
+    [Fact]
+    public async Task PendingMove_TargetReplacedBeforeApproval_KeepsOriginalAndDraft()
+    {
+        Respond("One work", Page);
+        var id = await ImportEditedAsync("A.mp3");
+        var target = Move("A.mp3", "B.mp3");
+        Assert.True((await IdentifyAsync(target, autoAdd: false)).Success);
+        var staged = await Database.RunAsync(db => db.PendingIdentifications.SingleAsync());
+        var draft = await Use<PendingIdentificationService>().RunAsync(s => s.LoadDraftAsync(staged.MediaSourceId));
+        File.Move(target, Folder + "-offline.mp3");
+        await File.WriteAllTextAsync(target, "test");
+
+        await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.CommitAsync(draft!)));
+        Assert.Equal(staged.Id, await Database.RunAsync(db => db.PendingIdentifications.Select(p => p.Id).SingleAsync()));
+        var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+        Assert.Equal((id, Path.Combine(Folder, "A.mp3")), (media.Id, media.Source!.FullPath));
     }
 }

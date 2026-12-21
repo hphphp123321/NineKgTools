@@ -17,6 +17,10 @@ public class MediaSource
     internal SourceRevision? Revision { get; set; }
     internal RefreshFields? FieldsAtRead { get; set; }
 
+    // 仅由入库服务从本机文件系统采集。旧库、草稿 JSON 和客户端均不能提供移动凭证。
+    internal string? FileKey { get; set; }
+    internal string? EntryFileKey { get; set; }
+
     /// <summary>
     /// 文件或者文件夹的全路径
     /// </summary>

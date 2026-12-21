@@ -131,6 +131,8 @@ public sealed class DatabaseMigrationTests : IDisposable
         await LibraryFixture.CopyLegacyDemoAsync(PathToDb);
         await using var db = Context();
         await EnsureSchemaAsync(db);
+        // 旧库只有收藏时间列，还没有文件身份列。不能直接丢弃最新版的历史来模拟旧结构。
+        await db.GetService<IMigrator>().MigrateAsync("V0_2_2_AddMediaFavoriteCreatedTime");
         await db.Database.ExecuteSqlRawAsync("DROP TABLE __EFMigrationsHistory");
         if (!useMigrationDefault)
         {
@@ -311,11 +313,48 @@ public sealed class DatabaseMigrationTests : IDisposable
     {
         await using var db = Context();
         await db.Database.EnsureCreatedAsync();
-        var before = await Schema(db);
+        await db.Database.ExecuteSqlRawAsync("""
+            ALTER TABLE MediaSources DROP COLUMN EntryFileKey;
+            ALTER TABLE MediaSources DROP COLUMN FileKey;
+            """);
+        Task<List<int>> RootPages() => db.Database.SqlQueryRaw<int>("""
+            SELECT rootpage AS Value FROM sqlite_schema
+            WHERE type = 'table' AND name NOT GLOB '__EF*' ORDER BY name
+            """).ToListAsync();
+        var before = await RootPages();
         Assert.Equal(MigrationOutcome.Migrated, await EnsureSchemaAsync(db));
         Environment.SetEnvironmentVariable(AutoMigrate, "false");
         Assert.Equal(MigrationOutcome.AlreadyUpToDate, await EnsureSchemaAsync(db));
-        Assert.Equal(before, (await Schema(db)).Where(s => !s.Contains("__EFMigrationsHistory")));
+        Assert.Equal(before, await RootPages());
+        Assert.Equal(db.Database.GetMigrations(), await db.Database.GetAppliedMigrationsAsync());
+    }
+
+    [Fact]
+    public async Task SourceIdentityUpgrade_LeavesExistingBindingsUnverified()
+    {
+        await LibraryFixture.CopyLegacyDemoAsync(PathToDb);
+        await using var db = Context();
+        await EnsureSchemaAsync(db);
+        await db.GetService<IMigrator>().MigrateAsync("V0_3_0_ListColumnsAsJson");
+        Task<List<string>> Bindings() => db.Database.SqlQueryRaw<string>("""
+            SELECT json_array(Id, FullPath, EntryFilePath, MediaBaseId) AS Value FROM MediaSources ORDER BY Id
+            """).ToListAsync();
+        var before = await Bindings();
+        Assert.NotEmpty(before);
+        Assert.Equal(MigrationOutcome.Migrated, await EnsureSchemaAsync(db));
+        Assert.Equal(before, await Bindings());
+        Assert.False(await db.MediaSources.AnyAsync(s => s.FileKey != null || s.EntryFileKey != null));
+        Assert.Equal(MigrationOutcome.AlreadyUpToDate, await EnsureSchemaAsync(db));
+    }
+
+    [Fact]
+    public async Task CurrentSchemaWithoutHistory_IsNotMistakenForAnOldDatabase()
+    {
+        await using var db = Context();
+        await db.Database.EnsureCreatedAsync();
+        var before = await Schema(db);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => EnsureSchemaAsync(db));
+        Assert.Equal(before, await Schema(db));
     }
 
     [Fact]
