@@ -8,6 +8,8 @@ on:
     paths:
       - .github/workflows/release-check.yml
       - scripts/publish/smoke-*
+      - scripts/publish/release-version.sh
+      - scripts/verify/release-tags.sh
       - Dockerfile
       - NineKgTools.Desktop/**
       - NineKgTools.Core/Core/DbContexts/**
@@ -28,6 +30,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check release tag classification
+        run: bash scripts/verify/release-tags.sh
       - name: Build the production Dockerfile and test fresh and existing mounts
         run: |
           docker build --pull --tag "ninekg-check:$GITHUB_SHA" .
@@ -70,7 +74,7 @@ jobs:
         run: |
           dotnet tool install -g vpk --version 1.2.0
           bash scripts/publish/smoke-installers.sh "$RID"
-      - name: Install 0.2.2 and upgrade in place using the new MSI or PKG
+      - name: Upgrade from 0.2.2 and restore the old installation and library
         env:
           QUALIFICATION_RUNNER: ${{ runner.environment }}
         shell: bash

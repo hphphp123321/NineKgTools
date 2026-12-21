@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -17,7 +18,7 @@ from pathlib import Path
 SEED = Path("docs/assets/seed/demo.db").resolve()
 
 
-def check_db(db):
+def check_db(db, *, legacy=False):
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
         assert con.execute("pragma integrity_check").fetchall() == [("ok",)]
         assert not con.execute("pragma foreign_key_check").fetchall()
@@ -25,6 +26,10 @@ def check_db(db):
         assert con.execute("select count(*) from MediaFavorite").fetchone() == (18,)
         assert con.execute("select count(*) from PendingIdentifications").fetchone() == (4,)
         assert con.execute("select count(*) from MediaSources").fetchone() == (8,)
+        if legacy:
+            columns = {row[1] for row in con.execute("PRAGMA table_info(MediaSources)")}
+            assert columns.isdisjoint({"FileKey", "EntryFileKey"})
+            return
         assert con.execute("select count(*) from MediaSources where FileKey is not null or EntryFileKey is not null").fetchone() == (0,)
 
 
@@ -95,7 +100,6 @@ def desktop(folder, portable, existing=False):
         check_db(db)
         print(f"Passed desktop startup {launch}, IPC, clean exit and database checks")
 
-
     if not portable and not existing:
         shutil.move(home, Path("publish").resolve() / "native-data")
 
@@ -152,6 +156,18 @@ def install(package):
     return exe.parent
 
 
+def check_legacy(previous, db, marker):
+    with running(previous / executable(), os.environ) as process:
+        ready(process, (desktop_home() / "Config/config.yaml").is_file)
+        time.sleep(12)
+        assert process.poll() is None
+        subprocess.run([previous / executable(), "--quit"], cwd=previous, timeout=60, check=True)
+        assert process.wait(timeout=60) == 0
+    check_db(db, legacy=True)
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
+        assert con.execute("SELECT Summary FROM Medias WHERE Id=1").fetchone() == (marker,)
+
+
 def upgrade(rid):
     # Pinned public desktop-v0.2.2 artifacts. Verify the digest before executing either installer.
     name, digest = {
@@ -176,15 +192,10 @@ def upgrade(rid):
         con.execute("UPDATE Medias SET Summary=? WHERE Id=1", (marker,))
         con.commit()
     previous = install(old)
-    with running(previous / executable(), os.environ) as process:
-        ready(process, (desktop_home() / "Config/config.yaml").is_file)
-        time.sleep(12)
-        assert process.poll() is None
-        subprocess.run([previous / executable(), "--quit"], cwd=previous, timeout=60, check=True)
-        assert process.wait(timeout=60) == 0
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
-        assert "FileKey" not in {row[1] for row in con.execute("PRAGMA table_info(MediaSources)")}
+    old_app = (previous / "NineKgTools.Desktop.dll").read_bytes()
+    check_legacy(previous, db, marker)
     print("Previous release opened and closed the legacy library")
+
     # Follow the documented breaking-change procedure on the disposable runner.
     # The new host must reject the retired setting before touching the old database.
     config = desktop_home() / "Config/config.yaml"
@@ -200,7 +211,9 @@ def upgrade(rid):
     assert db.read_bytes() == (backup / "Database/database.db").read_bytes()
     print("Retired config rejected before migration; original files unchanged")
     config.write_bytes(updated)
-    installed = install(Path("Releases").resolve() / filename)
+    candidate = Path("Releases").resolve() / filename
+    installed = install(candidate)
+    assert (installed / "NineKgTools.Desktop.dll").read_bytes() != old_app
     # Windows Installer may silently skip individual DLLs with a lower file version.
     # A successful msiexec exit code and an updated main assembly are insufficient.
     dependencies = list(native.glob("*.dll"))
@@ -222,6 +235,27 @@ def upgrade(rid):
         assert con.execute("SELECT Summary FROM Medias WHERE Id=1").fetchone() == (marker,)
     assert config.read_bytes() == updated
     print("In-place installer upgrade preserved the edited record and prepared configuration")
+
+    # Keep the migrated library separate. Installers may auto-start, so the old
+    # config and database must be restored together before reinstalling 0.2.2.
+    saved = backup.with_name("postupgrade")
+    shutil.move(desktop_home(), saved)
+    if os.name == "nt":
+        subprocess.run(["msiexec", "/x", candidate, "/qn", "/norestart"], timeout=180, check=True)
+    else:
+        bundle = installed.parent.parent
+        assert bundle == Path("/Applications/NineKgTools Desktop.app")
+        subprocess.run(["sudo", "mv", bundle, backup.with_name("candidate.app")], timeout=60, check=True)
+    assert not (installed / executable()).exists()
+    shutil.copytree(backup, desktop_home())
+    assert config.read_bytes() == legacy
+    assert db.read_bytes() == (backup / "Database/database.db").read_bytes()
+    restored = install(old)
+    assert (restored / "NineKgTools.Desktop.dll").read_bytes() == old_app
+    check_legacy(restored, db, marker)
+    assert config.read_bytes() == legacy
+    check_db(saved / "Database/database.db")
+    print("Rollback to 0.2.2 preserved the legacy schema, configuration, edited record and migrated snapshot")
 
 
 def web(folder):
@@ -249,8 +283,11 @@ def web(folder):
     for launch in (1, 2):
         with running(folder / "NineKgTools.Web.exe", env) as process:
             ready(process, healthy)
+            form = urllib.parse.urlencode({"username": env["NT_USER"], "password": env["NT_PASSWORD"]})
+            with client.open(f"http://127.0.0.1:{port}/api/auth/login", data=form.encode(), timeout=10) as login:
+                assert login.status == 200 and login.headers.get("Set-Cookie")
             check_db(db)
-        print(f"Passed Windows Web startup {launch}, health and database checks")
+        print(f"Passed Windows Web startup {launch}, health, login and database checks")
 
 
 if __name__ == "__main__":
