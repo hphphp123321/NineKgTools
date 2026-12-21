@@ -9,6 +9,10 @@ on:
       - .github/workflows/release-check.yml
       - scripts/publish/smoke-*
       - Dockerfile
+      - NineKgTools.Desktop/**
+      - NineKgTools.Desktop.Tests/**
+      - NineKgTools.Core/Core/DbContexts/**
+      - NineKgTools.Tests/IntegrationTests/Library/DatabaseMigrationTests.cs
 
 permissions:
   contents: read
@@ -91,3 +95,9 @@ jobs:
         run: |
           dotnet tool install -g vpk --version 1.2.0
           bash scripts/publish/smoke-installers.sh "$RID"
+      - name: Install 0.2.2 and upgrade in place using the new MSI or PKG
+        if: ${{ !cancelled() }}
+        env:
+          QUALIFICATION_RUNNER: ${{ runner.environment }}
+        shell: bash
+        run: python -u scripts/publish/smoke-native.py upgrade "$RID"
