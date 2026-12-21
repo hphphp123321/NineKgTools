@@ -12,6 +12,7 @@ on:
       - NineKgTools.Desktop/**
       - NineKgTools.Desktop.Tests/**
       - NineKgTools.Core/Core/DbContexts/**
+      - NineKgTools.Core/Core/Services/Files/**
 
 permissions:
   contents: read

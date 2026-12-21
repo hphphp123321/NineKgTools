@@ -182,12 +182,7 @@ Docker 内是 HTTP。HTTPS 由前置反代终止（Nginx / Caddy）。详见 [DE
 
 ### Q：升级到新版本 / 数据丢失风险
 
-```bash
-docker compose pull
-docker compose up -d
-```
-
-数据保留（在 `./data` volume），数据库结构变更由新版本**首次启动时自动迁移**完成，无需手动操作——但升级前请先备份 `./data`。完整步骤（含 Windows 便携版 / 桌面端 / 回退旧版本）见 **[15 升级与数据迁移](15-upgrade.md)**。
+停服后先备份数据和配置。从 0.2.2 升级到 0.3 时，请在启动新版前删除 `config.yaml` 中 `database` 下的 `hangfire_path` 行。配置校验通过后，首次启动会自动检查并迁移数据库。Docker、Windows 便携版和桌面端的操作与回退步骤见 [升级与数据迁移](15-upgrade.md)。
 
 主版本升级（v1 → v2）额外看 [CHANGELOG.md](../../CHANGELOG.md) 的 Breaking Changes 小节，可能要改 `config.yaml` 适配新配置项。**不要**用 `NINEKG_RESET_DB=true` 来"修升级问题"——它会清空整个数据库。
 

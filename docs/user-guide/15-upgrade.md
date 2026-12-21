@@ -12,7 +12,7 @@
 
 ---
 
-## 升级前：先备份（30 秒）
+## 升级前先备份
 
 先关闭所有访问这份数据库的程序。一起备份数据库目录中的主文件和可能存在的 `-wal`、`-shm` 等附属文件。如果自定义了路径，请按实际配置备份。
 
@@ -26,6 +26,25 @@
 
 ---
 
+## 从 0.2.2 升级到 0.3
+
+**完成停服备份后，在安装或启动新版前修改工作副本。** 旧配置在 `database` 下设置了 `hangfire_path`，新版任务队列已改用内存。只删除该行，保留原来的 `path` 和其他设置。以下示例使用默认数据库路径。
+
+```diff
+ database:
+   path: Database/database.db
+-  hangfire_path: Database/hangfire.db
+```
+
+| 形态 | 要修改的文件 |
+|---|---|
+| Docker | 宿主机配置挂载目录中的 `config.yaml`，默认在 `./config/` |
+| Web | 运行目录下的 `Config/config.yaml` |
+| 桌面安装版 | [数据目录](14-desktop-install.md#数据目录在哪)下的 `Config/config.yaml` |
+| 桌面便携版 | 程序旁的 `data/Config/config.yaml` |
+
+安装包可能自动启动应用。若升级后提示配置文件无效，先退出程序，再按日志行号检查原文件。新版严格校验配置，遇到旧字段会在迁移前停止。无需删除整个配置文件或数据库。回退时恢复升级前的配置与数据库备份，旧版无法正确读取已转换的列表字段。
+
 ## 各形态升级步骤
 
 ### Docker（最常见）
@@ -35,7 +54,7 @@
 docker compose down
 tar -czf backup-$(date +%Y%m%d).tgz data config
 
-# 2. 拉新镜像并启动
+# 2. 按上节检查 config/config.yaml，删除 database 下的 hangfire_path 后再启动
 docker compose pull
 docker compose up -d
 
@@ -49,14 +68,14 @@ docker compose logs --since=2m web | grep -E "媒体库|迁移|应用已启动"
 
 1. 关闭正在运行的 `NineKgTools.Web.exe`
 2. 备份解压目录下的 `Database\` 和 `Config\`
-3. 下载新版 zip，**解压覆盖到原目录**（`Database\`、`Config\` 里你自己的文件不会被 zip 里的同名模板覆盖时也建议核对一眼；最稳妥是解压到新目录，再把旧的 `Database\` + `Config\` 拷进去）
-4. 双击启动——首次启动自动完成迁移
+3. 将新版 ZIP 解压到新目录，复制旧版的 `Database` 和 `Config`。若有自定义媒体、缓存或图片路径，请一并核对。
+4. 在新的 `Config/config.yaml` 中移除已废弃的 `database.hangfire_path`。双击启动，检查数据库迁移结果。
 
 ### 桌面端（Avalonia 客户端）
 
-- **安装版（`.msi` / `Setup.exe`）**：启动时自动检查更新，主窗顶部弹提示后点「立即更新」即可；或 设置 → 应用 → 立即检查更新。也可以直接下载新安装包重装——数据目录独立于安装目录，重装不丢数据。
-- **便携版**：下载新 zip 覆盖解压（保留 `.portable` 标记和 `data/` 目录）。
-- 更新后第一次启动会检查数据库，升级时间取决于数据量和存储速度。
+1. 从托盘彻底退出程序，备份整个数据目录。按上节处理旧配置。
+2. 安装版使用新安装包覆盖升级。便携版解压到新目录，保留 `.portable` 标记并复制备份后的工作目录 `data/`。
+3. 首次打开时等待迁移完成，检查媒体、收藏、待确认和个人编辑。确认无误前保留升级前的备份。
 
 > 桌面端与 Web/Docker 的数据完全独立，两边各自升级、各自迁移，互不影响。
 

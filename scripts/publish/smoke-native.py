@@ -72,7 +72,7 @@ def desktop(folder, portable, existing=False):
         with running(exe, os.environ) as process:
             ready(process, (home / "Config/config.yaml").is_file)
             # First launch exercises forwarding during startup, then after UI initialization.
-            if launch == 2:
+            if launch == 2 or existing:
                 time.sleep(5)
             for command in ("--show-main", "--quit"):
                 assert process.poll() is None, process.returncode
@@ -171,13 +171,29 @@ def upgrade(rid):
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
         assert "FileKey" not in {row[1] for row in con.execute("PRAGMA table_info(MediaSources)")}
     print("Previous release opened and closed the legacy library")
+    # Follow the documented breaking-change procedure on the disposable runner.
+    # The new host must reject the retired setting before touching the old database.
+    config = desktop_home() / "Config/config.yaml"
+    backup = Path(os.environ["RUNNER_TEMP"]) / "preupgrade"
+    shutil.copytree(desktop_home(), backup)
+    legacy = config.read_bytes()
+    updated, removed = re.subn(rb"(?m)^  hangfire_path:[^\n]*(?:\n|$)", b"", legacy)
+    assert removed == 1
+    native = Path("publish/native").resolve()
+    failed = subprocess.run([native / executable()], cwd=native, timeout=60)
+    assert failed.returncode == 1, failed.returncode
+    assert legacy == config.read_bytes()
+    assert db.read_bytes() == (backup / "Database/database.db").read_bytes()
+    print("Retired config rejected before migration; original files unchanged")
+    config.write_bytes(updated)
     installed = install(Path("Releases").resolve() / filename)
     dll = "NineKgTools.Desktop.dll"
     assert (installed / dll).read_bytes() == (Path("publish/native") / dll).read_bytes()
     desktop(installed, False, existing=True)
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
         assert con.execute("SELECT Summary FROM Medias WHERE Id=1").fetchone() == (marker,)
-    print("In-place installer upgrade preserved the edited record")
+    assert config.read_bytes() == updated
+    print("In-place installer upgrade preserved the edited record and prepared configuration")
 
 
 def web(folder):
