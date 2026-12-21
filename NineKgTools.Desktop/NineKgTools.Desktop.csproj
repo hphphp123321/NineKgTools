@@ -44,6 +44,13 @@
         <!-- MVVM 源生成器 ([ObservableProperty] / [RelayCommand]) -->
         <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
 
+        <!-- 桌面端独立发布，不再携带 ASP.NET Core 共享框架。旧版 MSI 已安装 Extensions 10，
+             依赖降级会让 Windows Installer 跳过文件替换，卸载旧组件后缺失 DLL。
+             Http 同时引入相同版本的 Diagnostics、Configuration 与 Options 扩展。 -->
+        <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
+        <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.16" />
+        <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="9.7.1" />
+
         <!-- 跨平台安装/自动更新框架（Phase 4）：Main 首行 VelopackApp.Build().Run() 拦截
              安装/卸载/更新 hook；UpdateManager + GithubSource 做增量更新。打包由 vpk CLI 在 CI 完成。 -->
         <PackageReference Include="Velopack" Version="1.2.0" />

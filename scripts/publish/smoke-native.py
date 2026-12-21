@@ -201,25 +201,22 @@ def upgrade(rid):
     print("Retired config rejected before migration; original files unchanged")
     config.write_bytes(updated)
     installed = install(Path("Releases").resolve() / filename)
-    dll = "NineKgTools.Desktop.dll"
-    assert (installed / dll).read_bytes() == (Path("publish/native") / dll).read_bytes()
+    # Windows Installer may silently skip individual DLLs with a lower file version.
+    # A successful msiexec exit code and an updated main assembly are insufficient.
+    dependencies = list(native.glob("*.dll"))
+    assert (native / "NineKgTools.Desktop.dll") in dependencies
+    differences = []
+    for source in dependencies:
+        target = installed / source.name
+        if not target.is_file() or source.read_bytes() != target.read_bytes():
+            differences.append(source.name)
+    assert not differences, f"Installed dependencies missing or different: {differences}"
+    print(f"Matched {len(dependencies)} installed DLLs with the candidate publish directory")
     try:
         desktop(installed, False, existing=True)
     except Exception:
         for log in sorted((desktop_home() / "Logs").glob("log-*.log"))[-2:]:
             report_startup_errors(log.read_text(encoding="utf-8", errors="replace"))
-        # An MSI upgrade can leave an older dependency even when the main DLL is current.
-        for source in native.glob("*.dll"):
-            target = installed / source.name
-            if not target.is_file() or source.read_bytes() != target.read_bytes():
-                print("Installed dependency missing or different:", source.name)
-        if os.name == "nt":
-            try:
-                retry = subprocess.run(["dotnet", installed / dll], cwd=installed, timeout=40,
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-                report_startup_errors(retry.stdout.decode("utf-8", errors="replace"))
-            except subprocess.TimeoutExpired:
-                print("The managed host remained running for 40s")
         raise
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
         assert con.execute("SELECT Summary FROM Medias WHERE Id=1").fetchone() == (marker,)
@@ -259,6 +256,7 @@ def web(folder):
 if __name__ == "__main__":
     if not __debug__ or os.getenv("QUALIFICATION_RUNNER") != "github-hosted" or os.getenv("GITHUB_ACTIONS") != "true":
         raise SystemExit("Requires an isolated GitHub-hosted runner with Python assertions enabled")
+    sys.stdout.reconfigure(encoding="utf-8")
     mode, directory = sys.argv[1:]
     root = Path(directory).resolve()
     if mode == "upgrade":
