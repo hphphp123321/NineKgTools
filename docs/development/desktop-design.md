@@ -1438,10 +1438,10 @@ SourcesPage 是监视文件夹**唯一**编辑入口——Settings 不再有"媒
 **单实例**：Program.Main 用 `Mutex(initiallyOwned: true, name: "Local\\NineKgTools.Desktop.{user}")` 检查；Mutex 已存在 → 转发命令到现有进程后退出。
 
 **IPC 通道**：NamedPipe（跨平台 .NET 抽象，Win / Mac / Linux 都能用）：
-- 通道名：`NineKgTools.Desktop.IPC.{username}`（多用户系统不冲突）
+- Windows 使用 `NineKgTools.Desktop.IPC.{username}`。Unix 使用 `nkg-` 和用户名 SHA-256 的前 16 位十六进制字符，为套接字目录留出空间。两端均限制当前用户访问。
 - 协议：JSON-Lines，`IpcCommand { Cmd, Path }`
-- Server：后台 `Task` loop，`NamedPipeServerStream.WaitForConnectionAsync` → 读一行 → 反序列化 → 调 handler
-- Client：`NamedPipeClientStream` + 2s connect 超时（超时即认为没现有进程）
+- Server 在 UI 调度器、退出处理和主窗就绪后启动。后台 `Task` loop，`NamedPipeServerStream.WaitForConnectionAsync` → 读一行 → 反序列化 → 调 handler
+- 命令行转发通过 `NamedPipeClientStream` 等待启动中的实例，最长 30 秒。普通连通性检查默认等待 2 秒。
 
 **支持命令**：`--identify <path>` / `--show-main` / `--quit`。
 

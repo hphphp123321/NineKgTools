@@ -142,6 +142,10 @@ public partial class App : Application
             };
 
             desktop.MainWindow = window;
+
+            // 必须先在主线程建立 Dispatcher、退出处理和主窗。过早接收 --show-main
+            // 会让 IPC 工作线程首次访问 Dispatcher.UIThread，导致原生平台初始化失败。
+            Program.Services.GetRequiredService<IpcService>().StartServer();
         }
 
         base.OnFrameworkInitializationCompleted();

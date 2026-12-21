@@ -299,11 +299,13 @@ public sealed class DatabaseMigrationTests : IDisposable
         {
             var error = await Assert.ThrowsAsync<InvalidOperationException>(() => EnsureSchemaAsync(competing));
             Assert.Equal(5, Assert.IsType<SqliteException>(error.InnerException).SqliteErrorCode);
+            Assert.Equal(System.Data.ConnectionState.Closed, competing.Database.GetDbConnection().State);
         }
         await db.Database.ExecuteSqlRawAsync("INSERT INTO __EFMigrationsLock VALUES (1, '2026-07-03')");
         var before = File.ReadAllBytes(PathToDb);
         var locked = await Assert.ThrowsAsync<InvalidOperationException>(() => EnsureSchemaAsync(competing));
         Assert.Contains("迁移锁", locked.Message);
+        Assert.Equal(System.Data.ConnectionState.Closed, competing.Database.GetDbConnection().State);
         Assert.Equal(before, File.ReadAllBytes(PathToDb));
         Assert.Equal(first, Assert.Single(await db.Database.GetAppliedMigrationsAsync()));
     }

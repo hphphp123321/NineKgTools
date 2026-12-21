@@ -8,7 +8,7 @@ using Serilog;
 namespace NineKgTools.Desktop.Services;
 
 /// <summary>原图和背景按各自的键缓存，并发请求共用一次加载。仅解码完成的位图参与 LRU。</summary>
-public sealed class ImageCacheService : IDisposable
+public sealed class ImageCacheService : IDisposable, IAsyncDisposable
 {
     private readonly record struct Key(string Name, bool Backdrop);
 
@@ -27,6 +27,9 @@ public sealed class ImageCacheService : IDisposable
     private readonly object _lock = new();
     private readonly LinkedList<Key> _lru = new();
     private readonly Dictionary<Key, Entry> _entries = new();
+    // 失效项已不在 _entries 中，但它的后台任务可能还持有数据库作用域。
+    private readonly HashSet<Entry> _loading = [];
+    private readonly CancellationTokenSource _shutdown = new();
     private bool _disposed;
 
     public ImageCacheService(ScopedOperation<ImageService> images, int capacity = 200,
@@ -65,21 +68,27 @@ public sealed class ImageCacheService : IDisposable
             // 后台线程独立解析作用域，避免在 UI 线程解码。锁内只登记任务。
             var entry = new Entry();
             _entries.Add(key, entry);
-            entry.Load = Task.Run(() => LoadAsync(key, entry));
+            _loading.Add(entry);
+            var token = _shutdown.Token;
+            entry.Load = Task.Run(async () =>
+            {
+                try { return await LoadAsync(key, entry, token); }
+                finally { lock (_lock) _loading.Remove(entry); }
+            });
             return entry.Load;
         }
     }
 
-    private async Task<Bitmap?> LoadAsync(Key key, Entry entry)
+    private async Task<Bitmap?> LoadAsync(Key key, Entry entry, CancellationToken token)
     {
         Bitmap? bitmap = null;
         try
         {
             bitmap = await _images.RunAsync(async images =>
             {
-                await using var stream = await images.GetImageByNameAsync(key.Name);
+                await using var stream = await images.GetImageByNameAsync(key.Name, token);
                 if (stream is null) return null;
-                await _decodeSlots.WaitAsync();
+                await _decodeSlots.WaitAsync(token);
                 try
                 {
                     lock (_lock)
@@ -91,6 +100,7 @@ public sealed class ImageCacheService : IDisposable
                 finally { _decodeSlots.Release(); }
             });
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { return null; }
         catch (Exception ex)
         {
             Log.Warning(ex, "加载图片失败：{Name}", key.Name);
@@ -159,8 +169,22 @@ public sealed class ImageCacheService : IDisposable
 
     public void Dispose()
     {
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            Clear();
+        }
         WeakReferenceMessenger.Default.UnregisterAll(this);
-        lock (_lock) _disposed = true;
-        Clear();
+        _shutdown.Cancel();
+        _shutdown.Dispose();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Dispose();
+        Task[] pending;
+        lock (_lock) pending = _loading.Select(entry => entry.Load).ToArray();
+        await Task.WhenAll(pending).ConfigureAwait(false);
     }
 }

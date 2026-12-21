@@ -115,6 +115,36 @@ public partial class DesktopLifetimeTests
         });
 
     [Fact]
+    public async Task Shutdown_WaitsForAnInvalidatedImageScope()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        await RunDesktopAsync(async (root, _, ct) =>
+        {
+            var cache = root.GetRequiredService<ImageCacheService>();
+            var load = cache.GetOrLoadAsync("poster.png");
+            Task shutdown;
+            try
+            {
+                await started.Task.WaitAsync(ct);
+                cache.Invalidate("poster.png");
+                shutdown = cache.DisposeAsync().AsTask();
+                Assert.False(shutdown.IsCompleted);
+            }
+            finally { resume.Set(); }
+            await shutdown.WaitAsync(ct);
+            Assert.Null(await load);
+            Assert.Equal(0, cache.Count);
+        }, services => services.AddScoped(sp =>
+        {
+            var imageService = ActivatorUtilities.CreateInstance<ImageService>(sp);
+            started.TrySetResult();
+            if (!resume.Wait(TimeSpan.FromSeconds(15))) throw new TimeoutException();
+            return imageService;
+        }));
+    }
+
+    [Fact]
     public async Task InvalidationDuringDecode_RejectsOnlyTheStaleResult()
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

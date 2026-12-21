@@ -70,10 +70,6 @@ internal static class Program
             // 否则任务会停留在内存队列中）
             StartHostedServicesAsync().GetAwaiter().GetResult();
 
-            // IPC server 启动（接收后续 --identify 等转发）
-            try { Services.GetService<IpcService>()?.StartServer(); }
-            catch (Exception ex) { Log.Warning(ex, "IpcService 启动失败"); }
-
             // 把首次启动时携带的命令交给本进程处理（在 UI 框架启动后由 OnFrameworkInitializationCompleted 完成主窗后再触发）
             if (pendingCommand is not null)
             {

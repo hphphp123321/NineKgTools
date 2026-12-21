@@ -70,7 +70,10 @@ public static class MediaDbContextMigrator
             await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode = WAL", ct);
 
         // SQLite 默认 BEGIN IMMEDIATE。先排除其他写入者，随后在同一事务内预检、补登、迁移、复核。
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        // 在已打开的连接上先取得写锁，再交给 EF。直接调用 EF BeginTransactionAsync
+        // 在 SQLITE_BUSY 时会留下额外的打开计数，使外层 CloseConnectionAsync 无法关闭文件。
+        await using var transaction = await db.Database.GetDbConnection().BeginTransactionAsync(ct);
+        await using var enlisted = await db.Database.UseTransactionAsync(transaction, ct);
         var current = await MediaDatabaseSchema.InspectAsync(db, migrations, ct);
         var isNew = current.LastMigration == null;
         var pending = migrations.Skip(Array.IndexOf(migrations, current.LastMigration) + 1).ToArray();

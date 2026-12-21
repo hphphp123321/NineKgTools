@@ -86,10 +86,15 @@ public partial class DesktopLifetimeTests
             };
             server.Routes["/small.png"] = response => Send(response, small);
             // 声明了长度的超大文件：看到响应头就放弃，不读正文。
-            server.Routes["/declared.png"] = response =>
+            var releaseBody = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.Routes["/declared.png"] = async response =>
             {
+                // Windows HTTP.sys 不会为长度非零且没有任何写入的响应发送有效的头。
+                // 先发一个字节，再等客户端仅凭声明长度拒绝，避免用断开的连接模拟大图。
                 response.ContentLength64 = InlineImageLoader.MaxBytes + 1;
-                return Task.CompletedTask;
+                await response.OutputStream.WriteAsync(wide.AsMemory(0, 1), ct);
+                await response.OutputStream.FlushAsync(ct);
+                await releaseBody.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
             };
             // 不声明长度的超大文件：读到上限为止。
             server.Routes["/endless.png"] = async response =>
@@ -117,12 +122,16 @@ public partial class DesktopLifetimeTests
             var tiny = await InlineImageLoader.LoadAsync(server.BaseUrl + "/small.png");
             Assert.Equal(new Avalonia.PixelSize(120, 80), tiny.Bitmap!.PixelSize);
 
-            foreach (var path in new[] { "/declared.png", "/endless.png" })
+            try
             {
-                var rejected = await InlineImageLoader.LoadAsync(server.BaseUrl + path);
-                Assert.Null(rejected.Bitmap);
-                Assert.Contains("未加载", rejected.Error);
+                foreach (var path in new[] { "/declared.png", "/endless.png" })
+                {
+                    var rejected = await InlineImageLoader.LoadAsync(server.BaseUrl + path);
+                    Assert.Null(rejected.Bitmap);
+                    Assert.Contains("未加载", rejected.Error);
+                }
             }
+            finally { releaseBody.TrySetResult(); }
 
             // 正文发到一半就僵住的连接：到总时限后放弃并让出下载名额，否则攒够四个，之后所有图片都卡在“加载中”。
             var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

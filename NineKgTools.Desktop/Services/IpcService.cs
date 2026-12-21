@@ -1,5 +1,6 @@
 using System.IO.Pipes;
-using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Serilog;
@@ -14,7 +15,7 @@ namespace NineKgTools.Desktop.Services;
 /// 协议：JSON-Lines（每行一个 <see cref="IpcCommand"/>）
 /// 平台：
 /// - Windows → NamedPipe `NineKgTools.Desktop.IPC.{username}`
-/// - macOS / Linux → Unix Domain Socket（同名 + tmp 路径）
+/// - macOS / Linux → Unix Domain Socket（临时目录下的短名称）
 /// </summary>
 public class IpcService : IDisposable
 {
@@ -58,13 +59,16 @@ public class IpcService : IDisposable
     /// <summary>
     /// 当前进程的 IPC 通道名（每用户独立）。
     /// </summary>
-    public static string PipeName
+    public static string PipeName => ChannelForUser(Environment.UserName);
+
+    internal static string ChannelForUser(string user)
     {
-        get
-        {
-            var user = Environment.UserName;
-            return $"NineKgTools.Desktop.IPC.{user}";
-        }
+        if (OperatingSystem.IsWindows()) return $"NineKgTools.Desktop.IPC.{user}";
+
+        // macOS 的套接字路径最多 103 字节，临时目录和 CoreFxPipe_ 已占去大半。
+        // 限定为 20 个 ASCII 字节，避免长用户名或多字节字符挤掉剩余空间。
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(user));
+        return "nkg-" + Convert.ToHexString(digest.AsSpan(0, 8));
     }
 
     /// <summary>
