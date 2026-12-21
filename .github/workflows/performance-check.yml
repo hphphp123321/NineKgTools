@@ -33,10 +33,14 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Build both copies with an identical probe
         run: |
-          dotnet --info
+          # dotnet resolves global.json from the current directory. The parent
+          # workspace contains two checkouts and has no SDK policy of its own.
+          (cd candidate && dotnet --info)
+          sdk=$(cd candidate && dotnet --version)
+          [[ "$sdk" == 10.* && "$(cd baseline && dotnet --version)" == "$sdk" ]]
           for side in baseline candidate; do
             cp candidate/scripts/verify/ReleasePerformance.cs "$side/NineKgTools.Tests/IntegrationTests/Library/"
-            dotnet build "$side/NineKgTools.Tests" -c Release -m:1 -nr:false -p:UseSharedCompilation=false
+            (cd "$side" && dotnet build NineKgTools.Tests -c Release -m:1 -nr:false -p:UseSharedCompilation=false)
           done
       - name: Alternate process order on the same two CPUs
         run: |
@@ -45,8 +49,8 @@ jobs:
           export MEASUREMENTS="$RUNNER_TEMP/measurements.csv"
           for side in baseline candidate candidate baseline candidate baseline baseline candidate; do
             : > "$MEASUREMENTS"
-            taskset -c 0,1 dotnet test "$side/NineKgTools.Tests" -c Release --no-build -m:1 -nr:false \
-              --filter 'FullyQualifiedName~ReleasePerformance.RescanAndFavorites'
+            (cd "$side" && taskset -c 0,1 dotnet test NineKgTools.Tests -c Release --no-build -m:1 -nr:false \
+              --filter 'FullyQualifiedName~ReleasePerformance.RescanAndFavorites')
             test "$(wc -l < "$MEASUREMENTS")" -eq 26
             sed "s/^/metric,$side,/" "$MEASUREMENTS"
           done
