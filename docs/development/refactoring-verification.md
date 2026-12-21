@@ -2,7 +2,7 @@
 
 配套[重构计划](../architecture/refactoring-plan.md)。基线为 `678bb89`。第 1、2 节为已观察到的事实，第 3 节为实施后的目标，第 4 节提供只读核对方法。单次实验时间仅用于说明事件顺序。
 
-[基线](#1-基线和范围) · [复现实验](#2-可复现的证据) · [验收矩阵](#3-目标验收矩阵) · [只读 SQL](#4-sqlite-只读核对) · [上游资料](#5-外部技术依据)
+[预发布验收](#预发布验收与恢复演练) · [基线](#1-基线和范围) · [复现实验](#2-可复现的证据) · [验收矩阵](#3-目标验收矩阵) · [只读 SQL](#4-sqlite-只读核对) · [上游资料](#5-外部技术依据)
 
 ## 1. 基线和范围
 
@@ -548,6 +548,30 @@ bash scripts/publish/build-windows.sh --zip
 | 完整桌面生命周期 | 三个独立进程分别启动 Avalonia Headless 和 `ClassicDesktopStyleApplicationLifetime`。事务暂停时分别触发主窗关闭、`TryShutdown` 和托盘共用的 `RequestExit`。此时主窗、详情窗均保持打开，放行事务后主窗关闭且应用循环返回。释放服务和连接池后只读重开数据库，新标题正确，`integrity_check` 返回 `ok`，`foreign_key_check` 无结果。 |
 
 **边界**　隔离挂载命名空间中的绑定挂载与 tmpfs 挂载均被系统拒绝。符号链接切换覆盖了目录指向不同设备的情况，仍需在可用环境验证盘符掉线、真实卸载、网络文件系统阻塞和恢复。Headless 演练未点击系统托盘或安装更新，未覆盖强制结束进程或断电。退出等待范围见[桌面端设计](desktop-design.md#关闭主窗和退出应用)。
+
+### 预发布验收与恢复演练
+
+候选为 `0.3.0-preview.1`。应用最后一次修改是 `46bc603`，此后的提交只更新发布和验证流程及说明。下表各任务按路径触发，已核对存储与性能任务使用的 Core 和主测试项目与候选一致。全部使用隔离目录和演示数据，未推送镜像或创建版本标签。
+
+| 场景 | 本轮证据 |
+|---|---|
+| [四平台测试](https://github.com/hphphp123321/NineKgTools/actions/runs/50788051711) | Windows x64、Linux x64、macOS x64 和 arm64 各通过主项目 667 项、桌面 31 项，无失败或跳过。包括迁移锁竞争后释放连接、监控根目录替换、IPC 冷启动、图片加载期间退出。 |
+| [真实 SMB 3.1.1 挂载](https://github.com/hphphp123321/NineKgTools/actions/runs/50784966764) | Linux CIFS 客户端卸载 Samba 共享，原挂载点只剩 README。相同作品的另一个来源在自动入库、手动批准时均不能接管旧记录。重新挂载后可读原文件，重扫得到原 ID，手工编辑、入口和待确认内容保留，无站点请求。 |
+| 监控与编辑冲突 | Linux 隔离进程触发 16,384 条上限的 inotify 队列溢出，补扫遗漏文件和后续新文件各提交一次，收藏不变。两个独立 Chromium 会话提交同一媒体，后提交者收到冲突并保留输入，数据库保持首次提交。 |
+| [正式 Dockerfile 和便携包](https://github.com/hphphp123321/NineKgTools/actions/runs/50789601404) | Linux amd64 非 root 启动、健康检查、登录、PNG 上传、重建保留配置、模板补齐与只读空挂载拒绝。Windows Web ZIP 解包后两次启动、登录，单文件桌面 ZIP 启动两次并转发命令、正常退出。 |
+| [桌面安装与恢复](https://github.com/hphphp123321/NineKgTools/actions/runs/50789601404) | Windows MSI 和两种 Mac PKG 均验证旧版 0.2.2 安装包的 SHA-256、原生覆盖升级、两次启动及 IPC、保留升级现场、恢复原配置和旧库、重装旧版。确认原主程序集逐字节还原，旧程序可启动，旧表结构与数据一致。 |
+| Linux 桌面 | 普通版、单文件便携版及 AppImage 解包运行各通过两轮。FUSE 直接挂载在当前环境被拒绝。 |
+| 标签 | `bash scripts/verify/release-tags.sh` 验证 Web、桌面分类。本地用 docker/metadata-action 模拟 `web-v0.3.0-preview.1` 和 `web-v0.3.0-rc.2`，仅生成完整预发布号与短 SHA。稳定版本才自动生成 `latest` 及大版本、次版本别名。 |
+
+**安装验收不能只看安装器退出码。** [首次 MSI 升级](https://github.com/hphphp123321/NineKgTools/actions/runs/50786808097/job/156726822980) 后启动缺少 Hosting.Abstractions。桌面移除 ASP.NET Core 依赖后有 9 个 DLL 版本降低。[修复](https://github.com/hphphp123321/NineKgTools/commit/46bc603) 只在桌面项目明确 Hosting.Abstractions、Http 和 AI.Abstractions 的版本。安装后逐一核对候选目录的顶层 DLL，Windows 280 个，两种 Mac 各 261 个。
+
+**升级前**　停服并完整备份。旧版默认配置中的 `database.hangfire_path` 会被拒绝，安装器可能自动启动应用，须在安装前从工作副本移除此行并保留 `database.path`。详见[升级指南](../user-guide/15-upgrade.md)。演练验证拒绝时数据库主文件及原配置未被改写，改配置后保留 25 条媒体、18 条收藏关系、4 条待确认、8 条来源及手工修改，完整性和外键检查通过。
+
+**性能复测**　[首次对照](https://github.com/hphphp123321/NineKgTools/actions/runs/50786497515) 与 [按 global.json 选用 SDK 的对照](https://github.com/hphphp123321/NineKgTools/actions/runs/50790088537) 使用相同探针，分别在同一台托管机交替运行基线 `b61c12c` 和候选。每轮各版本 4 个独立进程，共执行 72,000 次已入库任务、8,480 次计时查询。Intel 与 AMD 主机上稳定重扫吞吐分别下降 1.38% 和 1.40%，八对中候选均略慢。默认池化收藏查询 P95 分别增加 0.018 和 0.006 ms，峰值工作集增幅均小于 1%。未稳定重现超过 15% 的退化。
+
+本地分段测试观察到分层编译、宿主 CPU 竞争、非池化测量及 GC 暂停影响尾延迟。另用项目 SQLite 3.54.0 对照新旧来源 SQL，[来源查询](../../NineKgTools.Core/Core/Services/Source/SourceService.cs) 命中路径索引后仍需扫描媒体表并关联五张子表。保持同一连接复用命令，演示规模从 125 条增到 2,000 条时，候选单次查询中位耗时从 0.48 ms 升到 2.04 ms，旧查询也从 0.46 ms 升到 2.02 ms。后续优先研究精简已入库路径的逐项读取，保留冲突和文件身份检查。
+
+**边界**　受控卸载未覆盖用户 NAS 断电或长时间网络挂起。仍需在授权的脱敏库和目标存储上演练，检查用户资源打开、系统集成、签名公证与在线更新。Windows 安装测试使用 MSI，Setup.exe 仅检查打包。在预发布前将 [Unreleased](../../CHANGELOG.md) 条目归到拟发布版本并核对两条产品线的标签。
 
 ### 改动会触及哪些入口
 
