@@ -1,0 +1,93 @@
+name: Release checks
+
+# Branch-only qualification. No registry credentials, release tags or uploads.
+on:
+  workflow_dispatch:
+  push:
+    branches: [refactor/media-library-safety]
+    paths:
+      - .github/workflows/release-check.yml
+      - scripts/publish/smoke-*
+      - Dockerfile
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the production Dockerfile and test fresh and existing mounts
+        run: |
+          docker build --pull --tag "ninekg-check:$GITHUB_SHA" .
+          bash scripts/publish/smoke-docker.sh "ninekg-check:$GITHUB_SHA"
+
+  native:
+    name: Native ${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, rid: win-x64}
+          - {os: macos-15, rid: osx-arm64}
+          - {os: macos-15-intel, rid: osx-x64}
+    env:
+      RID: ${{ matrix.rid }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Native file identity, moves and upgrades
+        shell: bash
+        run: |
+          dotnet --info
+          dotnet test NineKgTools.Tests -c Release \
+            --filter 'FullyQualifiedName~SourceMoveTests|FullyQualifiedName~SourceSafetyTests|FullyQualifiedName~DatabaseMigrationTests|FullyQualifiedName~ListColumnMigrationTests' \
+            --logger 'console;verbosity=normal'
+      - name: Desktop lifecycle, fonts and IPC
+        if: ${{ !cancelled() }}
+        run: dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=${{ matrix.rid }}
+      - name: Build native desktop and start twice
+        env:
+          QUALIFICATION_RUNNER: ${{ runner.environment }}
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          dotnet publish NineKgTools.Desktop -c Release -r "$RID" --self-contained true \
+            -p:RuntimeIdentifiers="$RID" -p:PublishSingleFile=false -o publish/native
+          python scripts/publish/smoke-native.py desktop publish/native
+      - name: Build and run Windows portable packages
+        env:
+          QUALIFICATION_RUNNER: ${{ runner.environment }}
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          ./scripts/publish/build-windows.ps1 -Zip
+          Expand-Archive publish/NineKgTools-win-x64.zip -DestinationPath publish/extracted
+          python scripts/publish/smoke-native.py web publish/extracted/NineKgTools-win-x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/publish/build-desktop.ps1 -Rid win-x64 -Portable -Zip
+          Expand-Archive publish/NineKgTools-Desktop-win-x64-portable.zip -DestinationPath publish/portable
+          python scripts/publish/smoke-native.py portable publish/portable/NineKgTools-Desktop-win-x64-portable
+      - name: Package and validate local installers
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          dotnet tool install -g vpk --version 1.2.0
+          bash scripts/publish/smoke-installers.sh "$RID"
