@@ -73,9 +73,10 @@ public class UpdateService(DesktopShutdown shutdown)
             }
             catch { /* 探测失败回退程序集版本 */ }
 
-            var asm = Assembly.GetEntryAssembly()?.GetName().Version
-                      ?? typeof(UpdateService).Assembly.GetName().Version;
-            return asm is null ? "0.0.0" : $"{asm.Major}.{asm.Minor}.{asm.Build}";
+            // 数字程序集版本不含预发布后缀。保留 preview/rc，去掉 SDK 附加的提交哈希。
+            var assembly = typeof(UpdateService).Assembly;
+            var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+            return version?.Split('+', 2)[0] ?? assembly.GetName().Version?.ToString(3) ?? "0.0.0";
         }
     }
 
