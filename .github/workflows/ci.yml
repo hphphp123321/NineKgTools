@@ -27,6 +27,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check release tag classification
+        run: bash scripts/verify/release-tags.sh
+
       - name: Setup .NET (read version from global.json)
         uses: actions/setup-dotnet@v4
         with:

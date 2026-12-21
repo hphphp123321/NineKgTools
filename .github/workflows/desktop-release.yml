@@ -60,20 +60,12 @@ jobs:
       - name: Resolve version
         id: ver
         shell: bash
-        run: |
-          REF="${{ github.ref_name }}"      # desktop-v0.1.0[-beta]
-          VER="${REF#desktop-v}"            # 0.1.0[-beta]
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          if [[ "$REF" =~ -(alpha|beta|rc) ]]; then
-            echo "pre=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "pre=false" >> "$GITHUB_OUTPUT"
-          fi
+        run: bash scripts/publish/release-version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Install vpk
         shell: bash
         run: |
-          dotnet tool install -g vpk || dotnet tool update -g vpk
+          dotnet tool install -g vpk --version 1.2.0
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
 
       - name: Publish (self-contained, multi-file)
@@ -157,6 +149,6 @@ jobs:
             --publish \
             --merge \
             --releaseName "Desktop ${{ steps.ver.outputs.version }}" \
-            --tag "${{ github.ref_name }}" \
+            --tag "$GITHUB_REF_NAME" \
             --token "$GITHUB_TOKEN" \
             $PRE

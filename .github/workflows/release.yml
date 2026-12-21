@@ -73,24 +73,16 @@ jobs:
           name: NineKgTools-win-x64
           path: ./release-assets
 
-      - name: Determine if pre-release
-        id: prerelease
-        run: |
-          # tag 含 -alpha/-beta/-rc 视为 pre-release
-          ref="${{ github.ref_name }}"
-          if [[ "$ref" =~ -(alpha|beta|rc) ]]; then
-            echo "value=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=false" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Resolve version from tag
+        id: ver
+        run: bash scripts/publish/release-version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Build release body (header + CHANGELOG section)
-        id: body
+        env:
+          VER: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          REF="${{ github.ref_name }}"
-          VER="${REF#web-v}"   # 去掉 web-v 前缀: web-v1.2.3 -> 1.2.3
-          echo "version=$VER" >> "$GITHUB_OUTPUT"   # 供 Release name 用，统一成 "Web X.Y.Z"
+          REF="$GITHUB_REF_NAME"
           OWNER="${{ github.repository_owner }}"
           REPO="${{ github.repository }}"
 
@@ -147,11 +139,11 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          name: Web ${{ steps.body.outputs.version }}   # 与桌面端 "Desktop X.Y.Z" 命名对称
+          name: Web ${{ steps.ver.outputs.version }}   # 与桌面端 "Desktop X.Y.Z" 命名对称
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true   # 在 body_path 内容**之后**追加 commit list
           body_path: release-body.md
-          prerelease: ${{ steps.prerelease.outputs.value }}
+          prerelease: ${{ steps.ver.outputs.pre }}
           draft: false
           files: |
             ./release-assets/NineKgTools-win-x64.zip
