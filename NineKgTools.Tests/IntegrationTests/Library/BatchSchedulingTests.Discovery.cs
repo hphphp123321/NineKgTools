@@ -99,14 +99,25 @@ public partial class BatchSchedulingTests
     {
         var existing = Audio("saved.mp3", "Saved", favorite: true);
         await SaveAsync(existing);
+        var before = WatchRoot.Read(Folder);
+        Assert.NotNull(before);
         Assert.True(Monitor.TryStart(Folder, "replace-root", null));
         Directory.Move(Folder, Folder + "-detached");
         Directory.CreateDirectory(Folder);
         Source("saved.mp3");
         Source("during.mp3");
+        Assert.NotEqual(before, WatchRoot.Read(Folder));
 
         // 快速替换时，下一次检查路径已存在，原监听器可能仍然指向已移走的目录。
-        await UntilAsync(() => Monitor.GetStatus(Folder)?.ProcessedCount == 1, 22);
+        try
+        {
+            await UntilAsync(() => Monitor.GetStatus(Folder)?.ProcessedCount >= 1, 22);
+        }
+        catch (OperationCanceledException)
+        {
+            Assert.Fail($"替换目录后未收到补扫任务。状态 {Monitor.GetStatus(Folder)}");
+        }
+        Assert.Equal(1, Monitor.GetStatus(Folder)!.ProcessedCount);
         Assert.False(Monitor.GetStatus(Folder)!.IsRecovering);
         Source("after.mp3");
         await UntilAsync(() => Monitor.GetStatus(Folder)?.ProcessedCount == 2, 16);

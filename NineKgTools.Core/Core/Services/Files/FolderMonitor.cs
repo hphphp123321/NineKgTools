@@ -50,7 +50,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     {
         FileSystemWatcher Subscribe()
         {
-            _root = WatchRoot.Read(FolderPath) ?? throw new DirectoryNotFoundException(FolderPath);
+            var root = _root = WatchRoot.Read(FolderPath) ?? throw new DirectoryNotFoundException(FolderPath);
             var watcher = new FileSystemWatcher(FolderPath)
             {
                 NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName
@@ -59,7 +59,11 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             var fault = _fault;
             void Dispatch(Func<string, Task> callback, string path)
             {
-                if (!fault.Task.IsCompleted) _ = TrackAsync(() => callback(path));
+                if (fault.Task.IsCompleted) return;
+                // FSEvents 按路径投递。根目录被快速替换时，旧订阅可能先收到新卷的文件事件，
+                // 早于后台轮询。此时只能重新订阅并补扫，不能把原有来源当成新增或改名。
+                if (OperatingSystem.IsMacOS() && !CheckRoot(root, fault)) return;
+                _ = TrackAsync(() => callback(path));
             }
             watcher.Created += (_, e) => Dispatch(created, e.FullPath);
             watcher.Deleted += (_, e) => Dispatch(deleted, e.FullPath);
@@ -98,6 +102,20 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         _ = TrackAsync(() => Task.Run(() => WatchAsync(initial, Subscribe, reconcile)));
     }
 
+    private bool CheckRoot(WatchRoot expected, TaskCompletionSource<Exception> fault)
+    {
+        try
+        {
+            if (WatchRoot.Read(FolderPath) == expected) return true;
+            fault.TrySetResult(new IOException("监控目录不可用或已被替换"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            fault.TrySetResult(ex);
+        }
+        return false;
+    }
+
     private async Task WatchAsync(FileSystemWatcher initial, Func<FileSystemWatcher> subscribe, Func<Task> reconcile)
     {
         var ct = Token;
@@ -115,16 +133,10 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                     await Task.WhenAny(fault.Task, Task.Delay(TimeSpan.FromSeconds(5), ct));
                     ct.ThrowIfCancellationRequested();
                     if (fault.Task.IsCompleted) break;
-                    try
-                    {
-                        if (!watcher.EnableRaisingEvents || WatchRoot.Read(FolderPath) != _root)
-                            fault.TrySetResult(new IOException("系统监听已停止、监控目录不可用或已被替换"));
-                        else retrySeconds = 1;
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    {
-                        fault.TrySetResult(ex);
-                    }
+                    if (!watcher.EnableRaisingEvents)
+                        fault.TrySetResult(new IOException("系统监听已停止"));
+                    else if (CheckRoot(_root, fault))
+                        retrySeconds = 1;
                 }
 
                 _recovering = true;

@@ -705,7 +705,12 @@ public class SourceMoveTests : LibraryFixture
         var original = Path.Combine(volume, "A.mp3");
         var id = await ImportEditedAsync(original);
         var before = await Database.RunAsync(db => db.MediaSources.SingleAsync());
+        var attached = WatchRoot.Read(volume);
+        Assert.NotNull(attached);
         await RequestAsync("detach");
+        var detached = WatchRoot.Read(volume);
+        Assert.NotNull(detached);
+        Assert.NotEqual(attached, detached);
         Assert.False(File.Exists(original));
         Assert.True(File.Exists(Path.Combine(volume, "README.txt")));
 
@@ -719,6 +724,7 @@ public class SourceMoveTests : LibraryFixture
         Assert.Null(draft!.MovedFrom);
 
         await RequestAsync("reconnect");
+        Assert.NotEqual(detached, WatchRoot.Read(volume));
         Assert.Equal("test", await File.ReadAllTextAsync(original));
         var calls = Website.Calls;
         var rescan = await IdentifyAsync(original);

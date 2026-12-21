@@ -9,6 +9,7 @@ on:
       - scripts/verify/smb.sh
       - NineKgTools.Tests/IntegrationTests/Library/SourceMoveTests.cs
       - NineKgTools.Core/Core/Services/Source/**
+      - NineKgTools.Core/Core/Services/Files/**
       - NineKgTools.Core/Core/DbContexts/MediaDbContextMigrator.cs
 
 permissions:
