@@ -1,6 +1,7 @@
 """Run on a clean GitHub-hosted runner only. Never open an existing user's library."""
 import hashlib
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -89,21 +90,52 @@ def install(package):
     if os.name == "nt":
         log = package.with_suffix(".log")
         result = subprocess.run(["msiexec", "/i", package, "/qn", "/norestart", "/l*v", log], timeout=180)
+        trace = log.read_text(encoding="utf-16", errors="replace").splitlines()
         if result.returncode:
-            for line in log.read_text(encoding="utf-16", errors="replace").splitlines():
+            for line in trace:
                 if "error " in line.lower() or "return value 3" in line.lower():
                     print(line[:180])
             result.check_returncode()
-        roots = (Path(os.environ["LOCALAPPDATA"]), Path(os.environ["ProgramFiles"]),
-                 Path(os.environ["ProgramFiles(x86)"]), Path(os.environ["LOCALAPPDATA"]) / "Programs")
-        executables = [exe for root in roots for app in root.glob("NineKg*")
-                       for exe in app.rglob("NineKgTools.Desktop.exe")]
+        # WiX chooses the installation root based on user scope, publisher and product.
+        # Discover the actual target directories from Windows Installer's verbose log.
+        targets = set()
+        for line in trace:
+            match = re.search(r"Property\([SC]\): \S+ = ([A-Za-z]:\\.*)", line)
+            if match and "ninekg" in match[1].lower():
+                targets.add(Path(match[1].strip()))
+        candidates = {folder / sub / executable() for folder in targets for sub in ("", "current")}
+        executables = [path for path in candidates if path.is_file() and not path.is_relative_to(Path.cwd())]
+        if not executables:
+            roots = ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "APPDATA", "PROGRAMDATA")
+            executables = [exe for key in roots for exe in Path(os.environ[key]).rglob(executable())
+                           if not exe.is_relative_to(Path.cwd()) and not exe.is_relative_to(Path(os.environ["TEMP"]))]
     else:
         subprocess.run(["sudo", "installer", "-pkg", package, "-target", "/"], timeout=180, check=True)
         executables = list(Path("/Applications").glob("NineKg*.app/Contents/MacOS/NineKgTools.Desktop"))
     assert len(executables) == 1, executables
-    print("Installed", executables[0])
-    return executables[0].parent
+    exe = executables[0]
+    print("Installed", exe)
+
+    def active():
+        if os.name == "nt":
+            tasks = subprocess.check_output(["tasklist", "/fi", f"IMAGENAME eq {exe.name}", "/fo", "csv", "/nh"])
+            return exe.name.encode() in tasks
+        commands = subprocess.check_output(["ps", "-axww", "-o", "command="], text=True)
+        return any(cmd == str(exe) or cmd.startswith(str(exe) + " ") for cmd in commands.splitlines())
+
+    # Some installers start the application themselves. Let that first launch finish
+    # before starting an independently observed process against the same database.
+    time.sleep(5)
+    if active():
+        print("Waiting for the installer-launched instance")
+        time.sleep(12)
+        subprocess.run([exe, "--quit"], cwd=exe.parent, timeout=60, check=True)
+        for _ in range(60):
+            if not active():
+                break
+            time.sleep(1)
+        assert not active(), "Installer-launched instance did not stop"
+    return exe.parent
 
 
 def upgrade(rid):
@@ -120,18 +152,18 @@ def upgrade(rid):
     with old.open("rb") as f:
         assert hashlib.file_digest(f, "sha256").hexdigest() == digest
     print("Verified desktop-v0.2.2", filename)
-    previous = install(old)
-    home = desktop_home()
-    assert not home.exists()
-    db = home / "Database/database.db"
-    db.parent.mkdir(parents=True)
+    # Prepare the legacy library before installation, including installers that auto-launch.
+    db = desktop_home() / "Database/database.db"
+    assert not db.exists()
+    db.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(SEED, db)
     marker = secrets.token_hex(16)
     with closing(sqlite3.connect(db)) as con:
         con.execute("UPDATE Medias SET Summary=? WHERE Id=1", (marker,))
         con.commit()
+    previous = install(old)
     with running(previous / executable(), os.environ) as process:
-        ready(process, (home / "Config/config.yaml").is_file)
+        ready(process, (desktop_home() / "Config/config.yaml").is_file)
         time.sleep(12)
         assert process.poll() is None
         subprocess.run([previous / executable(), "--quit"], cwd=previous, timeout=60, check=True)

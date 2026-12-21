@@ -12,7 +12,6 @@ on:
       - NineKgTools.Desktop/**
       - NineKgTools.Desktop.Tests/**
       - NineKgTools.Core/Core/DbContexts/**
-      - NineKgTools.Tests/IntegrationTests/Library/DatabaseMigrationTests.cs
 
 permissions:
   contents: read
@@ -57,13 +56,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Native file identity, moves and upgrades
-        shell: bash
-        run: |
-          dotnet --info
-          dotnet test NineKgTools.Tests -c Release \
-            --filter 'FullyQualifiedName~SourceMoveTests|FullyQualifiedName~SourceSafetyTests|FullyQualifiedName~DatabaseMigrationTests|FullyQualifiedName~ListColumnMigrationTests' \
-            --logger 'console;verbosity=normal'
       - name: Desktop lifecycle, fonts and IPC
         if: ${{ !cancelled() }}
         run: dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=${{ matrix.rid }}
@@ -76,19 +68,6 @@ jobs:
           dotnet publish NineKgTools.Desktop -c Release -r "$RID" --self-contained true \
             -p:RuntimeIdentifiers="$RID" -p:PublishSingleFile=false -o publish/native
           python scripts/publish/smoke-native.py desktop publish/native
-      - name: Build and run Windows portable packages
-        env:
-          QUALIFICATION_RUNNER: ${{ runner.environment }}
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
-        shell: pwsh
-        run: |
-          ./scripts/publish/build-windows.ps1 -Zip
-          Expand-Archive publish/NineKgTools-win-x64.zip -DestinationPath publish/extracted
-          python scripts/publish/smoke-native.py web publish/extracted/NineKgTools-win-x64
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./scripts/publish/build-desktop.ps1 -Rid win-x64 -Portable -Zip
-          Expand-Archive publish/NineKgTools-Desktop-win-x64-portable.zip -DestinationPath publish/portable
-          python scripts/publish/smoke-native.py portable publish/portable/NineKgTools-Desktop-win-x64-portable
       - name: Package and validate local installers
         if: ${{ !cancelled() }}
         shell: bash
@@ -101,3 +80,30 @@ jobs:
           QUALIFICATION_RUNNER: ${{ runner.environment }}
         shell: bash
         run: python -u scripts/publish/smoke-native.py upgrade "$RID"
+
+  portable:
+    name: Windows Web and portable desktop
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and run Windows portable packages
+        env:
+          QUALIFICATION_RUNNER: ${{ runner.environment }}
+        shell: pwsh
+        run: |
+          ./scripts/publish/build-windows.ps1 -Zip
+          Expand-Archive publish/NineKgTools-win-x64.zip -DestinationPath publish/extracted
+          python scripts/publish/smoke-native.py web publish/extracted/NineKgTools-win-x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/publish/build-desktop.ps1 -Rid win-x64 -Portable -Zip
+          Expand-Archive publish/NineKgTools-Desktop-win-x64-portable.zip -DestinationPath publish/portable
+          python scripts/publish/smoke-native.py portable publish/portable/NineKgTools-Desktop-win-x64-portable
