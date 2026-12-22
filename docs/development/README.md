@@ -42,6 +42,7 @@ NineKgTools/
 ├── NineKgTools.Desktop/      # Avalonia 桌面端
 ├── NineKgTools.Desktop.Tests/ # Avalonia Headless 窗口和导航测试
 ├── NineKgTools.Tests/        # xUnit、SQLite 集成测试和 EF Core InMemory 单元测试
+├── NineKgTools.Web.Tests/    # bUnit 页面和对话框测试
 ├── Config/                   # config.example.yaml / tags.yaml
 ├── scripts/
 │   ├── publish/              #   build-windows.ps1 / .sh —— 便携版打包
@@ -194,7 +195,7 @@ edit.Draft.Title = newTitle;
 edit = await media.SaveEditAsync(edit);
 ```
 
-两个操作之间可等待用户输入。保存成功后使用返回的新草稿继续编辑，发生 `MediaConflictException` 时保留原草稿并提示用户。放弃本地编辑后再读取当前版本。相关媒体在 `UpdateRelatedMediasAsync` 中双向保存，传入新增及移除的 ID。
+两个操作之间可等待用户输入。保存成功后使用返回的新草稿继续编辑，发生 `MediaConflictException` 时保留原草稿并提示用户。放弃本地编辑后再读取当前版本。移除作品使用 `RemoveAsync(edit)`，确认框显示 `edit.SavedTitle`。`edit.Draft.Title` 可能还没保存，甚至和另一部作品重名。相关媒体在 `UpdateRelatedMediasAsync` 中双向保存，传入新增及移除的 ID。
 
 跨类型转换使用 `BeginConversionAsync(edit)` 加载选项，调用 `Preview(categoryId, authorId)` 展示将移除的资料。需要选择作者时等待用户选择。有损失时由界面单独确认，再将同一份预览传给 `ConfirmConversionAsync(preview)`，后续编辑使用返回的新草稿。具体规则见[转换流程](../architecture/media-identification-flow.md#已入库媒体的类型转换)。
 
@@ -219,11 +220,14 @@ edit = await media.SaveEditAsync(edit);
 dotnet test NineKgTools.Tests -c Release
 dotnet test NineKgTools.Tests -c Release --filter 'FullyQualifiedName~BatchSchedulingTests|FullyQualifiedName~OperationScopeTests|FullyQualifiedName~MediaWriteTests|FullyQualifiedName~IdentificationWorkflowTests|FullyQualifiedName~PendingInboxTests|FullyQualifiedName~ManualAddTests|FullyQualifiedName~MediaConversionTests|FullyQualifiedName~ImageOwnershipTests|FullyQualifiedName~ImageRecoveryTests|FullyQualifiedName~MediaVectorRecoveryTests|FullyQualifiedName~MediaSearchCacheTests|FullyQualifiedName~WebsiteRoutingTests|FullyQualifiedName~SteamWebsiteTests|FullyQualifiedName~BangumiWebsiteTests|FullyQualifiedName~DLsiteWebsiteTests'
 dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=linux-x64
+dotnet test NineKgTools.Web.Tests -c Release
 ```
 
 `BatchSchedulingTests` 使用临时目录、真实文件系统事件、内存队列和模拟站点。`WatcherAndFolderScan` 等待文件稳定后才释放站点响应。单独跑这个测试也会经历正常的稳定性轮询。
 
 桌面端用 Avalonia Headless 创建窗口，在演示库副本中验证五类媒体的缓存识别、待确认入库、收藏、手动创建和详情编辑。关闭窗口的用例在事务提交前暂停写入，通过独立连接核对可见数据。桌面测试直接执行单项任务，不启动识别工作线程。
+
+Web 端用 bUnit 在内存里渲染页面和对话框，不需要浏览器。新测试继承 [WebTest](../../NineKgTools.Web.Tests/WebTest.cs)，每个测试独占演示库副本、配置、文件夹、浏览器存储和任务队列。`Browser.Answer` 可以让浏览器迟迟不答复，`Jobs.Submitted` 只记录提交的后台任务，不执行。样式、布局和浏览器自身的行为仍要在真实页面上看。
 
 [全局搜索](search-system.md)、媒体和标签向量恢复测试使用临时 SQLite 库、sqlite-vec 和本机模拟嵌入端点，无需外部 API 密钥。标签近邻测试使用已知夹角的向量验证排序。[图片归属与回收测试](refactoring-verification.md#阶段-e2-图片归属与回收)使用临时文件和独立数据库，覆盖同名替换、共享图片、删除回滚、缓存过期和恢复。
 
