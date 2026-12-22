@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using YamlDotNet.Core;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
@@ -112,8 +113,15 @@ public sealed class ConfigStore
         }
         catch (YamlException ex)
         {
-            // 解析器的原始错误可能包含密钥，启动日志只报告位置。
-            throw new InvalidDataException($"配置文件 {path} 无效，请检查第 {ex.Start.Line} 行第 {ex.Start.Column} 列。");
+            // 解析器的原始错误可能包含密钥，启动日志只报告位置和不认识的配置项名称。
+            var line = $"配置文件 {path} 第 {ex.Start.Line} 行";
+            throw new InvalidDataException(Regex.Match(ex.Message, "Property '([a-z_]+)' not found").Groups[1].Value switch
+            {
+                "" => $"{line}第 {ex.Start.Column} 列有错误，请检查。",
+                "hangfire_path" => $"{line}的 hangfire_path 已经停用，请删除这一行。" +
+                                   "旁边的 path 是媒体库数据库的位置，要保留。",
+                var key => $"{line}的 {key} 不是有效的配置项，请删除这一行，或对照 config.example.yaml 改正名称。"
+            });
         }
     }
 

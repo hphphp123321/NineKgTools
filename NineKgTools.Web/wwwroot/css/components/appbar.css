@@ -112,3 +112,8 @@
     justify-content: space-between;
     padding: 8px 8px 8px 24px;
 }
+
+/* 报错提示会留到用户关闭，放在顶栏下面，不盖住搜索框。 */
+#mud-snackbar-container.mud-snackbar-location-top-center {
+    top: 56px;
+}

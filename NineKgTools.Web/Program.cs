@@ -16,11 +16,22 @@ using Microsoft.AspNetCore.Components.Authorization;
 using MudBlazor;
 using NineKgTools;
 using NineKgTools.Auth;
+using NineKgTools.Components.Common;
 using Serilog;
 
 // dotnet run 的工作目录是 Web 项目，源码运行与发布运行各有一个明确的配置目录。
 var configDirectory = File.Exists("NineKgTools.Web.csproj") ? Path.Combine("..", "Config") : "Config";
-var store = await ConfigStore.OpenAsync(configDirectory);
+ConfigStore store;
+try
+{
+    store = await ConfigStore.OpenAsync(configDirectory);
+}
+catch (Exception ex) when (ex is InvalidDataException or IOException)
+{
+    // 需要用户改配置或权限，只打印说明，不输出堆栈。
+    Console.Error.WriteLine(ex.Message);
+    return 1;
+}
 var config = store.Current;
 var logger = AppBootstrap.ConfigureLogger(config);
 
@@ -112,12 +123,12 @@ builder.Services.AddMudServices(config =>
     config.SnackbarConfiguration.PositionClass = Defaults.Classes.Position.TopCenter;
     config.SnackbarConfiguration.PreventDuplicates = true;
     config.SnackbarConfiguration.NewestOnTop = false;
-    config.SnackbarConfiguration.ShowCloseIcon = false;
-    config.SnackbarConfiguration.VisibleStateDuration = 500;
+    config.SnackbarConfiguration.VisibleStateDuration = 3000;
     config.SnackbarConfiguration.HideTransitionDuration = 500;
     config.SnackbarConfiguration.ShowTransitionDuration = 500;
     config.SnackbarConfiguration.SnackbarVariant = Variant.Filled;
 });
+builder.Services.AddScoped<ISnackbar, AppSnackbar>();
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 
@@ -197,3 +208,4 @@ app.Lifetime.ApplicationStarted.Register(async void () =>
 app.Lifetime.ApplicationStopped.Register(Log.CloseAndFlush);
 
 app.Run();
+return 0;

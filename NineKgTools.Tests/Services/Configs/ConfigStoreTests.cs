@@ -86,6 +86,7 @@ public sealed class ConfigStoreTests : IDisposable
     [InlineData("")]
     [InlineData("app: {}")]
     [InlineData("invalid: [sensitive-value")]
+    [InlineData("app:\n  web_port: sensitive-value")]
     public async Task InvalidUserConfigFailsWithoutResetOrSecretInError(string contents)
     {
         Directory.CreateDirectory(Folder);
@@ -106,8 +107,23 @@ public sealed class ConfigStoreTests : IDisposable
         Assert.DoesNotContain("hangfire_path", yaml);
         var retired = yaml.Replace("database:", "database:\n  hangfire_path: jobs.db");
         await File.WriteAllTextAsync(store.ConfigPath, retired);
-        await Assert.ThrowsAsync<InvalidDataException>(() => ConfigStore.OpenAsync(Folder));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => ConfigStore.OpenAsync(Folder));
         Assert.Equal(retired, await File.ReadAllTextAsync(store.ConfigPath));
+
+        // 旧配置升级时会遇到：要说清删哪一行、保留哪一行。
+        var line = Array.IndexOf(retired.Split('\n'), "  hangfire_path: jobs.db") + 1;
+        Assert.Contains($"第 {line} 行的 hangfire_path", error.Message);
+        Assert.Contains("path 是媒体库数据库的位置，要保留", error.Message);
+    }
+
+    [Fact]
+    public async Task UnknownSettingIsNamedWithoutItsValue()
+    {
+        Directory.CreateDirectory(Folder);
+        await File.WriteAllTextAsync(Path.Combine(Folder, "config.yaml"), "ai:\n  api_kee: sensitive-value");
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => ConfigStore.OpenAsync(Folder));
+        Assert.Contains("第 2 行的 api_kee", error.Message);
+        Assert.DoesNotContain("sensitive-value", error.ToString());
     }
 
     [Fact]
