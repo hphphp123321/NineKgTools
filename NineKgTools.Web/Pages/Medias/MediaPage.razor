@@ -155,18 +155,18 @@ else
                                                Size="Size.Medium">
                                         编辑
                                     </MudButton>
+                                    <MudMenu Icon="@Icons.Material.Filled.MoreVert"
+                                             AriaLabel="更多操作"
+                                             Disabled="@(_deleteProcessing || _saveProcessing)"
+                                             AnchorOrigin="Origin.BottomRight"
+                                             TransformOrigin="Origin.TopRight">
+                                        <MudMenuItem Icon="@Icons.Material.Filled.Delete"
+                                                     IconColor="Color.Error"
+                                                     OnClick="DeleteMedia">
+                                            从库中移除
+                                        </MudMenuItem>
+                                    </MudMenu>
                                 }
-                                <MudMenu Icon="@Icons.Material.Filled.MoreVert"
-                                         AriaLabel="更多操作"
-                                         Disabled="@(_deleteProcessing || _saveProcessing)"
-                                         AnchorOrigin="Origin.BottomRight"
-                                         TransformOrigin="Origin.TopRight">
-                                    <MudMenuItem Icon="@Icons.Material.Filled.Delete"
-                                                 IconColor="Color.Error"
-                                                 OnClick="DeleteMedia">
-                                        从库中移除
-                                    </MudMenuItem>
-                                </MudMenu>
                             </div>
                         </div>
                         @if (_saveError != null)

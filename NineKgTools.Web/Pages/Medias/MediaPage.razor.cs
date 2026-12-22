@@ -455,7 +455,8 @@ public partial class MediaPage : ComponentBase
 
     private async Task DeleteMedia()
     {
-        if (_media == null || _deleteProcessing) return;
+        // 编辑中的标题还没保存，可能和另一部作品重名。先保存或取消，再决定要不要移除。
+        if (_edit is not { } edit || _isEditMode || _saveProcessing || _deleteProcessing) return;
         _deleteProcessing = true;
 
         try
@@ -467,24 +468,31 @@ public partial class MediaPage : ComponentBase
                 "如果它所在的文件夹还在监控，下次扫描可能会把它重新识别入库。",
                 intent: ConfirmIntent.Destructive,
                 confirmText: "移除",
-                targetName: _media.Title,
+                targetName: edit.SavedTitle,
                 targetIcon: Icons.Material.Filled.MovieFilter,
                 warningLine: "移除后，手工填写的资料无法恢复");
+            if (!confirmed) return;
 
-            if (confirmed)
+            // 确认框打开期间换了作品、开始编辑或重新读取过，刚才确认的就不是现在这份内容了
+            if (_edit != edit || _isEditMode)
             {
-                try
-                {
-                    await MediaService.RunAsync(service => service.RemoveMediaAsync(_media.Id));
-                    Snackbar.Add("已从库中移除", Severity.Success);
-                    NavigationManager.NavigateTo("/");
-                }
-                catch (Exception ex)
-                {
-                    Log.Error(ex, "删除媒体失败 MediaId={Id}", _media.Id);
-                    Snackbar.Add("移除失败，请稍后重试。", Severity.Error);
-                }
+                Snackbar.Add("页面内容已变化，没有移除。请核对后再试。", Severity.Warning);
+                return;
             }
+
+            await MediaService.RemoveAsync(edit);
+            Snackbar.Add("已从库中移除", Severity.Success);
+            NavigationManager.NavigateTo("/");
+        }
+        catch (MediaConflictException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
+            await LoadMedia();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "移除媒体失败，媒体编号 {Id}", edit.Id);
+            Snackbar.Add("移除失败，请稍后重试。", Severity.Error);
         }
         finally
         {
@@ -492,7 +500,6 @@ public partial class MediaPage : ComponentBase
         }
     }
 
-    // 折叠面板键盘支持（Enter/Space触发展开/折叠）
     private void OpenImagePreview(Image image)
     {
         _previewImage = image;

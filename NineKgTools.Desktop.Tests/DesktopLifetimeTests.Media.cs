@@ -4,6 +4,7 @@ using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using FluentAvalonia.UI.Controls;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -204,6 +205,41 @@ public partial class DesktopLifetimeTests
                 await page.SaveCommand.ExecuteAsync(null);
                 Assert.Null(page.SaveError);
                 Assert.Equal(0, await StoredAsync());
+            }
+            finally { window.Close(); }
+        });
+
+    // 桌面端的删除按钮在编辑状态里。重名保存失败后，草稿里已经是另一部作品的标题。
+    [Fact]
+    public Task Delete_NamesTheSavedWorkAfterARejectedRename() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
+            Task<Dictionary<int, string>> TitlesAsync() => db.Medias.ToDictionaryAsync(m => m.Id, m => m.Title, ct);
+            var expected = await TitlesAsync();
+
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                while (page.IsLoading) await Task.Delay(10, ct);
+                Assert.Null(page.LoadError);
+                page.EnterEditCommand.Execute(null);
+                page.MediaTitle = expected[2];
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.Contains("已被其他媒体使用", page.SaveError);
+
+                foreach (var answer in new[] { FAContentDialogResult.None, FAContentDialogResult.Primary })
+                {
+                    var delete = page.DeleteCommand.ExecuteAsync(window);
+                    var dialog = await WaitForDialogAsync(window, delete, ct);
+                    var view = Assert.IsType<NineKgConfirmDialog>(dialog.Content);
+                    Assert.Equal(expected[1], Assert.IsType<NineKgConfirmDialogContext>(view.DataContext).TargetName);
+                    dialog.Hide(answer);
+                    await delete.WaitAsync(TimeSpan.FromSeconds(6), ct);
+                    if (answer == FAContentDialogResult.Primary) expected.Remove(1);
+                    Assert.Equal(expected, await TitlesAsync());
+                }
             }
             finally { window.Close(); }
         });

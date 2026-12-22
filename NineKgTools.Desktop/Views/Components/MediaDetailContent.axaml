@@ -426,7 +426,7 @@
                                 <Button Command="{Binding CancelEditCommand}"
                                         IsEnabled="{Binding !IsSaving}"
                                         Content="取消" />
-                                <Button Command="{Binding DeleteCommand}"
+                                <Button Command="{Binding DeleteCommand}" CommandParameter="{Binding $self}"
                                         IsEnabled="{Binding !IsSaving}">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
                                         <TextBlock Text="🗑" FontSize="13"

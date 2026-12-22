@@ -71,6 +71,41 @@ public class MediaWriteTests : LibraryFixture
         Assert.Equal(3.7f, reloaded.Rating);
     }
 
+    [Fact]
+    public async Task Remove_TakesTheSavedRecordEvenIfTheDraftIsNamedLikeAnother()
+    {
+        var mine = Audio("A", "要移除的");
+        var other = Audio("B", "另一部");
+        await SaveAsync(mine);
+        await SaveAsync(other);
+        var service = Root.GetRequiredService<ScopedOperation<MediaService>>();
+        var edit = (await service.LoadEditAsync(mine.Id))!;
+        edit.Draft.Title = "另一部";
+        await Assert.ThrowsAsync<MediaConflictException>(() => service.SaveEditAsync(edit));
+
+        Assert.Equal((mine.Id, "要移除的"), (edit.Id, edit.SavedTitle));
+        await service.RemoveAsync(edit);
+        Assert.Null(await service.LoadEditAsync(mine.Id));
+        Assert.Equal("另一部", (await service.LoadEditAsync(other.Id))!.SavedTitle);
+    }
+
+    [Fact]
+    public async Task Remove_IsRefusedOnceTheConfirmedRecordChanged()
+    {
+        var media = Audio("A", "确认时的标题");
+        await SaveAsync(media);
+        var service = Root.GetRequiredService<ScopedOperation<MediaService>>();
+        var confirmed = (await service.LoadEditAsync(media.Id))!;
+        var elsewhere = (await service.LoadEditAsync(media.Id))!;
+        elsewhere.Draft.Title = "别处改过的标题";
+        var current = await service.SaveEditAsync(elsewhere);
+
+        await Assert.ThrowsAsync<MediaConflictException>(() => service.RemoveAsync(confirmed));
+        Assert.Equal("别处改过的标题", (await service.LoadEditAsync(media.Id))!.SavedTitle);
+        await service.RemoveAsync(current);
+        await Assert.ThrowsAsync<MediaConflictException>(() => service.RemoveAsync(current));
+    }
+
     [Theory]
     [InlineData(TopCategory.Audio, TopCategory.Audio)]
     [InlineData(TopCategory.Game, TopCategory.Game)]

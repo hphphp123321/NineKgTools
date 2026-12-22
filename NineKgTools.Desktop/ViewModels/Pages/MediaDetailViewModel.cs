@@ -1370,29 +1370,35 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     }
 
     [RelayCommand]
-    private async Task DeleteAsync()
+    private async Task DeleteAsync(Avalonia.Visual? owner)
     {
-        if (_media is null) return;
+        if (_edit is not { } edit || IsSaving) return;
 
+        // 草稿里的标题可能已经改过，甚至和另一部作品重名。确认框写库里保存的标题，和要删除的记录一致。
         var confirmed = await NineKgConfirmDialog.ShowAsync(
-            ownerVisual: null,
+            owner,
             title: "删除媒体",
             message: "删除后该媒体将从数据库永久移除（关联的标签 / 创作者 / 收藏夹关系一并清除）。源文件不会被删除。",
             intent: DialogIntent.Destructive,
-            targetName: _media.Title,
+            targetName: edit.SavedTitle,
             confirmText: "确认删除");
         if (!confirmed) return;
+        if (_edit != edit)
+        {
+            SaveError = "页面内容已变化，没有删除。请核对后再试。";
+            return;
+        }
 
         try
         {
-            await _mediaService.RunAsync(service => service.RemoveMediaAsync(_media.Id));
-            Log.Information("MediaDetail 已删除：mediaId={Id}", _media.Id);
+            await _mediaService.RemoveAsync(edit);
+            Log.Information("MediaDetail 已删除：mediaId={Id}", edit.Id);
             DeleteCompleted?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "MediaDetail 删除失败：mediaId={Id}", _media.Id);
-            SaveError = "删除失败，请稍后重试。";
+            Log.Error(ex, "MediaDetail 删除失败：mediaId={Id}", edit.Id);
+            SaveError = ex is MediaConflictException ? ex.Message : "删除失败，请稍后重试。";
         }
     }
 
