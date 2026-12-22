@@ -181,7 +181,7 @@ public sealed class WebsiteService
     /// <summary>
     /// 在已启用的站点上按名称查找，供用户自己挑选。<paramref name="text"/> 是作品编号或作品页地址时，直接给出那一部，不再搜索。
     /// </summary>
-    /// <param name="category">按文件猜出的类型。猜错时作品可能在别的站点上，所以不支持这个类型的站点也会查，只是不限类型。</param>
+    /// <param name="category">按文件猜出的类型，只影响排序。它可能猜错，所以不据此跳过站点或筛掉结果。</param>
     public async Task<WorkSearch> SearchAsync(string text, TopCategory category, CancellationToken cancellationToken = default)
     {
         text = text.Trim();
@@ -205,7 +205,7 @@ public sealed class WebsiteService
             timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, _config.Identification?.TimeoutSeconds ?? 30)));
             try
             {
-                var query = new WebsiteQuery(text, site.Supports(category) ? category : TopCategory.Unknown, IsFolder: true);
+                var query = new WebsiteQuery(text, category, IsFolder: true);
                 return (Works: await _providers[site.Name].SearchAsync(query, timeout.Token), Failure: (SiteFailure?)null);
             }
             catch (Exception ex)

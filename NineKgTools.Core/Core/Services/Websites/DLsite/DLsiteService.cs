@@ -31,7 +31,7 @@ public class DLsiteService : IWebsite
     }
 
     public async Task<IReadOnlyList<WorkCandidate>> SearchAsync(WebsiteQuery query, CancellationToken cancellationToken = default) =>
-        RankedCandidate.ForUser(Site.Name, await _search.SearchTitleAsync(query.Name, query.Category, 0, cancellationToken));
+        RankedCandidate.ForUser(Site.Name, await _search.SearchTitleAsync(query.Name, query.Category, null, cancellationToken));
 
     public async Task<WebsiteResult?> GetWorkAsync(WebsiteQuery query,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)

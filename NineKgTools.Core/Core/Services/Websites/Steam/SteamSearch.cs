@@ -11,7 +11,7 @@ internal sealed class SteamSearch(HttpService http, MediaNameSplitterService spl
 {
     private const string SearchEndpoint = "https://steamcommunity.com/actions/SearchApps/";
 
-    internal async Task<IReadOnlyList<RankedCandidate>> SearchCandidatesAsync(string name, double minSimilarity,
+    internal async Task<IReadOnlyList<RankedCandidate>> SearchCandidatesAsync(string name, double? minSimilarity,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -37,7 +37,7 @@ internal sealed class SteamSearch(HttpService http, MediaNameSplitterService spl
                     continue;
                 results.Add(new MediaSearchResult
                 {
-                    Id = id, SearchKey = query.Query, Title = app.Name, Url = $"https://store.steampowered.com/app/{id}"
+                    Id = id, SearchKey = query.Query, Title = app.Name, Url = $"https://store.steampowered.com/app/{id}", Kind = "游戏"
                 });
             }
 

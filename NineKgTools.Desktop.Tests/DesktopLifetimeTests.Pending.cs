@@ -6,17 +6,51 @@ using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Tasks;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Progress;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Pages;
 using NineKgTools.Desktop.Views.Pages;
+using NineKgTools.Web.Tests;
 using Xunit;
 
 namespace NineKgTools.Desktop.Tests;
 
 public partial class DesktopLifetimeTests
 {
+    [Fact]
+    public Task PendingPage_OvertakenUpdateDoesNotBringBackHandledRows()
+    {
+        var inbox = new PauseInbox();
+        return RunDesktopAsync(async (root, _, ct) =>
+        {
+            var page = root.GetRequiredService<PendingMediaViewModel>();
+            await page.OnEnterAsync();
+            try
+            {
+                var progress = root.GetRequiredService<TaskProgressService>();
+                progress.CreateProgressReporter("work", "识别", taskType: TaskType.SingleSourceIdentification);
+                await progress.FinishAsync(TaskResult.CreateSuccess("work", "识别", taskType: TaskType.SingleSourceIdentification));
+                inbox.Armed = true;
+                var update = page.FollowActivityAsync();
+                await inbox.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+
+                // 后台更新已经读出旧的来源，用户这时处理掉一项，列表先刷新了一次。
+                var removed = page.PendingIdentifyItems[0].SourceId;
+                await root.GetRequiredService<ScopedOperation<SourceService>>().RunAsync(s => s.RemoveUnidentifiedAsync(removed));
+                await page.RefreshCommand.ExecuteAsync(null);
+                Assert.Equal(3, page.PendingIdentifyCount);
+                inbox.Release.SetResult();
+                await update;
+                Assert.Equal(3, page.PendingIdentifyCount);
+                Assert.DoesNotContain(page.PendingIdentifyItems, row => row.SourceId == removed);
+            }
+            finally { await page.OnLeaveAsync(); }
+        }, services => services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(inbox)));
+    }
+
     [Fact]
     public Task PendingPage_ExplainsOutagesRetriesThemAndFollowsTheResult() =>
         RunDesktopAsync(async (root, folder, ct) =>

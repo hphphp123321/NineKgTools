@@ -1,4 +1,3 @@
-using System.Data.Common;
 using AngleSharp.Dom;
 using Bunit;
 using Hangfire;
@@ -10,7 +9,6 @@ using Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.JSInterop;
 using MudBlazor;
@@ -150,23 +148,6 @@ public abstract class WebTest : BunitContext, IAsyncLifetime
         }
 
         public bool ChangeState(string jobId, IState state, string expectedState) => true;
-    }
-}
-
-/// <summary>把数据库提交停在半路，模拟很慢的保存。</summary>
-internal sealed class PauseCommit : DbTransactionInterceptor
-{
-    public bool Armed { get; set; }
-    public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    public override async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
-        TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
-    {
-        if (!Armed) return result;
-        Entered.TrySetResult();
-        await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
-        return result;
     }
 }
 

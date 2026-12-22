@@ -30,7 +30,7 @@ public partial class SteamService(Config config, HttpService http, TagService ta
         ReadLink: WebsiteDefinition.LinkUnder("app", "store.steampowered.com", "steamcommunity.com"));
 
     public async Task<IReadOnlyList<WorkCandidate>> SearchAsync(WebsiteQuery query, CancellationToken cancellationToken = default) =>
-        RankedCandidate.ForUser(Site.Name, await _steamSearch.SearchCandidatesAsync(query.Name, 0, cancellationToken));
+        RankedCandidate.ForUser(Site.Name, await _steamSearch.SearchCandidatesAsync(query.Name, null, cancellationToken));
 
     public async Task<WebsiteResult?> GetWorkAsync(WebsiteQuery query,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)

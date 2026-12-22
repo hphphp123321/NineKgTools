@@ -23,7 +23,9 @@ public interface IWebsite
     Task<WebsiteResult?> GetWorkAsync(WebsiteQuery query,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default);
 
-    /// <summary>只按名称查找，不读取详情，供用户自己挑选。不支持搜索的站点返回空列表。</summary>
+    /// <summary>
+    /// 只按名称查找，不读取详情，供用户自己挑选。推测分类可能不对，只用来排序，不筛掉结果。不支持搜索的站点返回空列表。
+    /// </summary>
     Task<IReadOnlyList<WorkCandidate>> SearchAsync(WebsiteQuery query, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<WorkCandidate>>([]);
 }

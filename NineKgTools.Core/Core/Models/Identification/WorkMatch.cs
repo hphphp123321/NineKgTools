@@ -46,6 +46,9 @@ public sealed record WorkCandidate(string Site, string Id, string Title, string?
     [JsonIgnore]
     public string DisplayTitle => string.IsNullOrWhiteSpace(AltTitle) || AltTitle == Title ? Title : $"{Title}（{AltTitle}）";
 
-    /// <summary>站点和匹配度。用户自己给出编号或作品页时没有匹配度可言。</summary>
-    public string Describe() => Score is > 0 and < 1 ? $"{Site} · 匹配度 {Score * 100:0}%" : Site;
+    /// <summary>站点标明的类型，例如“动画”。同名的改编作品要靠它区分。没有标明时为空。</summary>
+    public string? Kind { get; init; }
+
+    /// <summary>站点、类型和匹配度。用户自己给出编号或作品页时没有匹配度可言。</summary>
+    public string Describe() => Site + (Kind == null ? "" : $" · {Kind}") + (Score is > 0 and < 1 ? $" · 匹配度 {Score * 100:0}%" : "");
 }

@@ -4,6 +4,7 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Websites;
+using Serilog;
 
 namespace NineKgTools.Desktop.ViewModels.Components;
 
@@ -68,7 +69,12 @@ public sealed partial class WorkSearchViewModel(ScopedOperation<WebsiteService> 
             Works = Mark(found.Works);
             Note = found.EmptyNote + (found.Failures.Count > 0 ? SiteFailure.Describe(found.Failures) : "");
         }
-        catch (OperationCanceledException) when (search.IsCancellationRequested) { }
+        catch (Exception) when (search.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "查找作品失败: {Text}", Text);
+            Note = "查找时出错，请稍后重试。";
+        }
         finally
         {
             if (search == _search) IsSearching = false;

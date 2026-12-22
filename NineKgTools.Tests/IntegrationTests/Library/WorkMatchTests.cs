@@ -154,9 +154,7 @@ public class WorkMatchTests : LibraryFixture
         // 文件夹里有很多音频的游戏会被猜成音频。用户自己查找时不能因此漏掉别的站点。
         var found = await Use<WebsiteService>().RunAsync(s => s.SearchAsync("月下旅馆", TopCategory.Game));
         Assert.Equal(["1", "2"], found.Works.Select(w => w.Id).Order());
-        Assert.Equal((TopCategory.Unknown, null), (_shop.Asked, found.EmptyNote));
-        await Use<WebsiteService>().RunAsync(s => s.SearchAsync("月下旅馆", TopCategory.Audio));
-        Assert.Equal(TopCategory.Audio, _shop.Asked);
+        Assert.Equal((TopCategory.Game, null), (_shop.Asked, found.EmptyNote));
 
         foreach (var site in await Use<WebsiteService>().RunAsync(s => Task.FromResult(s.Catalog.Sites.ToArray())))
             site.SetEnabled(Root.GetRequiredService<Config>().Website, false);

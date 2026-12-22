@@ -37,11 +37,11 @@ public partial class PendingMediaItemViewModel : ObservableObject
         }
     }
 
-    /// <summary>文件大小。断开的网络盘可能很久没有答复，由页面在后台读取后填上。</summary>
+    /// <summary>文件大小，读不到时为空字符串。断开的网络盘可能很久没有答复，由页面在后台读取后填上，之前为 null。</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(LocationText))]
-    private string _sizeText = "";
-    public string LocationText => SizeText.Length == 0 ? PathPreview : $"{PathPreview} · {SizeText}";
+    private string? _sizeText;
+    public string LocationText => string.IsNullOrEmpty(SizeText) ? PathPreview : $"{PathPreview} · {SizeText}";
 
     /// <summary>实际读取文件系统，不要在界面线程上调用。</summary>
     public static string ReadSize(MediaSource source)

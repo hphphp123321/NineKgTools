@@ -383,6 +383,19 @@ public sealed class BangumiWebsiteTests : LibraryFixture
     }
 
     [Fact]
+    public async Task UserSearch_TellsAdaptationsApartAndPutsTheGuessedTypeFirst()
+    {
+        _search = """
+            {"results":5,"list":[{"id":44,"type":1,"name":"Orbit"},{"id":46,"type":3,"name":"Orbit"},{"id":43,"type":4,"name":"Orbit"},
+                                 {"id":42,"type":2,"name":"Orbit","name_cn":"轨道"},{"id":47,"type":6,"name":"Orbit"}]}
+            """;
+        var works = (await Use<WebsiteService>().RunAsync(s => s.SearchAsync("Orbit", TopCategory.Video))).Works;
+        // 音乐和三次元条目不能入库，不列出来。
+        Assert.Equal([("42", "动画"), ("44", "书籍"), ("43", "游戏")], works.Select(w => (w.Id, w.Kind)));
+        Assert.Equal(("Orbit（轨道）", "Bangumi · 动画"), (works[0].DisplayTitle, works[0].Describe()));
+    }
+
+    [Fact]
     public async Task Search_DistinguishesEmptyListFromInvalidResponseAndRespectsThreshold()
     {
         _search = """{"results":0}""";

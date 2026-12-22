@@ -162,7 +162,8 @@ public partial class MediaService
         }
 
         await _imageService.StoreDeferredImagesAsync(allowNetwork: !work.CacheOnly);
-        await _index.AfterCommitAsync(id);
+        // 仅缓存的结果不访问外部服务，向量留给同步任务更新。
+        if (!work.CacheOnly) await _index.AfterCommitAsync(id);
         return new MediaEdit(_dbContext.Entry(current));
     }
 }

@@ -19,8 +19,9 @@ internal sealed class DLsiteSearch(DLsiteClient client, MediaNameSplitterService
         return candidates;
     }
 
+    /// <param name="minSimilarity">自动识别时的最低相似度。用户自己挑选时为 null，类型不符的也列出来。</param>
     internal async Task<IReadOnlyList<RankedCandidate>> SearchTitleAsync(string name,
-        TopCategory category, double minSimilarity, CancellationToken ct)
+        TopCategory category, double? minSimilarity, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var keywords = await splitter.ExtractKeywordsAsync(name, ct);
@@ -40,7 +41,7 @@ internal sealed class DLsiteSearch(DLsiteClient client, MediaNameSplitterService
                 foreach (var row in rows)
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (Parse(row, query.Query, category) is { } item) results.Add(item);
+                    if (Parse(row, query.Query, category) is { } item && (!item.IsOtherType || minSimilarity == null)) results.Add(item);
                 }
             }
 
@@ -62,9 +63,13 @@ internal sealed class DLsiteSearch(DLsiteClient client, MediaNameSplitterService
         var category = row.SelectSingleNode(".//dd[contains(@class,'work_category_free_sample')]");
         // 列表缺少分类时保留候选，由详情决定是否匹配。
         var actual = DLsiteWorkPage.Classify(DLsiteWorkPage.Text(category)).TopCategory;
-        if (requested != TopCategory.Unknown && actual != TopCategory.Unknown && actual != requested) return null;
         var url = product.Link.AbsoluteUri;
         DLsiteUtils.AddUrlLocaleSuffix(ref url, DLsiteService.CnLang);
-        return new MediaSearchResult { Id = product.Id, SearchKey = query, Title = title, Url = url };
+        return new MediaSearchResult
+        {
+            Id = product.Id, SearchKey = query, Title = title, Url = url,
+            Kind = actual == TopCategory.Unknown ? null : actual.GetCnName(),
+            IsOtherType = requested != TopCategory.Unknown && actual != TopCategory.Unknown && actual != requested
+        };
     }
 }

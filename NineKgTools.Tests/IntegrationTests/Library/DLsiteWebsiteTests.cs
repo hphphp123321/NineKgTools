@@ -363,6 +363,26 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
     }
 
     [Fact]
+    public async Task UserSearch_ListsEveryTypeWithItsLabelAndPutsTheGuessedOneFirst()
+    {
+        static string Row(string id, string title, string type) => $"""
+            <li><div class="multiline_truncate"><a href="/maniax/work/=/product_id/{id}.html">{title}</a></div>
+                <dd class="work_category_free_sample">{type}</dd></li>
+            """;
+        var reply = _responses.Reply;
+        _responses.Reply = (uri, ct) => !uri.AbsolutePath.Contains("/fsr/") ? reply(uri, ct) : Task.FromResult($"""
+            <ul id="search_result_img_box">
+            {Row("RJ100001", "Orbit", "角色扮演")}{Row("RJ100002", "Orbit", "音声・ASMR")}{Row("RJ100003", "Orbit", "")}{Row("RJ100004", "Orbit II", "音声・ASMR")}
+            </ul>
+            """);
+        // 带很多音频的游戏会被猜成音频。用户自己查找时照样能看到它。
+        var works = (await Root.GetRequiredService<ScopedOperation<WebsiteService>>().RunAsync(s => s.SearchAsync("Orbit", TopCategory.Audio))).Works;
+        Assert.Equal([("RJ100002", "音频"), ("RJ100003", null), ("RJ100001", "游戏"), ("RJ100004", "音频")], works.Select(w => (w.Id, w.Kind)));
+        Assert.Equal("DLsite · 游戏", works[2].Describe());
+        Assert.StartsWith("DLsite · 音频 · 匹配度 9", works[3].Describe());
+    }
+
+    [Fact]
     public async Task Search_RespectThresholdAndSkipOtherCategoriesBeforeDetailRequest()
     {
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.mp3"));

@@ -22,7 +22,7 @@ public partial class BangumiService(Config config, HttpService http, TagService 
 
     public async Task<IReadOnlyList<WorkCandidate>> SearchAsync(WebsiteQuery query, CancellationToken cancellationToken = default) =>
         RankedCandidate.ForUser(Site.Name, await new BangumiSearch(new BangumiApi(http, config.Website.Bangumi.ApiKey), splitterService)
-            .SearchCandidatesAsync(query.Name, query.Category, 0, cancellationToken));
+            .SearchCandidatesAsync(query.Name, query.Category, null, cancellationToken));
 
     public async Task<WebsiteResult?> GetWorkAsync(WebsiteQuery query,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)

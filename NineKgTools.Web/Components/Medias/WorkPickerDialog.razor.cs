@@ -5,6 +5,7 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Websites;
+using Serilog;
 
 namespace NineKgTools.Components.Medias;
 
@@ -59,7 +60,12 @@ public partial class WorkPickerDialog : ComponentBase, IDisposable
             var found = await Websites.RunAsync(service => service.SearchAsync(text, Category, search.Token));
             if (search == _search) _found = found;
         }
-        catch (OperationCanceledException) when (search.IsCancellationRequested) { }
+        catch (Exception) when (search.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "查找作品失败: {Text}", text);
+            _found = new WorkSearch([], []) { EmptyNote = "查找时出错，请稍后重试。" };
+        }
         finally
         {
             if (search == _search) _searching = false;

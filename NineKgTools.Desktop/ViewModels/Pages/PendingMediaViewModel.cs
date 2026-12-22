@@ -29,6 +29,8 @@ public partial class PendingMediaViewModel : PageViewModelBase
     // 后台还在进行的识别。识别完的作品会离开列表，没识别成的会补上原因，所以跟着刷新。
     private IdentificationActivity _loadedAt;
     private DateTime _lastLoad;
+    private int _loadId;
+    private bool _readingSizes;
     private DispatcherTimer? _activityTimer;
     private readonly HashSet<int> _retrying = [];
 
@@ -184,6 +186,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
     private async Task LoadAsync(bool quiet)
     {
         if (IsLoading) return;
+        var id = ++_loadId;
         IsLoading = !quiet;
 
         try
@@ -191,13 +194,16 @@ public partial class PendingMediaViewModel : PageViewModelBase
             _loadedAt = ReadActivity();
             _lastLoad = DateTime.UtcNow;
             var inbox = await _pendingService.RunAsync(service => service.LoadInboxAsync());
-            // 安静更新期间用户可能开始了批量操作，它结束后会自己刷新。
-            if (quiet && IsLoading) return;
+            // 等待期间又刷新过，或者开始了批量操作（它结束后会自己刷新），以后面的为准，旧结果不能盖上去。
+            if (id != _loadId || quiet && IsLoading) return;
             var selected = !quiet ? [] : PendingIdentifyItems.Concat(PendingDatabaseItems).Where(row => row.IsSelected).ToArray();
+            var sizes = !quiet ? [] : PendingIdentifyItems.ToDictionary(row => row.Source.FullPath, row => row.SizeText);
             foreach (var row in PendingIdentifyItems.Concat(PendingDatabaseItems))
                 row.PropertyChanged -= RowChanged;
-            PendingIdentifyItems = new(inbox.Unidentified.Select(source =>
-                new PendingMediaItemViewModel(source) { IsRetrying = _retrying.Contains(source.Id) }));
+            PendingIdentifyItems = new(inbox.Unidentified.Select(source => new PendingMediaItemViewModel(source)
+            {
+                IsRetrying = _retrying.Contains(source.Id), SizeText = sizes.GetValueOrDefault(source.FullPath)
+            }));
             PendingDatabaseItems = new(inbox.Drafts.Select(draft =>
                 new PendingMediaItemViewModel(draft, inbox.TakenTitles.Contains(draft.Preview.Title))));
             foreach (var row in PendingIdentifyItems.Concat(PendingDatabaseItems))
@@ -215,7 +221,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
             Issues = inbox.Issues;
             if (!HasIssues && SelectedTabIndex == 2) SelectedTabIndex = 0;
             UpdateSelection();
-            _ = FillSizesAsync(PendingIdentifyItems);
+            _ = FillSizesAsync();
         }
         catch (Exception ex)
         {
@@ -227,13 +233,19 @@ public partial class PendingMediaViewModel : PageViewModelBase
         }
     }
 
-    // 逐个在后台读取，网络盘没有答复时页面照常可用。
-    private async Task FillSizesAsync(ObservableCollection<PendingMediaItemViewModel> rows)
+    // 逐个在后台读取，网络盘没有答复时页面照常可用。同一时间只读一个，列表反复刷新也不会越等越多。
+    private async Task FillSizesAsync()
     {
-        foreach (var row in rows.ToArray())
+        if (_readingSizes) return;
+        _readingSizes = true;
+        try
         {
-            if (rows != PendingIdentifyItems) return; // 列表已经换掉
-            row.SizeText = await Task.Run(() => PendingMediaItemViewModel.ReadSize(row.Source));
+            while (PendingIdentifyItems.FirstOrDefault(row => row.SizeText == null) is { } row)
+                row.SizeText = await Task.Run(() => PendingMediaItemViewModel.ReadSize(row.Source));
+        }
+        finally
+        {
+            _readingSizes = false;
         }
     }
 

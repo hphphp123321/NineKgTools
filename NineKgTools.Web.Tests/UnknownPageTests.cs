@@ -11,6 +11,11 @@ namespace NineKgTools.Web.Tests;
 
 public class UnknownPageTests : WebTest
 {
+    private readonly PauseInbox _inbox = new();
+
+    protected override void ConfigureServices(IServiceCollection services) =>
+        services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(_inbox));
+
     private TaskProgressService Progress => Services.GetRequiredService<TaskProgressService>();
 
     private async Task ChangeAsync(Func<MediaDbContext, Task> change)
@@ -117,5 +122,25 @@ public class UnknownPageTests : WebTest
         await FinishAsync("quick");
         await FollowAsync(page);
         Assert.Equal("3", page.FindAll(".batch-count-chip").First().TextContent);
+    }
+
+    [Fact]
+    public async Task OvertakenUpdate_DoesNotBringBackHandledRows()
+    {
+        var page = Render<UnknownPage>();
+        page.WaitForAssertion(() => Assert.Equal(4, page.FindAll(".pending-reason").Count));
+        Start("work");
+        await FinishAsync("work");
+        _inbox.Armed = true;
+        var update = FollowAsync(page);
+        await _inbox.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // 后台更新已经读出旧的来源，用户这时处理掉一项，列表先刷新了一次。
+        await ChangeAsync(db => db.MediaSources.Where(s => !s.Identified).Take(1).ExecuteDeleteAsync());
+        await page.ClickAsync("button", "刷新列表");
+        page.WaitForAssertion(() => Assert.Equal(3, page.FindAll(".pending-reason").Count));
+        _inbox.Release.SetResult();
+        await update;
+        Assert.Equal(3, page.FindAll(".pending-reason").Count);
     }
 }
