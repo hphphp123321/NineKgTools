@@ -4,7 +4,8 @@
 @inject ISnackbar Snackbar
 @inject IJSRuntime JsRuntime
 
-<MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4">
+<UnsavedChangesGuard Unsaved="@(() => _saved.Differs(ConfigForSave()) ? "站点配置" : null)"/>
+<MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4" data-unsaved-guard="">
     <MudGrid>
         <!-- 页面标题 -->
         <MudItem xs="12">

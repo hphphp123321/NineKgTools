@@ -88,8 +88,9 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>由 MainWindow 的 NavigationView SelectionChanged 调用。
-    /// 走 NavigateAsRootAsync —— 主菜单是"横向跳"语义，不该进历史栈。</summary>
-    public Task NavigateAsync(Type viewModelType) => _nav.NavigateAsRootAsync(viewModelType);
+    /// 走 NavigateAsRootAsync —— 主菜单是"横向跳"语义，不该进历史栈。
+    /// 用户因为有没保存的修改而留在原页时返回 false。</summary>
+    public Task<bool> NavigateAsync(Type viewModelType) => _nav.NavigateAsRootAsync(viewModelType);
 
     /// <summary>Ctrl+Enter / SearchBox 按 Enter（无高亮项时） → 跳完整 SearchResultPage。委托给 Flyout VM 的 ViewAll。</summary>
     [RelayCommand]

@@ -43,6 +43,7 @@ else if (string.IsNullOrEmpty(_name))
 }
 else
 {
+    <UnsavedChangesGuard Unsaved="@(() => !_saveProcessing && _saved.Differs(GetContent()) ? "人物资料" : null)"/>
     <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4 fade-in">
         <!-- 页面标题 -->
         <MudGrid>

@@ -6,13 +6,16 @@
         <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined">
             <div class="d-flex align-center justify-space-between">
                 <MudText Typo="Typo.body2">暂无详情描述</MudText>
-                <MudButton StartIcon="@Icons.Material.Filled.Add"
-                           Color="Color.Success"
-                           Variant="Variant.Text"
-                           Size="Size.Small"
-                           OnClick="StartEditing">
-                    添加描述
-                </MudButton>
+                @if (IsEditable)
+                {
+                    <MudButton StartIcon="@Icons.Material.Filled.Add"
+                               Color="Color.Success"
+                               Variant="Variant.Text"
+                               Size="Size.Small"
+                               OnClick="StartEditing">
+                        添加描述
+                    </MudButton>
+                }
             </div>
         </MudAlert>
     }
@@ -81,10 +84,10 @@
                         
                         <div class="d-flex gap-2 mt-3">
                             <MudButton OnClick="SaveDescription"
-                                       StartIcon="@Icons.Material.Filled.Save"
+                                       StartIcon="@Icons.Material.Filled.Check"
                                        Color="Color.Success"
                                        Variant="Variant.Filled">
-                                保存
+                                完成
                             </MudButton>
                             <MudButton OnClick="CancelEditing"
                                        StartIcon="@Icons.Material.Filled.Cancel"

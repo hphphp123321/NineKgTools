@@ -11,6 +11,10 @@ public sealed class DesktopShutdown
     private bool _exitRequested;
     private TaskCompletionSource<bool>? _drained;
     private IClassicDesktopStyleApplicationLifetime? _lifetime;
+    private bool _asking;
+
+    /// <summary>退出前先问的问题，返回 false 时留在应用里。</summary>
+    internal Func<Task<bool>> ConfirmExit { get; set; } = () => Task.FromResult(true);
 
     internal void Attach(IClassicDesktopStyleApplicationLifetime lifetime)
     {
@@ -30,8 +34,14 @@ public sealed class DesktopShutdown
 
     private async Task ExitAsync(IClassicDesktopStyleApplicationLifetime lifetime)
     {
-        try { await TryExitAsync(() => lifetime.Shutdown()); }
+        if (_asking) return;
+        _asking = true;
+        try
+        {
+            if (await ConfirmExit()) await TryExitAsync(() => lifetime.Shutdown());
+        }
         catch (Exception ex) { Log.Error(ex, "退出桌面应用失败"); }
+        finally { _asking = false; }
     }
 
     internal async Task<T> SaveAsync<T>(Func<Task<T>> save, Func<T, bool>? succeeded = null)

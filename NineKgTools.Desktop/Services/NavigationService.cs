@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Desktop.ViewModels;
+using NineKgTools.Desktop.Views.Dialogs;
 using Serilog;
 
 namespace NineKgTools.Desktop.Services;
@@ -18,6 +19,18 @@ public sealed class NavigationService(IServiceProvider services) : IAsyncDisposa
     public PageViewModelBase? CurrentPage { get; private set; }
     public bool CanGoBack => _history.Count > 0;
 
+    /// <summary>离开后不再保留的页面里有没保存的修改时先问一句，返回是否仍然离开。</summary>
+    internal Func<IReadOnlyList<string>, Task<bool>> ConfirmDiscard { get; set; } =
+        titles => UnsavedChangesDialog.ConfirmAsync(null, titles);
+
+    /// <summary>当前页和历史里还没保存的内容。</summary>
+    internal string[] Unsaved => FindUnsaved([.. _history, CurrentPage]);
+
+    private static string[] FindUnsaved(IEnumerable<PageViewModelBase?> pages) =>
+        pages.Select(page => page?.UnsavedChanges).OfType<string>().ToArray();
+
+    private async Task<bool> CanDiscardAsync(IReadOnlyList<string> unsaved) => unsaved.Count == 0 || await ConfirmDiscard(unsaved);
+
     public Task NavigateToAsync<TViewModel>() where TViewModel : PageViewModelBase =>
         NavigateToAsync(typeof(TViewModel));
 
@@ -27,9 +40,10 @@ public sealed class NavigationService(IServiceProvider services) : IAsyncDisposa
 
     public Task NavigateToAsync(Type viewModelType) => NavigateAsync(viewModelType);
 
-    public Task NavigateAsRootAsync(Type viewModelType) => NavigateAsync(viewModelType, asRoot: true);
+    /// <returns>是否已经切换。用户选择继续编辑时为 false。</returns>
+    public Task<bool> NavigateAsRootAsync(Type viewModelType) => NavigateAsync(viewModelType, asRoot: true);
 
-    private async Task NavigateAsync(Type type, Action<PageViewModelBase>? configure = null, bool asRoot = false)
+    private async Task<bool> NavigateAsync(Type type, Action<PageViewModelBase>? configure = null, bool asRoot = false)
     {
         if (!typeof(PageViewModelBase).IsAssignableFrom(type))
             throw new ArgumentException("导航目标必须是页面。", nameof(type));
@@ -37,12 +51,15 @@ public sealed class NavigationService(IServiceProvider services) : IAsyncDisposa
         await _transition.WaitAsync();
         try
         {
+            // 普通跳转把当前页连同草稿留在历史里，只有清空历史时才会丢。
+            if (asRoot && !await CanDiscardAsync(Unsaved)) return false;
             var page = (PageViewModelBase)services.GetRequiredService(type);
             configure?.Invoke(page);
             await LeaveCurrentAsync();
             if (asRoot) _history.Clear();
             else if (CurrentPage != null) _history.Push(CurrentPage);
             await ActivateAsync(page, resume: false);
+            return true;
         }
         finally
         {
@@ -55,7 +72,7 @@ public sealed class NavigationService(IServiceProvider services) : IAsyncDisposa
         await _transition.WaitAsync();
         try
         {
-            if (!CanGoBack) return;
+            if (!CanGoBack || !await CanDiscardAsync(FindUnsaved([CurrentPage]))) return;
             await LeaveCurrentAsync();
             await ActivateAsync(_history.Pop(), resume: true);
         }

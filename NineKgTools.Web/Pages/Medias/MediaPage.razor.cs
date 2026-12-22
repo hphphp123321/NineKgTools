@@ -82,8 +82,12 @@ public partial class MediaPage : ComponentBase
 
     // DescriptionEditor组件引用
     private DescriptionEditor? _descriptionEditor;
+    private InfoEditor? _infoEditor;
     private FavoriteSelector? _favoriteSelector;
 
+    // 正在保存时离开不会丢内容，没保存成功会另外提示。
+    private bool HasUnsavedChanges => _isEditMode && !_saveProcessing &&
+        (_edit?.HasChanges == true || _infoEditor?.HasInput == true);
 
     // 标签颜色映射字典 - 根据标签类别分配不同颜色
     private readonly Dictionary<string, Color> _tagColorMap = new()
@@ -193,6 +197,8 @@ public partial class MediaPage : ComponentBase
     private async Task SaveMedia()
     {
         if (_edit is not { } edit || _saveProcessing) return;
+        // 扩展信息里填了一半、还没点确认的内容一起保存。填得不对时留在编辑状态，不能悄悄丢掉。
+        if (_infoEditor != null && !await _infoEditor.CommitAsync()) return;
 
         _saveProcessing = true;
         _saveError = null;

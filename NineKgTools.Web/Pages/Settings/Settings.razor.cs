@@ -87,9 +87,46 @@ public partial class Settings : ComponentBase
         ".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a"
     };
 
-    protected override async Task OnInitializedAsync()
+    // 每个标签页各自保存。记住每一页上次读取或保存时的内容，和现在的不同就是有没保存的修改。
+    private static readonly string[] Tabs = ["app", "log", "ai", "files", "tasks", "tag_matching", "search", "identification"];
+    private readonly Dictionary<string, SavedContent> _saved = Tabs.ToDictionary(tab => tab, _ => new SavedContent());
+
+    /// <summary>会写入配置的内容。多选项的先后没有意义，排好序再比较。</summary>
+    private object GetContent(string tab)
     {
-        // 初始化配置对象
+        switch (tab)
+        {
+            case "app": return _appConfig;
+            case "log":
+                var log = LogForSave();
+                log.LogTypes = log.LogTypes.Order().ToList();
+                return log;
+            case "ai": return _aiConfig;
+            case "files":
+                var files = FilesForSave();
+                files.IgnoredFiles.Sort();
+                files.IgnoredPatterns.Sort();
+                files.AllowedExtensions.Sort();
+                return files;
+            case "tasks":
+                var tasks = _tasksConfig.Copy();
+                tasks.ScheduledTasks = []; // 在“定时任务”页面维护，不从这里保存
+                return tasks;
+            case "tag_matching": return _tagMatchingConfig;
+            case "search": return _searchConfig;
+            case "identification": return _identificationConfig;
+            default: throw new ArgumentException($"未知的配置标签页: {tab}");
+        }
+    }
+
+    private string? GetUnsavedTabs()
+    {
+        var names = Tabs.Where(tab => _saved[tab].Differs(GetContent(tab))).Select(_getTabDisplayName).ToArray();
+        return names.Length == 0 ? null : string.Join("、", names);
+    }
+
+    private void ReadConfig()
+    {
         _appConfig = Config.App.Copy();
         _aiConfig = Config.Ai.Copy();
         _filesConfig = Config.Files.Copy();
@@ -104,6 +141,13 @@ public partial class Settings : ComponentBase
         _selectedIgnoredFiles = _filesConfig.IgnoredFiles?.ToList() ?? new List<string>();
         _selectedIgnoredPatterns = _filesConfig.IgnoredPatterns?.ToList() ?? new List<string>();
         _selectedAllowedExtensions = _filesConfig.AllowedExtensions?.ToList() ?? new List<string>();
+
+        foreach (var tab in Tabs) _saved[tab].Remember(GetContent(tab));
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        ReadConfig();
 
         // 加载当前用户信息
         await LoadCurrentUser();
@@ -132,23 +176,20 @@ public partial class Settings : ComponentBase
 
         try
         {
-            // 同步多选状态回配置对象
-            _logConfig.LogTypes = _selectedLogTypes;
-            _filesConfig.IgnoredFiles = _selectedIgnoredFiles.ToList();
-            _filesConfig.IgnoredPatterns = _selectedIgnoredPatterns.ToList();
-            _filesConfig.AllowedExtensions = _selectedAllowedExtensions.ToList();
+            var saving = Tabs.ToDictionary(tab => tab, tab => SavedContent.Read(GetContent(tab)));
 
             // 保存所有配置
             Config.App = _appConfig.Copy();
             Config.Ai = _aiConfig.Copy();
-            Config.Files = _filesConfig.Copy();
-            Config.Log = _logConfig.Copy();
+            Config.Files = FilesForSave();
+            Config.Log = LogForSave();
             Config.Tasks = TasksForSave();
             Config.TagMatching = _tagMatchingConfig.Copy();
             Config.Search = _searchConfig.Copy();
             Config.Identification = _identificationConfig.Copy();
 
             await SettingsStore.SaveAsync();
+            foreach (var (tab, content) in saving) _saved[tab].RememberSaved(content);
             Snackbar.Add("所有配置保存成功", Severity.Success);
         }
         catch (Exception ex)
@@ -171,20 +212,7 @@ public partial class Settings : ComponentBase
 
         try
         {
-            _appConfig = Config.App.Copy();
-            _aiConfig = Config.Ai.Copy();
-            _filesConfig = Config.Files.Copy();
-            _logConfig = Config.Log.Copy();
-            _tasksConfig = Config.Tasks.Copy();
-            _tagMatchingConfig = Config.TagMatching.Copy();
-            _searchConfig = Config.Search.Copy();
-            _identificationConfig = Config.Identification.Copy();
-
-            _selectedLogTypes = _logConfig.LogTypes?.ToList() ?? new List<LogType>();
-            _selectedIgnoredFiles = _filesConfig.IgnoredFiles?.ToList() ?? new List<string>();
-            _selectedIgnoredPatterns = _filesConfig.IgnoredPatterns?.ToList() ?? new List<string>();
-            _selectedAllowedExtensions = _filesConfig.AllowedExtensions?.ToList() ?? new List<string>();
-
+            ReadConfig();
             Snackbar.Add("所有配置已重置", Severity.Info);
         }
         catch (Exception ex)
@@ -211,25 +239,20 @@ public partial class Settings : ComponentBase
 
         try
         {
+            var saving = SavedContent.Read(GetContent(tabName));
             switch (tabName.ToLower())
             {
                 case "app":
                     Config.App = _appConfig.Copy();
                     break;
                 case "log":
-                    // 同步多选状态回配置
-                    _logConfig.LogTypes = _selectedLogTypes;
-                    Config.Log = _logConfig.Copy();
+                    Config.Log = LogForSave();
                     break;
                 case "ai":
                     await SaveAiConfigWithSyncCheck();
                     return; // 已经在方法内处理了保存和提示
                 case "files":
-                    // 同步多选状态回配置
-                    _filesConfig.IgnoredFiles = _selectedIgnoredFiles.ToList();
-                    _filesConfig.IgnoredPatterns = _selectedIgnoredPatterns.ToList();
-                    _filesConfig.AllowedExtensions = _selectedAllowedExtensions.ToList();
-                    Config.Files = _filesConfig.Copy();
+                    Config.Files = FilesForSave();
                     break;
                 case "tasks":
                     // 定时任务配置已移至定时任务页面，这里只保存缓存清理等配置
@@ -249,6 +272,7 @@ public partial class Settings : ComponentBase
             }
 
             await SettingsStore.SaveAsync();
+            _saved[tabName].RememberSaved(saving);
             Snackbar.Add($"{_getTabDisplayName(tabName)}保存成功", Severity.Success);
         }
         catch (Exception ex)
@@ -262,6 +286,23 @@ public partial class Settings : ComponentBase
         }
     }
 
+    // 多选项单独绑定，保存时合进配置。
+    private LogConfig LogForSave()
+    {
+        var log = _logConfig.Copy();
+        log.LogTypes = _selectedLogTypes.ToList();
+        return log;
+    }
+
+    private FilesConfig FilesForSave()
+    {
+        var files = _filesConfig.Copy();
+        files.IgnoredFiles = _selectedIgnoredFiles.ToList();
+        files.IgnoredPatterns = _selectedIgnoredPatterns.ToList();
+        files.AllowedExtensions = _selectedAllowedExtensions.ToList();
+        return files;
+    }
+
     /// <summary>
     /// 任务设置的保存内容。定时任务列表在“定时任务”页面维护，这里的副本是打开设置页时读到的，
     /// 不能拿它覆盖之后在那个页面做的修改。
@@ -271,6 +312,14 @@ public partial class Settings : ComponentBase
         var tasks = _tasksConfig.Copy();
         tasks.ScheduledTasks = Config.Tasks.ScheduledTasks;
         return tasks;
+    }
+
+    private async Task SaveAiConfigAsync()
+    {
+        var saving = SavedContent.Read(GetContent("ai"));
+        Config.Ai = _aiConfig.Copy();
+        await SettingsStore.SaveAsync();
+        _saved["ai"].RememberSaved(saving);
     }
 
     /// <summary>
@@ -293,8 +342,7 @@ public partial class Settings : ComponentBase
             var newTagVectorEnable = _aiConfig.Vector?.Tag?.Enable ?? false;
 
             // 保存配置
-            Config.Ai = _aiConfig.Copy();
-            await SettingsStore.SaveAsync();
+            await SaveAiConfigAsync();
             Snackbar.Add("AI配置保存成功", Severity.Success);
 
             // 检测是否需要触发同步
@@ -620,8 +668,7 @@ public partial class Settings : ComponentBase
         try
         {
             // 仅保存AI配置用于测试，不保存全部配置
-            Config.Ai = _aiConfig.Copy();
-            await SettingsStore.SaveAsync();
+            await SaveAiConfigAsync();
 
             await OpenaiService.Init();
             var resp = await OpenaiService.Chat("hello")!;

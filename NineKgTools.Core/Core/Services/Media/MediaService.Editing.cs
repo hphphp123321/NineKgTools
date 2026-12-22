@@ -16,16 +16,21 @@ public sealed class MediaEdit
     public MediaBase Draft { get; }
     internal int Id { get; }
     private readonly string _original;
+    private readonly string _content;
     private readonly int[] _originalFavorites;
 
+    /// <summary>草稿里有还没保存的修改。收藏单独看 <see cref="FavoritesChanged"/>，相关作品和入口文件是即时保存的，都不算在内。</summary>
+    public bool HasChanges => _content != MediaFields.Fingerprint(Draft);
+
     // Web 收藏选择器即时写入，桌面端则允许在草稿里改收藏。未编辑时保留数据库中的最新值。
-    internal bool FavoritesChanged => !_originalFavorites.SequenceEqual(Draft.Favorites.Select(f => f.Id).Order());
+    public bool FavoritesChanged => !_originalFavorites.SequenceEqual(Draft.Favorites.Select(f => f.Id).Order());
 
     internal MediaEdit(EntityEntry<MediaBase> entry)
     {
         Draft = entry.Entity;
         Id = Draft.Id;
         _original = Snapshot(entry);
+        _content = MediaFields.Fingerprint(Draft);
         _originalFavorites = Draft.Favorites.Select(f => f.Id).Order().ToArray();
     }
 

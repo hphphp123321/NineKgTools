@@ -8,6 +8,8 @@ public partial class InfoEditor : ComponentBase
     [Parameter] public Dictionary<string, string> InfoDictionary { get; set; } = new();
     [Parameter] public EventCallback<Dictionary<string, string>> InfoDictionaryChanged { get; set; }
     [Parameter] public bool IsEditable { get; set; } = true;
+    /// <summary>输入框里的内容变了，还没有点确认。页面据此判断有没有未保存的修改。</summary>
+    [Parameter] public EventCallback InputChanged { get; set; }
 
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
 
@@ -19,6 +21,20 @@ public partial class InfoEditor : ComponentBase
     private string _tempKey = string.Empty;
     private string _tempValue = string.Empty;
 
+    /// <summary>有填了一半、还没点确认的内容。</summary>
+    public bool HasInput => (_isAddingNew && (_newKey.Length > 0 || _newValue.Length > 0)) ||
+        (_editingKey is { } key && (_tempKey != key || _tempValue != InfoDictionary.GetValueOrDefault(key)));
+
+    /// <summary>保存作品前把填了一半的内容收下。填得不对时返回 false，已经提示过原因。</summary>
+    public async Task<bool> CommitAsync()
+    {
+        if (_editingKey is { } key && !await SaveEditAsync(key)) return false;
+        if (!_isAddingNew) return true;
+        if (_newKey.Length > 0 || _newValue.Length > 0) return await AddAsync();
+        CancelAddNew();
+        return true;
+    }
+
     private void AddNewInfo()
     {
         _isAddingNew = true;
@@ -27,28 +43,26 @@ public partial class InfoEditor : ComponentBase
     }
 
 
-    private async Task ConfirmAddNew()
+    private Task ConfirmAddNew() => AddAsync();
+
+    private async Task<bool> AddAsync()
     {
         if (string.IsNullOrWhiteSpace(_newKey) || string.IsNullOrWhiteSpace(_newValue))
         {
-            Snackbar.Add("键和值都不能为空", Severity.Warning);
-            return;
+            Snackbar.Add("扩展信息的键和值都不能为空", Severity.Warning);
+            return false;
         }
 
         if (InfoDictionary.ContainsKey(_newKey))
         {
-            Snackbar.Add("该键已存在", Severity.Warning);
-            return;
+            Snackbar.Add($"扩展信息里已经有“{_newKey}”", Severity.Warning);
+            return false;
         }
 
         InfoDictionary[_newKey] = _newValue;
         await InfoDictionaryChanged.InvokeAsync(InfoDictionary);
-        
-        _isAddingNew = false;
-        _newKey = string.Empty;
-        _newValue = string.Empty;
-        
-        Snackbar.Add($"已添加信息：{_newKey}", Severity.Success);
+        CancelAddNew();
+        return true;
     }
 
     private void CancelAddNew()
@@ -65,12 +79,14 @@ public partial class InfoEditor : ComponentBase
         _tempValue = value;
     }
 
-    private async Task SaveEdit(string originalKey)
+    private Task SaveEdit(string originalKey) => SaveEditAsync(originalKey);
+
+    private async Task<bool> SaveEditAsync(string originalKey)
     {
         if (string.IsNullOrWhiteSpace(_tempKey) || string.IsNullOrWhiteSpace(_tempValue))
         {
-            Snackbar.Add("键和值都不能为空", Severity.Warning);
-            return;
+            Snackbar.Add("扩展信息的键和值都不能为空", Severity.Warning);
+            return false;
         }
 
         // 如果键发生了变化，需要先删除原键，再添加新键
@@ -78,17 +94,16 @@ public partial class InfoEditor : ComponentBase
         {
             if (InfoDictionary.ContainsKey(_tempKey))
             {
-                Snackbar.Add("该键已存在", Severity.Warning);
-                return;
+                Snackbar.Add($"扩展信息里已经有“{_tempKey}”", Severity.Warning);
+                return false;
             }
             InfoDictionary.Remove(originalKey);
         }
 
         InfoDictionary[_tempKey] = _tempValue;
         await InfoDictionaryChanged.InvokeAsync(InfoDictionary);
-        
         CancelEdit();
-        Snackbar.Add($"已更新信息：{_tempKey}", Severity.Success);
+        return true;
     }
 
     private void CancelEdit()
@@ -102,7 +117,6 @@ public partial class InfoEditor : ComponentBase
     {
         InfoDictionary.Remove(key);
         await InfoDictionaryChanged.InvokeAsync(InfoDictionary);
-        Snackbar.Add($"已删除信息：{key}", Severity.Info);
     }
 
     private string FormatDuration(int seconds)

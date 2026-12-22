@@ -12,6 +12,9 @@ public abstract partial class PageViewModelBase : ObservableObject
     /// <summary>页面标题，显示在主窗口或 NavigationView 选中态</summary>
     public abstract string Title { get; }
 
+    /// <summary>改过还没有保存的内容叫什么，没有时为 null。会丢掉它的操作要先问一句。</summary>
+    public virtual string? UnsavedChanges => null;
+
     /// <summary>导航进入时调用。默认空实现，子类按需 override。</summary>
     public virtual Task OnEnterAsync() => Task.CompletedTask;
 

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
+using NineKgTools.Components.Common;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Tags;
@@ -20,6 +21,8 @@ public partial class TagPage : ComponentBase
     private Tag? _tag;
     private bool _isLoading = true;
     private bool _saveProcessing = false;
+    private readonly SavedContent _saved = new();
+    private object GetContent() => new { _tag!.Name, Description = _tag.Description ?? "" };
 
     // 初始查询参数（用于MediaShownView）
     private MediaQueryParameters _initialParams = new();
@@ -48,6 +51,8 @@ public partial class TagPage : ComponentBase
             }
             else
             {
+                _saved.Remember(GetContent());
+
                 // 设置初始查询参数：筛选该标签的媒体
                 _initialParams = new MediaQueryParameters
                 {
@@ -87,7 +92,9 @@ public partial class TagPage : ComponentBase
             }
 
             // 更新标签信息
+            var saving = SavedContent.Read(GetContent());
             await TagService.RunAsync(service => service.UpdateTagAsync(_tag));
+            _saved.RememberSaved(saving);
 
             Snackbar.Add("标签保存成功", Severity.Success);
             Log.Information("标签 {TagName} 保存成功", _tag.Name);

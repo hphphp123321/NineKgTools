@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Components;
+﻿using System.Runtime.CompilerServices;
+using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Medias;
@@ -29,6 +30,13 @@ public partial class CreatorPage : ComponentBase
     private List<CreatorType> _types = new();
     private ImageSelection? _avatar;
     private List<MediaBase> _associatedMedias = new();
+
+    // 关联作品是选好就保存的，不算在内。头像只看有没有换过，不比较图片内容。
+    private readonly SavedContent _saved = new();
+    private object GetContent() => new
+    {
+        _aliasNames, _description, _descriptionTranslated, Types = _types.Order(), Avatar = _avatar == null ? 0 : RuntimeHelpers.GetHashCode(_avatar.Image)
+    };
 
     // MediaShownView 组件引用（用于刷新关联作品列表）
     private MediaShownView? _mediaShownView;
@@ -68,6 +76,7 @@ public partial class CreatorPage : ComponentBase
         _descriptionTranslated = creator.DescriptionTranslated ?? string.Empty;
         _types = creator.Types;
         _avatar = creator.Avatar is { } avatar ? new ImageSelection(avatar, avatar.GetImageUrl()) : null;
+        _saved.Remember(GetContent());
 
         // 加载关联媒体作品
         _associatedMedias = await CreatorService.RunAsync(service => service.GetCreatorMediasAsync(Id));

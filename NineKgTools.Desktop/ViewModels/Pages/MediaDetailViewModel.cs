@@ -1230,8 +1230,8 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         }
     }
 
-    /// <summary>SaveAsync 调用——按 media 类型把 per-role draft 写回 _media 各 sub-class 字段，
-    /// 然后调 SyncCreators() 把分散字段聚合到 _media.Creators（搜索/向量等其他逻辑用）。</summary>
+    /// <summary>按 media 类型把 per-role draft 写回 _media 各 sub-class 字段。
+    /// _media.Creators 由保存时按职责重新汇总，直接关联的创作者也会保留，这里不动。</summary>
     private void ApplyCreatorDraftsToMedia(MediaBase media)
     {
         switch (media)
@@ -1267,8 +1267,50 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
                 t.Author = _editingAuthors.FirstOrDefault();
                 break;
         }
-        // 把分散字段聚合到 MediaBase.Creators（保持 Web 端一致；搜索/向量等下游逻辑读这个）
-        media.SyncCreators();
+    }
+
+    /// <summary>把界面上改过的内容写进草稿。没有保存之前只在内存里，取消编辑会重新读取。</summary>
+    private void WriteDraft(MediaBase media)
+    {
+        media.Title = string.IsNullOrWhiteSpace(MediaTitle) ? media.Title : MediaTitle.Trim();
+        media.Summary = string.IsNullOrWhiteSpace(Summary) ? "暂无简介" : Summary.Trim();
+        // Description 不写——桌面端已取消该字段 UI，避免覆盖识别源 / Web 端编辑结果
+        media.Rating = Math.Clamp(Rating, 0f, 5f);
+
+        if (_editingCategory is not null) media.Category = _editingCategory;
+
+        // 草稿只包含本次选中的关系，保存时再按 ID 解析。
+        media.Tags.Clear();
+        foreach (var t in _editingTags) media.Tags.Add(t);
+
+        // 创作者按职责写回（per-role draft → media 各 sub-class 字段）
+        ApplyCreatorDraftsToMedia(media);
+
+        media.Favorites.Clear();
+        foreach (var f in _editingFavorites) media.Favorites.Add(f);
+
+        // 别名：List<string>，直接替换
+        media.AliasTitles = EditingAliases.ToList();
+
+        // AI 翻译字段：写回 db（用户可能在编辑时点过翻译）
+        media.SummaryTranslated = string.IsNullOrWhiteSpace(EditingSummaryTranslated)
+            ? null : EditingSummaryTranslated.Trim();
+
+        // 发售日期：DatePicker 返回 DateTimeOffset?，转 DateTime?
+        media.ReleaseDate = EditingReleaseDate?.DateTime;
+
+        media.Pictures = _editingPictures.ToList();
+    }
+
+    /// <summary>编辑后还没有保存时是作品标题。正在保存时不算，退出流程会等它写完。</summary>
+    public override string? UnsavedChanges
+    {
+        get
+        {
+            if (!IsEditMode || IsSaving || _edit is not { } edit) return null;
+            WriteDraft(edit.Draft);
+            return edit.HasChanges || edit.FavoritesChanged ? edit.Draft.Title : null;
+        }
     }
 
     /// <summary>EnterEdit 调用——按 media 类型把对应职责的 Creator 列表 copy 到对应 draft。
@@ -1327,35 +1369,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
         try
         {
-            _media.Title = string.IsNullOrWhiteSpace(MediaTitle) ? _media.Title : MediaTitle.Trim();
-            _media.Summary = string.IsNullOrWhiteSpace(Summary) ? "暂无简介" : Summary.Trim();
-            // _media.Description 不再写——桌面端已取消该字段 UI，避免覆盖识别源 / Web 端编辑结果
-            _media.Rating = Math.Clamp(Rating, 0f, 5f);
-
-            if (_editingCategory is not null) _media.Category = _editingCategory;
-
-            // 草稿只包含本次选中的关系，保存时再按 ID 解析。
-            _media.Tags.Clear();
-            foreach (var t in _editingTags) _media.Tags.Add(t);
-
-            // 创作者按职责写回（per-role draft → _media 各 sub-class 字段）
-            ApplyCreatorDraftsToMedia(_media);
-
-            _media.Favorites.Clear();
-            foreach (var f in _editingFavorites) _media.Favorites.Add(f);
-
-            // 别名：List<string>，直接替换
-            _media.AliasTitles = EditingAliases.ToList();
-
-            // AI 翻译字段：写回 db（用户可能在编辑时点过翻译）
-            _media.SummaryTranslated = string.IsNullOrWhiteSpace(EditingSummaryTranslated)
-                ? null : EditingSummaryTranslated.Trim();
-            // _media.DescriptionTranslated 不再写——同上，桌面端已不维护 description
-
-            // 发售日期：DatePicker 返回 DateTimeOffset?，转 DateTime?
-            _media.ReleaseDate = EditingReleaseDate?.DateTime;
-
-            _media.Pictures = _editingPictures.ToList();
+            WriteDraft(edit.Draft);
             var saved = await _writer.SaveEditAsync(edit);
             Log.Information("MediaDetail 保存成功：mediaId={Id}, title={Title}", saved.Draft.Id, saved.Draft.Title);
             if (_media?.Id != saved.Draft.Id) return; // 等保存时这个窗口已经换成另一部作品

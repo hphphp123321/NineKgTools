@@ -55,12 +55,15 @@ public sealed class WindowManager
         }
     }
 
+    /// <summary>有没保存的修改的窗口。</summary>
+    internal MediaDetailWindow[] Unsaved => _openWindows.Values.Where(w => w.UnsavedChanges != null).ToArray();
+
     /// <summary>主窗关闭时调用，清理所有子窗</summary>
     public void CloseAll()
     {
         foreach (var w in _openWindows.Values.ToList())
         {
-            try { w.Close(); }
+            try { w.CloseNow(); }
             catch (Exception ex) { Log.Warning(ex, "关闭子窗失败"); }
         }
         _openWindows.Clear();

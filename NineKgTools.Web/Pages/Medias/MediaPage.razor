@@ -81,7 +81,8 @@ else if (_media == null)
 }
 else
 {
-    <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4 fade-in">
+    <UnsavedChangesGuard Unsaved="@(() => HasUnsavedChanges ? "作品资料" : null)"/>
+    <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4 fade-in" data-unsaved-guard="@(_isEditMode ? "" : null)">
         <!-- 页面标题（吸顶） -->
         <div class="media-header-sticky">
         <MudGrid>
@@ -883,7 +884,8 @@ else
                                 break;
                         }
                         
-                        <InfoEditor InfoDictionary="_media.Infos" InfoDictionaryChanged="OnInfosChanged" IsEditable="_isEditMode" />
+                        <InfoEditor @ref="_infoEditor" InfoDictionary="_media.Infos" InfoDictionaryChanged="OnInfosChanged"
+                                    InputChanged="StateHasChanged" IsEditable="_isEditMode" />
                         </div>
                     </MudCollapse>
                 </MudPaper>
@@ -1000,7 +1002,8 @@ else
                                                DescriptionTranslated="@_media.DescriptionTranslated"
                                                DescriptionTranslatedChanged="OnDescriptionTranslatedChanged"
                                                OnTranslateRequested="TranslateDescription"
-                                               IsTranslating="_translating" />
+                                               IsTranslating="_translating"
+                                               IsEditable="_isEditMode" />
                         </div>
                     </MudCollapse>
                 </MudPaper>

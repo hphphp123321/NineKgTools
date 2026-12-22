@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Pages;
+using NineKgTools.Desktop.Views.Dialogs;
 
 namespace NineKgTools.Desktop.Views.Windows;
 
@@ -79,7 +80,41 @@ public partial class MediaDetailWindow : Window
     private void OnDeleteCompleted(object? sender, System.EventArgs e)
     {
         // 切回 UI 线程关窗（VM 的 Save/Delete 走 RelayCommand 已经在 UI 线程，但 InvokeAsync 兜底）
-        Avalonia.Threading.Dispatcher.UIThread.Post(Close);
+        Avalonia.Threading.Dispatcher.UIThread.Post(CloseNow);
+    }
+
+    private bool _discard;
+    private Task<bool>? _asking;
+
+    internal string? UnsavedChanges => _subscribedVm?.UnsavedChanges;
+
+    /// <summary>直接关闭，不询问没保存的修改。</summary>
+    internal void CloseNow()
+    {
+        _discard = true;
+        Close();
+    }
+
+    protected override async void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        // 退出程序时由退出流程统一询问，见 App。
+        if (e.Cancel || _discard || e.CloseReason != WindowCloseReason.WindowClosing || UnsavedChanges is not { } title) return;
+        e.Cancel = true;
+        if (_asking != null) return; // 询问期间又点了一次关闭
+        try
+        {
+            _asking = UnsavedChangesDialog.ConfirmAsync(this, [title]);
+            if (await _asking) CloseNow();
+        }
+        catch (System.Exception ex)
+        {
+            Serilog.Log.Error(ex, "关闭详情窗口前的询问失败");
+        }
+        finally
+        {
+            _asking = null;
+        }
     }
 
     /// <summary>Window 关闭时显式调 VM.OnLeaveAsync 让它取消 Singleton 服务订阅

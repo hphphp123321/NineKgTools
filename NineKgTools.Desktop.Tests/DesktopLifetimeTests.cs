@@ -488,7 +488,14 @@ public partial class DesktopLifetimeTests(DesktopSession desktop) : IClassFixtur
         Assert.False(((MediaDetailViewModel)first.DataContext!).UseGlassBackground);
         Assert.True(page.UseGlassBackground);
         preferences.SetUseGlassBackground(false);
-        await navigation.NavigateBackAsync();
+        string[] asked = [];
+        navigation.ConfirmDiscard = titles =>
+        {
+            asked = [.. titles];
+            return Task.FromResult(true);
+        };
+        await navigation.NavigateBackAsync(); // 返回会丢掉主窗草稿，先问过才离开
+        Assert.Equal(["主窗草稿"], asked);
         Assert.Same(favorites, navigation.CurrentPage);
         Assert.Same(selected, favorites.SelectedFavorite);
 

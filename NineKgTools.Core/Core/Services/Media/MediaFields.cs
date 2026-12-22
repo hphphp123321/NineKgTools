@@ -35,7 +35,7 @@ internal static partial class MediaFields
 
     private static readonly Field[] All =
     [
-        new("Title", "标题", m => m.Title, m => m.Title),
+        new("Title", "标题", m => Filled(m.Title), m => m.Title),
         new("Category", "类型", m => m.Category.Id, m => $"{m.Category.TopCategory.GetCnName()} · {m.Category.Name}"),
         new("AliasTitles", "别名", m => m.AliasTitles.Count == 0 ? null : m.AliasTitles, m => string.Join("、", m.AliasTitles)),
         new("Circle", "社团", m => m.Circle?.Id, m => m.Circle?.Name ?? ""),
@@ -66,7 +66,7 @@ internal static partial class MediaFields
         {
             foreach (var field in All)
                 if (Digest(field.Stored(saved)) is { } digest) values[field.Key] = digest;
-            values["Title"] = Digest(title)!;
+            values["Title"] = Digest(Filled(title))!;
         }
         return JsonSerializer.Serialize(values);
     }
@@ -100,6 +100,10 @@ internal static partial class MediaFields
         return changes.OrderByDescending(c => c.IsEdited).ToList();
     }
 
+    /// <summary>编辑界面上可以修改的全部内容。入库日期不随作品替换，但可以修改，也算在内。</summary>
+    internal static string Fingerprint(MediaBase media) =>
+        Digest(All.Select(field => field.Stored(media)).Append(media.StoreDate?.Ticks).ToArray())!;
+
     private static Dictionary<string, string>? Read(string? recorded)
     {
         if (recorded == null) return null;
@@ -110,8 +114,9 @@ internal static partial class MediaFields
     private static string? Digest(object? value) =>
         value == null ? null : Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)))[..16];
 
+    // 首尾的空白和占位文字不算内容。
     private static string? Filled(string? text, string? placeholder = null) =>
-        string.IsNullOrWhiteSpace(text) || text == placeholder ? null : text;
+        text?.Trim() is { Length: > 0 } filled && filled != placeholder ? filled : null;
 
     private static string Plain(string? html) =>
         html == null ? "" : Blank().Replace(WebUtility.HtmlDecode(Markup().Replace(html, " ")), " ").Trim();

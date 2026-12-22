@@ -216,9 +216,9 @@ public partial class DesktopLifetimeTests
                 await WaitUntilAsync(() => page.MediaTitle == "月下旅馆 II" && !page.IsLoading, ct);
 
                 // 编辑中不能替换，完成后会重新读取，没保存的内容会丢。
-                page.IsEditMode = true;
+                page.EnterEditCommand.Execute(null);
                 await page.ReplaceWorkCommand.ExecuteAsync(window.Content);
-                page.IsEditMode = false;
+                await page.CancelEditCommand.ExecuteAsync(null);
 
                 var action = page.ReplaceWorkCommand.ExecuteAsync(window.Content);
                 var (picker, panel) = await WaitForAsync<WorkSearchPanel>(window, action, ct);

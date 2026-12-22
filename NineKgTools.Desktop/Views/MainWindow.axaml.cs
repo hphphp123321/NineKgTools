@@ -22,6 +22,9 @@ public partial class MainWindow : Window
     /// </summary>
     private bool _suppressSelectionChanged;
 
+    /// <summary>当前页面对应的侧栏项。详情等不在侧栏里的页面沿用打开它的那一项。</summary>
+    private object? _currentItem;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -73,6 +76,7 @@ public partial class MainWindow : Window
             }
 
             if (target is null) return;
+            _currentItem = target;
             if (ReferenceEquals(NavView.SelectedItem, target)) return;
 
             _suppressSelectionChanged = true;
@@ -253,7 +257,11 @@ public partial class MainWindow : Window
 
         try
         {
-            await vm.NavigateAsync(targetType);
+            if (await vm.NavigateAsync(targetType)) return;
+            // 用户选择继续编辑，侧栏也要退回原来的那一项，否则再点同一项没有反应。
+            _suppressSelectionChanged = true;
+            try { NavView.SelectedItem = _currentItem; }
+            finally { _suppressSelectionChanged = false; }
         }
         catch (Exception ex)
         {
