@@ -1,5 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using NineKgTools.Core.Models.Identification;
 
 namespace NineKgTools.Core.DbContexts;
 
@@ -10,7 +12,10 @@ namespace NineKgTools.Core.DbContexts;
 internal static class JsonColumns
 {
     // 库里保留可读的中日文，不转成 \uXXXX。
-    private static readonly JsonSerializerOptions Options = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
 
     public static string Write(IEnumerable<string> values) => JsonSerializer.Serialize(values, Options);
 
@@ -18,6 +23,15 @@ internal static class JsonColumns
         Write(links.Select(uri => uri.IsAbsoluteUri ? uri.AbsoluteUri : uri.OriginalString));
 
     public static string Write(Dictionary<string, string> values) => JsonSerializer.Serialize(values, Options);
+
+    public static string Write(IReadOnlyList<SiteFailure> failures) => JsonSerializer.Serialize(failures, Options);
+
+    /// <summary>读不出具体原因时仍按失败处理，来源会在下次扫描时再试。</summary>
+    public static IReadOnlyList<SiteFailure> ReadSiteFailures(string json)
+    {
+        try { return JsonSerializer.Deserialize<List<SiteFailure>>(json, Options) ?? []; }
+        catch (JsonException) { return []; }
+    }
 
     public static List<string> ReadStrings(string? json)
     {

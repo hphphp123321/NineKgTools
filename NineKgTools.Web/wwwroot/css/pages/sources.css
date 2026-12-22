@@ -500,6 +500,39 @@
     color: rgb(var(--mud-palette-warning-rgb));
 }
 
+/* 站点没能答复时的提示：说明在左，按钮在右，窄屏时按钮换到下一行 */
+.pending-outage .mud-alert-message {
+    flex: 1;
+}
+
+.pending-outage__body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-md) var(--spacing-xl);
+}
+
+.pending-outage__body > :first-child {
+    flex: 1 1 20rem;
+    min-width: 0;
+}
+
+.pending-outage__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing-sm);
+}
+
+.pending-reason {
+    color: var(--mud-palette-text-secondary);
+    font-size: var(--font-size-sm);
+}
+
+.pending-reason--outage {
+    color: var(--mud-palette-warning);
+}
+
 .pending-filter-summary {
     padding: var(--spacing-md) var(--spacing-xl) 0;
     font-size: var(--font-size-sm);

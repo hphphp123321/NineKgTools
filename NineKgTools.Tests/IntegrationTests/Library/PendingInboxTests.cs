@@ -57,7 +57,7 @@ public class PendingInboxTests : LibraryFixture
         Assert.DoesNotContain(inbox.Issues, i => Path.GetFileName(i.FullPath) == "7.mp3");
         Assert.Equal(13, inbox.Issues.Select(i => i.SourceId).Distinct().Count());
         Assert.Equal(4, inbox.Issues.Count(i => i.MediaId != null && i.PendingId != null));
-        Assert.Equal(new InboxCounts(1, 1, 13), await Pending.RunAsync(s => s.GetInboxCountsAsync()));
+        Assert.Equal(new InboxCounts(1, 1, 13, 0), await Pending.RunAsync(s => s.GetInboxCountsAsync()));
         Assert.Equal(1, await Pending.RunAsync(s => s.CountAsync()));
         var candidates = await Use<SourceService>().RunAsync(s => s.GetUnidentifiedAsync());
         Assert.Equal(inbox.Unidentified.Single().Id, Assert.Single(candidates).Id);
@@ -92,7 +92,7 @@ public class PendingInboxTests : LibraryFixture
         });
         var inbox = await LoadAsync();
         Assert.Equal(good.Source.Id, Assert.Single(inbox.Drafts).Source.Id);
-        Assert.Equal(new InboxCounts(0, 1, 2), await Pending.RunAsync(s => s.GetInboxCountsAsync()));
+        Assert.Equal(new InboxCounts(0, 1, 2, 0), await Pending.RunAsync(s => s.GetInboxCountsAsync()));
         Assert.Equal(2, inbox.Issues.Count);
         Assert.Null(Assert.Single(inbox.Issues, i => i.SourceId == 8888).FullPath);
         Assert.All(inbox.Issues, issue =>

@@ -51,6 +51,15 @@ public partial class SettingsViewModel : PageViewModelBase
     public bool IsGroupLog => SelectedGroup == SettingsGroup.Log;
     public bool IsGroupApplication => SelectedGroup == SettingsGroup.Application;
 
+    // ========== 应用 - 代理 ==========
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasProxyAddressError))]
+    private string _proxyAddress = "";
+    [ObservableProperty] private string _proxyUser = "";
+    [ObservableProperty] private string _proxyPassword = "";
+    public bool HasProxyAddressError => !string.IsNullOrWhiteSpace(ProxyAddress) && !ProxyConfig.IsValidAddress(ProxyAddress);
+    public string ProxyAddressError => $"{ProxyConfig.AddressHint}。写完整后才会生效。";
+
     // ========== 通用 - 主题 ==========
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsThemeSystem))]
@@ -269,6 +278,11 @@ public partial class SettingsViewModel : PageViewModelBase
             SearchMaxConcurrent = _config.Search?.MaxConcurrentSearches ?? 10;
             SearchTimeoutSeconds = _config.Search?.SearchTimeoutSeconds ?? 30;
             SearchDefaultMinRelevance = _config.Search?.DefaultMinRelevanceScore ?? 0.3;
+
+            // 代理
+            ProxyAddress = _config.App?.Proxy?.ProxyAddr ?? "";
+            ProxyUser = _config.App?.Proxy?.ProxyUser ?? "";
+            ProxyPassword = _config.App?.Proxy?.ProxyPassword ?? "";
 
             // 日志
             LogLevelChoice = (_config.Log?.LogLevel ?? LogEventLevel.Information).ToString();
@@ -572,6 +586,28 @@ public partial class SettingsViewModel : PageViewModelBase
     {
         if (_suppressSave) return;
         _preferences.SetUseGlassBackground(value);
+    }
+
+    partial void OnProxyAddressChanged(string value)
+    {
+        // 还没写完整的地址不生效，否则输入过程中正在进行的识别会全部失败。
+        if (_suppressSave || HasProxyAddressError) return;
+        (_config.App.Proxy ??= new ProxyConfig()).ProxyAddr = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        DebouncedSave();
+    }
+
+    partial void OnProxyUserChanged(string value)
+    {
+        if (_suppressSave) return;
+        (_config.App.Proxy ??= new ProxyConfig()).ProxyUser = string.IsNullOrEmpty(value) ? null : value;
+        DebouncedSave();
+    }
+
+    partial void OnProxyPasswordChanged(string value)
+    {
+        if (_suppressSave) return;
+        (_config.App.Proxy ??= new ProxyConfig()).ProxyPassword = string.IsNullOrEmpty(value) ? null : value;
+        DebouncedSave();
     }
 
     partial void OnMaxConcurrentIdentificationTasksChanged(int value)

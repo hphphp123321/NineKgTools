@@ -537,6 +537,9 @@ namespace NineKgTools.Core.DbContexts.Migrations
                     b.Property<int>("PossibleTopCategory")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("SiteFailures")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.HasIndex("FullPath")

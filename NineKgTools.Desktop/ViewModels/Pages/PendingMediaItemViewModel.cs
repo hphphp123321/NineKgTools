@@ -1,6 +1,7 @@
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Media;
@@ -68,9 +69,25 @@ public partial class PendingMediaItemViewModel : ObservableObject
     public Geometry? CategoryIcon => TopCategoryStyles.ResolveIconGeometry(TopCategory);
     public string CategoryDisplayName => TopCategoryStyles.DisplayName(TopCategory);
 
+    /// <summary>待识别 Tab：没有结果的原因。</summary>
+    public bool IsOutage => !IsRetrying && Source.SiteFailures != null;
+    public string ReasonText => IsRetrying ? "正在重新识别"
+        : Source.SiteFailures is { } failures ? SiteFailure.Summarize(failures) : "没有匹配结果";
+
+    /// <summary>已经重新排队，还没有结果。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsOutage))]
+    [NotifyPropertyChangedFor(nameof(ReasonText))]
+    private bool _isRetrying;
+
     /// <summary>选中状态（多选批量操作）</summary>
     [ObservableProperty]
     private bool _isSelected;
+
+    /// <summary>两次加载得到的是同一条记录，内容也没有变过。</summary>
+    public bool IsSameAs(PendingMediaItemViewModel other) => Draft != null
+        ? other.Draft != null && Draft.IsSameVersion(other.Draft)
+        : other.Draft == null && SourceId == other.SourceId && FullPath == other.FullPath;
 
     public PendingMediaItemViewModel(MediaSource source) => Source = source;
 

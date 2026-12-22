@@ -4,6 +4,7 @@
 @using NineKgTools.Components.Common
 @using NineKgTools.Components.Medias
 @using NineKgTools.Core.Models.Categories
+@using NineKgTools.Core.Models.Identification
 @using NineKgTools.Core.Models.Media
 @using NineKgTools.Core.Models.Media.Source
 @using NineKgTools.Core.Services.Media
@@ -44,6 +45,43 @@
                 </Actions>
             </PageHeader>
         </MudItem>
+
+        @if (ToRetry is { Length: > 0 } failed)
+        {
+            <MudItem xs="12">
+                <MudAlert Severity="Severity.Warning" Icon="@Icons.Material.Filled.CloudOff" Class="pending-outage" role="alert">
+                    <div class="pending-outage__body">
+                        <div>
+                            <strong>@failed.Length 个作品没能识别</strong>
+                            <div>@SiteFailure.Describe(failed.SelectMany(s => s.SiteFailures!))解决后点“全部重试”，下次启动时也会自动再试。</div>
+                        </div>
+                        <div class="pending-outage__actions">
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                                       StartIcon="@Icons.Material.Filled.Refresh"
+                                       Disabled="@(_isBatchProcessing || _isLoading)"
+                                       OnClick="RetryFailedAsync">
+                                全部重试
+                            </MudButton>
+                            <MudButton Variant="Variant.Outlined" Color="Color.Inherit"
+                                       StartIcon="@Icons.Material.Filled.VpnLock"
+                                       Href="/settings">
+                                设置代理
+                            </MudButton>
+                        </div>
+                    </div>
+                </MudAlert>
+            </MudItem>
+        }
+
+        @if (!_activity.IsIdle)
+        {
+            <MudItem xs="12">
+                <MudAlert Severity="Severity.Info" Icon="@Icons.Material.Filled.HourglassTop" role="status">
+                    @_activity.Describe()
+                    <MudLink Href="/tasks" Class="ml-1">查看任务</MudLink>
+                </MudAlert>
+            </MudItem>
+        }
 
         @if (_issues.Count > 0)
         {
@@ -345,11 +383,32 @@
                                     清除筛选
                                 </MudButton>
                             }
+                            else if (!_activity.IsIdle)
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.HourglassTop" Color="Color.Info" Class="pending-empty-icon"/>
+                                <MudText Typo="Typo.h5" Class="pending-empty-title">还在识别</MudText>
+                                <MudText Typo="Typo.body2" Class="pending-empty-body">没识别成的和需要你确认的会出现在这里。</MudText>
+                            }
+                            else if (_nothingImported)
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.CreateNewFolder" Color="Color.Primary" Class="pending-empty-icon"/>
+                                <MudText Typo="Typo.h5" Class="pending-empty-title">还没有导入过作品</MudText>
+                                <MudText Typo="Typo.body2" Class="pending-empty-body">
+                                    先选一个文件夹。没识别成的作品会留在这里，并写明原因。
+                                </MudText>
+                                <MudButton Href="/sources?add=true"
+                                           Variant="Variant.Filled"
+                                           Color="Color.Primary"
+                                           StartIcon="@Icons.Material.Filled.CreateNewFolder"
+                                           Class="mt-4">
+                                    导入文件夹
+                                </MudButton>
+                            }
                             else if (IsUnidentifiedTab)
                             {
                                 <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" Class="pending-empty-icon"/>
                                 <MudText Typo="Typo.h5" Class="pending-empty-title">没有待识别的媒体源</MudText>
-                                <MudText Typo="Typo.body2" Class="pending-empty-body">所有媒体源都已被识别过</MudText>
+                                <MudText Typo="Typo.body2" Class="pending-empty-body">扫描到的作品都有识别结果了</MudText>
                             }
                             else
                             {
@@ -423,6 +482,22 @@
                                         @GetDirectoryPath(context.Item.FullPath)
                                     </MudText>
                                 </MudTooltip>
+                            </CellTemplate>
+                        </TemplateColumn>
+                        <TemplateColumn Title="原因" Sortable="true" SortBy="@(x => x.SiteFailures == null)">
+                            <CellTemplate>
+                                @if (_retrying.Contains(context.Item.Id))
+                                {
+                                    <span class="pending-reason">正在重新识别</span>
+                                }
+                                else if (context.Item.SiteFailures is { } failures)
+                                {
+                                    <span class="pending-reason pending-reason--outage">@SiteFailure.Summarize(failures)</span>
+                                }
+                                else
+                                {
+                                    <span class="pending-reason">没有匹配结果</span>
+                                }
                             </CellTemplate>
                         </TemplateColumn>
                         <TemplateColumn Title="操作" Sortable="false">

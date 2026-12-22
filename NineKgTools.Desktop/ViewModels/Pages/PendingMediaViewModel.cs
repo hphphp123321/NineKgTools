@@ -1,10 +1,13 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Avalonia;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
@@ -20,8 +23,43 @@ public partial class PendingMediaViewModel : PageViewModelBase
     private readonly DesktopMediaWriter _writer;
     private readonly IdentificationFlowService _identificationFlow;
     private readonly ManualAddMediaHelper _manualAdd;
+    private readonly TaskProgressService _progress;
+    private readonly NavigationService _navigation;
+
+    // 后台还在进行的识别。识别完的作品会离开列表，没识别成的会补上原因，所以跟着刷新。
+    private IdentificationActivity _loadedAt;
+    private DateTime _lastLoad;
+    private DispatcherTimer? _activityTimer;
+    private readonly HashSet<int> _retrying = [];
 
     public override string Title => "待处理";
+
+    /// <summary>还有识别在进行时的说明，没有时为空。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsIdentifying))]
+    [NotifyPropertyChangedFor(nameof(IdentifyEmptyTitle))]
+    [NotifyPropertyChangedFor(nameof(IdentifyEmptyText))]
+    private string? _activityText;
+    public bool IsIdentifying => ActivityText != null;
+
+    /// <summary>因为站点没能答复而没识别成、也还没有重新排队的来源。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasOutage))]
+    [NotifyPropertyChangedFor(nameof(OutageTitle))]
+    [NotifyPropertyChangedFor(nameof(OutageText))]
+    private IReadOnlyList<PendingMediaItemViewModel> _outages = [];
+    public bool HasOutage => Outages.Count > 0;
+    public string OutageTitle => $"{Outages.Count} 个作品没能识别";
+    public string OutageText =>
+        SiteFailure.Describe(Outages.SelectMany(row => row.Source.SiteFailures!)) + "解决后点“全部重试”，下次启动时也会自动再试。";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IdentifyEmptyTitle))]
+    [NotifyPropertyChangedFor(nameof(IdentifyEmptyText))]
+    private bool _nothingImported;
+    public string IdentifyEmptyTitle => IsIdentifying ? "还在识别" : NothingImported ? "还没有导入过作品" : "没有待识别的媒体源";
+    public string IdentifyEmptyText => IsIdentifying ? "没识别成的和需要你确认的会出现在这里。"
+        : NothingImported ? "先到媒体源页面添加文件夹。没识别成的作品会留在这里，并写明原因。" : "扫描到的作品都有识别结果了。";
 
     [ObservableProperty]
     private ObservableCollection<PendingMediaItemViewModel> _pendingIdentifyItems = new();
@@ -84,8 +122,12 @@ public partial class PendingMediaViewModel : PageViewModelBase
         ScopedOperation<PendingIdentificationService> pendingService,
         DesktopMediaWriter writer,
         IdentificationFlowService identificationFlow,
-        ManualAddMediaHelper manualAdd)
+        ManualAddMediaHelper manualAdd,
+        TaskProgressService progress,
+        NavigationService navigation)
     {
+        _progress = progress;
+        _navigation = navigation;
         _batches = batches;
         _sourceService = sourceService;
         _pendingService = pendingService;
@@ -94,23 +136,74 @@ public partial class PendingMediaViewModel : PageViewModelBase
         _manualAdd = manualAdd;
     }
 
-    public override Task OnEnterAsync() => RefreshAsync();
+    public override async Task OnEnterAsync()
+    {
+        await RefreshAsync();
+        await OnResumeAsync();
+    }
+
+    public override Task OnResumeAsync()
+    {
+        _activityTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        _activityTimer.Tick += (_, _) => _ = FollowActivityAsync();
+        _activityTimer.Start();
+        return Task.CompletedTask;
+    }
+
+    public override Task OnLeaveAsync()
+    {
+        _activityTimer?.Stop();
+        _activityTimer = null;
+        return Task.CompletedTask;
+    }
+
+    private IdentificationActivity ReadActivity()
+    {
+        var activity = _progress.GetIdentificationActivity();
+        ActivityText = activity.IsIdle ? null : activity.Describe();
+        return activity;
+    }
+
+    /// <summary>识别有进展时更新列表。整批还没做完时隔一段时间更新一次，大批导入不会反复读取全部待处理项。</summary>
+    internal async Task FollowActivityAsync()
+    {
+        var activity = ReadActivity();
+        if (activity.IsIdle) _retrying.Clear();
+        if (activity.Finished != _loadedAt.Finished && !IsLoading &&
+            (activity.IsIdle || DateTime.UtcNow - _lastLoad > TimeSpan.FromSeconds(10)))
+            await LoadAsync(quiet: true);
+    }
 
     [RelayCommand]
-    private async Task RefreshAsync()
+    private Task RefreshAsync() => LoadAsync(quiet: false);
+
+    /// <param name="quiet">后台识别有进展时的更新：页面保持可用，也保留用户已经勾选的行。</param>
+    private async Task LoadAsync(bool quiet)
     {
         if (IsLoading) return;
-        IsLoading = true;
+        IsLoading = !quiet;
 
         try
         {
+            _loadedAt = ReadActivity();
+            _lastLoad = DateTime.UtcNow;
             var inbox = await _pendingService.RunAsync(service => service.LoadInboxAsync());
+            // 安静更新期间用户可能开始了批量操作，它结束后会自己刷新。
+            if (quiet && IsLoading) return;
+            var selected = !quiet ? [] : PendingIdentifyItems.Concat(PendingDatabaseItems).Where(row => row.IsSelected).ToArray();
             foreach (var row in PendingIdentifyItems.Concat(PendingDatabaseItems))
                 row.PropertyChanged -= RowChanged;
-            PendingIdentifyItems = new(inbox.Unidentified.Select(source => new PendingMediaItemViewModel(source)));
+            PendingIdentifyItems = new(inbox.Unidentified.Select(source =>
+                new PendingMediaItemViewModel(source) { IsRetrying = _retrying.Contains(source.Id) }));
             PendingDatabaseItems = new(inbox.Drafts.Select(draft => new PendingMediaItemViewModel(draft)));
             foreach (var row in PendingIdentifyItems.Concat(PendingDatabaseItems))
+            {
+                // 只保留内容没有变过的行，不能让一次批量操作处理用户没看过的新结果。
+                row.IsSelected = selected.Any(row.IsSameAs);
                 row.PropertyChanged += RowChanged;
+            }
+            Outages = PendingIdentifyItems.Where(row => row.IsOutage).ToArray();
+            NothingImported = inbox.NothingImported;
             PendingIdentifyCount = PendingIdentifyItems.Count;
             PendingDatabaseCount = PendingDatabaseItems.Count;
             ShowIdentifyEmpty = PendingIdentifyCount == 0;
@@ -125,9 +218,37 @@ public partial class PendingMediaViewModel : PageViewModelBase
         }
         finally
         {
-            IsLoading = false;
+            if (!quiet) IsLoading = false;
         }
     }
+
+    /// <summary>站点恢复后，把没识别成的来源全部重新排队。</summary>
+    [RelayCommand]
+    private async Task RetryFailedAsync()
+    {
+        if (IsLoading || !HasOutage) return;
+        var rows = Outages;
+        IsLoading = true;
+        try
+        {
+            LastBatch = await _batches.QueueAsync(rows.Select(row => row.Source));
+            ReportExpanded = LastBatch.Failed > 0;
+            TrackQueued(LastBatch);
+        }
+        finally
+        {
+            IsLoading = false;
+            await RefreshAsync();
+        }
+    }
+
+    // 排队的作品在识别完之前仍在列表里，标出来，免得用户以为没有生效又点一次。
+    private void TrackQueued(PendingBatchResult batch) =>
+        _retrying.UnionWith(batch.Items.Where(item => item.Success).Select(item => item.SourceId));
+
+    [RelayCommand]
+    private Task OpenProxySettingsAsync() =>
+        _navigation.NavigateToAsync<SettingsViewModel>(page => page.SelectedGroup = SettingsGroup.Application);
 
     partial void OnSelectedTabIndexChanged(int value)
     {
@@ -193,6 +314,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
             };
             LastBatch = result;
             ReportExpanded = result.Failed > 0;
+            if (!pending && !destructive) TrackQueued(result);
         }
         finally
         {

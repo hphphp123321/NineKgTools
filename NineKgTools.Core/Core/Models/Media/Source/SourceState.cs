@@ -18,12 +18,14 @@ internal static class SourceStates
     {
         source.Identified = true;
         source.InDatabase = false;
+        source.SiteFailures = null;
     }
 
     public static void MarkImported(this MediaSource source)
     {
         source.Identified = true;
         source.InDatabase = true;
+        source.SiteFailures = null;
     }
 
     public static string DescribeConflict(this MediaSource source, bool hasMedia, bool hasPending)

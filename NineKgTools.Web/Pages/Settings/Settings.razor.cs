@@ -113,12 +113,20 @@ public partial class Settings : ComponentBase
 
     #region 保存和重置方法
 
+    // 地址不完整时每个站点都会连不上，保存前先拦住。
+    private bool CheckProxyAddress()
+    {
+        if (!_appConfig.Proxy.IsConfigured || ProxyConfig.IsValidAddress(_appConfig.Proxy.ProxyAddr)) return true;
+        Snackbar.Add($"没有保存。{ProxyConfig.AddressHint}", Severity.Warning);
+        return false;
+    }
+
     /// <summary>
     /// 保存全部配置
     /// </summary>
     private async Task _saveAllConfig()
     {
-        if (_saveProcessing) return;
+        if (_saveProcessing || !CheckProxyAddress()) return;
         _saveProcessing = true;
         Log.Debug("开始保存全部配置项");
 
@@ -197,6 +205,7 @@ public partial class Settings : ComponentBase
             Snackbar.Add("上一次保存还没有完成，请稍后再点一次保存", Severity.Warning);
             return;
         }
+        if (tabName == "app" && !CheckProxyAddress()) return;
         _tabSaveProcessing = true;
         Log.Debug("保存{TabName}配置", tabName);
 
@@ -456,9 +465,9 @@ public partial class Settings : ComponentBase
             return;
         }
 
-        if (!Uri.TryCreate(proxyAddr, UriKind.Absolute, out _))
+        if (!ProxyConfig.IsValidAddress(proxyAddr))
         {
-            Snackbar.Add("代理地址格式无效，请输入完整地址（如 http://127.0.0.1:7890）", Severity.Warning);
+            Snackbar.Add(ProxyConfig.AddressHint, Severity.Warning);
             return;
         }
 

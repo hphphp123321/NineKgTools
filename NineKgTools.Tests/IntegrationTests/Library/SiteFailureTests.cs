@@ -1,0 +1,256 @@
+using System.Net;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Models.Tasks;
+using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Source;
+using NineKgTools.Core.Services.Tasks;
+using NineKgTools.Core.Services.Tasks.IdentificationTasks;
+using NineKgTools.Core.Services.Tasks.Interfaces;
+using NineKgTools.Core.Services.Websites;
+
+namespace NineKgTools.Tests.IntegrationTests.Library;
+
+/// <summary>站点没能答复时，来源要留在待识别列表，写明原因，并在下次扫描或启动时再试。</summary>
+public class SiteFailureTests : LibraryFixture
+{
+    private readonly FakeSite _dlsite = new("DLsite"), _steam = new("Steam"), _bangumi = new("Bangumi");
+
+    private ScopedOperation<T> Use<T>() where T : notnull => Root.GetRequiredService<ScopedOperation<T>>();
+    private ScopedOperation<MediaDbContext> Database => Use<MediaDbContext>();
+    private UnifiedTaskService Tasks => Root.GetRequiredService<UnifiedTaskService>();
+    private TaskMetadataStore Metadata => Root.GetRequiredService<TaskMetadataStore>();
+    private Task<MediaSource> OnlySourceAsync() => Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+
+    private sealed class FakeSite(string name) : IWebsite
+    {
+        public WebsiteDefinition Definition { get; } = new(name, [TopCategory.Audio], EnabledByDefault: true);
+        public int Calls { get; private set; }
+        public Func<WorkMetadata?> Answer { get; set; } = () => null;
+
+        public async Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
+            CancellationToken ct = default)
+        {
+            Calls++;
+            await Task.Yield();
+            return Answer();
+        }
+    }
+
+    protected override void ConfigureServices(IServiceCollection services, Config config)
+    {
+        foreach (var site in new[] { _dlsite, _steam, _bangumi }) services.AddSingleton<IWebsite>(site);
+        config.Website.Priority.Audio = ["DLsite", "Steam", "Bangumi"];
+        config.Website.Priority.Unknown = [];
+        // 不等退避时间，由测试自己执行下一次尝试。
+        config.Tasks.RetryCount = 1;
+    }
+
+    private static WorkMetadata? Offline() => throw new HttpRequestException("Connection refused");
+
+    private void Disconnect()
+    {
+        foreach (var site in new[] { _dlsite, _steam, _bangumi }) site.Answer = Offline;
+    }
+
+    private Task<TaskResult> RunAsync(string path, bool routine = false) => Tasks.ExecuteTaskImmediatelyAsync(
+        new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), path, new IdentificationOptions())
+            { IsDiscovery = true, SkipKnownUnmatched = routine });
+
+    public static TheoryData<Exception, SiteProblem, string> Reasons => new()
+    {
+        { new HttpRequestException("Name or service not known"), SiteProblem.Unreachable, "连不上 DLsite，请检查网络或代理。" },
+        { new TimeoutException(), SiteProblem.Timeout, "DLsite 没有及时响应，请检查网络或代理。" },
+        { new TaskCanceledException(), SiteProblem.Timeout, "DLsite 没有及时响应，请检查网络或代理。" },
+        { new HttpRequestException("", null, HttpStatusCode.Unauthorized), SiteProblem.Rejected, "DLsite 没有通过身份验证（401），请检查站点设置里的密钥。" },
+        { new HttpRequestException("", null, HttpStatusCode.Forbidden), SiteProblem.Rejected, "DLsite 拒绝了请求（403），请检查代理和站点设置。" },
+        { new HttpRequestException("", null, HttpStatusCode.TooManyRequests), SiteProblem.Rejected, "DLsite 限制了请求次数（429），请过一会儿再试。" },
+        { new HttpRequestException("", null, HttpStatusCode.BadGateway), SiteProblem.Rejected, "DLsite 暂时出错（502），请过一会儿再试。" },
+        { new JsonException("secret payload"), SiteProblem.Unreadable, "DLsite 返回的内容读不懂，可能被代理或登录页拦截。" },
+        { new InvalidOperationException("secret detail"), SiteProblem.Internal, "处理 DLsite 的资料时出错，详情见日志。" }
+    };
+
+    [Theory]
+    [MemberData(nameof(Reasons))]
+    public void EveryKindOfFailure_IsExplainedWithoutTheRawError(Exception error, SiteProblem problem, string text)
+    {
+        var failure = SiteFailure.From("DLsite", error);
+        Assert.Equal(problem, failure.Problem);
+        Assert.Equal(text, SiteFailure.Describe([failure]));
+    }
+
+    [Fact]
+    public void Description_GroupsSitesByReasonAndListsTheCommonOneFirst()
+    {
+        SiteFailure[] all =
+        [
+            new("Steam", SiteProblem.Rejected, 503), new("DLsite", SiteProblem.Unreachable),
+            new("Bangumi", SiteProblem.Unreachable), new("DLsite", SiteProblem.Unreachable)
+        ];
+        Assert.Equal("连不上 DLsite、Bangumi，请检查网络或代理；Steam 暂时出错（503），请过一会儿再试。", SiteFailure.Describe(all));
+        Assert.Equal("连不上 DLsite、Bangumi；Steam 暂时出错（503）", SiteFailure.Summarize(all));
+    }
+
+    [Fact]
+    public async Task AllSitesOffline_SourceStaysWithEverySiteNamedAndIsClearedOnceItSucceeds()
+    {
+        Disconnect();
+        var path = Source("offline.mp3").FullPath;
+        var result = await RunAsync(path);
+        Assert.False(result.Success);
+        Assert.Equal("连不上 DLsite、Steam、Bangumi，请检查网络或代理。", result.ErrorMessage);
+        Assert.Equal(["DLsite", "Steam", "Bangumi"], (await OnlySourceAsync()).SiteFailures!.Select(f => f.Site));
+        var counts = await Use<PendingIdentificationService>().RunAsync(s => s.GetInboxCountsAsync());
+        Assert.Equal(new InboxCounts(Unidentified: 1, Pending: 0, NeedsReview: 0, Failed: 1), counts);
+
+        _dlsite.Answer = () => AudioWork("Album", "1") with { Website = "DLsite" };
+        Assert.True((await RunAsync(path)).Success);
+        var saved = await OnlySourceAsync();
+        Assert.True(saved.InDatabase);
+        Assert.Null(saved.SiteFailures);
+    }
+
+    [Fact]
+    public async Task OneSiteOffline_IsNotReportedAsNoMatch()
+    {
+        _steam.Answer = Offline;
+        var result = await RunAsync(Source("partly.mp3").FullPath);
+        Assert.Equal("SitesFailed", result.ResultData!["outcome"]);
+        Assert.Equal(1, _bangumi.Calls);
+        Assert.Equal("Steam", Assert.Single((await OnlySourceAsync()).SiteFailures!).Site);
+    }
+
+    [Fact]
+    public async Task RoutineScan_RetriesOutagesButNotSourcesThatHadNoMatch()
+    {
+        Disconnect();
+        var path = Source("routine.mp3").FullPath;
+        await RunAsync(path, routine: true);
+        await RunAsync(path, routine: true);
+        Assert.Equal(2, _dlsite.Calls);
+
+        foreach (var site in new[] { _dlsite, _steam, _bangumi }) site.Answer = () => null;
+        Assert.Equal("NoMatch", (await RunAsync(path, routine: true)).ResultData!["outcome"]);
+        Assert.Null((await OnlySourceAsync()).SiteFailures);
+        Assert.Equal("KnownUnmatched", (await RunAsync(path, routine: true)).ResultData!["outcome"]);
+        Assert.Equal(3, _dlsite.Calls);
+    }
+
+    [Fact]
+    public async Task RemovedWhileWaitingForTheRetry_IsNotAddedBack()
+    {
+        Disconnect();
+        var path = Source("removed.mp3").FullPath;
+        await Use<FilesService>().RunAsync(s => s.IdentifyDiscoveredAsync(path, new IdentificationOptions()));
+        var id = Assert.Single(Metadata.GetActiveTaskIds());
+        await Tasks.ExecuteTaskAsync(id, null);
+        Assert.Equal(1, Metadata.GetRetryCount(id));
+        await Use<SourceService>().RunAsync(async s => await s.RemoveUnidentifiedAsync((await OnlySourceAsync()).Id));
+
+        await Tasks.ExecuteTaskAsync(id, null);
+        Assert.Empty(Metadata.GetActiveTaskIds());
+        Assert.Equal(1, _dlsite.Calls);
+        Assert.False(await Database.RunAsync(db => db.MediaSources.AnyAsync()));
+    }
+
+    [Theory]
+    [InlineData("removed")]
+    [InlineData("imported")]
+    [InlineData("staged")]
+    public async Task ChangedDuringTheLookup_LateFailureLeavesTheNewStateAlone(string change)
+    {
+        var source = Source("late.mp3");
+        await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(source));
+        Disconnect();
+        _dlsite.Answer = () =>
+        {
+            var work = Use<FilesService>().RunAsync(async s =>
+            {
+                if (change == "removed") { await Use<SourceService>().RunAsync(x => x.RemoveUnidentifiedAsync(source.Id)); return; }
+                var draft = (await s.BeginManualAddAsync(source.FullPath)).CreateDraft("Mine", TopCategory.Audio);
+                if (change == "imported") await s.CommitAsync(draft);
+                else await s.SavePendingAsync(draft);
+            });
+            work.GetAwaiter().GetResult();
+            return Offline();
+        };
+        Assert.False((await RunAsync(source.FullPath)).Success);
+
+        var current = await Database.RunAsync(db => db.MediaSources.AsNoTracking().ToListAsync());
+        if (change == "removed")
+        {
+            Assert.Empty(current);
+            return;
+        }
+        Assert.Null(Assert.Single(current).SiteFailures);
+        Assert.Equal(change == "imported", current[0].InDatabase);
+        Assert.Empty((await Use<PendingIdentificationService>().RunAsync(s => s.LoadInboxAsync())).Issues);
+    }
+
+    [Fact]
+    public async Task Preview_RecordsTheOutageExceptForAnIdTheUserTyped()
+    {
+        Disconnect();
+        var path = Source("preview.mp3").FullPath;
+        var typed = await Use<FilesService>().RunAsync(s =>
+            s.IdentifyForPreviewAsync(path, IdentificationOptions.CreateManual("Steam", "7")));
+        Assert.Equal("连不上 Steam，请检查网络或代理。", typed.FailureMessage);
+        Assert.False(await Database.RunAsync(db => db.MediaSources.AnyAsync()));
+
+        var searched = await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(path, new IdentificationOptions()));
+        Assert.Equal("连不上 DLsite、Steam、Bangumi，请检查网络或代理。", searched.FailureMessage);
+        Assert.Equal(3, (await OnlySourceAsync()).SiteFailures!.Count);
+    }
+
+    [Fact]
+    public async Task Startup_RetriesFailedSourcesOutsideTheWatchedFolders()
+    {
+        Disconnect();
+        var elsewhere = Directory.CreateTempSubdirectory("ninekg-elsewhere-");
+        try
+        {
+            var single = Path.Combine(elsewhere.FullName, "single.mp3");
+            await File.WriteAllTextAsync(single, "test");
+            var gone = Path.Combine(elsewhere.FullName, "gone.mp3");
+            await File.WriteAllTextAsync(gone, "test");
+            foreach (var path in new[] { Source("watched.mp3").FullPath, single, gone }) await RunAsync(path);
+            File.Delete(gone);
+            foreach (var site in new[] { _dlsite, _steam, _bangumi }) site.Answer = () => null;
+            await RunAsync(Source("unmatched.mp3").FullPath);
+
+            await Use<FilesService>().RunAsync(s => s.StartProcessConfiguredFolders());
+            // 监视文件夹里的由扫描任务负责，不重复排队；已经不在磁盘上的不试。
+            var queued = Metadata.GetActiveTaskIds().Select(id => Metadata.Find(id)!.Task).ToArray();
+            var retry = Assert.Single(queued.OfType<SingleSourceIdentificationTask>());
+            Assert.Contains("single.mp3", retry.TaskName);
+            Assert.Single(queued.OfType<BatchSourceIdentificationTask>());
+
+            await Tasks.ExecuteTaskAsync(retry.TaskId, null);
+            Assert.Null((await Database.RunAsync(db => db.MediaSources.SingleAsync(s => s.FullPath == single))).SiteFailures);
+        }
+        finally
+        {
+            elsewhere.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task UnreadableReason_StillCountsAsAnOutage()
+    {
+        Disconnect();
+        await RunAsync(Source("odd.mp3").FullPath);
+        var future = """[{"Site":"DLsite","Problem":"Future"}]""";
+        await Database.RunAsync(db => db.Database.ExecuteSqlAsync($"UPDATE MediaSources SET SiteFailures = {future}"));
+        var source = await OnlySourceAsync();
+        Assert.Empty(source.SiteFailures!);
+        Assert.Equal("站点没有给出结果。", SiteFailure.Describe(source.SiteFailures!));
+    }
+}

@@ -2,6 +2,7 @@
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
@@ -187,16 +188,38 @@ public class SourceService
             .ToListAsync(ct);
     }
 
-    internal async Task RememberUnmatchedAsync(string path, CancellationToken ct)
+    /// <summary>
+    /// 把这次没有结果的来源留在待识别列表。<paramref name="failures"/> 不为空表示站点没能答复，下次扫描会再试；
+    /// 为空表示站点都答复了，确实没有匹配，例行扫描不再重复查询。
+    /// </summary>
+    /// <param name="sourceId">查询开始时读到的来源编号。不为 0 时只更新那一条：用户在查询期间移除的来源不会被加回来。</param>
+    /// <returns>来源编号。来源已移除、已有识别结果时没有改动，返回 0。</returns>
+    internal async Task<int> RememberUnidentifiedAsync(string path, int sourceId, IReadOnlyList<SiteFailure>? failures,
+        CancellationToken ct)
     {
+        // 判断文件夹的分类要列出里面的全部文件，先做完再开始写事务。
+        var added = sourceId == 0 ? new MediaSource(path) { SiteFailures = failures } : null;
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
-        if (!await _dbContext.MediaSources.AnyAsync(s => s.FullPath == path, ct))
+        if (added == null || await _dbContext.MediaSources.AnyAsync(s => s.FullPath == path, ct))
         {
-            _dbContext.MediaSources.Add(new MediaSource(path));
-            await _dbContext.SaveChangesAsync(ct);
+            // 查询期间可能已由另一个窗口入库或暂存，只改仍未识别的来源。
+            var current = Unidentified(_dbContext).Where(s => s.FullPath == path && (sourceId == 0 || s.Id == sourceId));
+            var updated = await current.ExecuteUpdateAsync(set => set.SetProperty(s => s.SiteFailures, failures), ct);
+            var id = updated == 0 ? 0 : await current.Select(s => s.Id).SingleAsync(ct);
+            await transaction.CommitAsync(ct);
+            return id;
         }
+        _dbContext.MediaSources.Add(added);
+        await _dbContext.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
+        return added.Id;
     }
+
+    internal Task<bool> ExistsAsync(int id, CancellationToken ct) => _dbContext.MediaSources.AnyAsync(s => s.Id == id, ct);
+
+    /// <summary>因为站点没能答复而留在待识别列表里的来源。</summary>
+    internal Task<List<MediaSource>> GetFailedAsync(CancellationToken ct) =>
+        Unidentified(_dbContext).AsNoTracking().Where(s => s.SiteFailures != null).OrderBy(s => s.Id).ToListAsync(ct);
 
     /// <summary>
     /// 批量查询给定路径列表中已存在 MediaSource 记录的 path→Id 映射。

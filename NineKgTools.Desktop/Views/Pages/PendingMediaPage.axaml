@@ -6,7 +6,7 @@
              x:DataType="vm:PendingMediaViewModel"
              x:Name="PageRoot">
 
-    <Grid RowDefinitions="Auto,Auto,Auto,*" IsEnabled="{Binding !IsLoading}">
+    <Grid RowDefinitions="Auto,Auto,Auto,Auto,*" IsEnabled="{Binding !IsLoading}">
 
         <!-- ========== Row 0: 头部（标题 + 刷新） ========== -->
         <Grid Grid.Row="0" Margin="32,24,32,12" ColumnDefinitions="*,Auto">
@@ -23,7 +23,26 @@
             </Button>
         </Grid>
 
-        <Expander Grid.Row="1" Margin="32,0,32,12"
+        <!-- ========== Row 1: 站点没能答复的作品、还在进行的识别 ========== -->
+        <StackPanel Grid.Row="1" Margin="32,0,32,12" Spacing="8">
+            <Border IsVisible="{Binding HasOutage}" Padding="16,12" CornerRadius="8"
+                    Background="{DynamicResource SystemFillColorCautionBackgroundBrush}"
+                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="1">
+                <Grid ColumnDefinitions="*,16,Auto">
+                    <StackPanel Spacing="4" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding OutageTitle}" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding OutageText}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button Content="全部重试" Command="{Binding RetryFailedCommand}" Theme="{DynamicResource AccentButtonTheme}" />
+                        <Button Content="设置代理" Command="{Binding OpenProxySettingsCommand}" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+            <TextBlock Text="{Binding ActivityText}" IsVisible="{Binding IsIdentifying}" Opacity="0.75" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <Expander Grid.Row="2" Margin="32,0,32,12"
                   IsVisible="{Binding HasBatchResult}" IsExpanded="{Binding ReportExpanded, Mode=TwoWay}"
                   Header="{Binding LastBatch.Summary}" HorizontalAlignment="Stretch">
             <ScrollViewer MaxHeight="170">
@@ -47,7 +66,7 @@
             </ScrollViewer>
         </Expander>
 
-        <StackPanel Grid.Row="2" Orientation="Horizontal" Spacing="10" Margin="32,0,32,10"
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="10" Margin="32,0,32,10"
                     IsVisible="{Binding ShowBatchActions}">
             <Button Content="{Binding SelectAllLabel}" Command="{Binding ToggleAllCommand}" />
             <TextBlock Text="{Binding SelectedCount, StringFormat='已选 {0} 项'}" VerticalAlignment="Center" />
@@ -57,7 +76,7 @@
                     IsEnabled="{Binding HasSelection}" />
         </StackPanel>
 
-        <TabControl Grid.Row="3"
+        <TabControl Grid.Row="4"
                     SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}"
                     Margin="32,0,32,16">
 
@@ -90,11 +109,11 @@
                             <PathIcon Data="{StaticResource IconInbox}" Width="64" Height="64"
                                       Foreground="{DynamicResource AccentFillColorDefaultBrush}"
                                       Opacity="0.6" HorizontalAlignment="Center" />
-                            <TextBlock Text="没有待识别的媒体源"
+                            <TextBlock Text="{Binding IdentifyEmptyTitle}"
                                        HorizontalAlignment="Center"
                                        FontSize="18"
                                        FontWeight="SemiBold" />
-                            <TextBlock Text="去媒体源页面添加监视文件夹，新文件出现时会自动出现在这里。"
+                            <TextBlock Text="{Binding IdentifyEmptyText}"
                                        HorizontalAlignment="Center"
                                        TextAlignment="Center"
                                        Opacity="0.7"
@@ -137,6 +156,11 @@
                                                     <Run Text=" · " />
                                                     <Run Text="{Binding SizeText}" />
                                                 </TextBlock>
+                                                <TextBlock Text="{Binding ReasonText}" FontSize="12" Opacity="0.65"
+                                                           IsVisible="{Binding !IsOutage}" />
+                                                <TextBlock Text="{Binding ReasonText}" FontSize="12" TextWrapping="Wrap"
+                                                           Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                                           IsVisible="{Binding IsOutage}" />
                                             </StackPanel>
 
                                             <!-- 操作按钮组 -->

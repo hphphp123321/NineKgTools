@@ -105,7 +105,7 @@ public sealed class SteamWebsiteTests : LibraryFixture
     public async Task MismatchedAppId_IsUnavailableAndNeverCached()
     {
         _responses.Reply = (_, _) => Task.FromResult(Game.Replace("steam_appid\":730", "steam_appid\":99"));
-        Assert.IsType<IdentificationOutcome.Unavailable>(await Identify("Orbit.exe", ById(IdentificationStrategy.Manual)));
+        Assert.IsType<IdentificationOutcome.SitesFailed>(await Identify("Orbit.exe", ById(IdentificationStrategy.Manual)));
         Assert.Null(Cache.Find(SteamService.Site, "730"));
         Assert.Null(Cache.Find(SteamService.Site, "99"));
     }
@@ -308,9 +308,9 @@ public sealed class SteamWebsiteTests : LibraryFixture
         var diagnostics = new IdentificationDiagnostics();
         using var scope = IdentificationDiagnosticsContext.BeginScope(diagnostics);
         _responses.Reply = (_, _) => Task.FromResult(response);
-        var error = Assert.IsType<IdentificationOutcome.Unavailable>(
+        var error = Assert.IsType<IdentificationOutcome.SitesFailed>(
             await Identify("Orbit.exe", ById(IdentificationStrategy.Manual)));
-        Assert.True(error.CanRetry);
+        Assert.Equal(new SiteFailure("Steam", SiteProblem.Unreadable), Assert.Single(error.Failures));
         Assert.Equal(WebsiteAttemptStatus.Exception, Assert.Single(diagnostics.WebsiteAttempts).Status);
         Assert.Null(Cache.Find(SteamService.Site, "730"));
         Assert.Null(diagnostics.FinalChoice);
@@ -323,7 +323,7 @@ public sealed class SteamWebsiteTests : LibraryFixture
         _responses.Reply = (_, _) => Task.FromResult("[]");
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.exe", options));
         _responses.Reply = (_, _) => Task.FromResult("broken");
-        Assert.IsType<IdentificationOutcome.Unavailable>(await Identify("Orbit.exe", options));
+        Assert.IsType<IdentificationOutcome.SitesFailed>(await Identify("Orbit.exe", options));
         Config.Identification.MinSimilarity = 2;
         _responses.Reply = (_, _) => Task.FromResult(Search);
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.exe", options));

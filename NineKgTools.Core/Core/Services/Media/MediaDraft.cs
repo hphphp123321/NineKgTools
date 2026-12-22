@@ -32,6 +32,9 @@ public sealed class MediaDraft
         }
     }
 
+    /// <summary>两份草稿读到的是同一个版本，中间没有被重新识别、入库或移动过。</summary>
+    public bool IsSameVersion(MediaDraft other) => _source.FullPath == other._source.FullPath && _source.Revision == other._source.Revision;
+
     internal void PrepareRefresh(string? customTitle)
     {
         SuggestedTitle = Preview.Title;

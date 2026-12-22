@@ -40,6 +40,9 @@ public class SingleSourceIdentificationTask : IExecutableTask
     internal bool SkipKnownUnmatched { get; init; }
     internal int? ExpectedUnidentifiedId { get; init; }
 
+    // 上一次尝试留在待识别列表里的来源。等待重试期间用户可能把它移除，那时不能再加回来。
+    private int _rememberedId;
+
     public SingleSourceIdentificationTask(
         IServiceScopeFactory serviceScopeFactory,
         string filePath,
@@ -86,7 +89,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
                 diagnostics.OverallFailureReason = reason;
                 await progressReporter.FailAsync(reason);
                 result = TaskResult.CreateFailure(TaskId, TaskName, reason);
-                result.Retryable = outcome is IdentificationOutcome.Unavailable { CanRetry: true };
+                result.Retryable = outcome is IdentificationOutcome.SitesFailed;
                 result.FailedItems = 1;
             }
             else
@@ -210,13 +213,19 @@ public class SingleSourceIdentificationTask : IExecutableTask
 
     private async Task<IdentificationOutcome> IdentifyAndSaveAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)
     {
+        if (_rememberedId != 0 && !await files.IsRegisteredAsync(_rememberedId, ct))
+            return new IdentificationOutcome.Unavailable("来源已在等待重试时移除，不再识别。");
+
         // 后台没有用户确认，不能覆盖已入库记录的字段，所以已入库的来源直接保留，不为它查询站点。
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
             preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched);
         ct.ThrowIfCancellationRequested();
-        if (outcome is IdentificationOutcome.NoMatch miss && _options?.Strategy != IdentificationStrategy.Manual)
-            await files.RememberUnmatchedAsync(miss, ct);
-        if (outcome is not IdentificationOutcome.Matched match) return outcome;
+        if (outcome is not IdentificationOutcome.Matched match)
+        {
+            if (_options?.Strategy != IdentificationStrategy.Manual)
+                _rememberedId = await files.RememberUnidentifiedAsync(outcome, ct);
+            return outcome;
+        }
 
         var draft = match.Draft;
         if (_options is { AutoAddToDatabase: true, Strategy: not IdentificationStrategy.Manual })

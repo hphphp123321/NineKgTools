@@ -178,7 +178,7 @@ public sealed class BangumiWebsiteTests : LibraryFixture
     public async Task IncorrectSubjectId_CannotProducePreviewOrCacheEntry()
     {
         _json["/v0/subjects/42"] = Manga;
-        Assert.IsType<IdentificationOutcome.Unavailable>(
+        Assert.IsType<IdentificationOutcome.SitesFailed>(
             await Identify("Orbit.mp4", "42", IdentificationStrategy.Manual));
         Assert.Single(_responses.Requests);
         Assert.Null(Cache.Find(BangumiService.Site, "42"));
@@ -340,9 +340,9 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         _json[path] = response;
         var diagnostics = new IdentificationDiagnostics();
         using var scope = IdentificationDiagnosticsContext.BeginScope(diagnostics);
-        var result = Assert.IsType<IdentificationOutcome.Unavailable>(
+        var result = Assert.IsType<IdentificationOutcome.SitesFailed>(
             await Identify("Orbit.mp4", "42", IdentificationStrategy.Manual));
-        Assert.True(result.CanRetry);
+        Assert.Equal(new SiteFailure("Bangumi", SiteProblem.Unreadable), Assert.Single(result.Failures));
         Assert.Equal(WebsiteAttemptStatus.Exception, Assert.Single(diagnostics.WebsiteAttempts).Status);
         Assert.Null(diagnostics.FinalChoice);
         Assert.Null(Cache.Find(BangumiService.Site, "42"));
@@ -354,7 +354,7 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         _search = """{"results":0}""";
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.epub"));
         _search = """{"results":1}""";
-        Assert.IsType<IdentificationOutcome.Unavailable>(await Identify("Orbit.epub"));
+        Assert.IsType<IdentificationOutcome.SitesFailed>(await Identify("Orbit.epub"));
         _search = Books;
         Config.Identification.MinSimilarity = 2;
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.epub"));

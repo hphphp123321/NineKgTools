@@ -89,16 +89,16 @@ public static class IdentificationDiagnosticsContext
     }
 
     internal static void EndLookup(WebsiteAttemptDiagnostic? attempt, WorkMetadata? work = null,
-        Exception? exception = null, string? noMatchReason = null)
+        string? failure = null, string? noMatchReason = null)
     {
         if (attempt == null) return;
         var ctx = Current;
         attempt.Duration = DateTime.UtcNow - attempt.StartTime;
 
-        if (exception != null)
+        if (failure != null)
         {
             attempt.Status = WebsiteAttemptStatus.Exception;
-            attempt.Reason = exception.Message;
+            attempt.Reason = failure;
         }
         else if (work != null)
         {

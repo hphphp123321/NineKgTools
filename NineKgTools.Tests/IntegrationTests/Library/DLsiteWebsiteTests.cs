@@ -168,7 +168,7 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
     public async Task DifferentPageId_IsNotCachedUnderRequestedId()
     {
         _responses.Reply = (_, _) => Task.FromResult(Video);
-        Assert.IsType<IdentificationOutcome.Unavailable>(await Identify("Orbit.mp4", "RJ999999", IdentificationStrategy.Manual));
+        Assert.IsType<IdentificationOutcome.SitesFailed>(await Identify("Orbit.mp4", "RJ999999", IdentificationStrategy.Manual));
         Assert.Null(Cache.Find(DLsiteService.Site, "RJ999999"));
     }
 
@@ -396,9 +396,9 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         _responses.Reply = (_, _) => Task.FromResult(html);
         var diagnostics = new IdentificationDiagnostics();
         using var scope = IdentificationDiagnosticsContext.BeginScope(diagnostics);
-        var error = Assert.IsType<IdentificationOutcome.Unavailable>(
+        var error = Assert.IsType<IdentificationOutcome.SitesFailed>(
             await Identify("Orbit.mp4", "RJ123456", IdentificationStrategy.Manual));
-        Assert.True(error.CanRetry);
+        Assert.Equal(new SiteFailure("DLsite", SiteProblem.Unreadable), Assert.Single(error.Failures));
         Assert.Equal(WebsiteAttemptStatus.Exception, Assert.Single(diagnostics.WebsiteAttempts).Status);
         Assert.Null(diagnostics.FinalChoice);
         Assert.Null(Cache.Find(DLsiteService.Site, "RJ123456"));
@@ -409,7 +409,7 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
     {
         _responses.Reply = (_, _) => Task.FromResult(Video +
             """<link rel="canonical" href="/maniax/work/=/product_id/RJ654321.html">""");
-        Assert.IsType<IdentificationOutcome.Unavailable>(
+        Assert.IsType<IdentificationOutcome.SitesFailed>(
             await Identify("Orbit.mp4", "RJ123456", IdentificationStrategy.Manual));
         Assert.Null(Cache.Find(DLsiteService.Site, "RJ123456"));
         Assert.Null(Cache.Find(DLsiteService.Site, "RJ654321"));
@@ -460,7 +460,9 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
     {
         _responses.Reply = (_, _) => throw new HttpRequestException("Offline response", null, status);
         var outcome = await Identify("Orbit.mp4", "RJ123456", IdentificationStrategy.Manual);
-        if (retry) Assert.True(Assert.IsType<IdentificationOutcome.Unavailable>(outcome).CanRetry);
+        if (retry)
+            Assert.Equal(new SiteFailure("DLsite", SiteProblem.Rejected, (int)status),
+                Assert.Single(Assert.IsType<IdentificationOutcome.SitesFailed>(outcome).Failures));
         else Assert.IsType<IdentificationOutcome.NoMatch>(outcome);
         Assert.Null(Cache.Find(DLsiteService.Site, "RJ123456"));
     }
@@ -469,7 +471,7 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
     public async Task Search_MalformedResponseIsAnErrorAndDoesNotFetchDetails()
     {
         _responses.Reply = (_, _) => Task.FromResult("invalid response");
-        Assert.IsType<IdentificationOutcome.Unavailable>(await Identify("Orbit.jpg"));
+        Assert.IsType<IdentificationOutcome.SitesFailed>(await Identify("Orbit.jpg"));
         Assert.Contains("/fsr/", Assert.Single(_responses.Requests).AbsolutePath);
     }
 

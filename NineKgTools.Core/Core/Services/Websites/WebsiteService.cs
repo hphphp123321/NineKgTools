@@ -51,7 +51,7 @@ public sealed class WebsiteService
         }
 
         if (Catalog.Validate(options) is { } errorMessage)
-            return new IdentificationOutcome.Unavailable(errorMessage, false);
+            return new IdentificationOutcome.Unavailable(errorMessage);
 
         var manual = options.Strategy == IdentificationStrategy.Manual;
         var candidates = options.WebsitePriorityOverride != null
@@ -60,7 +60,7 @@ public sealed class WebsiteService
         if (Catalog.Find(preferred) is { } first)
             candidates = options.Strategy == IdentificationStrategy.Hybrid ? candidates.Prepend(first) : [first];
 
-        IdentificationOutcome.Unavailable? failure = null;
+        var failures = new List<SiteFailure>();
         var attempted = false;
         foreach (var site in candidates.DistinctBy(w => w.Name, StringComparer.OrdinalIgnoreCase))
         {
@@ -89,19 +89,21 @@ public sealed class WebsiteService
                     return Match(hit, source, options, cached: true);
                 var direct = await QueryAsync(site, id, source, options, reporter, timeout.Token, cancellationToken);
                 if (direct is IdentificationOutcome.Matched || manual) return direct;
-                if (direct is IdentificationOutcome.Unavailable error) failure = error;
+                if (direct is IdentificationOutcome.SitesFailed error) failures.AddRange(error.Failures);
                 if (timeout.IsCancellationRequested) continue;
             }
 
             var search = await QueryAsync(site, null, source, options, reporter, timeout.Token, cancellationToken);
             if (search is IdentificationOutcome.Matched) return search;
-            if (search is IdentificationOutcome.Unavailable unavailable) failure = unavailable;
+            if (search is IdentificationOutcome.SitesFailed failed) failures.AddRange(failed.Failures);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (failure != null) return failure;
+        // 只要有一个站点没答复，就不能断定没有匹配：漏掉的可能正是收录了这部作品的那个。
+        if (failures.Count > 0)
+            return new IdentificationOutcome.SitesFailed(source.FullPath, source.Id, failures.DistinctBy(f => f.Site).ToArray());
         if (!attempted && (preferred != null || options.WebsitePriorityOverride != null))
-            return new IdentificationOutcome.Unavailable("没有可用的指定网站。", false);
+            return new IdentificationOutcome.Unavailable("没有可用的指定网站。");
         return new IdentificationOutcome.NoMatch(source.FullPath, source.Id);
     }
 
@@ -136,23 +138,28 @@ public sealed class WebsiteService
         }
         catch (Exception ex) when (siteToken.IsCancellationRequested)
         {
-            var timeout = new TimeoutException($"{site.Name} 识别超时", ex);
-            IdentificationDiagnosticsContext.EndLookup(attempt, exception: timeout);
-            if (reporter != null) await reporter.WarningAsync(timeout.Message);
-            return new IdentificationOutcome.Unavailable(timeout.Message, true);
+            return await FailAsync(new TimeoutException($"{options.Timeout.TotalSeconds:0.#} 秒内没有答复", ex));
         }
         catch (Exception ex)
         {
             ct.ThrowIfCancellationRequested();
-            IdentificationDiagnosticsContext.EndLookup(attempt, exception: ex);
-            Log.Warning(ex, "站点 {Website} 识别失败", site.Name);
-            if (reporter != null) await reporter.WarningAsync($"[{site.Name}] 识别异常，跳过: {ex.Message}");
-            return new IdentificationOutcome.Unavailable($"{site.Name} 识别异常: {ex.Message}", true);
+            return await FailAsync(ex);
         }
 
         if (work == null) return new IdentificationOutcome.NoMatch(source.FullPath, source.Id);
         _cacheService.Store(work, generation, manual: options.Strategy == IdentificationStrategy.Manual);
         return Match(work, source, options, cached: false);
+
+        // 说明原因给用户看，异常原文留在任务日志和诊断里供排查。
+        async Task<IdentificationOutcome> FailAsync(Exception ex)
+        {
+            var failure = SiteFailure.From(site.Name, ex);
+            var reason = $"{SiteFailure.Describe([failure])}（{ex.Message}）";
+            IdentificationDiagnosticsContext.EndLookup(attempt, failure: reason);
+            Log.Warning(ex, "站点 {Website} 识别失败", site.Name);
+            if (reporter != null) await reporter.WarningAsync($"[{site.Name}] {reason}");
+            return new IdentificationOutcome.SitesFailed(source.FullPath, source.Id, [failure]);
+        }
     }
 
     private static IdentificationOutcome.Matched Match(WorkMetadata work, MediaSource source,

@@ -1,4 +1,5 @@
 ﻿using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using Serilog;
 
 namespace NineKgTools.Core.Models.Media.Source;
@@ -50,6 +51,12 @@ public class MediaSource
     /// 识别结果是否已作为 MediaBase 写入数据库
     /// </summary>
     public bool InDatabase { get; set; } = false;
+
+    /// <summary>
+    /// 最近一次识别因为站点没能答复而中断的原因，下次扫描会再试。
+    /// 为空表示站点都答复过，没有匹配结果，或者已经有了识别结果。
+    /// </summary>
+    public IReadOnlyList<SiteFailure>? SiteFailures { get; set; }
 
     /// <summary>
     /// 关联的媒体
@@ -134,7 +141,8 @@ public class MediaSource
             PossibleTopCategory = PossibleTopCategory,
             EntryFilePath = EntryFilePath,
             Identified = Identified,
-            InDatabase = InDatabase
+            InDatabase = InDatabase,
+            SiteFailures = SiteFailures
         };
     }
 

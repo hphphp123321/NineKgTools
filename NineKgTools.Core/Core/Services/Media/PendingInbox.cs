@@ -11,10 +11,16 @@ public sealed record SourceIssue(int SourceId, string? FullPath, int? MediaId, i
         + (PendingId is int pending ? $" · 待入库 #{pending}" : "");
 }
 
-public sealed record InboxCounts(int Unidentified, int Pending, int NeedsReview);
+/// <param name="Failed">待识别的来源里，因为站点没能答复而没识别成的数量。</param>
+public sealed record InboxCounts(int Unidentified, int Pending, int NeedsReview, int Failed);
 
-public sealed record PendingInbox(
-    IReadOnlyList<MediaSource> Unidentified, IReadOnlyList<MediaDraft> Drafts, IReadOnlyList<SourceIssue> Issues);
+/// <param name="NothingImported">库里没有任何作品和来源，用户还没有导入过。</param>
+public sealed record PendingInbox(IReadOnlyList<MediaSource> Unidentified, IReadOnlyList<MediaDraft> Drafts,
+    IReadOnlyList<SourceIssue> Issues, bool NothingImported)
+{
+    /// <summary>因为站点没能答复而没识别成的来源，网络恢复后可以直接重试。</summary>
+    public IReadOnlyList<MediaSource> Failed { get; } = Unidentified.Where(s => s.SiteFailures != null).ToArray();
+}
 
 public partial class PendingIdentificationService
 {
@@ -24,7 +30,8 @@ public partial class PendingIdentificationService
         var drafts = new List<MediaDraft>();
         var issues = new List<SourceIssue>();
         await ReadInboxAsync(unidentified, drafts, issues, ct);
-        return new PendingInbox(unidentified, drafts, issues);
+        var nothingImported = unidentified.Count + drafts.Count + issues.Count == 0 && !await db.Medias.AnyAsync(ct);
+        return new PendingInbox(unidentified, drafts, issues, nothingImported);
     }
 
     public Task<InboxCounts> GetInboxCountsAsync(CancellationToken ct = default) =>
@@ -45,7 +52,7 @@ public partial class PendingIdentificationService
         if (drafts != null)
             rows = rows.OrderByDescending(r => r.Pending!.IdentifiedAt).ThenBy(r => r.Source.Id);
 
-        int unrecognized = 0, ready = 0, invalid = 0;
+        int unrecognized = 0, failed = 0, ready = 0, invalid = 0;
         await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(ct))
         {
             ct.ThrowIfCancellationRequested();
@@ -57,6 +64,7 @@ public partial class PendingIdentificationService
                 case SourceState.Unidentified:
                     unidentified?.Add(source);
                     unrecognized++;
+                    if (source.SiteFailures != null) failed++;
                     continue;
                 case SourceState.Imported:
                     continue;
@@ -90,6 +98,6 @@ public partial class PendingIdentificationService
             invalid++;
             issues?.Add(new SourceIssue(orphan.MediaSourceId, null, null, orphan.Id, "待入库结果关联的来源已不存在。"));
         }
-        return new InboxCounts(unrecognized, ready, invalid);
+        return new InboxCounts(unrecognized, ready, invalid, failed);
     }
 }

@@ -167,7 +167,7 @@ public class FilesService
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path) || options?.Strategy != IdentificationStrategy.Manual && !IsValidMediaSource(path))
-            return new IdentificationOutcome.Unavailable("文件名不合法或已被过滤。", false);
+            return new IdentificationOutcome.Unavailable("文件名不合法或已被过滤。");
 
         MediaSource source;
         MediaBase? pending;
@@ -177,19 +177,19 @@ public class FilesService
         }
         catch (MediaConflictException ex)
         {
-            return new IdentificationOutcome.Unavailable(ex.Message, false);
+            return new IdentificationOutcome.Unavailable(ex.Message);
         }
 
         if (source.Revision?.IsConsistent(source) != true)
-            return new IdentificationOutcome.Unavailable("来源和正式记录状态不一致，请核对。", false);
+            return new IdentificationOutcome.Unavailable("来源和正式记录状态不一致，请核对。");
         if (expectedSource != null && (source.Id != expectedSource.Id ||
             source.Identified != expectedSource.Identified || source.InDatabase != expectedSource.InDatabase ||
             expectedSource.Revision != null && source.Revision != expectedSource.Revision))
-            return new IdentificationOutcome.Unavailable("来源或待入库结果已变更，请刷新后重试。", false);
+            return new IdentificationOutcome.Unavailable("来源或待入库结果已变更，请刷新后重试。");
 
         // 仅从待识别列表排队的任务有这个前置条件。读取后到写入前的变化由同一快照保护。
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
-            return new IdentificationOutcome.Unavailable("排队期间来源已移除或已处理，请刷新后核对。", false);
+            return new IdentificationOutcome.Unavailable("排队期间来源已移除或已处理，请刷新后核对。");
 
         // 目录选项可能继承自动入库或强制刷新。只有显式操作才能替换或消费待确认版本。
         if (preservePending && pending != null)
@@ -200,7 +200,8 @@ public class FilesService
         if ((keepImported || !refresh) && source.MediaBase is { } media)
             return new IdentificationOutcome.Existing(media.Id, media.Title, media.GetType().Name);
         // 到这里状态已核对一致：有记录、没有正式媒体也没有待确认结果，就是此前未匹配的来源。
-        if (skipKnownUnmatched && !refresh && source.Id > 0 && source.MediaBase == null && pending == null)
+        // 上次是站点没能答复的不算，还不知道有没有匹配，每次扫描都再试。
+        if (skipKnownUnmatched && !refresh && source is { Id: > 0, MediaBase: null, SiteFailures: null } && pending == null)
             return new IdentificationOutcome.KnownUnmatched(source.FullPath, source.Id);
 
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
@@ -220,8 +221,17 @@ public class FilesService
         return media;
     }
 
-    internal Task RememberUnmatchedAsync(IdentificationOutcome.NoMatch miss, CancellationToken ct) =>
-        miss.SourceId == 0 ? _sourceService.RememberUnmatchedAsync(miss.Path, ct) : Task.CompletedTask;
+    /// <summary>没有结果的来源留在待识别列表，用户才能看到并处理。站点没能答复的另外记下原因。</summary>
+    /// <returns>来源编号。没有登记或更新时为 0。</returns>
+    internal Task<int> RememberUnidentifiedAsync(IdentificationOutcome outcome, CancellationToken ct) => outcome switch
+    {
+        IdentificationOutcome.NoMatch miss => _sourceService.RememberUnidentifiedAsync(miss.Path, miss.SourceId, null, ct),
+        IdentificationOutcome.SitesFailed failed =>
+            _sourceService.RememberUnidentifiedAsync(failed.Path, failed.SourceId, failed.Failures, ct),
+        _ => Task.FromResult(0)
+    };
+
+    internal Task<bool> IsRegisteredAsync(int sourceId, CancellationToken ct) => _sourceService.ExistsAsync(sourceId, ct);
 
     public async Task<IdentificationPreview> IdentifyForPreviewAsync(string path, IdentificationOptions? options,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default,
@@ -240,10 +250,8 @@ public class FilesService
             case IdentificationOutcome.Matched matched:
                 if (progressReporter != null) await progressReporter.CompleteAsync($"识别成功: {matched.Draft.Preview.Title}", 1, 0);
                 return new IdentificationPreview(outcome);
-            case IdentificationOutcome.NoMatch miss when options?.Strategy != IdentificationStrategy.Manual:
-                await RememberUnmatchedAsync(miss, cancellationToken);
-                break;
         }
+        if (options?.Strategy != IdentificationStrategy.Manual) await RememberUnidentifiedAsync(outcome, cancellationToken);
         if (progressReporter != null) await progressReporter.FailAsync(outcome.FailureReason!);
         return new IdentificationPreview(outcome);
     }
@@ -474,6 +482,7 @@ public class FilesService
     /// </summary>
     public async Task StartProcessConfiguredFolders()
     {
+        var scanned = new HashSet<string>(SourceDiscovery.PathComparer);
         foreach (var folder in _config.Source.WatchFolders)
         {
             if (string.IsNullOrWhiteSpace(folder))
@@ -513,11 +522,41 @@ public class FilesService
             try
             {
                 await IdentifyBatchMediaAsync(folder, null, 0, startMonitoringAfterCompletion: false, automatic: true);
+                scanned.Add(SourceDiscovery.Normalize(folder));
             }
             catch (Exception ex)
             {
                 Log.Warning(ex, "提交启动时批量识别失败: {Folder}", folder);
             }
+        }
+        await RetryFailedSourcesAsync(scanned);
+    }
+
+    /// <summary>
+    /// 上次因为站点没能答复而没识别成的来源，启动时再试一次。扫描只看监视文件夹的第一层，会自己重试那里的来源；
+    /// 其余的（例如单独加入队列的文件）在这里补上。
+    /// </summary>
+    private async Task RetryFailedSourcesAsync(HashSet<string> scanned)
+    {
+        try
+        {
+            foreach (var source in await _sourceService.GetFailedAsync(CancellationToken.None))
+            {
+                if (scanned.Contains(Path.GetDirectoryName(source.FullPath) ?? "") || !SourcePresence.Exists(source.FullPath))
+                    continue;
+                try
+                {
+                    await QueueUnidentifiedAsync(source, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "重新识别上次失败的来源时出错: {Path}", source.FullPath);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "读取上次识别失败的来源时出错");
         }
     }
 }

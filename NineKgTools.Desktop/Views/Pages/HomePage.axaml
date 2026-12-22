@@ -686,7 +686,7 @@
                 </Border>
 
                 <StackPanel Spacing="10" HorizontalAlignment="Center">
-                    <TextBlock Text="你的库还是空的"
+                    <TextBlock Text="{Binding EmptyTitle}"
                                Theme="{StaticResource TitleLargeTextBlockStyle}"
                                FontWeight="SemiBold"
                                HorizontalAlignment="Center" />
@@ -700,7 +700,28 @@
                 </StackPanel>
 
                 <Button Classes="cta-primary"
+                        Command="{Binding GoToPendingCommand}"
+                        IsVisible="{Binding HasPending}"
+                        HorizontalAlignment="Center"
+                        MinWidth="220"
+                        Padding="24,14">
+                    <StackPanel Orientation="Horizontal" Spacing="10">
+                        <PathIcon Data="{StaticResource IconInbox}" Width="16" Height="16" />
+                        <TextBlock Text="去处理"
+                                   FontSize="14" FontWeight="SemiBold" />
+                        <PathIcon Data="{StaticResource IconArrowRight}" Width="13" Height="13"
+                                  Opacity="0.85" />
+                    </StackPanel>
+                </Button>
+
+                <Button Content="添加媒体源"
                         Command="{Binding GoToSourcesCommand}"
+                        IsVisible="{Binding HasPending}"
+                        HorizontalAlignment="Center" />
+
+                <Button Classes="cta-primary"
+                        Command="{Binding GoToSourcesCommand}"
+                        IsVisible="{Binding !HasPending}"
                         HorizontalAlignment="Center"
                         MinWidth="220"
                         Padding="24,14">
