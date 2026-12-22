@@ -401,6 +401,20 @@ Text: Color.Info (青色)
            ShowControls="true" />
 ```
 
+### 离开前确认 (UnsavedChangesGuard)
+
+带“保存”按钮的页面都放一个 [UnsavedChangesGuard](../../NineKgTools.Web/Components/Common/UnsavedChangesGuard.razor.cs)。有没保存的修改时，站内跳转由它询问，刷新和关闭标签页由浏览器询问。
+
+```razor
+<UnsavedChangesGuard Unsaved="@(() => _saved.Differs(GetContent()) ? "站点配置" : null)"/>
+<MudContainer data-unsaved-guard="">
+```
+
+- `Unsaved` 返回没保存的内容叫什么，没有修改时返回 `null`。用 [SavedContent](../../NineKgTools.Web/Components/Common/SavedContent.cs) 记住读取和保存时的内容再比较，改回原样就不再询问。保存需要时间，记住的应当是保存那一刻的内容。
+- 选好就保存的内容（收藏、相关作品、入口文件）不算在内。
+- 输入框没有设 `Immediate` 时，内容在离开输入框后才交给服务器。给编辑区域加上 `data-unsaved-guard`，正在输入时刷新或关闭也会询问。
+- 页面自己的“刷新”等按钮会丢掉修改时，先调用组件的 `ConfirmAsync()`。
+
 ## 表单设计规范
 
 ### 输入框样式

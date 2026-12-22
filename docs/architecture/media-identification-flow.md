@@ -88,7 +88,7 @@
 - `IdentifyBatchMedia` 提交父任务，默认扫描第一层，可在完成后启动目录监控。
 - `IdentifySingleMedia` 校验文件过滤规则，提交单个高优先级识别任务。
 - 以上两种调用返回应用层 `TaskId`，用于进度和取消。Hangfire 作业 ID 可能随重试改变。
-- `IdentifyForPreviewAsync` 返回 `IdentificationPreview`。只有非手动模式的明确未匹配才登记新来源。取消、站点错误和缓存未命中不会触发该登记。
+- `IdentifyForPreviewAsync` 返回 `IdentificationPreview`。非手动模式下明确未匹配、或站点没能答复时登记新来源，后者一并记下原因。取消和缓存未命中不会触发登记。
 - `BeginManualAddAsync` 返回 [ManualAddTarget](../../NineKgTools.Core/Core/Services/Media/ManualAddTarget.cs)。已有正式媒体时可直接打开详情，否则由 `CreateDraft` 校验类型、子分类、标题与评分。
 - `LoadDraftAsync` 和 `GetDraftsAsync` 读取待入库草稿。确认或暂存时传回持有来源版本的原草稿。
 
@@ -101,11 +101,12 @@
 | `Existing` | 返回正式媒体 ID、标题及类型。普通重扫无需联网。 |
 | `Pending` | 扫描和监控在库中找到可读取的待确认版本，沿用标题和来源编号，保留 JSON 与版本时间。 |
 | `Matched` | [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs) 保存可共享的作品资料，[MediaDraft](../../NineKgTools.Core/Core/Services/Media/MediaDraft.cs) 持有本次操作的来源、版本、联网策略和独立预览。 |
-| `NoMatch` | 非手动模式可以登记尚未出现的来源。现有记录保持不变。 |
+| `NoMatch` | 站点都答复了，但没有这部作品。非手动模式可以登记尚未出现的来源，并清掉之前记下的失败原因。 |
+| `SitesFailed` | 至少一个站点没能答复，而其他站点也没找到。[SiteFailure](../../NineKgTools.Core/Core/Models/Identification/SiteFailure.cs) 写明站点和问题（连不上、超时、被拒绝、内容无法识别），存进 `MediaSources.SiteFailures`。来源留在待识别，下次启动自动再试，用户也可以全部重试。 |
 | `CacheMiss` | 返回仅缓存未命中，不发出网络请求，不新增来源。 |
-| `Unavailable` | 报告失败原因。站点抛出的临时异常可重试，来源状态矛盾、无效参数等需要先处理。 |
+| `Unavailable` | 来源状态矛盾、指定的站点不可用、参数无效等，重试没有用，需要先处理。 |
 
-取消通过 `OperationCanceledException` 向上传播。旧站点若在内部捕获异常后返回空值，仍可能被判为未匹配。
+取消通过 `OperationCanceledException` 向上传播。站点必须把网络和解析错误抛给上层。在内部捕获后返回空值的话，会被当成没有匹配结果，用户就不知道要检查网络。
 
 ### 待入库和确认
 
@@ -119,9 +120,31 @@
 
 1. 从待处理列表或来源详情发起识别时，先核对来源 ID、状态和列表携带的待入库版本。用户在配置选项时若另一端已替换候选，本次操作在站点访问前停止。手动添加在窗口打开前读取来源，只在确认时建库记录。路径已有候选时，表单会提示确认创建将消耗该候选。
 2. 重新识别默认沿用已有标题，显示站点建议，也可以主动选择建议或输入新标题。手动识别已填写的自定义标题优先。提交绑定读取时的来源和联网策略，不能通过修改预览对象换路径。已入库媒体若顶层类型不同，保存会被拒绝。
-3. [MediaRefresh](../../NineKgTools.Core/Core/Models/Media/RefreshFields.cs)记录查询时已有内容的字段。候选中有值、读取和写入时均为空的字段才参与补齐。包括发行日期、简介、描述及译文、文件大小、评分、链接、别名、其他信息、封面和附图。空白文字、默认的“暂无简介”和“暂无描述”、零评分、零大小及空集合按缺失处理。预览期间另一个窗口补写或清空的资料均保留。
-4. 正式媒体 ID、来源路径和入口、收藏时间、标签、创作者、关联作品及专有字段不由站点刷新改写。附图是带有 `MediaId` 的一对多记录，匹配到属于其他媒体的附图时为当前媒体新建图片行，避免移走原关联。
-5. `CommitAsync` 使用单独的作用域和事务。重复提交已确认的同一草稿返回原 ID。其他窗口变更标题、删除来源或替换待入库结果后，旧请求须重新核对。手工表单出现冲突时保留输入。本次接口调整沿用 SQLite 模型和待入库 JSON 格式。
+3. 两端用同一个 [DraftReview](../../NineKgTools.Core/Core/Services/Media/DraftReview.cs) 处理核对过程：改选候选、检查同名作品、改标题和确认。改选只换预览，确认之前待入库的结果不变。
+4. [MediaRefresh](../../NineKgTools.Core/Core/Models/Media/RefreshFields.cs)记录查询时已有内容的字段。候选中有值、读取和写入时均为空的字段才参与补齐。包括发行日期、简介、描述及译文、文件大小、评分、链接、别名、其他信息、封面和附图。空白文字、默认的“暂无简介”和“暂无描述”、零评分、零大小及空集合按缺失处理。预览期间另一个窗口补写或清空的资料均保留。
+5. 正式媒体 ID、来源路径和入口、收藏时间、标签、创作者、关联作品及专有字段不由站点刷新改写。附图是带有 `MediaId` 的一对多记录，匹配到属于其他媒体的附图时为当前媒体新建图片行，避免移走原关联。
+6. `CommitAsync` 使用单独的作用域和事务。重复提交已确认的同一草稿返回原 ID。其他窗口变更标题、删除来源或替换待入库结果后，旧请求须重新核对。手工表单出现冲突时保留输入。本次接口调整沿用 SQLite 模型和待入库 JSON 格式。
+
+### 同名作品和原位置
+
+标题需要唯一。写事务里发现同名时整体回滚，释放写锁之后才检查库里那一部的原位置，因为断开的网络盘可能很久没有答复（等待上限 5 秒，超时按暂不可访问处理）。[LibraryConflict](../../NineKgTools.Core/Core/Services/Media/LibraryConflict.cs) 按三种状态给出说明：
+
+| 状态 | 判断 | 说明 |
+|---|---|---|
+| `Present` | 路径还在 | 另一份同名作品，请换候选或改标题 |
+| `Missing` | 存储读得到，路径不在 | 不能确认新位置就是原来那一份，可以再试一次入库，由[移动检查](#来源改名与移动)决定 |
+| `Unavailable` | 没有权限、挂载点为空、没有答复 | 保留原关联和候选，请恢复连接后重新检查，不要改标题 |
+
+单条、批量和后台入库使用同一段说明，候选始终保留。同名或暂时不可见都不会改绑、丢弃或覆盖原记录。
+
+### 换成另一部作品
+
+认错作品时用 [MediaReplacement](../../NineKgTools.Core/Core/Services/Media/MediaService.Replacement.cs) 整体替换，和只补空缺的刷新是两个动作。
+
+1. `BeginReplacementAsync` 读取当前记录和新作品，按 [MediaFields](../../NineKgTools.Core/Core/Services/Media/MediaFields.cs) 的清单逐项比较，列出会覆盖的内容。
+2. 入库时把站点给出的各项原值的摘要写进 `Medias.SiteValues`。之后和当前值不同的就是手工改过的，不需要在每个编辑入口分别登记。手动添加的作品全部算手工填写。旧版本入库的没有摘要，只能说明分不出来。
+3. `ConfirmReplacementAsync` 在一个事务里核对版本和标题，必要时切换子类型，写入新作品的全部资料，新作品没有的内容清空。来源、入口文件、收藏及时间、相关作品和入库日期在写入前后各读一次，不一致就回滚。
+4. 核对期间内容被改过时拒绝替换。收藏、相关作品和入口的变化不影响，因为它们会保留。
 
 ### 已入库媒体的类型转换
 
@@ -168,7 +191,8 @@
 
 - 已入库来源在后台任务中直接保留原记录，不查询站点（后台没有用户确认，查询结果无处可用）。请求忽略缓存或强制刷新时，只把缺失的图片缓存按图片记录的原地址补回来。交互界面仍可显示预览，由用户确认更新。
 - 启动时的例行扫描带有 `SkipKnownUnmatched`：来源已登记为待识别（此前没有匹配结果）时不再联网，结果为 `KnownUnmatched`。用户主动扫描、从待识别列表入队、配置了 `skip_cache` 或强制刷新时照常查询。
-- 自动入库关闭或使用手动模式时，识别成功后暂存。其余新匹配尝试直接入库。遇到同名作品时保留候选，任务提示冲突，用户可修改标题再确认。
+- 只有按编号找到或名称一致的匹配（`WorkMatch.IsCertain`）才自动入库。名称只是相近、自动入库关闭或使用手动模式时，识别成功后暂存，等用户确认。遇到同名作品时保留候选，任务按原位置的状态说明冲突。
+- 站点没能答复时任务报告失败并记下原因，来源留在待识别。启动时会为这些来源重新提交任务，包括监视文件夹之外的。
 - 标题和版本冲突需要人工核对，队列不自动重试。成功时 `ResultData["outcome"]` 为 `Existing`、`Pending`、`Imported`、`Relinked` 或 `KnownUnmatched`，只有在完成相应操作后才报告成功。
 
 ### BatchSourceIdentificationTask
@@ -198,9 +222,17 @@
 
 ### WebsiteService
 
-[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs) 负责站点顺序、取消、超时、诊断及缓存。每个 [IWebsite](../../NineKgTools.Core/Core/Services/Websites/IWebsite.cs) 提供 `Definition` 和 `GetWorkAsync(WebsiteQuery, …)`。查询只包含文件名、推测的顶层分类和可选作品 ID。站点返回 [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)，创建预览时再绑定当前来源、大小、入库时间和用户标题。
+[WebsiteService](../../NineKgTools.Core/Core/Services/Websites/WebsiteService.cs) 负责站点顺序、取消、超时、诊断及缓存。每个 [IWebsite](../../NineKgTools.Core/Core/Services/Websites/IWebsite.cs) 提供 `Definition` 和 `GetWorkAsync(WebsiteQuery, …)`。查询只包含文件名、推测的顶层分类和可选作品 ID。站点返回 [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs) 和 [WorkMatch](../../NineKgTools.Core/Core/Models/Identification/WorkMatch.cs)，后者说明凭什么认定是这部作品，并带上同一次搜索的其他候选，只描述这一次识别，不进缓存。创建预览时再绑定当前来源、大小、入库时间和用户标题。
 
 [识别缓存](../../NineKgTools.Core/Core/Services/Cache/IdentificationCacheService.cs) 使用版本、站点、规范化的作品 ID 和请求时的语言地区作为键。站点名必须匹配，直查结果必须与请求的编号一致。搜索结果没有编号时仍可预览，跳过缓存。清空缓存会切换版本，迟到的请求无法回填新版本。
+
+`SearchAsync` 供用户自己查找作品。输入作品编号或作品页地址时直接给出那一部，否则同时问所有支持该分类的已启用站点。没能答复的站点单独列出，不影响其他站点的结果。
+
+### 名称是否一致
+
+[TitleMatch](../../NineKgTools.Core/Core/Services/Websites/Search/TitleMatch.cs) 比较文件名和站点标题。忽略括号里的社团和标签、作品编号、版本号、标点、大小写和全半角。续作编号、副标题、季数和版本名（例如“完全版”）算不同的作品。视频文件名里的集数忽略。条目有中文名时两个名字都比较，取更接近的一个。
+
+[RelevanceScorer](../../NineKgTools.Core/Core/Services/Websites/Search/RelevanceScorer.cs) 把名称一致的排在最前，其余按相关度和长度比例排序，匹配度最高 99%。只有名称一致或按编号找到时才是 100%。
 
 ### IWebsite 接口
 
