@@ -1,10 +1,19 @@
 // 认证相关的 JavaScript 函数
 window.authInterop = {
-    // 登录请求（在浏览器端执行，确保 Cookie 正确设置）
-    login: async function (username, password, rememberMe) {
+    // 登录请求（在浏览器端执行，确保 Cookie 正确设置）。
+    // 直接读输入框里当前的内容：密码管理器自动填充时不一定通知页面，服务端记录的值可能还是空的。
+    login: async function (form, rememberMe) {
+        const username = form.querySelector('[autocomplete=username]');
+        const password = form.querySelector('[autocomplete=current-password]');
+        const missing = [username, password].find(input => !input.value);
+        if (missing) {
+            missing.focus();
+            return { success: false, status: 0 };
+        }
+
         const formData = new URLSearchParams();
-        formData.append('username', username);
-        formData.append('password', password);
+        formData.append('username', username.value);
+        formData.append('password', password.value);
         formData.append('rememberMe', rememberMe.toString());
 
         const response = await fetch('/api/auth/login', {

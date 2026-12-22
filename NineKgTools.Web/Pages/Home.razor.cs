@@ -19,16 +19,17 @@ public partial class Home : ComponentBase, IDisposable
     [Inject] private ScopedOperation<MediaService> MediaService { get; set; } = null!;
     [Inject] private IDbContextFactory<MediaDbContext> DbContextFactory { get; set; } = null!;
 
-    // 统计数据
-    private int _totalMediaCount = 0;
-    private long _totalSize = 0;
+    // 统计数据。没加载出来的项是 null，页面上显示“—”，不会和真的 0 混在一起
+    private int? _totalMediaCount;
+    private long? _totalSize;
     private Dictionary<TopCategory, int> _categoryCounts = new();
-    private List<MediaBase> _recentMedia = new();
+    private List<MediaBase>? _recentMedia;
     private List<PhotoWallImageInfo> _randomImages = new();
-    private int _totalCreatorCount = 0;
-    private int _totalCircleCount = 0;
-    private int _totalTagCount = 0;
-    private int _totalFavoriteCount = 0;
+    private bool _randomImagesFailed;
+    private int? _totalCreatorCount;
+    private int? _totalCircleCount;
+    private int? _totalTagCount;
+    private int? _totalFavoriteCount;
 
     // 待处理入口：待识别和待入库数量，用于主页 inbox 导航卡片
     private int _unidentifiedCount;
@@ -39,6 +40,7 @@ public partial class Home : ComponentBase, IDisposable
     // 加载/错误状态
     private bool _isLoading = true;
     private bool _hasError;
+    private bool IsLibraryEmpty => !_isLoading && _totalMediaCount == 0;
 
     // 随机图片设置
     private int _randomImageCount = 20;
@@ -58,6 +60,9 @@ public partial class Home : ComponentBase, IDisposable
     private async Task LoadDashboardData()
     {
         _hasError = false;
+        _totalMediaCount = _totalCreatorCount = _totalCircleCount = _totalTagCount = _totalFavoriteCount = null;
+        _totalSize = null;
+        _recentMedia = null;
         try
         {
             await Task.WhenAll(
@@ -127,27 +132,25 @@ public partial class Home : ComponentBase, IDisposable
     }
 
     /// <summary>
-    /// 加载最近入库的媒体（最多12个）
+    /// 加载最近入库的媒体
     /// </summary>
-    private Task LoadRecentMedia()
+    private async Task LoadRecentMedia()
     {
         var parameters = new MediaQueryParameters
         {
-            PageSize = 12,
+            PageSize = 10,
             SortOption = MediaSortOption.StoreDateDesc
         };
 
-        var pagedResult = MediaService.Run(service => service.GetPagedMediaList(parameters));
-        _recentMedia = pagedResult.ToList();
-        return Task.CompletedTask;
+        _recentMedia = await Task.Run(() => MediaService.Run(service => service.GetPagedMediaList(parameters)).ToList(), _cts.Token);
     }
-    
 
     /// <summary>
     /// 加载随机图片（用于图片墙）。使用数据库层随机排序，避免全量 ID 载入内存。
     /// </summary>
     private async Task LoadRandomImages()
     {
+        _randomImagesFailed = false;
         try
         {
             await using var db = await DbContextFactory.CreateDbContextAsync(_cts.Token);
@@ -189,6 +192,7 @@ public partial class Home : ComponentBase, IDisposable
         {
             Log.Error(ex, "加载随机图片时出错");
             _randomImages = new List<PhotoWallImageInfo>();
+            _randomImagesFailed = true;
         }
     }
 
@@ -208,22 +212,6 @@ public partial class Home : ComponentBase, IDisposable
     private string GetCategoryIcon(TopCategory category)
     {
         return MediaUIHelper.GetCategoryIcon(category);
-    }
-
-    /// <summary>
-    /// 获取分类名称
-    /// </summary>
-    private string GetCategoryName(TopCategory category)
-    {
-        return category switch
-        {
-            TopCategory.Video => "视频",
-            TopCategory.Audio => "音频",
-            TopCategory.Picture => "图片",
-            TopCategory.Game => "游戏",
-            TopCategory.Text => "文本",
-            _ => "未知"
-        };
     }
 
     /// <summary>
@@ -255,13 +243,7 @@ public partial class Home : ComponentBase, IDisposable
         _isLoading = false;
     }
 
-    /// <summary>
-    /// 格式化文件大小
-    /// </summary>
-    private string FormatFileSize(long bytes)
-    {
-        return FileSizeFormatter.FormatFileSize(bytes);
-    }
+    private static string FormatCount(int? count) => count?.ToString("N0") ?? "—";
 
     /// <summary>
     /// 待处理列的 CSS 类：数量为 0 时追加 muted 修饰类弱化视觉权重

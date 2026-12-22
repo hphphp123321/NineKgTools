@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
+using NineKgTools.Components.FileExplorer;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
@@ -10,6 +11,15 @@ namespace NineKgTools.Components.Medias;
 public sealed class ManualAddMediaHelper(IDialogService dialogService, ScopedOperation<FilesService> files,
     ISnackbar snackbar, NavigationManager navigation)
 {
+    /// <summary>先选文件夹还是单个文件，再选路径，最后填写资料。</summary>
+    public async Task PickAndOpenAsync()
+    {
+        if (await MediaKindPickerDialog.ShowAsync(dialogService) is not { } kind) return;
+
+        var mode = kind == MediaKind.Folder ? FileSelectMode.Folder : FileSelectMode.File;
+        if (await FileExplorer.FileExplorer.ShowAsync(dialogService, mode) is { } path) await OpenByPathAsync(path);
+    }
+
     public async Task OpenByPathAsync(string path, int? expectedUnidentifiedId = null)
     {
         if (string.IsNullOrWhiteSpace(path))

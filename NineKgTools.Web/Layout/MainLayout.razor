@@ -10,9 +10,18 @@
 <MudSnackbarProvider/>
 
 <MudLayout>
-    <MudAppBar Dense="false" Elevation="4" Class="frosted-glass rounded-0" Style="@AppBarBackgroundStyle">
-        <MudImage Src="data/images/logo-9kgtools-transparent.png" Width="200" Class="ms-1 app-logo">
-        </MudImage>
+    <MudAppBar Dense="false" Elevation="4" Class="frosted-glass rounded-0" Style="@AppBarBackgroundStyle" inert="@_menuOpen">
+        <MudIconButton @ref="_menuButton"
+                       Icon="@Icons.Material.Filled.Menu"
+                       Color="Color.Inherit"
+                       Edge="Edge.Start"
+                       Class="d-md-none"
+                       aria-label="打开导航菜单"
+                       aria-controls="@NavigationDrawer.ElementId"
+                       aria-expanded="@(_menuOpen ? "true" : "false")"
+                       OnClick="OpenMenuAsync"/>
+        <MudImage Src="data/images/logo-9kgtools-transparent.png" Width="200" Alt="9KgTools"
+                  Class="@(IsDarkMode ? "app-logo d-none d-sm-flex" : "app-logo app-logo--light d-none d-sm-flex")"/>
         <MudSpacer/>
 
         <!-- 全局搜索组件 -->
@@ -25,23 +34,20 @@
                  Color="Color.Primary"
                  Overlap="true"
                  Visible="@(_activeTaskCount > 0)"
-                 Class="mr-3">
+                 Class="d-none d-sm-flex mr-3">
             <MudIconButton Icon="@Icons.Material.Filled.TaskAlt"
                           Color="Color.Inherit"
-                          OnClick="@ShowTaskQuickViewAsync"
-                          Class="d-none d-sm-flex"/>
+                          aria-label="@(_activeTaskCount > 0 ? $"查看 {_activeTaskCount} 个活动任务" : "查看活动任务")"
+                          OnClick="@ShowTaskQuickViewAsync"/>
         </MudBadge>
-
-        <!-- 主题循环切换按钮（移动端） -->
-        <MudIconButton Icon="@ThemeModeIcon" Color="Color.Inherit" OnClick="@CycleTheme" Class="d-none d-sm-flex d-md-none"/>
 
         <!-- 更多菜单 -->
         <MudMenu Icon="@Icons.Material.Filled.MoreVert"
+                 AriaLabel="外观和登出"
                  Color="Color.Inherit"
                  AnchorOrigin="Origin.BottomRight"
                  TransformOrigin="Origin.TopRight"
-                 Dense="true"
-                 Class="d-none d-sm-flex">
+                 Dense="true">
 
             <!-- 当前主题信息头部 -->
             <div class="appbar-menu-header">
@@ -58,19 +64,19 @@
 
             <MudMenuItem Icon="@Icons.Material.Filled.DarkMode"
                         IconColor="@(_currentTheme == ThemeMode.Dark ? Color.Primary : Color.Default)"
-                        OnClick="@(() => SetTheme(ThemeMode.Dark))"
+                        OnClick="@(() => SetThemeAsync(ThemeMode.Dark))"
                         Class="@(_currentTheme == ThemeMode.Dark ? "appbar-menu-theme-item appbar-menu-theme-item--active" : "appbar-menu-theme-item")">
                 深色
             </MudMenuItem>
             <MudMenuItem Icon="@Icons.Material.Filled.AutoAwesome"
                         IconColor="@(_currentTheme == ThemeMode.Purple ? Color.Secondary : Color.Default)"
-                        OnClick="@(() => SetTheme(ThemeMode.Purple))"
+                        OnClick="@(() => SetThemeAsync(ThemeMode.Purple))"
                         Class="@(_currentTheme == ThemeMode.Purple ? "appbar-menu-theme-item appbar-menu-theme-item--active appbar-menu-theme-item--purple" : "appbar-menu-theme-item")">
                 紫色
             </MudMenuItem>
             <MudMenuItem Icon="@Icons.Material.Filled.WbSunny"
                         IconColor="@(_currentTheme == ThemeMode.Light ? Color.Warning : Color.Default)"
-                        OnClick="@(() => SetTheme(ThemeMode.Light))"
+                        OnClick="@(() => SetThemeAsync(ThemeMode.Light))"
                         Class="@(_currentTheme == ThemeMode.Light ? "appbar-menu-theme-item appbar-menu-theme-item--active appbar-menu-theme-item--light" : "appbar-menu-theme-item")">
                 浅色
             </MudMenuItem>
@@ -87,10 +93,8 @@
             </AuthorizeView>
         </MudMenu>
     </MudAppBar>
-    <MudDrawer Open="true" ClipMode="DrawerClipMode.Always" Elevation="4">
-        <NavMenu/>
-    </MudDrawer>
-    <MudMainContent Class="mt-16 pa-4">
+    <NavigationDrawer @ref="_navigation" MenuOpenChanged="OnMenuOpenChanged"/>
+    <MudMainContent Class="mt-16 pa-4" inert="@_menuOpen">
         <CascadingValue Value="@IsDarkMode"/>
         <MudScrollToTop>
             <MudButton Variant="Variant.Filled" Color="Color.Warning"
@@ -108,7 +112,7 @@
                     <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Class="ma-4">
                         <MudText Typo="Typo.subtitle1">这个页面出错了</MudText>
                         <MudText Typo="Typo.body2" Class="mb-3">
-                            错误详情已写入日志。可以重试，或从左侧菜单打开其他页面。
+                            错误详情已写入日志。可以重试，或从导航菜单打开其他页面。
                         </MudText>
                         <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
                                    StartIcon="@Icons.Material.Filled.Refresh"

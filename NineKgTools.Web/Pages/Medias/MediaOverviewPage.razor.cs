@@ -1,7 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.EntityFrameworkCore;
 using MudBlazor;
-using NineKgTools.Components.FileExplorer;
 using NineKgTools.Components.Medias;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
@@ -15,8 +14,6 @@ public partial class MediaOverviewPage : ComponentBase
     [Inject] private ManualAddMediaHelper ManualAdd { get; set; } = null!;
     [Inject] private IDbContextFactory<MediaDbContext> DbContextFactory { get; set; } = null!;
     [Inject] private NavigationManager NavigationManager { get; set; } = null!;
-    [Inject] private ISnackbar Snackbar { get; set; } = null!;
-    [Inject] private IDialogService DialogService { get; set; } = null!;
 
     [Parameter] public string? Category { get; set; }
 
@@ -28,26 +25,15 @@ public partial class MediaOverviewPage : ComponentBase
 
     // 统计数据
     private int _totalCount;
+    private bool _statsFailed;
+    private bool IsLibraryEmpty => !_isLoadingStats && !_statsFailed && _totalCount == 0;
     private readonly Dictionary<TopCategory, int> _categoryCounts = new();
 
-    // 分类卡片定义
+    // 作品入库时必须选定类型，所以这里没有“未知”
     private static readonly TopCategory[] Categories =
-    [
-        TopCategory.Video, TopCategory.Audio, TopCategory.Picture,
-        TopCategory.Text, TopCategory.Game
-    ];
+        TopCategoryExtensions.All.Where(c => c != TopCategory.Unknown).ToArray();
 
-    private static readonly Dictionary<TopCategory, string> CategoryNames = new()
-    {
-        [TopCategory.Video] = "视频",
-        [TopCategory.Audio] = "音频",
-        [TopCategory.Picture] = "图片",
-        [TopCategory.Text] = "文本",
-        [TopCategory.Game] = "游戏"
-    };
-
-    private int GetCategoryCount(TopCategory category) =>
-        _categoryCounts.GetValueOrDefault(category, 0);
+    private string FormatCount(int count) => _statsFailed ? "—" : count.ToString();
 
     // 查询参数
     private MediaQueryParameters _queryParams = new()
@@ -57,11 +43,11 @@ public partial class MediaOverviewPage : ComponentBase
 
     // UI 属性
     private string _pageTitle => _selectedCategory.HasValue
-        ? GetCategoryName(_selectedCategory.Value)
+        ? _selectedCategory.Value.GetCnName()
         : "媒体库";
 
     private string _mediaViewTitle => _selectedCategory.HasValue
-        ? GetCategoryName(_selectedCategory.Value)
+        ? _selectedCategory.Value.GetCnName()
         : "全部媒体";
 
     private string _selectedIcon => _selectedCategory.HasValue
@@ -112,6 +98,7 @@ public partial class MediaOverviewPage : ComponentBase
     private async Task LoadStatistics()
     {
         _isLoadingStats = true;
+        _statsFailed = false;
         try
         {
             // 获取各分类统计
@@ -131,7 +118,7 @@ public partial class MediaOverviewPage : ComponentBase
         catch (Exception ex)
         {
             Serilog.Log.Error(ex, "加载媒体统计数据失败");
-            Snackbar.Add("加载媒体统计数据失败，请刷新重试", Severity.Error);
+            _statsFailed = true;
         }
         finally
         {
@@ -199,44 +186,4 @@ public partial class MediaOverviewPage : ComponentBase
         Color.Tertiary => "tertiary",
         _ => "default"
     };
-
-    private static string GetCategoryName(TopCategory category) =>
-        CategoryNames.GetValueOrDefault(category, "未知");
-
-    /// <summary>
-    /// 手动新建媒体 —— 两步流程：先让用户在 <see cref="MediaKindPickerDialog"/> 里可视化选择
-    /// "文件夹 / 单文件"，再弹 FileExplorer 选路径，最后交给 ManualAddMediaHelper 走后续流程。
-    /// </summary>
-    private async Task HandleNewMediaAsync()
-    {
-        // 第 1 步：选择目标类别（文件夹 / 单文件）
-        var kind = await MediaKindPickerDialog.ShowAsync(DialogService);
-        if (kind is null) return; // 取消
-
-        var selectMode = kind == MediaKind.Folder ? FileSelectMode.Folder : FileSelectMode.File;
-        var title = kind == MediaKind.Folder ? "选择媒体文件夹" : "选择媒体文件";
-
-        // 第 2 步：弹 FileExplorer 选路径
-        var fileParams = new DialogParameters<FileExplorer>
-        {
-            { x => x.SelectFolderMode, selectMode },
-            { x => x.AllowEdit, true },
-        };
-        var fileOptions = new DialogOptions
-        {
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true,
-            CloseButton = true,
-            CloseOnEscapeKey = true,
-        };
-
-        var fileDialog = await DialogService.ShowAsync<FileExplorer>(title, fileParams, fileOptions);
-        var fileResult = await fileDialog.Result;
-
-        if (fileResult is not { Canceled: false, Data: string selectedPath } || string.IsNullOrWhiteSpace(selectedPath))
-            return;
-
-        // 第 3 步：交给共享 Helper 处理重复检测、对话框、导航
-        await ManualAdd.OpenByPathAsync(selectedPath);
-    }
 }

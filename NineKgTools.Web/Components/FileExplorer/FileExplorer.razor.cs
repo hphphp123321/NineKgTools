@@ -1,6 +1,10 @@
-﻿using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
+﻿using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage;
+using Microsoft.JSInterop;
 using MudBlazor;
+using NineKgTools.Core.Services.Configs;
 using Serilog;
 
 namespace NineKgTools.Components.FileExplorer;
@@ -23,17 +27,33 @@ public partial class FileExplorer : ComponentBase
     [CascadingParameter]
     private IMudDialogInstance MudDialog { get; set; } = null!;
 
+    [Inject] private ConfigStore SettingsStore { get; set; } = null!;
+    [Inject] private ProtectedLocalStorage BrowserStorage { get; set; } = null!;
+
+    /// <summary>打开选择框，返回选中的完整路径，取消时返回 null。</summary>
+    public static async Task<string?> ShowAsync(IDialogService dialogs, string mode)
+    {
+        var parameters = new DialogParameters<FileExplorer> { { x => x.SelectFolderMode, mode } };
+        var options = new DialogOptions
+        {
+            MaxWidth = MaxWidth.Medium,
+            FullWidth = true,
+            CloseButton = true,
+            CloseOnEscapeKey = true
+        };
+
+        var dialog = await dialogs.ShowAsync<FileExplorer>(null, parameters, options);
+        return await dialog.Result is { Canceled: false, Data: string path } ? path : null;
+    }
+
     /// <summary>文件选择模式：file = 选文件（默认）；folder = 选文件夹</summary>
     [Parameter] public string SelectFolderMode { get; set; } = FileSelectMode.File;
     [Parameter] public string? StartingDirectory { get; set; }
-    [Parameter] public EventCallback<string> OnPathSelected { get; set; }
 
     [Parameter] public FilenameFilter[]? Filters { get; set; } =
     {
         FilenameFilter.Any()
     };
-
-    [Parameter] public bool AllowEdit { get; set; }
 
     // 当前过滤器索引。setter 原本同步调用 ListFiles()，现在改用
     // OnFilterChanged 异步处理以避免阻塞 hub 线程
@@ -65,11 +85,16 @@ public partial class FileExplorer : ComponentBase
         }
     }
 
-    private string _currentDirectory = null!;
+    private string _currentDirectory = "";
+    private string _pathInput = ""; // 地址栏里的文字，跳转成功后才成为当前目录
     private string? _currentSelectedName;
 
+    // 没有单击子文件夹时，要选的就是当前目录
     private string FullPath =>
         _currentSelectedName == null ? _currentDirectory : Path.Combine(_currentDirectory, _currentSelectedName);
+
+    private bool CanConfirm => !_isLoading && _directoryAccessError == null &&
+                               (SelectFolderMode == FileSelectMode.Folder || !string.IsNullOrEmpty(_currentSelectedName));
 
     // 是否已在根目录；用于禁用"上一级"按钮
     private bool _isAtRoot;
@@ -83,10 +108,16 @@ public partial class FileExplorer : ComponentBase
 
     protected override async Task OnInitializedAsync()
     {
-        _history.Clear();
         RefreshSystemDirectories();
-        await SetDirectoryAsync(StartingDirectory ?? Directory.GetCurrentDirectory());
+        await LoadRecentAsync();
+        await SetDirectoryAsync(StartingDirectory ?? await Task.Run(DefaultDirectory));
     }
+
+    // 依次尝试上次选择的位置、已监控的文件夹、用户目录
+    private string DefaultDirectory() => _recent
+        .Concat(SettingsStore.Current.Source.WatchFolders)
+        .Append(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
+        .FirstOrDefault(Directory.Exists) ?? Path.GetPathRoot(Directory.GetCurrentDirectory())!;
 
     // 切换目录：所有文件 I/O 通过 Task.Run 卸载到线程池，避免阻塞 SignalR hub 线程。
     // 否则慢盘、网络盘、权限探测等场景会冻结整个 Blazor Server circuit
@@ -97,7 +128,8 @@ public partial class FileExplorer : ComponentBase
         try
         {
             if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("路径为空", nameof(path));
-            fullPath = Path.GetFullPath(path.Trim());
+            // 去掉末尾的分隔符，同一个目录只有一种写法
+            fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path.Trim()));
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException
                                        or System.Security.SecurityException)
@@ -113,11 +145,11 @@ public partial class FileExplorer : ComponentBase
         if (clearHistory)
             PopHistory();
 
-        _currentDirectory = fullPath;
+        _currentDirectory = _pathInput = fullPath;
         _isAtRoot = Directory.GetParent(_currentDirectory) == null;
 
         if (clearHistory)
-            PushHistory(path);
+            PushHistory(fullPath);
 
         _nameFilter = null; // Clear filter when changing directories
         _currentSelectedName = null; // Deselect file when changing directories
@@ -136,18 +168,6 @@ public partial class FileExplorer : ComponentBase
         {
             _isLoading = false;
         }
-    }
-
-    private void SelectFile(string? filename)
-    {
-        _currentSelectedName = filename;
-        OnPathSelected.InvokeAsync(FullPath);
-    }
-    
-    private void SelectFolder(string? folder)
-    {
-        _currentSelectedName = folder;
-        OnPathSelected.InvokeAsync(FullPath);
     }
 
     private string? _nameFilter;
@@ -178,6 +198,10 @@ public partial class FileExplorer : ComponentBase
         {
             Log.Warning(ex, "访问被拒绝 Directory={Dir}", _currentDirectory);
             _directoryAccessError = "无权访问此目录。";
+        }
+        catch (DirectoryNotFoundException)
+        {
+            _directoryAccessError = "找不到这个目录，请检查路径。";
         }
         catch (Exception ex)
         {
@@ -348,6 +372,7 @@ public partial class FileExplorer : ComponentBase
 
     private void PushHistory(string path)
     {
+        if (_history.LastOrDefault() == path) return;
         _history.Add(path);
         while (_history.Count > MaxHistory)
         {
@@ -402,6 +427,7 @@ public partial class FileExplorer : ComponentBase
     private async Task Refresh()
     {
         RefreshSystemDirectories();
+        _pathInput = _currentDirectory;
         _isLoading = true;
         StateHasChanged();
         try
@@ -418,22 +444,49 @@ public partial class FileExplorer : ComponentBase
         }
     }
 
-    // 实例字段而非 static —— Blazor Server 下 static 字段跨用户共享会泄漏本地目录历史（隐私/安全事故）。
-    // 当前实现仅在单次 Dialog 生命期内保留，未来如需跨会话持久化应接入 ProtectedLocalStorage 或用户表。
-    private readonly List<string> _recent = new();
+    // 最近选过的目录，最新的在前。加密后存在浏览器里，不能用 static 字段：那会被所有连接共享。
+    private readonly List<string> _recent = [];
     private const int MaxRecent = 4;
+    private const string RecentStorageKey = "file-explorer-recent";
 
-    // ==================== 交互事件处理 ====================
-
-    private async Task OnPathKeyDown(KeyboardEventArgs e)
+    private async Task LoadRecentAsync()
     {
-        if (e.Key == "Enter")
+        try
         {
-            await SetDirectoryAsync(_currentDirectory);
+            var stored = await BrowserStorage.GetAsync<string[]>(RecentStorageKey);
+            if (stored.Value != null) _recent.AddRange(stored.Value);
+        }
+        catch (Exception ex) when (ex is CryptographicException or JsonException or JSException)
+        {
+            Log.Debug(ex, "读不出最近选过的目录，按没有记录处理");
         }
     }
 
-    // 列表项选择回调由 OnClick 直接处理（SelectFile/SelectFolder/SetDirectoryAsync），
+    private async Task SaveRecentAsync()
+    {
+        _recent.Remove(_currentDirectory);
+        _recent.Insert(0, _currentDirectory);
+        try
+        {
+            await BrowserStorage.SetAsync(RecentStorageKey, _recent.Take(MaxRecent).ToArray());
+        }
+        catch (JSException ex)
+        {
+            Log.Debug(ex, "浏览器不允许保存最近选过的目录");
+        }
+    }
+
+    // ==================== 交互事件处理 ====================
+
+    private Task GoToTypedPathAsync() => SetDirectoryAsync(_pathInput);
+
+    private void Select(string name)
+    {
+        _currentSelectedName = name;
+        _pathInput = _currentDirectory; // 已经从列表里选了，地址栏里没跳转的输入作废
+    }
+
+    // 列表项选择回调由 OnClick 直接处理，
     // MudList 的 SelectedValueChanged 无需额外逻辑
     private static void OnListItemSelected(object? value)
     {
@@ -443,16 +496,13 @@ public partial class FileExplorer : ComponentBase
 
     private void Cancel() => MudDialog.Cancel();
 
-    private void Confirm()
+    private async Task ConfirmAsync()
     {
-        if (string.IsNullOrEmpty(FullPath)) return;
-        if (!_recent.Contains(_currentDirectory))
-            _recent.Add(_currentDirectory);
-        while (_recent.Count > MaxRecent)
-        {
-            _recent.RemoveAt(0); // remove oldest
-        }
+        // 地址栏里改了路径但没有按回车：以写着的路径为准，打不开就留在选择框里提示
+        if (_pathInput != _currentDirectory) await GoToTypedPathAsync();
+        if (!CanConfirm) return;
 
+        await SaveRecentAsync();
         // 返回完整路径而非仅文件名：文件模式下 _files 列表只存文件名（见 ListFiles 里 Path.GetFileName），
         // 文件夹模式下 _subDirs 存的是完整路径；为统一调用方契约，这里始终返回 FullPath。
         MudDialog.Close(DialogResult.Ok(FullPath));

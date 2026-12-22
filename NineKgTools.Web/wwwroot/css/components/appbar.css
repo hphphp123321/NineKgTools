@@ -87,3 +87,28 @@
 .appbar-menu-logout-item .mud-list-item-button:hover {
     background-color: rgba(var(--mud-palette-error-rgb), 0.1) !important;
 }
+
+/* 原图是白字紫边。浅色主题下反转明度并转回原色相：白字变深色，紫色仍是紫色。 */
+.app-logo--light {
+    filter: invert(1) hue-rotate(180deg);
+}
+
+/* ============================================
+   窄屏导航菜单
+   ============================================ */
+/* 收起后抽屉只是移到屏幕外。动画结束后再隐藏，Tab 键才不会走进看不见的菜单。 */
+.app-navigation.mud-drawer--closed {
+    visibility: hidden;
+    transition: visibility 0s linear 225ms;
+}
+
+.nav-drawer-panel:focus {
+    outline: none;
+}
+
+.nav-drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 8px 8px 24px;
+}

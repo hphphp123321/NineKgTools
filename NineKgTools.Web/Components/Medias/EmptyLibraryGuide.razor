@@ -1,0 +1,27 @@
+@inject ManualAddMediaHelper ManualAdd
+
+@* 媒体库里还没有作品时的引导，首页和媒体库共用。 *@
+<MudPaper Elevation="2" Class="card-base card-bordered-primary pa-6 empty-library-guide">
+    <MudIcon Icon="@Icons.Material.Filled.CreateNewFolder" Color="Color.Primary" Size="Size.Large" aria-hidden="true"/>
+    <MudText Typo="Typo.h6">还没有作品，先导入一个文件夹</MudText>
+    <MudText Typo="Typo.body2" Class="mud-text-secondary empty-library-guide__text">
+        选好存放作品的文件夹，程序会识别里面的内容，以后放进去的也会自动识别。原文件不会被移动或修改。
+    </MudText>
+    <div class="empty-library-guide__actions">
+        <MudButton Href="/sources?add=true"
+                   Variant="Variant.Filled"
+                   Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.CreateNewFolder">
+            导入文件夹
+        </MudButton>
+        <MudButton OnClick="ManualAdd.PickAndOpenAsync"
+                   Variant="Variant.Outlined"
+                   Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.PostAdd">
+            手动添加一部作品
+        </MudButton>
+    </div>
+    <MudText Typo="Typo.body2" Class="mud-text-secondary">
+        已经导入过？在<MudLink Href="/tasks" Class="mx-1">任务</MudLink>里看识别进度，需要你确认的在<MudLink Href="/source/pending" Class="mx-1">待处理</MudLink>里。
+    </MudText>
+</MudPaper>

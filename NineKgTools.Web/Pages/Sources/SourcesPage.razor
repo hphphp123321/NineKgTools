@@ -387,31 +387,8 @@
 
     private async Task OnAddFolder()
     {
-        var parameters = new DialogParameters<FileExplorer>
-        {
-            { x => x.SelectFolderMode, FileSelectMode.Folder },
-            { x => x.AllowEdit, true },
-        };
-
-        var options = new DialogOptions
-        {
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true,
-            CloseButton = true,
-        };
-
-        var dialog = await DialogService.ShowAsync<FileExplorer>("选择文件夹", parameters, options);
-        var result = await dialog.Result;
-
-        if (result != null && !result.Canceled)
-        {
-            var data = result.Data;
-            var selectedFolder = data?.ToString();
-            if (!string.IsNullOrEmpty(selectedFolder))
-                await _addSourceFolder(selectedFolder);
-            else
-                Snackbar.Add("选择文件夹格式错误", Severity.Error);
-        }
+        if (await FileExplorer.ShowAsync(DialogService, FileSelectMode.Folder) is { } folder)
+            await _addSourceFolder(folder);
     }
 
     private async Task OnDeleteFolder(string folder)

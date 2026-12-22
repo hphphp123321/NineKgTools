@@ -55,12 +55,12 @@
 @media (max-width: 600px) {
     .file-explorer-panel--sidebar {
         /* 侧边栏是辅助导航（系统文件夹 + 最近），给较小高度 */
-        height: min(180px, 25vh);
+        height: min(140px, 18vh);
     }
 
     .file-explorer-panel--main {
         /* 文件列表是主要交互区，占更大比例 */
-        height: min(320px, 45vh);
+        height: min(320px, 38vh);
     }
 }
 
@@ -95,11 +95,18 @@
     line-height: 1.4;
 }
 
-/* 窄屏堆叠：搜索框在窄屏下换行到路径框下方 */
+/* 窄屏堆叠：路径框和搜索框各占一行，放在导航按钮下方 */
 @media (max-width: 600px) {
+    .file-explorer-toolbar,
+    .file-explorer-sort-toolbar {
+        flex-wrap: wrap;
+        height: auto !important;
+    }
+
+    .file-explorer-path-field,
     .file-explorer-search-field {
         flex: 1 1 100%;
-        margin-top: var(--spacing-sm);
+        margin: var(--spacing-sm) 0 0;
     }
 }
 

@@ -119,6 +119,29 @@
     box-shadow: 0 8px 28px -2px rgba(126, 111, 255, 0.38) !important;
 }
 
+/* 首次登录说明 */
+.login-help {
+    margin-top: var(--spacing-lg);
+    font-size: var(--font-size-sm);
+    line-height: 1.6;
+    color: var(--mud-palette-text-secondary);
+}
+
+.login-help summary {
+    width: fit-content;
+    margin: 0 auto;
+    padding: var(--spacing-sm);
+    cursor: pointer;
+}
+
+.login-help p {
+    margin: var(--spacing-sm) 0 0;
+}
+
+.login-help code {
+    overflow-wrap: anywhere;
+}
+
 /* ============================================
    响应式适配
    ============================================ */

@@ -24,6 +24,9 @@ public partial class MainLayout : LayoutComponentBase, IDisposable
     // 主题模式枚举
     private enum ThemeMode { Dark, Purple, Light }
 
+    /// <summary>浏览器里保存的主题，由服务端随首屏读出，刷新时不会先闪一下深色。</summary>
+    [CascadingParameter(Name = "SavedTheme")] private string? SavedTheme { get; set; }
+
     // 主题相关
     private ThemeMode _currentTheme = ThemeMode.Dark;
     public bool IsDarkMode => _currentTheme != ThemeMode.Light;
@@ -34,12 +37,35 @@ public partial class MainLayout : LayoutComponentBase, IDisposable
 
     private ErrorBoundary? _pageErrors;
 
+    private NavigationDrawer? _navigation;
+    private MudIconButton? _menuButton;
+    private bool _menuOpen;
+    private bool _focusMenuButton;
+
+    private Task OpenMenuAsync() => _navigation?.OpenMenuAsync() ?? Task.CompletedTask;
+
+    private void OnMenuOpenChanged(bool open)
+    {
+        _menuOpen = open;
+        _focusMenuButton = !open;
+    }
+
+    // 等 inert 从页面上去掉之后再还焦点，否则按钮还不能获得焦点。
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_focusMenuButton || _menuButton == null) return;
+        _focusMenuButton = false;
+        await _menuButton.FocusAsync();
+    }
+
     // 每次导航都会重新设置布局参数：离开出错的页面后清掉错误状态，新页面才能正常显示。
     protected override void OnParametersSet() => _pageErrors?.Recover();
 
     protected override void OnInitialized()
     {
         base.OnInitialized();
+
+        if (Enum.TryParse<ThemeMode>(SavedTheme, out var saved) && Enum.IsDefined(saved)) _currentTheme = saved;
 
         // 初始化默认主题（深色 + 浅色）
         _theme = new()
@@ -92,19 +118,11 @@ public partial class MainLayout : LayoutComponentBase, IDisposable
         await DialogService.ShowAsync<TaskQuickViewDialog>("活动任务", options);
     }
 
-    // 循环切换：深色 → 紫色 → 浅色 → 深色
-    private void CycleTheme()
+    private async Task SetThemeAsync(ThemeMode mode)
     {
-        _currentTheme = _currentTheme switch
-        {
-            ThemeMode.Dark => ThemeMode.Purple,
-            ThemeMode.Purple => ThemeMode.Light,
-            ThemeMode.Light => ThemeMode.Dark,
-            _ => ThemeMode.Dark
-        };
+        _currentTheme = mode;
+        await JsRuntime.InvokeVoidAsync("themeInterop.save", mode.ToString());
     }
-
-    private void SetTheme(ThemeMode mode) => _currentTheme = mode;
 
     private string GetThemeModeName() => _currentTheme switch
     {

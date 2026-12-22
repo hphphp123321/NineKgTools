@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Components;
+using Microsoft.JSInterop;
 using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Medias;
@@ -36,6 +37,11 @@ public partial class SourcesPage : ComponentBase
     [Inject] private ScopedOperation<MediaService> MediaService { get; set; }
     [Inject] private ScopedOperation<SourceService> SourceService { get; set; }
     [Inject] private IDialogService DialogService { get; set; }
+    [Inject] private NavigationManager NavigationManager { get; set; } = null!;
+    [Inject] private IJSRuntime JS { get; set; } = null!;
+
+    /// <summary>空库引导的“导入文件夹”会带上这个参数，进来就打开选择框。</summary>
+    [SupplyParameterFromQuery(Name = "add")] private bool AddOnOpen { get; set; }
 
     private SourceConfig _sourceConfig = new();
 
@@ -93,6 +99,15 @@ public partial class SourcesPage : ComponentBase
 
         // 加载最近识别的媒体
         LoadRecentIdentifiedMedia();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || !AddOnOpen) return;
+        // 先把参数从地址里去掉，刷新页面时不会再弹一次。这里不能用 NavigateTo，它会连带关掉刚打开的对话框。
+        await JS.InvokeVoidAsync("replaceUrl", "/sources");
+        await OnAddFolder();
+        StateHasChanged();
     }
 
     // 加载最近识别的媒体
@@ -192,8 +207,17 @@ public partial class SourcesPage : ComponentBase
 
         try
         {
-            var taskId = await FilesService.RunAsync(service => service.IdentifyBatchMedia(folder));
-            Snackbar.Add($"目录 {Path.GetFileName(folder.TrimEnd(Path.DirectorySeparatorChar))} 已添加至监视列表，批量识别任务已提交", Severity.Success);
+            await FilesService.RunAsync(service => service.IdentifyBatchMedia(folder));
+            var name = Path.GetFileName(folder); // 盘符和根目录没有名称，直接显示路径
+            Snackbar.Add($"已添加“{(name.Length > 0 ? name : folder)}”，正在识别里面的作品", Severity.Success, options =>
+            {
+                options.Action = "查看进度";
+                options.OnClick = _ =>
+                {
+                    NavigationManager.NavigateTo("/tasks");
+                    return Task.CompletedTask;
+                };
+            });
         }
         catch (Exception ex)
         {
