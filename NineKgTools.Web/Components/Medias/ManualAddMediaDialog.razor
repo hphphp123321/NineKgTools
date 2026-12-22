@@ -42,7 +42,7 @@
                 @if (Target.ReplacesPending)
                 {
                     <MudAlert Severity="Severity.Warning" Class="mb-2">
-                        此来源已有待入库结果。确认创建将使用手动填写的资料入库并移除该结果。
+                        此来源已有待入库结果。入库后以这里填写的资料为准，原来的结果会移除。
                     </MudAlert>
                 }
                 @if (!string.IsNullOrEmpty(_errorMessage))
@@ -169,8 +169,8 @@
 
                 <MudAlert Severity="Severity.Info" Dense="true">
                     @(HasOptionalContent
-                        ? "信息已足够，创建后直接进入媒体详情页"
-                        : "其余字段（简介、标签、封面…）可稍后在媒体详情页继续补充")
+                        ? "入库后会打开作品详情，随时可以再编辑。"
+                        : "先入库，再补资料。入库后会打开编辑页，那时点“取消”只放弃没保存的修改，作品会留在库里。")
                 </MudAlert>
             </div>
         </div>
@@ -190,7 +190,7 @@
             @if (_isSaving)
             {
                 <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="me-2"/>
-                <MudText>创建中...</MudText>
+                <MudText>入库中...</MudText>
             }
             else
             {

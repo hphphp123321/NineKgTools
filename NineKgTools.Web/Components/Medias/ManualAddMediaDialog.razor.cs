@@ -19,9 +19,9 @@ namespace NineKgTools.Components.Medias;
 /// - Hero 横幅显示文件名 / 路径 / 文件-夹标识，会随所选顶层分类变色（primary→success→warning...）。
 /// - 核心字段：Title + TopCategory。用户可只填这两项就提交，原流程不变。
 /// - 手风琴"填更多信息（可选）"：子分类、简介、评分。任何一个被填都会：
-///     · 提交按钮从"创建并编辑"变"创建"
+///     · 提交按钮从"入库并补资料"变"入库"
 ///     · 通过 <see cref="ManualAddMediaResult"/> 的 <c>FullyFilled=true</c> 通知调用方跳过 ?edit=true
-/// - 错误消息脱敏（反模式 #3）：详细异常写 Serilog，用户只看到"创建失败，请稍后重试"。
+/// - 错误消息脱敏（反模式 #3）：详细异常写 Serilog，用户只看到"入库失败，请稍后重试"。
 ///
 /// 对话框成功关闭时通过 DialogResult 返回 <see cref="ManualAddMediaResult"/>。调用方根据 FullyFilled
 /// 决定是否附加 ?edit=true。
@@ -74,7 +74,7 @@ public partial class ManualAddMediaDialog : ComponentBase
         (_ratingInt > 0 ? 1 : 0);
 
     private string ConfirmButtonText =>
-        HasOptionalContent ? "创建" : "创建并编辑";
+        HasOptionalContent ? "入库" : "入库并补资料";
 
     // Hero 色跟随 —— 未选类型时给中性 default，避免强行染色
     private string IntentSuffix => _selectedTopCategory switch
@@ -212,7 +212,7 @@ public partial class ManualAddMediaDialog : ComponentBase
         catch (Exception ex)
         {
             Log.Error(ex, "手动创建媒体失败: SourcePath={Path}", Source.FullPath);
-            _errorMessage = ex is MediaConflictException ? ex.Message : "创建失败，请稍后重试。";
+            _errorMessage = ex is MediaConflictException ? ex.Message : "入库失败，请稍后重试。";
             _isSaving = false;
             StateHasChanged();
         }

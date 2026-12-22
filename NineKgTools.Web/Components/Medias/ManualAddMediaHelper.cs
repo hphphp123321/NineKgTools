@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
+using NineKgTools.Components.FileExplorer;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
@@ -10,6 +11,15 @@ namespace NineKgTools.Components.Medias;
 public sealed class ManualAddMediaHelper(IDialogService dialogService, ScopedOperation<FilesService> files,
     ISnackbar snackbar, NavigationManager navigation)
 {
+    /// <summary>先选文件夹还是单个文件，再选路径，最后填写资料。</summary>
+    public async Task PickAndOpenAsync()
+    {
+        if (await MediaKindPickerDialog.ShowAsync(dialogService) is not { } kind) return;
+
+        var mode = kind == MediaKind.Folder ? FileSelectMode.Folder : FileSelectMode.File;
+        if (await FileExplorer.FileExplorer.ShowAsync(dialogService, mode) is { } path) await OpenByPathAsync(path);
+    }
+
     public async Task OpenByPathAsync(string path, int? expectedUnidentifiedId = null)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -60,9 +70,7 @@ public sealed class ManualAddMediaHelper(IDialogService dialogService, ScopedOpe
 
         if (result is { Canceled: false, Data: ManualAddMediaResult ok })
         {
-            snackbar.Add(
-                ok.FullyFilled ? "已创建媒体" : "已创建媒体，即将进入编辑",
-                Severity.Success);
+            snackbar.Add("已入库", Severity.Success);
 
             // FullyFilled=true 表示用户在对话框里就填完了选填项，不再强制切到编辑模式
             var suffix = ok.FullyFilled ? string.Empty : "?edit=true";

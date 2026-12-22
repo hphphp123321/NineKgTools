@@ -853,7 +853,10 @@ private void OnKeyDown(KeyboardEventArgs e, TItem item)
         Toggle(item);
 }
 ```
-**注意**：`foreach` 循环里要用局部变量 `var itemLocal = item` 避免 closure 捕获坑。
+**注意**：
+- `foreach` 循环里要用局部变量 `var itemLocal = item` 避免 closure 捕获坑。
+- 不要加 `@onkeydown:preventDefault`。它会拦下所有按键，Tab 走到这里就出不去，里面的按钮也按不动。
+- 标题栏里还有别的按钮时，不要把整条标题做成 `role="button"`，在右侧放一个带 `aria-expanded` 的按钮，参考 `MediaPage.razor` 的 `CollapseButton`。
 
 ### 2. 选中判定用 HashSet，禁止 `.Any(x => x.Id == item.Id)`
 
@@ -895,6 +898,8 @@ catch (Exception ex)
 - **日志侧**：Serilog 结构化字段（`{PropertyName}` 或 `{@Object}` 序列化）
 - **永远不**把 `ex.Message` 拼进用户可见的字符串
 
+**提示停多久**由 `Components/Common/AppSnackbar.cs` 按 `Severity` 统一决定，调用时不用自己设时间：普通和成功提示 3 秒，警告和带操作按钮的提示 8 秒，报错停到用户关闭。表单保存失败时，把原因写在保存按钮附近（参考 `MediaPage.razor` 的 `_saveError`），不要只弹提示。
+
 ### 4. 样式禁止写在 `.razor` 里
 
 **反模式**：
@@ -928,6 +933,8 @@ catch (Exception ex)
 **为什么错**：`Color.Error/Warning` 是 MudBlazor 的**语义状态色**——屏幕阅读器、高对比度模式、主题切换时都会当作"错误/警告"理解，让 UI 看起来永远处于错误态。
 
 **修复模板**：可视区分用非语义色槽 `Primary` / `Secondary` / `Tertiary` / `Info` / `Success`，`Default` 作为中性回退。Error/Warning **只在真正的错误/警告状态下使用**（例如"权限拒绝"提示图标）。
+
+作品评分统一用 `Components/Medias/RatingStars.razor`。它按 Core 的 `RatingScale` 显示半颗星和一位小数，桌面端用的是同一套规则。
 
 ### 6. 多选"确定"按钮的 0 选陷阱
 

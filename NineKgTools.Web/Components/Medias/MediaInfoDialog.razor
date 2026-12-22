@@ -161,10 +161,7 @@
                                         <MudIcon Icon="@Icons.Material.Filled.Star" Class="mr-2" Color="Color.Warning" Size="Size.Small" />
                                         <div>
                                             <MudText Typo="Typo.caption" Color="Color.Secondary">评分</MudText>
-                                            <div class="d-flex align-center mt-n1">
-                                                <MudRating SelectedValue="@((int)Media.Rating)" ReadOnly="true" Size="Size.Small" />
-                                                <MudText Typo="Typo.body2" Class="ml-1">@Media.Rating.ToString("F1")</MudText>
-                                            </div>
+                                            <RatingStars Rating="Media.Rating"/>
                                         </div>
                                     </MudPaper>
                                 </MudItem>

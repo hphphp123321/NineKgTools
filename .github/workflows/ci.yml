@@ -46,6 +46,7 @@ jobs:
           dotnet restore NineKgTools.Desktop/NineKgTools.Desktop.csproj -p:RuntimeIdentifiers=linux-x64
           dotnet restore NineKgTools.Tests/NineKgTools.Tests.csproj
           dotnet restore NineKgTools.Desktop.Tests -p:RuntimeIdentifiers=linux-x64
+          dotnet restore NineKgTools.Web.Tests
 
       - name: Build Web
         run: dotnet build NineKgTools.Web/NineKgTools.Web.csproj --configuration Release --no-restore
@@ -83,6 +84,13 @@ jobs:
           dotnet test NineKgTools.Desktop.Tests
           --configuration Release -p:RuntimeIdentifiers=linux-x64 --no-restore
           --logger "trx;LogFileName=desktop-results.trx"
+          --results-directory ./TestResults
+
+      - name: Test web pages and dialogs (bUnit)
+        run: >-
+          dotnet test NineKgTools.Web.Tests
+          --configuration Release --no-restore
+          --logger "trx;LogFileName=web-results.trx"
           --results-directory ./TestResults
 
       - name: Check SQLite timestamps outside UTC

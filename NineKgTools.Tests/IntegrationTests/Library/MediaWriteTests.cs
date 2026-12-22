@@ -10,6 +10,7 @@ using NineKgTools.Core.Models.Media.Picture;
 using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 
@@ -54,6 +55,150 @@ public class MediaWriteTests : LibraryFixture
         Assert.Equal(type, reloaded.Category.TopCategory);
         Assert.Equal(original.Source!.FullPath, reloaded.Source!.FullPath);
         Assert.Equal(edit.Draft.ReleaseDate, reloaded.ReleaseDate);
+    }
+
+    [Fact]
+    public async Task SummaryOnlyEdit_KeepsDecimalRating()
+    {
+        var original = Draft("A", TopCategory.Audio);
+        original.Rating = 3.7f;
+        await SaveAsync(original);
+        var service = Root.GetRequiredService<ScopedOperation<MediaService>>();
+        var edit = (await service.LoadEditAsync(original.Id))!;
+        edit.Draft.Summary = "只改了简介";
+        await service.SaveEditAsync(edit);
+        var reloaded = (await service.LoadEditAsync(original.Id))!.Draft;
+        Assert.Equal("只改了简介", reloaded.Summary);
+        Assert.Equal(3.7f, reloaded.Rating);
+    }
+
+    [Fact]
+    public async Task Remove_TakesTheSavedRecordEvenIfTheDraftIsNamedLikeAnother()
+    {
+        var mine = Audio("A", "要移除的");
+        var other = Audio("B", "另一部");
+        await SaveAsync(mine);
+        await SaveAsync(other);
+        var service = Root.GetRequiredService<ScopedOperation<MediaService>>();
+        var edit = (await service.LoadEditAsync(mine.Id))!;
+        edit.Draft.Title = "另一部";
+        await Assert.ThrowsAsync<MediaConflictException>(() => service.SaveEditAsync(edit));
+
+        var removal = await service.BeginRemovalAsync(edit);
+        Assert.Equal((mine.Id, "要移除的"), (removal.MediaId, removal.Title));
+        await using (var db = await ContextAsync()) // 另一个窗口只是打开看看，不影响移除
+            await db.Medias.Where(m => m.Id == mine.Id).ExecuteUpdateAsync(m => m.SetProperty(x => x.LastOpenDate, DateTime.Now));
+        await service.ConfirmRemovalAsync(removal);
+        Assert.Null(await service.LoadEditAsync(mine.Id));
+        Assert.Equal("另一部", (await service.LoadEditAsync(other.Id))!.Draft.Title);
+        await Assert.ThrowsAsync<MediaConflictException>(() => service.ConfirmRemovalAsync(removal));
+    }
+
+    private Task<MediaDbContext> ContextAsync() =>
+        Root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync();
+
+    // 移除会把这些一起删掉，而它们都能在别的窗口单独修改。
+    [Theory]
+    [InlineData("标题")]
+    [InlineData("收藏")]
+    [InlineData("关联作品")]
+    [InlineData("创作者")]
+    [InlineData("入口文件")]
+    public async Task Remove_IsRefusedOnceAnythingItWouldDeleteChanged(string change)
+    {
+        var media = Audio("A", "要移除的");
+        var other = Audio("B", "另一部");
+        await SaveAsync(media);
+        await SaveAsync(other);
+        var service = Root.GetRequiredService<ScopedOperation<MediaService>>();
+        var edit = (await service.LoadEditAsync(media.Id))!;
+        var removal = await service.BeginRemovalAsync(edit);
+
+        await using (var db = await ContextAsync())
+        {
+            switch (change)
+            {
+                case "标题":
+                    var elsewhere = (await service.LoadEditAsync(media.Id))!;
+                    elsewhere.Draft.Title = "别处改过的标题";
+                    await service.SaveEditAsync(elsewhere);
+                    break;
+                case "收藏":
+                    await Root.GetRequiredService<ScopedOperation<FavoriteService>>()
+                        .RunAsync(s => s.AddMediaToFavoriteAsync(StaticFavorites.DefaultFavorite.Id, media.Id));
+                    break;
+                case "关联作品":
+                    await service.RunAsync(s => s.UpdateRelatedMediasAsync(media.Id, [other.Id], []));
+                    break;
+                case "创作者":
+                    (await db.Medias.Include(m => m.Creators).SingleAsync(m => m.Id == media.Id)).Creators.Add(new Creator { Name = "从创作者页关联的人", Types = [] });
+                    await db.SaveChangesAsync();
+                    break;
+                case "入口文件":
+                    await db.MediaSources.Where(m => m.MediaBase!.Id == media.Id)
+                        .ExecuteUpdateAsync(m => m.SetProperty(x => x.EntryFilePath, "/手选的入口.mp3"));
+                    break;
+            }
+        }
+
+        async Task<string> StateAsync()
+        {
+            var one = (await service.LoadEditAsync(media.Id))!.Draft;
+            var two = (await service.LoadEditAsync(other.Id))!.Draft;
+            return $"{one.Title} 收藏{one.Favorites.Count} 关联{one.RelatedMedias.Count}/{two.RelatedMedias.Count} " +
+                   $"创作者{one.Creators.Count} 入口{one.Source!.EntryFilePath}";
+        }
+
+        var before = await StateAsync();
+        await Assert.ThrowsAsync<MediaConflictException>(() => service.ConfirmRemovalAsync(removal));
+        Assert.Equal(before, await StateAsync());
+
+        // 核对最新内容后重新确认，可以正常移除，对方只少了这条关联。
+        var latest = (await service.LoadEditAsync(media.Id))!;
+        await service.ConfirmRemovalAsync(await service.BeginRemovalAsync(latest));
+        Assert.Null(await service.LoadEditAsync(media.Id));
+        Assert.Empty((await service.LoadEditAsync(other.Id))!.Draft.RelatedMedias);
+    }
+
+    [Fact]
+    public async Task Remove_StartsFromWhatThePageShows()
+    {
+        var media = Audio("A", "页面上的标题");
+        await SaveAsync(media);
+        var service = Root.GetRequiredService<ScopedOperation<MediaService>>();
+        var shown = (await service.LoadEditAsync(media.Id))!;
+
+        // 在这个页面上点收藏会立即写入，之后仍可以直接移除。
+        await Root.GetRequiredService<ScopedOperation<FavoriteService>>()
+            .RunAsync(s => s.AddMediaToFavoriteAsync(StaticFavorites.DefaultFavorite.Id, media.Id));
+        await service.BeginRemovalAsync(shown);
+
+        var elsewhere = (await service.LoadEditAsync(media.Id))!;
+        elsewhere.Draft.Title = "别处改过的标题";
+        await service.SaveEditAsync(elsewhere);
+        await Assert.ThrowsAsync<MediaConflictException>(() => service.BeginRemovalAsync(shown));
+    }
+
+    [Fact]
+    public async Task SummaryOnlyEdit_KeepsFavoritesAndRelationsAddedElsewhere()
+    {
+        var media = Audio("A", "正在编辑");
+        var other = Audio("B", "另一部");
+        await SaveAsync(media);
+        await SaveAsync(other);
+        var service = Root.GetRequiredService<ScopedOperation<MediaService>>();
+        var edit = (await service.LoadEditAsync(media.Id))!;
+        await Root.GetRequiredService<ScopedOperation<FavoriteService>>()
+            .RunAsync(s => s.AddMediaToFavoriteAsync(StaticFavorites.DefaultFavorite.Id, media.Id));
+        await service.RunAsync(s => s.UpdateRelatedMediasAsync(media.Id, [other.Id], []));
+
+        edit.Draft.Summary = "只改了简介";
+        await service.SaveEditAsync(edit);
+        var saved = (await service.LoadEditAsync(media.Id))!.Draft;
+        Assert.Equal("只改了简介", saved.Summary);
+        Assert.Equal([StaticFavorites.DefaultFavorite.Id], saved.Favorites.Select(f => f.Id));
+        Assert.Equal([other.Id], saved.RelatedMedias.Select(m => m.Id));
+        Assert.Equal([media.Id], (await service.LoadEditAsync(other.Id))!.Draft.RelatedMedias.Select(m => m.Id));
     }
 
     [Theory]

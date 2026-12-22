@@ -523,16 +523,26 @@
         display: -webkit-box;
         -webkit-box-orient: vertical;
         overflow: hidden;
+        padding-right: 32px; /* 给右上角的“更多操作”留位置 */
     }
 
     /* 编辑按钮全宽 */
     .media-header-actions {
         width: 100%;
+        flex-wrap: wrap; /* 放不下时换行，不裁掉按钮文字 */
     }
 
     .media-header-actions .mud-button-root {
-        flex: 1;
+        flex: 1 0 auto;
         justify-content: center;
+        white-space: nowrap;
+    }
+
+    /* “更多操作”放到标题右侧，按钮行留给主要操作 */
+    .media-header-actions .mud-menu {
+        position: absolute;
+        top: var(--spacing-sm);
+        right: var(--spacing-sm);
     }
 
     /* 侧边栏海报 - 移动端横向布局 */

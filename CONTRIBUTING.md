@@ -41,8 +41,12 @@ dotnet run --project NineKgTools.Web
 
 ### 运行测试
 
+仓库没有解决方案文件，按项目运行。桌面端命令以 Linux x64 为例。
+
 ```bash
-dotnet test
+dotnet test NineKgTools.Tests
+dotnet test NineKgTools.Web.Tests
+dotnet test NineKgTools.Desktop.Tests -p:RuntimeIdentifiers=linux-x64
 ```
 
 ## 提交代码
@@ -89,7 +93,7 @@ refactor: 重构缓存配置并移除媒体配置
 ### 代码风格
 
 - 缩进/换行由根目录 [`.editorconfig`](.editorconfig) 统一管控，IDE 会自动应用
-- 提交前建议跑一次 `dotnet format`。CI 目前不检查格式，它检查的是：依赖审计、Web 与桌面端构建、演示库生成、[`scripts/publish/smoke-hosts.sh`](scripts/publish/smoke-hosts.sh) 冒烟、EF 模型与迁移一致性、两个测试项目
+- 提交前建议跑一次 `dotnet format`。CI 目前不检查格式，它检查的是：依赖审计、Web 与桌面端构建、演示库生成、[`scripts/publish/smoke-hosts.sh`](scripts/publish/smoke-hosts.sh) 冒烟、EF 模型与迁移一致性、三个测试项目
 - C# 约定：文件作用域 namespace、启用 nullable、类型明显处用 `var`
 - UI 约定见 [前端设计规范](docs/development/frontend-design.md)（`.razor` / `.razor.cs` 分离、CSS 不内联、MudBlazor 优先）
 

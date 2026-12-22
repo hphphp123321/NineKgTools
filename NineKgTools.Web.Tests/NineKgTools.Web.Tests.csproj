@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsTestProject>true</IsTestProject>
+    <NoWarn>$(NoWarn);NU1701</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="bunit" Version="2.15.2" />
+    <!-- bUnit 间接引用的 10.0.13 有高危公告 GHSA-rqwp-67g9-2w53，固定到修复后的版本。升级 bUnit 后可以删掉这一行。 -->
+    <PackageReference Include="Microsoft.Extensions.Validation" Version="10.0.16" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" PrivateAssets="all" />
+    <ProjectReference Include="../NineKgTools.Web/NineKgTools.Web.csproj" />
+    <Using Include="Xunit" />
+    <None Include="../docs/assets/seed/demo.db" Link="seed/demo.db" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

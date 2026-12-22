@@ -1,0 +1,80 @@
+@using MudBlazor.Services
+@implements IBrowserViewportObserver
+@implements IAsyncDisposable
+@inject IBrowserViewportService Viewport
+
+@* 宽屏时侧栏常驻。窄屏时是盖在内容上的菜单，按 Esc、点遮罩或选中一项后收起。
+   菜单打开期间，外层把其余内容标为 inert，焦点不会跑到被遮住的内容上。 *@
+<MudDrawer Open="_open"
+           OpenChanged="OnOpenChangedAsync"
+           ClipMode="DrawerClipMode.Always"
+           Elevation="4"
+           Class="app-navigation"
+           id="@ElementId"
+           aria-label="主导航">
+    <div class="nav-drawer-panel" tabindex="-1" @onkeydown="OnKeyDownAsync">
+        <div class="nav-drawer-header d-md-none">
+            <MudText Typo="Typo.subtitle1">菜单</MudText>
+            <MudIconButton @ref="_closeButton"
+                           Icon="@Icons.Material.Filled.Close"
+                           aria-label="关闭导航菜单"
+                           OnClick="@(() => OnOpenChangedAsync(false))"/>
+        </div>
+        <NavMenu/>
+    </div>
+</MudDrawer>
+
+@code {
+    public const string ElementId = "app-navigation";
+
+    /// <summary>窄屏菜单打开或收起时触发。收起后由外层把焦点还给打开它的按钮。</summary>
+    [Parameter] public EventCallback<bool> MenuOpenChanged { get; set; }
+
+    private bool _open = true;
+    private bool _menuOpen;
+    private bool _focusMenu;
+    private MudIconButton? _closeButton;
+
+    public Task OpenMenuAsync()
+    {
+        _open = _focusMenu = true;
+        return SetMenuOpenAsync(true);
+    }
+
+    private Task OnOpenChangedAsync(bool open)
+    {
+        _open = open;
+        return open ? Task.CompletedTask : SetMenuOpenAsync(false);
+    }
+
+    private async Task SetMenuOpenAsync(bool open)
+    {
+        if (_menuOpen == open) return;
+        _menuOpen = open;
+        StateHasChanged();
+        await MenuOpenChanged.InvokeAsync(open);
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && _menuOpen) await OnOpenChangedAsync(false);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) await Viewport.SubscribeAsync(this);
+        if (!_focusMenu || _closeButton == null) return;
+        _focusMenu = false;
+        await _closeButton.FocusAsync();
+    }
+
+    Guid IBrowserViewportObserver.Id { get; } = Guid.NewGuid();
+
+    ResizeOptions IBrowserViewportObserver.ResizeOptions { get; } = new() { NotifyOnBreakpointOnly = true };
+
+    // 菜单开着时拉宽窗口，侧栏变回常驻，其余内容要恢复可用。
+    Task IBrowserViewportObserver.NotifyBrowserViewportChangeAsync(BrowserViewportEventArgs args) =>
+        args.Breakpoint < Breakpoint.Md ? Task.CompletedTask : InvokeAsync(() => SetMenuOpenAsync(false));
+
+    public async ValueTask DisposeAsync() => await Viewport.UnsubscribeAsync(this);
+}

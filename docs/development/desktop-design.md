@@ -887,12 +887,13 @@ Views/Windows/MediaDetailWindow                Views/Pages/MediaDetailPage
 - 整 pill 即按钮——点击直接 `EditFavoritesCommand`（任何模式）；空状态 = 单个虚线 ➕ "加入收藏夹"
 - 双模式分支：`IsEditMode==true` 时只改 `_editingFavorites` draft；`IsEditMode==false` 时弹 dialog → 直接 commit + `MediaService.UpdateMediaAsync`
 
-**评分（5 颗整星，与 Web MudRating 同语义）**：
-- 5 个 `Button > PathIcon` 横排，PathIcon.Data 绑 `RatingStar1..RatingStar5` computed Geometry（`(int)Math.Round(Rating) >= idx ? IconStarFilled : IconStarOutline`，从 BrandResources 取）
-- `[NotifyPropertyChangedFor]` 链：`_rating` → 5 个 `RatingStarN`，rating 改时全部 5 颗自动重算
-- `SetRatingCommand(string?)` Avalonia 12 enum CommandParameter 坑规避法——CommandParameter 用 "1".."5"，命令内 `int.TryParse`；点同一星 → toggle 清零（与 Web 一致）
+**评分（5 颗星按最接近的半颗显示，与 Web `RatingStars` 同语义）**：
+- 5 个 `Button > PathIcon` 横排，PathIcon.Data 绑 `RatingStar1..RatingStar5` computed Geometry。满星、半星还是空星由 Core 的 `RatingScale.Star` 决定，图标从 BrandResources 取
+- 旁边的数字绑 `RatingText`（`RatingScale.Format`）：一位小数，0 分显示“未评分”
+- `[NotifyPropertyChangedFor]` 链：`_rating` → 5 个 `RatingStarN` 和 `RatingText`，rating 改时自动重算
+- `SetRatingCommand(string?)` Avalonia 12 enum CommandParameter 坑规避法——CommandParameter 用 "1".."5"，命令内 `int.TryParse`；已经是这个整数分时再点 → 清零（与 Web 一致）
 - 编辑态 `IsEnabled={Binding IsEditMode}` 才可点击；浏览态 fill 仅显示
-- 取代原 NumericUpDown 0.5 步进——精度损失（float → int round）但 UX 一致性远更值
+- 取代原 NumericUpDown 0.5 步进。点星星才会改成整数分，只改其他资料时保留原来的小数
 
 **别名（Hero 标题正下方，不再在左栏底部）**：
 - 浏览态：单行 `<Run Text="又名: " /><Run Text="{Binding AliasText}" />` 12px Opacity 0.65 + `TextTrimming=CharacterEllipsis MaxLines=1`，`HasAlias=false` 时整行隐藏

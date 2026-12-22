@@ -106,8 +106,8 @@ dotnet run --project NineKgTools.Web
 # 运行桌面应用
 dotnet run --project NineKgTools.Desktop
 
-# 运行测试
-dotnet test
+# 运行测试（另有 NineKgTools.Web.Tests 和 NineKgTools.Desktop.Tests）
+dotnet test NineKgTools.Tests
 ```
 
 ### 配置说明

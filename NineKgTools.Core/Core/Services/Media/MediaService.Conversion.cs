@@ -141,9 +141,7 @@ public partial class MediaService
         var id = media.Id;
         var favorites = await _dbContext.MediaFavorites.AsNoTracking().Where(f => f.MediaBaseId == id)
             .OrderBy(f => f.FavoriteId).Select(f => new { f.FavoriteId, f.CreatedTime }).ToListAsync(ct);
-        var incoming = await _dbContext.Set<Dictionary<string, object>>("MediaRelationship")
-            .Where(r => EF.Property<int>(r, "RelatedMediaId") == id)
-            .Select(r => EF.Property<int>(r, "MediaBaseId")).OrderBy(key => key).ToListAsync(ct);
+        var incoming = await ReadIncomingRelationsAsync(id, ct);
         return JsonSerializer.Serialize(new
         {
             Values = _dbContext.Entry(media).Properties.Where(p => p.Metadata.DeclaringType.ClrType == typeof(MediaBase)
@@ -156,4 +154,10 @@ public partial class MediaService
             incoming, favorites
         });
     }
+
+    /// <summary>把这部作品列为相关作品的其他作品。关联通常成对写入，但旧数据可能只有一个方向。</summary>
+    private Task<List<int>> ReadIncomingRelationsAsync(int id, CancellationToken ct = default) =>
+        _dbContext.Set<Dictionary<string, object>>("MediaRelationship")
+            .Where(r => EF.Property<int>(r, "RelatedMediaId") == id)
+            .Select(r => EF.Property<int>(r, "MediaBaseId")).OrderBy(key => key).ToListAsync(ct);
 }

@@ -1,6 +1,7 @@
 @using Microsoft.AspNetCore.Components.Authorization
 @using NineKgTools.Components.Auth
 
+<CascadingValue Name="SavedTheme" Value="SavedTheme" IsFixed="true">
 <CascadingAuthenticationState>
     <Router AppAssembly="typeof(Program).Assembly">
         <Found Context="routeData">
@@ -39,3 +40,9 @@
         </NotFound>
     </Router>
 </CascadingAuthenticationState>
+</CascadingValue>
+
+@code {
+    /// <summary>浏览器保存的主题名称，供布局在首屏使用。</summary>
+    [Parameter] public string? SavedTheme { get; set; }
+}

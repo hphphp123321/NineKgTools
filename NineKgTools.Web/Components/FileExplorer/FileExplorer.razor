@@ -17,7 +17,7 @@
     <DialogContent>
         <!-- 工具栏 -->
         <MudPaper Class="pa-2 mb-3" Elevation="0" Outlined="true">
-            <MudToolBar Dense="true" DisableGutters="true" Class="pa-0">
+            <MudToolBar Dense="true" DisableGutters="true" Class="pa-0 file-explorer-toolbar">
                 <!-- 导航按钮组：加载中时全部禁用，避免并发 Task.Run 抢夺 hub 线程 -->
                 <MudButtonGroup Variant="Variant.Text" Size="Size.Small">
                     <MudTooltip Text="返回" Arrow="true" Placement="Placement.Bottom">
@@ -42,14 +42,15 @@
                         <MudIconButton Icon="@(_isLoading ? Icons.Material.Outlined.HourglassEmpty : Icons.Material.Outlined.Refresh)"
                                        aria-label="刷新当前目录"
                                        OnClick="Refresh"
-                                       Disabled="@_isLoading"/>
+                                       Disabled="@(_isLoading || _currentDirectory.Length == 0)"/>
                     </MudTooltip>
                 </MudButtonGroup>
 
-                <!-- 路径输入框：回车或点右侧按钮跳转 -->
-                <div class="file-explorer-path-field">
+                <!-- 路径输入框：回车或点右侧按钮跳转。用表单提交，回车时输入的内容已经写回，按一次就能跳转 -->
+                <form class="file-explorer-path-field" @onsubmit="GoToTypedPathAsync">
                     <MudTextField T="string"
-                                  @bind-Value="_currentDirectory"
+                                  @bind-Value="_pathInput"
+                                  @bind-Value:after="OnTyped"
                                   Variant="Variant.Outlined"
                                   Margin="Margin.Dense"
                                   Placeholder="输入路径后按回车跳转"
@@ -58,10 +59,10 @@
                                   AdornmentColor="Color.Primary"
                                   AdornmentAriaLabel="跳转到此路径"
                                   AutoFocus="true"
+                                  TextUpdateSuppression="false"
                                   aria-label="当前路径"
-                                  OnAdornmentClick="() => SetDirectoryAsync(_currentDirectory)"
-                                  OnKeyDown="OnPathKeyDown"/>
-                </div>
+                                  OnAdornmentClick="GoToTypedPathAsync"/>
+                </form>
 
                 <!-- 搜索框：DebounceInterval 避免每字符触发一次列表重排 -->
                 <div class="file-explorer-search-field">
@@ -189,6 +190,13 @@
                             <MudText Typo="Typo.body2" Color="Color.Secondary">@_directoryAccessError</MudText>
                         </div>
                     }
+                    else if (_subDirs.Count == 0 && SelectFolderMode == FileSelectMode.Folder)
+                    {
+                        <div class="d-flex flex-column align-center justify-center pa-4" style="height: 100%;">
+                            <MudIcon Icon="@Icons.Material.Filled.FolderOpen" Size="Size.Large" Color="Color.Default" Class="mb-2" aria-hidden="true"/>
+                            <MudText Typo="Typo.body2" Class="mud-text-secondary">这里没有子文件夹，可以直接选择当前文件夹</MudText>
+                        </div>
+                    }
                     else if (_subDirs.Count == 0 && _files.Count == 0)
                     {
                         <div class="d-flex flex-column align-center justify-center" style="height: 100%;">
@@ -211,9 +219,15 @@
                                                          Value="@dir"
                                                          Icon="@Icons.Material.Filled.Folder"
                                                          IconColor="Color.Tertiary"
-                                                         OnClick="@(() => SelectFolder(dir))"
+                                                         OnClick="@(() => Select(dir))"
                                                          @ondblclick="@(() => SetDirectoryAsync(dir))">
-                                                @fname
+                                                <div class="d-flex align-center">
+                                                    <span class="flex-grow-1 text-truncate">@fname</span>
+                                                    <MudIconButton Icon="@Icons.Material.Filled.ChevronRight"
+                                                                   Size="Size.Small"
+                                                                   aria-label="@($"打开 {fname}")"
+                                                                   OnClick="@(() => SetDirectoryAsync(dir))"/>
+                                                </div>
                                             </MudListItem>
                                         }
                                     }
@@ -243,7 +257,7 @@
                                                          Value="@name"
                                                          Icon="@FileIconHelper.GetIconFromFileName(name)"
                                                          IconColor="@FileIconHelper.GetColorFromFileName(name)"
-                                                         OnClick="@(() => SelectFile(name))">
+                                                         OnClick="@(() => Select(name))">
                                                 @name
                                             </MudListItem>
                                         }
@@ -264,11 +278,13 @@
                     case FileSelectMode.Folder:
                         <MudItem xs="12">
                             <MudTextField T="string"
-                                          @bind-Value="@_currentSelectedName"
-                                          Label="已选择文件夹"
+                                          Value="@(_directoryAccessError == null ? FullPath : "")"
+                                          Label="将选择的文件夹"
                                           Variant="Variant.Outlined"
                                           Margin="Margin.Dense"
-                                          ReadOnly="@(!AllowEdit)"
+                                          ReadOnly="true"
+                                          Error="@(SelectionError != null)"
+                                          ErrorText="@SelectionError"
                                           Adornment="Adornment.Start"
                                           AdornmentIcon="@Icons.Material.Filled.Folder"
                                           AdornmentColor="Color.Tertiary"/>
@@ -279,10 +295,12 @@
                         <MudItem xs="12" sm="8">
                             <MudTextField T="string"
                                           @bind-Value="@_currentSelectedName"
+                                          @bind-Value:after="OnTyped"
                                           Label="已选择文件"
                                           Variant="Variant.Outlined"
                                           Margin="Margin.Dense"
-                                          ReadOnly="@(!AllowEdit)"
+                                          Error="@(SelectionError != null)"
+                                          ErrorText="@SelectionError"
                                           Adornment="Adornment.Start"
                                           AdornmentIcon="@Icons.Material.Filled.InsertDriveFile"
                                           AdornmentColor="Color.Primary"/>
@@ -318,12 +336,20 @@
                    Color="Color.Default">
             取消
         </MudButton>
-        <MudButton OnClick="Confirm"
+        <MudButton OnClick="ConfirmAsync"
                    Variant="Variant.Filled"
                    Color="Color.Primary"
-                   StartIcon="@Icons.Material.Filled.Check"
-                   Disabled="@string.IsNullOrEmpty(_currentSelectedName)">
-            @(SelectFolderMode == FileSelectMode.File ? "选择此文件" : "选择此文件夹")
+                   StartIcon="@(_confirming == null ? Icons.Material.Filled.Check : null)"
+                   Disabled="@(!CanConfirm)">
+            @if (_confirming != null)
+            {
+                <MudProgressCircular Class="ms-n1" Size="Size.Small" Indeterminate="true"/>
+                <span class="ms-2">正在确认</span>
+            }
+            else
+            {
+                @(SelectFolderMode == FileSelectMode.File ? "选择此文件" : "选择此文件夹")
+            }
         </MudButton>
     </DialogActions>
 </MudDialog>

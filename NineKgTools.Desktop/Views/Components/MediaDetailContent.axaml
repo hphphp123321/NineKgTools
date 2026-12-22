@@ -249,9 +249,9 @@
                                 </Button>
                             </StackPanel>
 
-                            <!-- 评分（5 颗整星，与 Web MudRating 一致）：
-                                 - 5 个 Button 横排，PathIcon.Data 绑 RatingStarN 派生 Geometry（Rating>=N fill 否则 outline）
-                                 - 编辑态：点击 SetRatingCommand("1".."5")；点同星 → toggle 清零
+                            <!-- 评分（5 颗星按最接近的半颗显示，旁边是一位小数，与 Web 一致）：
+                                 - 5 个 Button 横排，PathIcon.Data 绑 RatingStarN 派生 Geometry（满星 / 半星 / 空星）
+                                 - 编辑态：点击 SetRatingCommand("1".."5")；已经是这个整数分时再点 → 清零
                                  - 浏览态：IsEnabled=False 不可点击 -->
                             <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                                 <Button Command="{Binding SetRatingCommand}" CommandParameter="1"
@@ -284,10 +284,9 @@
                                     <PathIcon Data="{Binding RatingStar5}" Width="20" Height="20"
                                               Foreground="{DynamicResource SystemFillColorAttentionBrush}" />
                                 </Button>
-                                <TextBlock Text="{Binding Rating, StringFormat='{}{0:0}'}"
+                                <TextBlock Text="{Binding RatingText}"
                                            FontSize="14" Opacity="0.6"
                                            VerticalAlignment="Center"
-                                           IsVisible="{Binding HasRating}"
                                            Margin="8,0,0,0" />
                             </StackPanel>
 
@@ -427,7 +426,7 @@
                                 <Button Command="{Binding CancelEditCommand}"
                                         IsEnabled="{Binding !IsSaving}"
                                         Content="取消" />
-                                <Button Command="{Binding DeleteCommand}"
+                                <Button Command="{Binding DeleteCommand}" CommandParameter="{Binding $self}"
                                         IsEnabled="{Binding !IsSaving}">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
                                         <TextBlock Text="🗑" FontSize="13"

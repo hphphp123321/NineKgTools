@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Components.Medias;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Search;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Services.Configs;
@@ -36,7 +37,7 @@ public partial class SearchFilterDialog : ComponentBase
 
     // 评分相关
     public float _minRating = 0f;
-    public float _maxRating = 10f;
+    public float _maxRating = RatingScale.Max;
 
     protected override async Task OnInitializedAsync()
     {
@@ -259,7 +260,7 @@ public partial class SearchFilterDialog : ComponentBase
 
         // 重置评分
         _minRating = 0f;
-        _maxRating = 10f;
+        _maxRating = RatingScale.Max;
 
         StateHasChanged();
     }
@@ -325,7 +326,7 @@ public partial class SearchFilterDialog : ComponentBase
         }
 
         // 评分筛选
-        if (_minRating > 0 || _maxRating < 10)
+        if (_minRating > 0 || _maxRating < RatingScale.Max)
         {
             CurrentOptions.RatingFilter = new RatingFilter
             {

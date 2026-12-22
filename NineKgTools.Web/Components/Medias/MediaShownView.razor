@@ -57,7 +57,7 @@
                               Variant="Variant.Outlined"
                               Size="Size.Medium"
                               OnClick="ResetFilters"
-                              Title="重置筛选" />
+                              Title="清除筛选" />
             }
         </div>
 
@@ -221,22 +221,38 @@
         }
         else if (!_isLoading)
         {
-            <!-- 空状态 -->
+            <!-- 没有内容可显示：加载失败、筛选无结果、本来就没有，各给出对应的下一步 -->
             <MudContainer Class="d-flex flex-column align-center py-8">
-                <MudIcon Icon="@EmptyIcon" Color="Color.Default" Size="Size.Large" Class="mb-4" />
-                <MudText Align="Align.Center" Typo="Typo.h6">@EmptyTitle</MudText>
-                <MudText Align="Align.Center" Typo="Typo.body2" Color="Color.Secondary" Class="mt-2">
-                    @EmptyDescription
-                </MudText>
-                @if (HasActiveUserFilters())
+                @if (_loadFailed)
                 {
-                    <MudButton StartIcon="@Icons.Material.Filled.FilterAltOff"
-                              Color="Color.Primary"
-                              Variant="Variant.Outlined"
-                              OnClick="ResetFilters"
-                              Class="mt-4">
-                        重置筛选条件
+                    <MudIcon Icon="@Icons.Material.Filled.CloudOff" Color="Color.Error" Size="Size.Large" Class="mb-4" />
+                    <MudText Align="Align.Center" Typo="Typo.h6">作品没能加载出来</MudText>
+                    <MudText Align="Align.Center" Typo="Typo.body2" Class="mt-2 mud-text-secondary">错误详情已写入日志</MudText>
+                    <MudButton StartIcon="@Icons.Material.Filled.Refresh"
+                               Color="Color.Primary"
+                               Variant="Variant.Outlined"
+                               OnClick="LoadMediasAsync"
+                               Class="mt-4">
+                        重试
                     </MudButton>
+                }
+                else if (HasActiveUserFilters())
+                {
+                    <MudIcon Icon="@Icons.Material.Filled.FilterAlt" Color="Color.Default" Size="Size.Large" Class="mb-4" />
+                    <MudText Align="Align.Center" Typo="Typo.h6">没有符合筛选条件的作品</MudText>
+                    <MudButton StartIcon="@Icons.Material.Filled.FilterAltOff"
+                               Color="Color.Primary"
+                               Variant="Variant.Outlined"
+                               OnClick="ResetFilters"
+                               Class="mt-4">
+                        清除筛选
+                    </MudButton>
+                }
+                else
+                {
+                    <MudIcon Icon="@EmptyIcon" Color="Color.Default" Size="Size.Large" Class="mb-4" />
+                    <MudText Align="Align.Center" Typo="Typo.h6">@EmptyTitle</MudText>
+                    <MudText Align="Align.Center" Typo="Typo.body2" Class="mt-2 mud-text-secondary">@EmptyDescription</MudText>
                 }
             </MudContainer>
         }

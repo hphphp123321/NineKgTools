@@ -1,5 +1,4 @@
 ﻿using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
 using MudBlazor;
 using NineKgTools.Components.Common;
@@ -51,8 +50,9 @@ public partial class MediaPage : ComponentBase
     private bool _isLoading = true;
     private bool _isEditMode = false;
     private bool _saveProcessing = false;
+    private string? _saveError;
+    private bool _justAdded; // 刚手动入库，接着补资料
     private bool _translating = false;
-    private int _rating;
     private int _currentId; // 跟踪当前加载的媒体ID
 
     // 远程访问检测
@@ -81,6 +81,7 @@ public partial class MediaPage : ComponentBase
 
     // DescriptionEditor组件引用
     private DescriptionEditor? _descriptionEditor;
+    private FavoriteSelector? _favoriteSelector;
 
 
     // 标签颜色映射字典 - 根据标签类别分配不同颜色
@@ -105,7 +106,14 @@ public partial class MediaPage : ComponentBase
 
         // 若通过 ?edit=true 进入（如手动添加媒体后的跳转），自动进入编辑模式
         if (Edit == true && _media != null)
-            _isEditMode = true;
+            _isEditMode = _justAdded = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // 从地址里去掉 edit=true，否则取消或保存后刷新页面，又会回到编辑模式。
+        if (firstRender && Edit == true)
+            await JsRuntime.InvokeVoidAsync("replaceUrl", $"/media/{Id}");
     }
 
     protected override async Task OnParametersSetAsync()
@@ -115,6 +123,9 @@ public partial class MediaPage : ComponentBase
         {
             _currentId = Id;
             _isLoading = true;
+            // 换成了另一部作品，上一部的编辑状态和提示不再适用。
+            _isEditMode = _justAdded = false;
+            _saveError = null;
             StateHasChanged();
             await LoadMedia();
             _isLoading = false;
@@ -128,8 +139,6 @@ public partial class MediaPage : ComponentBase
         {
             _edit = await MediaService.LoadEditAsync(Id);
             _previews.Clear();
-            if (_media == null) return;
-            _rating = (int)_media.Rating;
         }
         catch (Exception ex)
         {
@@ -154,7 +163,6 @@ public partial class MediaPage : ComponentBase
             if (_edit != edit || Id != conversion.MediaId) return;
             _edit = saved;
             _previews.Clear();
-            _rating = (int)saved.Draft.Rating;
             Snackbar.Add($"已转换为{preview.Target}", Severity.Success);
         }
         catch (MediaConflictException ex)
@@ -174,24 +182,29 @@ public partial class MediaPage : ComponentBase
 
     private async Task SaveMedia()
     {
-        if (_edit == null || _media == null || _saveProcessing) return;
+        if (_edit is not { } edit || _saveProcessing) return;
 
         _saveProcessing = true;
-        
+        _saveError = null;
+
         try
         {
-            // 只修改整数星级发生变动的评分，保留站点导入的小数。
-            if ((int)_media.Rating != _rating) _media.Rating = _rating;
+            edit.Draft.Title = edit.Draft.Title?.Trim() ?? "";
+            var saved = await MediaService.SaveEditAsync(edit);
+            Snackbar.Add("保存成功", Severity.Success);
+            if (Id != edit.Draft.Id) return; // 等保存时已经打开了另一部作品，不要把它换回来
 
-            _edit = await MediaService.SaveEditAsync(_edit);
+            _edit = saved;
             _previews.Clear();
             _isEditMode = false;
             _descriptionEditor?.ExitEditMode();
-            Snackbar.Add("保存成功", Severity.Success);
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"保存失败: {ex.Message}", Severity.Error);
+            if (ex is not MediaConflictException) Log.Error(ex, "保存媒体失败，媒体编号 {Id}", edit.Draft.Id);
+            var reason = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
+            if (Id == edit.Draft.Id) _saveError = reason;
+            else Snackbar.Add($"“{edit.Draft.Title}”没有保存。{reason}", Severity.Error);
         }
         finally
         {
@@ -202,7 +215,7 @@ public partial class MediaPage : ComponentBase
     private async Task TranslateSummary()
     {
         if (_translating) return;
-        if (_media == null || string.IsNullOrEmpty(_media.Summary))
+        if (_media is not { } media || string.IsNullOrEmpty(media.Summary))
         {
             Snackbar.Add("简介为空，无法翻译", Severity.Warning);
             return;
@@ -212,11 +225,12 @@ public partial class MediaPage : ComponentBase
         {
             _translating = true;
             
-            var translatedText = await OpenaiService.Translate(_media.Summary);
-            
+            var translatedText = await OpenaiService.Translate(media.Summary);
+            if (media != _media) return; // 等翻译时打开了另一部作品，或者取消了编辑
+
             if (!string.IsNullOrEmpty(translatedText))
             {
-                _media.SummaryTranslated = translatedText;
+                media.SummaryTranslated = translatedText;
                 Snackbar.Add("简介翻译完成", Severity.Success);
             }
             else
@@ -444,54 +458,50 @@ public partial class MediaPage : ComponentBase
 
     private async Task DeleteMedia()
     {
-        if (_media == null || _deleteProcessing) return;
+        // 编辑中的标题还没保存，可能和另一部作品重名。先保存或取消，再决定要不要移除。
+        if (_edit is not { } edit || _isEditMode || _saveProcessing || _deleteProcessing) return;
         _deleteProcessing = true;
 
         try
         {
+            var removal = await MediaService.BeginRemovalAsync(edit);
             var confirmed = await NineKgConfirmDialog.ShowAsync(
                 DialogService,
-                "删除媒体",
-                "删除后媒体信息将从数据库移除，文件本身不受影响。",
+                "从库中移除",
+                "资料、评分、标签和收藏记录会从数据库删除。磁盘上的文件不会删除，也不会移动。" +
+                "如果它所在的文件夹还在监控，下次扫描可能会把它重新识别入库。",
                 intent: ConfirmIntent.Destructive,
-                confirmText: "删除",
-                targetName: _media.Title,
+                confirmText: "移除",
+                targetName: removal.Title,
                 targetIcon: Icons.Material.Filled.MovieFilter,
-                warningLine: "删除后无法恢复");
+                warningLine: "移除后，手工填写的资料无法恢复");
+            if (!confirmed) return;
 
-            if (confirmed)
+            // 确认框打开期间换了作品、开始编辑或重新读取过，刚才确认的就不是现在这份内容了
+            if (_edit != edit || _isEditMode)
             {
-                try
-                {
-                    await MediaService.RunAsync(service => service.RemoveMediaAsync(_media.Id));
-                    Snackbar.Add("媒体已删除", Severity.Success);
-                    NavigationManager.NavigateTo("/");
-                }
-                catch (Exception ex)
-                {
-                    Log.Error(ex, "删除媒体失败 MediaId={Id}", _media.Id);
-                    Snackbar.Add("删除失败，请稍后重试。", Severity.Error);
-                }
+                Snackbar.Add("页面内容已变化，没有移除。请核对后再试。", Severity.Warning);
+                return;
             }
+
+            await MediaService.ConfirmRemovalAsync(removal);
+            Snackbar.Add("已从库中移除", Severity.Success);
+            NavigationManager.NavigateTo("/");
+        }
+        catch (MediaConflictException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
+            await LoadMedia();
+            if (_favoriteSelector != null) await _favoriteSelector.ReloadAsync(); // 变的可能就是收藏
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "移除媒体失败，媒体编号 {Id}", edit.Draft.Id);
+            Snackbar.Add("移除失败，请稍后重试。", Severity.Error);
         }
         finally
         {
             _deleteProcessing = false;
-        }
-    }
-
-    // 折叠面板键盘支持（Enter/Space触发展开/折叠）
-    private void OnCollapseKeyDown(KeyboardEventArgs e, string panel)
-    {
-        if (e.Key is "Enter" or " ")
-        {
-            switch (panel)
-            {
-                case "details": _mediaDetailsExpanded = !_mediaDetailsExpanded; break;
-                case "images": _mediaImagesExpanded = !_mediaImagesExpanded; break;
-                case "description": _descriptionExpanded = !_descriptionExpanded; break;
-                case "related": _relatedMediaExpanded = !_relatedMediaExpanded; break;
-            }
         }
     }
 
@@ -617,7 +627,7 @@ public partial class MediaPage : ComponentBase
     private async Task TranslateDescription()
     {
         if (_translating) return;
-        if (_media == null || string.IsNullOrEmpty(_media.Description))
+        if (_media is not { } media || string.IsNullOrEmpty(media.Description))
         {
             Snackbar.Add("描述为空，无法翻译", Severity.Warning);
             return;
@@ -625,7 +635,7 @@ public partial class MediaPage : ComponentBase
 
         try
         {
-            var content = _media.Description;
+            var content = media.Description;
             // 提取纯文本，去除HTML标签
             string plainText = System.Text.RegularExpressions.Regex.Replace(content, "<.*?>", " ");
             
@@ -640,11 +650,12 @@ public partial class MediaPage : ComponentBase
             _translating = true;
             
             var translatedText = await OpenaiService.Translate(plainText);
-            
+            if (media != _media) return;
+
             if (!string.IsNullOrEmpty(translatedText))
             {
                 // 设置翻译后的内容
-                _media.DescriptionTranslated = "<div class=\"translated-content\">" + translatedText + "</div>";
+                media.DescriptionTranslated = "<div class=\"translated-content\">" + translatedText + "</div>";
                 Snackbar.Add("描述翻译完成", Severity.Success);
             }
             else
@@ -704,12 +715,14 @@ public partial class MediaPage : ComponentBase
     private void EnterEditMode()
     {
         _isEditMode = true;
+        _justAdded = false;
     }
 
     // 取消编辑模式，丢弃所有未保存的变更
     private async Task CancelEditMode()
     {
         _isEditMode = false;
+        _saveError = null;
         _descriptionEditor?.ExitEditMode();
         await LoadMedia();
     }

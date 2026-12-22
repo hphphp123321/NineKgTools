@@ -2,6 +2,9 @@ using System.Data.Common;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using FluentAvalonia.UI.Controls;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -166,6 +169,115 @@ public partial class DesktopLifetimeTests
         finally { reopened.Close(); }
     }
 
+    [Fact]
+    public Task DetailRating_KeepsDecimalsUntilAStarIsClicked() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
+            await db.Database.ExecuteSqlAsync($"UPDATE Medias SET Rating = 3.7 WHERE Id = 1", ct);
+            Task<float> StoredAsync() => db.Medias.Where(m => m.Id == 1).Select(m => m.Rating).SingleAsync(ct);
+
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                while (page.IsLoading) await Task.Delay(10, ct);
+                Assert.Null(page.LoadError);
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background, ct);
+                Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == "3.7");
+                Assert.NotNull(page.RatingStar4);
+                Assert.Same(ResourceLookup.Geometry("IconStarFilled"), page.RatingStar3);
+                Assert.Same(ResourceLookup.Geometry("IconStarHalf"), page.RatingStar4);
+                Assert.Same(ResourceLookup.Geometry("IconStarOutline"), page.RatingStar5);
+
+                page.EnterEditCommand.Execute(null);
+                page.Summary = "只改了简介";
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.Null(page.SaveError);
+                Assert.Equal(3.7f, await StoredAsync());
+
+                // 小数分点第 4 颗星改成 4，再点同一颗才清除。
+                page.EnterEditCommand.Execute(null);
+                page.SetRatingCommand.Execute("4");
+                Assert.Equal("4.0", page.RatingText);
+                page.SetRatingCommand.Execute("4");
+                Assert.Equal("未评分", page.RatingText);
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.Null(page.SaveError);
+                Assert.Equal(0, await StoredAsync());
+            }
+            finally { window.Close(); }
+        });
+
+    // 桌面端的删除按钮在编辑状态里。重名保存失败后，草稿里已经是另一部作品的标题。
+    [Fact]
+    public Task Delete_NamesTheSavedWorkAfterARejectedRename() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
+            Task<Dictionary<int, string>> TitlesAsync() => db.Medias.ToDictionaryAsync(m => m.Id, m => m.Title, ct);
+            var expected = await TitlesAsync();
+
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                while (page.IsLoading) await Task.Delay(10, ct);
+                Assert.Null(page.LoadError);
+                page.EnterEditCommand.Execute(null);
+                page.MediaTitle = expected[2];
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.Contains("已被其他媒体使用", page.SaveError);
+
+                foreach (var answer in new[] { FAContentDialogResult.None, FAContentDialogResult.Primary })
+                {
+                    var delete = page.DeleteCommand.ExecuteAsync(window);
+                    var dialog = await WaitForDialogAsync(window, delete, ct);
+                    var view = Assert.IsType<NineKgConfirmDialog>(dialog.Content);
+                    Assert.Equal(expected[1], Assert.IsType<NineKgConfirmDialogContext>(view.DataContext).TargetName);
+                    dialog.Hide(answer);
+                    await delete.WaitAsync(TimeSpan.FromSeconds(6), ct);
+                    if (answer == FAContentDialogResult.Primary) expected.Remove(1);
+                    Assert.Equal(expected, await TitlesAsync());
+                }
+            }
+            finally { window.Close(); }
+        });
+
+    [Fact]
+    public Task Delete_StopsWhenTheWorkWasFavoritedWhileConfirming() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
+            await db.MediaFavorites.Where(f => f.MediaBaseId == 1).ExecuteDeleteAsync(ct);
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                while (page.IsLoading) await Task.Delay(10, ct);
+                Assert.Null(page.LoadError);
+                async Task ConfirmAsync(Func<Task>? meanwhile = null)
+                {
+                    page.EnterEditCommand.Execute(null);
+                    var delete = page.DeleteCommand.ExecuteAsync(window);
+                    var dialog = await WaitForDialogAsync(window, delete, ct);
+                    if (meanwhile != null) await meanwhile();
+                    dialog.Hide(FAContentDialogResult.Primary);
+                    await delete.WaitAsync(TimeSpan.FromSeconds(6), ct);
+                }
+
+                await ConfirmAsync(() => root.GetRequiredService<ScopedOperation<FavoriteService>>()
+                    .RunAsync(s => s.AddMediaToFavoriteAsync(1, 1)));
+                Assert.Contains("没有移除", page.SaveError);
+                Assert.True(await db.MediaFavorites.AnyAsync(f => f.MediaBaseId == 1, ct));
+
+                await page.CancelEditCommand.ExecuteAsync(null);
+                await ConfirmAsync();
+                Assert.False(await db.Medias.AnyAsync(m => m.Id == 1, ct));
+            }
+            finally { window.Close(); }
+        });
+
     private sealed class PauseCommit : DbTransactionInterceptor
     {
         public bool Armed { get; set; }
@@ -180,6 +292,41 @@ public partial class DesktopLifetimeTests
             await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
             return result;
         }
+    }
+
+    [Fact]
+    public Task SaveThatFinishesAfterTheWindowMoved_LeavesTheNewWorkOnScreen()
+    {
+        var pause = new PauseCommit();
+        return RunDesktopAsync(async (root, _, ct) =>
+        {
+            await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
+            var other = await db.Medias.Where(m => m.Id == 2).Select(m => m.Title).SingleAsync(ct);
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                while (page.IsLoading) await Task.Delay(10, ct);
+                page.EnterEditCommand.Execute(null);
+                page.MediaTitle = "改好的标题";
+                pause.Armed = true;
+                var save = page.SaveCommand.ExecuteAsync(null);
+                await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                await page.LoadAsync(2); // 独立窗口里点关联作品，在同一个窗口打开
+                pause.Release.TrySetResult();
+                await save.WaitAsync(ct);
+
+                Assert.Null(page.SaveError);
+                Assert.Equal(other, page.MediaTitle);
+                Assert.Equal("改好的标题", await db.Medias.Where(m => m.Id == 1).Select(m => m.Title).SingleAsync(ct));
+            }
+            finally
+            {
+                pause.Release.TrySetResult();
+                window.Close();
+            }
+        }, services => services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(pause),
+            ServiceLifetime.Singleton));
     }
 
     [Fact]

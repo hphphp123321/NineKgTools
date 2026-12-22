@@ -16,52 +16,46 @@
                 </div>
             </div>
 
-            <!-- 登录表单 -->
-            <MudForm @ref="_form" @bind-IsValid="_formValid">
-                <MudTextField @bind-Value="Username"
+            @* 回车、自动填充后提交、点登录按钮都走表单提交。连上服务器之前按钮不可用，浏览器不会自行提交。 *@
+            <form @ref="_form" @onsubmit="HandleLoginAsync">
+                <MudTextField T="string"
                               Label="用户名"
                               Variant="Variant.Outlined"
-                              Required="true"
-                              RequiredError="请输入用户名"
                               Adornment="Adornment.Start"
                               AdornmentIcon="@Icons.Material.Filled.Person"
-                              UserAttributes="@_usernameAttrs"
+                              autocomplete="username"
                               Class="mb-4" />
 
-                <MudTextField @bind-Value="Password"
+                <MudTextField T="string"
                               Label="密码"
                               Variant="Variant.Outlined"
-                              InputType="@_passwordInputType"
-                              Required="true"
-                              RequiredError="请输入密码"
+                              InputType="@(_isPasswordVisible ? InputType.Text : InputType.Password)"
                               Adornment="Adornment.End"
-                              AdornmentIcon="@_passwordIcon"
-                              OnAdornmentClick="TogglePasswordVisibility"
-                              UserAttributes="@_passwordAttrs"
-                              @onkeydown="HandlePasswordKeyDown"
+                              AdornmentIcon="@(_isPasswordVisible ? Icons.Material.Filled.Visibility : Icons.Material.Filled.VisibilityOff)"
+                              AdornmentAriaLabel="@(_isPasswordVisible ? "隐藏密码" : "显示密码")"
+                              OnAdornmentClick="@(() => _isPasswordVisible = !_isPasswordVisible)"
+                              autocomplete="current-password"
                               Class="mb-2" />
 
-                <div class="d-flex align-center mb-4">
-                    <MudCheckBox @bind-Value="_rememberMe"
-                                 Label="记住我"
-                                 Color="Color.Primary"
-                                 Dense="true" />
-                    <MudText Typo="Typo.caption" Color="Color.Secondary">30 天内自动登录</MudText>
-                </div>
+                <MudCheckBox @bind-Value="_rememberMe"
+                             Label="记住我，30 天内自动登录"
+                             Color="Color.Primary"
+                             Dense="true"
+                             Class="mb-4" />
 
-                @if (!string.IsNullOrEmpty(_errorMessage))
+                @if (_errorMessage != null)
                 {
                     <div role="alert">
                         <MudAlert Severity="Severity.Error" Dense="true" Class="mb-4">@_errorMessage</MudAlert>
                     </div>
                 }
 
-                <MudButton FullWidth="true"
+                <MudButton ButtonType="ButtonType.Submit"
+                           FullWidth="true"
                            Variant="Variant.Filled"
                            Color="Color.Primary"
                            Size="Size.Large"
-                           Disabled="@_isLoading"
-                           OnClick="HandleLogin"
+                           Disabled="@(_isLoading || !RendererInfo.IsInteractive)"
                            Class="login-button">
                     @if (_isLoading)
                     {
@@ -74,7 +68,14 @@
                         <span>登录</span>
                     }
                 </MudButton>
-            </MudForm>
+            </form>
+
+            <details class="login-help">
+                <summary>第一次登录？</summary>
+                <p>账号由部署这个程序的人设置。如果不是你部署的，请向对方索取用户名和密码。</p>
+                <p>如果是你部署的，用户名和密码就是首次启动前设置的 <code>NT_USER</code> 和 <code>NT_PASSWORD</code>。没有设置过的话，用户名是 <code>admin</code>，密码在首次启动时随机生成，写在配置目录的 <code>initial-admin-password.txt</code> 里。</p>
+                <p>登录后到“设置 → 应用设置 → 账号管理”换成自己的密码，换完这个文件会自动删除。</p>
+            </details>
         </MudCardContent>
     </MudCard>
 </div>

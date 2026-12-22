@@ -54,7 +54,7 @@ public partial class MediaShownView : ComponentBase
     [Parameter] public bool Simple { get; set; }
     [Parameter] public string EmptyStateText { get; set; } = "暂无媒体";
     [Parameter] public string EmptyTitle { get; set; } = "暂无媒体";
-    [Parameter] public string EmptyDescription { get; set; } = "当前筛选条件下没有找到媒体";
+    [Parameter] public string EmptyDescription { get; set; } = string.Empty;
     [Parameter] public string EmptyIcon { get; set; } = Icons.Material.Filled.ImageNotSupported;
     [Parameter] public bool DefaultGridView { get; set; } = true;
     [Parameter] public bool HideFavoriteButton { get; set; }
@@ -65,6 +65,7 @@ public partial class MediaShownView : ComponentBase
 
     private bool _isGridView = true;
     private bool _isLoading;
+    private bool _loadFailed;
     private MediaQueryParameters? _initialSnapshot;
     private MediaQueryParameters _currentQueryParams = new();
     private IPagedList<MediaBase>? _pagedMedias;
@@ -181,6 +182,7 @@ public partial class MediaShownView : ComponentBase
     private async Task LoadMediasAsync()
     {
         _isLoading = true;
+        _loadFailed = false;
         StateHasChanged();
 
         try
@@ -194,7 +196,7 @@ public partial class MediaShownView : ComponentBase
         catch (Exception ex)
         {
             Log.Error(ex, "加载媒体数据失败: {@QueryParams}", _currentQueryParams);
-            Snackbar.Add("加载媒体数据失败", Severity.Error);
+            _loadFailed = true;
             _pagedMedias = null;
             _totalPages = 0;
             _totalItemCount = 0;
@@ -342,7 +344,7 @@ public partial class MediaShownView : ComponentBase
         _currentPage = 1;
 
         await LoadMediasAsync();
-        Snackbar.Add("筛选条件已重置", Severity.Info);
+        Snackbar.Add("已清除筛选", Severity.Info);
     }
 
     private MediaQueryParameters CloneQueryParameters(MediaQueryParameters source)

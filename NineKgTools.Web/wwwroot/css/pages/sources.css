@@ -379,6 +379,35 @@
 }
 
 /* ============================================
+   统计卡片：总计 + 6 种类型。放不下一行时总计单独占一行，类型按 3 列或 2 列排满
+   ============================================ */
+.pending-stat-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--spacing-xl);
+}
+
+.pending-stat-grid > :first-child {
+    grid-column: 1 / -1;
+}
+
+@media (min-width: 600px) {
+    .pending-stat-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@media (min-width: 1280px) {
+    .pending-stat-grid {
+        grid-template-columns: repeat(7, minmax(0, 1fr));
+    }
+
+    .pending-stat-grid > :first-child {
+        grid-column: auto;
+    }
+}
+
+/* ============================================
    统计卡片：数字 vs 标签的尺寸/字重对比放大
    ============================================ */
 .stat-card-body {
@@ -471,8 +500,14 @@
     color: rgb(var(--mud-palette-warning-rgb));
 }
 
+.pending-filter-summary {
+    padding: var(--spacing-md) var(--spacing-xl) 0;
+    font-size: var(--font-size-sm);
+    color: var(--mud-palette-text-secondary);
+}
+
 /* ============================================
-   待入库空状态：大图标 + 自信文案 + CTA
+   列表为空时：大图标 + 说明 + 下一步
    ============================================ */
 .pending-empty-state {
     display: flex;

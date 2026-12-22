@@ -305,15 +305,12 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     [NotifyPropertyChangedFor(nameof(RatingStar3))]
     [NotifyPropertyChangedFor(nameof(RatingStar4))]
     [NotifyPropertyChangedFor(nameof(RatingStar5))]
+    [NotifyPropertyChangedFor(nameof(RatingText))]
     private float _rating;
 
-    [ObservableProperty]
-    private string _ratingText = "";
+    public string RatingText => RatingScale.Format(Rating);
 
-    [ObservableProperty]
-    private bool _hasRating;
-
-    /// <summary>5 颗星的 Geometry 派生：每颗按 Rating >= idx 决定 filled / outline。
+    /// <summary>5 颗星的 Geometry 派生：每颗按 Rating 决定 filled / half / outline。
     /// 由 Rating 字段 NotifyPropertyChangedFor 链触发——切 Rating 时自动重新解析图标。</summary>
     public Geometry? RatingStar1 => StarGeometryFor(1);
     public Geometry? RatingStar2 => StarGeometryFor(2);
@@ -323,7 +320,12 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
     private Geometry? StarGeometryFor(int idx)
     {
-        var key = (int)Math.Round(Rating) >= idx ? "IconStarFilled" : "IconStarOutline";
+        var key = RatingScale.Star(Rating, idx) switch
+        {
+            StarFill.Full => "IconStarFilled",
+            StarFill.Half => "IconStarHalf",
+            _ => "IconStarOutline"
+        };
         return ResourceLookup.Geometry(key);
     }
 
@@ -649,8 +651,6 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         ApplyCreatorsByType(media);
 
         Rating = media.Rating;
-        HasRating = Rating > 0;
-        RatingText = HasRating ? $"★ {Rating:F1}" : "";
 
         Summary = string.IsNullOrWhiteSpace(media.Summary) ? "" : media.Summary;
 
@@ -1087,19 +1087,15 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         else await OpenCircleAsync();
     }
 
-    /// <summary>评分 5 星：CommandParameter "1"-"5"；点击当前已选中星 → 清零（取消评分）。
-    /// 与 Web MudRating SelectedValue 逻辑一致：再点一下 = 取消。</summary>
+    /// <summary>评分 5 星：CommandParameter "1"-"5"。已经是这个整数分时再点一下 → 取消评分。
+    /// 原来是小数（如 3.7）时，点第 4 颗星改成 4，不会清零。</summary>
     [RelayCommand]
     private void SetRating(string? scoreStr)
     {
         if (!IsEditMode) return;
         if (!int.TryParse(scoreStr, out var score)) return;
         if (score < 0 || score > 5) return;
-        // 点同一星 → 清零（toggle off）
-        var current = (int)Math.Round(Rating);
-        Rating = current == score ? 0 : score;
-        HasRating = Rating > 0;
-        RatingText = HasRating ? $"★ {Rating:F1}" : "";
+        Rating = Rating == score ? 0 : score;
     }
 
     // ===== 编辑模式下 chip × 删除：标签 / 7 个 Creator 职责 =====
@@ -1320,7 +1316,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     [RelayCommand]
     private async Task SaveAsync()
     {
-        if (_edit is null || _media is null || !IsEditMode || IsSaving) return;
+        if (_edit is not { } edit || _media is null || !IsEditMode || IsSaving) return;
         IsSaving = true;
         SaveError = null;
 
@@ -1355,17 +1351,20 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             _media.ReleaseDate = EditingReleaseDate?.DateTime;
 
             _media.Pictures = _editingPictures.ToList();
-            _edit = await _writer.SaveEditAsync(_edit);
-            Log.Information("MediaDetail 保存成功：mediaId={Id}, title={Title}", _media.Id, _media.Title);
+            var saved = await _writer.SaveEditAsync(edit);
+            Log.Information("MediaDetail 保存成功：mediaId={Id}, title={Title}", saved.Draft.Id, saved.Draft.Title);
+            if (_media?.Id != saved.Draft.Id) return; // 等保存时这个窗口已经换成另一部作品
 
+            _edit = saved;
             IsEditMode = false;
             ApplyToProperties(_edit.Draft);
             if (_edit.Draft.Poster is { } poster) await LoadCoverAsync(poster.Name);
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "MediaDetail 保存失败：mediaId={Id}", _media?.Id);
-            SaveError = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
+            Log.Error(ex, "MediaDetail 保存失败：mediaId={Id}", edit.Draft.Id);
+            var reason = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
+            SaveError = _media?.Id == edit.Draft.Id ? reason : $"“{edit.Draft.Title}”没有保存。{reason}";
         }
         finally
         {
@@ -1374,29 +1373,36 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     }
 
     [RelayCommand]
-    private async Task DeleteAsync()
+    private async Task DeleteAsync(Avalonia.Visual? owner)
     {
-        if (_media is null) return;
-
-        var confirmed = await NineKgConfirmDialog.ShowAsync(
-            ownerVisual: null,
-            title: "删除媒体",
-            message: "删除后该媒体将从数据库永久移除（关联的标签 / 创作者 / 收藏夹关系一并清除）。源文件不会被删除。",
-            intent: DialogIntent.Destructive,
-            targetName: _media.Title,
-            confirmText: "确认删除");
-        if (!confirmed) return;
+        if (_edit is not { } edit || IsSaving) return;
 
         try
         {
-            await _mediaService.RunAsync(service => service.RemoveMediaAsync(_media.Id));
-            Log.Information("MediaDetail 已删除：mediaId={Id}", _media.Id);
+            // 草稿里的标题可能已经改过，甚至和另一部作品重名。确认框写库里保存的标题，和要删除的记录一致。
+            var removal = await _mediaService.BeginRemovalAsync(edit);
+            var confirmed = await NineKgConfirmDialog.ShowAsync(
+                owner,
+                title: "删除媒体",
+                message: "删除后该媒体将从数据库永久移除（关联的标签 / 创作者 / 收藏夹关系一并清除）。源文件不会被删除。",
+                intent: DialogIntent.Destructive,
+                targetName: removal.Title,
+                confirmText: "确认删除");
+            if (!confirmed) return;
+            if (_edit != edit)
+            {
+                SaveError = "页面内容已变化，没有删除。请核对后再试。";
+                return;
+            }
+
+            await _mediaService.ConfirmRemovalAsync(removal);
+            Log.Information("MediaDetail 已删除：mediaId={Id}", removal.MediaId);
             DeleteCompleted?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "MediaDetail 删除失败：mediaId={Id}", _media.Id);
-            SaveError = "删除失败，请稍后重试。";
+            Log.Error(ex, "MediaDetail 删除失败：mediaId={Id}", edit.Draft.Id);
+            SaveError = ex is MediaConflictException ? ex.Message : "删除失败，请稍后重试。";
         }
     }
 
@@ -1518,11 +1524,13 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     private async Task TranslateSummaryAsync()
     {
         if (!IsEditMode || IsTranslatingSummary || string.IsNullOrWhiteSpace(Summary)) return;
+        var edit = _edit;
         IsTranslatingSummary = true;
         SaveError = null;
         try
         {
             var translated = await _openaiService.RunAsync(service => service.Translate(Summary, "中文"));
+            if (_edit != edit) return; // 等翻译时换了作品，或者取消了编辑
             if (string.IsNullOrEmpty(translated))
             {
                 SaveError = "翻译失败：可能未启用 AI 或返回空。请到设置启用 AI + 配置 OpenAI Key。";
@@ -1534,7 +1542,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         catch (Exception ex)
         {
             Log.Error(ex, "TranslateSummaryAsync 失败");
-            SaveError = "翻译失败，请稍后重试。";
+            if (_edit == edit) SaveError = "翻译失败，请稍后重试。";
         }
         finally
         {

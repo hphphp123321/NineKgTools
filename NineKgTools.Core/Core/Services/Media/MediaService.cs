@@ -432,12 +432,16 @@ public partial class MediaService
             .FirstOrDefaultAsync();
     }
 
-    public async Task RemoveMediaAsync(int id)
+    public Task RemoveMediaAsync(int id) => RemoveMediaAsync(id, confirmed: null);
+
+    /// <param name="confirmed">用户确认移除的内容。不为空时，数据库里的记录必须和它一致。</param>
+    internal async Task RemoveMediaAsync(int id, MediaRemoval? confirmed)
     {
         await using (var transaction = await _dbContext.Database.BeginTransactionAsync())
         {
             try
             {
+                if (confirmed != null) await CheckRemovalAsync(confirmed);
                 var media = await _dbContext.Medias.SingleOrDefaultAsync(m => m.Id == id);
                 if (media == null) return;
 

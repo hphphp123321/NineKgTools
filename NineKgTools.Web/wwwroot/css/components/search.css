@@ -1111,12 +1111,6 @@
         display: none;
     }
     
-    /* 确保logo在小屏幕上缩小 */
-    .app-logo {
-        max-width: 120px !important;
-        width: auto !important;
-    }
-    
     /* 搜索结果弹窗适配小屏幕 */
     .search-results-popover {
         /* 移除宽度设置，使用默认对齐 */

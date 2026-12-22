@@ -207,14 +207,16 @@
     flex-shrink: 0;
 }
 
-/* ========= MediaCard 评分（H-3：从 Color.Warning 迁出，用专用 token） ========= */
-.media-card-rating {
-    /* 评分是"质量指示器"，不是警告。项目没有独立的 rating token，
-       这里借用 Color.Primary 作为正向强调，避免和 Warning 混淆 */
-    color: var(--mud-palette-primary);
+/* ========= RatingStars（用主色，不用表示警告的颜色） ========= */
+.rating-stars {
+    display: inline-flex;
+    align-items: center;
+    min-height: 1.25rem;
+    font-size: var(--mud-typography-body2-size);
 }
 
-.media-card-rating-value {
+.rating-stars-value {
+    margin-left: 4px;
     color: var(--mud-palette-primary);
     font-weight: var(--font-weight-medium, 500);
 }
@@ -437,4 +439,24 @@
     .media-kind-picker-card:focus-visible {
         transform: none;
     }
+}
+
+/* ========= EmptyLibraryGuide ========= */
+.empty-library-guide {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--spacing-md);
+    text-align: center;
+}
+
+.empty-library-guide__text {
+    max-width: 34em;
+}
+
+.empty-library-guide__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--spacing-sm);
 }

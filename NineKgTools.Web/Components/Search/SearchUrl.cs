@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.AspNetCore.WebUtilities;
+using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Search;
 
 namespace NineKgTools.Components.Search;
@@ -46,7 +47,7 @@ internal static class SearchUrl
         if (Ids("tags") is { Count: > 0 } tags)
             options.TagFilter = new() { TagIds = tags, Mode = Get("allTags") == "true" ? FilterMode.Intersection : FilterMode.Union };
         if (float.TryParse(Get("minRating"), CultureInfo.InvariantCulture, out var min) &&
-            float.TryParse(Get("maxRating"), CultureInfo.InvariantCulture, out var max) && min >= 0 && min <= max && max <= 10)
+            float.TryParse(Get("maxRating"), CultureInfo.InvariantCulture, out var max) && min >= 0 && min <= max && max <= RatingScale.Max)
             options.RatingFilter = new() { MinRating = min, MaxRating = max };
         return options;
     }

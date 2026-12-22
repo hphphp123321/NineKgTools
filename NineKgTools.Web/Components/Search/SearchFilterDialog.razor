@@ -1,4 +1,5 @@
 @using MudBlazor
+@using NineKgTools.Core.Models.Media
 @using NineKgTools.Core.Models.Search
 @using NineKgTools.Core.Models.Categories
 @using NineKgTools.Core.Models.Tags
@@ -186,7 +187,7 @@
                     <MudSlider T="float"
                               @bind-Value="_minRating"
                               Min="0f"
-                              Max="10f"
+                              Max="RatingScale.Max"
                               Step="0.5f"
                               Color="Color.Primary">
                         最低评分: @_minRating.ToString("F1")
@@ -194,7 +195,7 @@
                     <MudSlider T="float"
                               @bind-Value="_maxRating"
                               Min="0f"
-                              Max="10f"
+                              Max="RatingScale.Max"
                               Step="0.5f"
                               Color="Color.Primary"
                               Class="mt-2">

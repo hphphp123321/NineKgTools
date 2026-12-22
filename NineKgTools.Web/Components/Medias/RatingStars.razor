@@ -1,0 +1,39 @@
+@using NineKgTools.Core.Models.Media
+
+@* 五分制评分。传入 RatingChanged 后可以点星修改；没点星就不会改动原来的小数。 *@
+<div class="rating-stars @Class"
+     role="@(RatingChanged.HasDelegate ? "group" : "img")"
+     aria-label="@(Rating > 0 ? $"评分 {RatingScale.Format(Rating)}，满分 {RatingScale.Max} 分" : "未评分")">
+    @if (RatingChanged.HasDelegate)
+    {
+        @for (var i = 1; i <= RatingScale.Max; i++)
+        {
+            var star = i;
+            var hint = Rating == star ? "清除评分" : $"评为 {star} 星";
+            <MudIconButton Icon="@IconOf(star)" Color="Color.Primary" Size="Size.Small"
+                           title="@hint" aria-label="@hint"
+                           OnClick="@(() => RatingChanged.InvokeAsync(Rating == star ? 0 : star))"/>
+        }
+    }
+    else if (Rating > 0)
+    {
+        @for (var i = 1; i <= RatingScale.Max; i++)
+        {
+            <MudIcon Icon="@IconOf(i)" Color="Color.Primary" Size="Size.Small"/>
+        }
+    }
+    <span class="@(Rating > 0 ? "rating-stars-value" : "mud-text-secondary")">@RatingScale.Format(Rating)</span>
+</div>
+
+@code {
+    [Parameter] public float Rating { get; set; }
+    [Parameter] public EventCallback<float> RatingChanged { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    private string IconOf(int star) => RatingScale.Star(Rating, star) switch
+    {
+        StarFill.Full => Icons.Material.Filled.Star,
+        StarFill.Half => Icons.Material.Filled.StarHalf,
+        _ => Icons.Material.Filled.StarBorder
+    };
+}

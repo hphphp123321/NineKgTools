@@ -10,6 +10,8 @@ on:
       - NineKgTools.Tests/**
       - NineKgTools.Desktop/**
       - NineKgTools.Desktop.Tests/**
+      - NineKgTools.Web/**
+      - NineKgTools.Web.Tests/**
       - Directory.Build.props
 
 permissions:
@@ -46,3 +48,6 @@ jobs:
       - name: Desktop lifecycle, fonts and IPC
         if: ${{ !cancelled() }}
         run: dotnet test NineKgTools.Desktop.Tests -c Release -p:RuntimeIdentifiers=${{ matrix.rid }}
+      - name: Web pages and dialogs
+        if: ${{ !cancelled() }}
+        run: dotnet test NineKgTools.Web.Tests -c Release

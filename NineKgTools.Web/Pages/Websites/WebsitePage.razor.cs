@@ -41,7 +41,7 @@ public partial class WebsitePage : ComponentBase
         new("视频", Icons.Material.Filled.SmartDisplay, Color.Primary, VideoIdentifier, TopCategory.Video, "card-bordered-primary"),
         new("音频", Icons.Material.Filled.Mic, Color.Secondary, AudioIdentifier, TopCategory.Audio, "card-bordered-secondary"),
         new("图片", Icons.Material.Filled.Image, Color.Warning, PictureIdentifier, TopCategory.Picture, "card-bordered-warning"),
-        new("文字", Icons.Material.Filled.TextFields, Color.Tertiary, TextIdentifier, TopCategory.Text, "card-bordered-tertiary"),
+        new("文本", Icons.Material.Filled.TextFields, Color.Tertiary, TextIdentifier, TopCategory.Text, "card-bordered-tertiary"),
         new("游戏", Icons.Material.Filled.SportsEsports, Color.Info, GameIdentifier, TopCategory.Game, "card-bordered-info"),
         new("未知", Icons.Material.Filled.Help, Color.Default, UnknownIdentifier, TopCategory.Unknown, "card-bordered-default"),
     ];
