@@ -42,7 +42,7 @@
                         <MudIconButton Icon="@(_isLoading ? Icons.Material.Outlined.HourglassEmpty : Icons.Material.Outlined.Refresh)"
                                        aria-label="刷新当前目录"
                                        OnClick="Refresh"
-                                       Disabled="@_isLoading"/>
+                                       Disabled="@(_isLoading || _currentDirectory.Length == 0)"/>
                     </MudTooltip>
                 </MudButtonGroup>
 
@@ -282,6 +282,8 @@
                                           Variant="Variant.Outlined"
                                           Margin="Margin.Dense"
                                           ReadOnly="true"
+                                          Error="@(SelectionError != null)"
+                                          ErrorText="@SelectionError"
                                           Adornment="Adornment.Start"
                                           AdornmentIcon="@Icons.Material.Filled.Folder"
                                           AdornmentColor="Color.Tertiary"/>
@@ -295,6 +297,8 @@
                                           Label="已选择文件"
                                           Variant="Variant.Outlined"
                                           Margin="Margin.Dense"
+                                          Error="@(SelectionError != null)"
+                                          ErrorText="@SelectionError"
                                           Adornment="Adornment.Start"
                                           AdornmentIcon="@Icons.Material.Filled.InsertDriveFile"
                                           AdornmentColor="Color.Primary"/>
@@ -333,9 +337,17 @@
         <MudButton OnClick="ConfirmAsync"
                    Variant="Variant.Filled"
                    Color="Color.Primary"
-                   StartIcon="@Icons.Material.Filled.Check"
+                   StartIcon="@(_confirming ? null : Icons.Material.Filled.Check)"
                    Disabled="@(!CanConfirm)">
-            @(SelectFolderMode == FileSelectMode.File ? "选择此文件" : "选择此文件夹")
+            @if (_confirming)
+            {
+                <MudProgressCircular Class="ms-n1" Size="Size.Small" Indeterminate="true"/>
+                <span class="ms-2">正在确认</span>
+            }
+            else
+            {
+                @(SelectFolderMode == FileSelectMode.File ? "选择此文件" : "选择此文件夹")
+            }
         </MudButton>
     </DialogActions>
 </MudDialog>

@@ -22,7 +22,7 @@ public enum FileExplorerSortField
     Type
 }
 
-public partial class FileExplorer : ComponentBase
+public partial class FileExplorer : ComponentBase, IDisposable
 {
     [CascadingParameter]
     private IMudDialogInstance MudDialog { get; set; } = null!;
@@ -55,8 +55,6 @@ public partial class FileExplorer : ComponentBase
         FilenameFilter.Any()
     };
 
-    // 当前过滤器索引。setter 原本同步调用 ListFiles()，现在改用
-    // OnFilterChanged 异步处理以避免阻塞 hub 线程
     private int _filterIndex;
     private string? _selectedFilterName;
 
@@ -73,19 +71,10 @@ public partial class FileExplorer : ComponentBase
             _filterIndex = Array.IndexOf(Filters, Filters.FirstOrDefault(f => f.Name == filterName));
         }
 
-        _isLoading = true;
-        StateHasChanged();
-        try
-        {
-            await Task.Run(ListFiles);
-        }
-        finally
-        {
-            _isLoading = false;
-        }
+        await LoadAsync();
     }
 
-    private string _currentDirectory = "";
+    private string _currentDirectory = ""; // 默认位置确定之前是空的
     private string _pathInput = ""; // 地址栏里的文字，跳转成功后才成为当前目录
     private string? _currentSelectedName;
 
@@ -93,25 +82,37 @@ public partial class FileExplorer : ComponentBase
     private string FullPath =>
         _currentSelectedName == null ? _currentDirectory : Path.Combine(_currentDirectory, _currentSelectedName);
 
-    private bool CanConfirm => !_isLoading && _directoryAccessError == null &&
+    private bool CanConfirm => !_isLoading && !_confirming && _directoryAccessError == null &&
                                (SelectFolderMode == FileSelectMode.Folder || !string.IsNullOrEmpty(_currentSelectedName));
 
-    // 是否已在根目录；用于禁用"上一级"按钮
-    private bool _isAtRoot;
+    // 确认时才发现用不了的路径。换了选择就不再提示，仍可以再点一次重试
+    private (string Path, string Reason)? _rejected;
+    private string? SelectionError => _rejected is { } rejected && rejected.Path == FullPath ? rejected.Reason : null;
+
+    // 没有上一级可去：已在根目录，或者还没有打开任何目录
+    private bool _isAtRoot = true;
 
     // 排序相关
     private FileExplorerSortField _sortField = FileExplorerSortField.Name;
     private bool _sortAscending = true;
 
-    // 当前是否正在执行 I/O；用于禁用导航按钮 + 显示 spinner
-    private bool _isLoading;
+    // 正在读取目录，此时不能确认，也不能按当前目录导航。
+    // 打开后要先读浏览器里的记录、探测默认位置，网络盘可能很慢，所以一开始就是 true。
+    private bool _isLoading = true;
+    private int _loadId; // 每次读取加一，用来认出已经过期的结果
+    private bool _confirming;
+    private bool _disposed;
 
     protected override async Task OnInitializedAsync()
     {
         RefreshSystemDirectories();
         await LoadRecentAsync();
-        await SetDirectoryAsync(StartingDirectory ?? await Task.Run(DefaultDirectory));
+        var start = StartingDirectory ?? await Task.Run(DefaultDirectory);
+        // 等待期间用户可能已经从侧栏或地址栏去了别的目录，不要再跳回默认位置
+        if (_loadId == 0) await SetDirectoryAsync(start);
     }
+
+    public void Dispose() => _disposed = true;
 
     // 依次尝试上次选择的位置、已监控的文件夹、用户目录
     private string DefaultDirectory() => _recent
@@ -119,8 +120,7 @@ public partial class FileExplorer : ComponentBase
         .Append(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
         .FirstOrDefault(Directory.Exists) ?? Path.GetPathRoot(Directory.GetCurrentDirectory())!;
 
-    // 切换目录：所有文件 I/O 通过 Task.Run 卸载到线程池，避免阻塞 SignalR hub 线程。
-    // 否则慢盘、网络盘、权限探测等场景会冻结整个 Blazor Server circuit
+    // 切换目录。读取时仍可以从侧栏或地址栏去别的目录，以最后一次为准
     private async Task SetDirectoryAsync(string path, bool clearHistory = true)
     {
         // 地址栏可以被清空或填入无法解析的内容。这里不拦住的话，异常会一路抛到 Blazor 回路，整个页面都得刷新。
@@ -135,10 +135,11 @@ public partial class FileExplorer : ComponentBase
                                        or System.Security.SecurityException)
         {
             Log.Debug(ex, "忽略无法解析的路径输入");
+            _loadId++;
+            _isLoading = false;
             _directoryAccessError = "路径无效，请输入完整的目录路径。";
             _subDirs = [];
             _files = [];
-            StateHasChanged();
             return;
         }
 
@@ -154,20 +155,24 @@ public partial class FileExplorer : ComponentBase
         _nameFilter = null; // Clear filter when changing directories
         _currentSelectedName = null; // Deselect file when changing directories
 
+        await LoadAsync();
+    }
+
+    // 读取当前目录。文件 I/O 都放到线程池，否则慢盘、网络盘会冻结整个 Blazor Server circuit
+    private async Task LoadAsync()
+    {
+        if (_currentDirectory.Length == 0) return;
+
+        var id = ++_loadId;
         _isLoading = true;
         StateHasChanged();
-        try
-        {
-            await Task.Run(() =>
-            {
-                ListFolders();
-                ListFiles();
-            });
-        }
-        finally
-        {
-            _isLoading = false;
-        }
+
+        var directory = _currentDirectory;
+        var (folders, files, error) = await Task.Run(() => Read(directory));
+        if (id != _loadId) return; // 读完之前又去了别的目录，或者换了排序
+
+        (_subDirs, _files, _directoryAccessError) = (folders, files, error);
+        _isLoading = false;
     }
 
     private string? _nameFilter;
@@ -186,55 +191,48 @@ public partial class FileExplorer : ComponentBase
     // 权限拒绝 / 路径无效等 I/O 失败的用户可见提示
     private string? _directoryAccessError;
 
-    private void ListFolders()
+    private List<string?> _files = [];
+
+    /// <summary>
+    /// 列出目录里的文件夹和文件，返回完整路径。断开的网络盘可能很久才有结果，只在后台线程调用。
+    /// 测试重写它来模拟很慢或没有权限的目录。
+    /// </summary>
+    protected virtual (string[] Folders, string[] Files) ListDirectory(string path) =>
+        (Directory.GetDirectories(path), Directory.GetFiles(path));
+
+    private (List<string> Folders, List<string?> Files, string? Error) Read(string directory)
     {
-        List<string> paths = [];
         try
         {
-            paths.AddRange(Directory.EnumerateDirectories(_currentDirectory));
-            _directoryAccessError = null;
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            Log.Warning(ex, "访问被拒绝 Directory={Dir}", _currentDirectory);
-            _directoryAccessError = "无权访问此目录。";
-        }
-        catch (DirectoryNotFoundException)
-        {
-            _directoryAccessError = "找不到这个目录，请检查路径。";
+            var (folders, files) = ListDirectory(directory);
+            var names = files.Select(Path.GetFileName).Where(name => Filter == null || Filter.Matches(name));
+            return (SortFolders(folders).ToList(), SortFileNames(names, directory).ToList(), null);
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "枚举子目录失败 Directory={Dir}", _currentDirectory);
-            _directoryAccessError = "无法读取此目录。";
+            return ([], [], Explain(ex, directory));
         }
-
-        _subDirs = SortFolders(paths).ToList();
     }
 
-    private List<string?> _files = new();
-
-    private void ListFiles()
+    /// <summary>检查文件夹现在能不能读。能读时返回 null，否则返回给用户看的原因。</summary>
+    public static string? CheckFolder(string path)
     {
-        List<string?> paths = [];
         try
         {
-            paths.AddRange(Directory.EnumerateFiles(_currentDirectory)
-                .Select(Path.GetFileName)
-                .Where(filename => Filter == null || Filter.Matches(filename)));
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            Log.Warning(ex, "访问被拒绝 Directory={Dir}", _currentDirectory);
-            _directoryAccessError ??= "无权访问此目录。";
+            _ = Directory.EnumerateFileSystemEntries(path).Any();
+            return null;
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "枚举文件失败 Directory={Dir}", _currentDirectory);
-            _directoryAccessError ??= "无法读取此目录。";
+            return Explain(ex, path);
         }
+    }
 
-        _files = SortFileNames(paths).ToList();
+    private static string Explain(Exception ex, string directory)
+    {
+        if (ex is DirectoryNotFoundException) return "找不到这个目录，请检查路径。";
+        Log.Warning(ex, "读取目录失败 Directory={Dir}", directory);
+        return ex is UnauthorizedAccessException ? "无权访问此目录。" : "无法读取此目录。";
     }
 
     // 对文件夹进行排序
@@ -256,7 +254,7 @@ public partial class FileExplorer : ComponentBase
     }
 
     // 对文件名进行排序
-    private IEnumerable<string?> SortFileNames(IEnumerable<string?> files)
+    private IEnumerable<string?> SortFileNames(IEnumerable<string?> files, string directory)
     {
         return _sortField switch
         {
@@ -264,8 +262,8 @@ public partial class FileExplorer : ComponentBase
                 ? files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
                 : files.OrderByDescending(f => f, StringComparer.OrdinalIgnoreCase),
             FileExplorerSortField.Date => _sortAscending
-                ? files.OrderBy(f => f != null ? System.IO.File.GetLastWriteTime(Path.Combine(_currentDirectory, f)) : DateTime.MinValue)
-                : files.OrderByDescending(f => f != null ? System.IO.File.GetLastWriteTime(Path.Combine(_currentDirectory, f)) : DateTime.MinValue),
+                ? files.OrderBy(f => f != null ? System.IO.File.GetLastWriteTime(Path.Combine(directory, f)) : DateTime.MinValue)
+                : files.OrderByDescending(f => f != null ? System.IO.File.GetLastWriteTime(Path.Combine(directory, f)) : DateTime.MinValue),
             FileExplorerSortField.Type => _sortAscending
                 ? files.OrderBy(f => Path.GetExtension(f), StringComparer.OrdinalIgnoreCase).ThenBy(f => f, StringComparer.OrdinalIgnoreCase)
                 : files.OrderByDescending(f => Path.GetExtension(f), StringComparer.OrdinalIgnoreCase).ThenByDescending(f => f, StringComparer.OrdinalIgnoreCase),
@@ -273,7 +271,7 @@ public partial class FileExplorer : ComponentBase
         };
     }
 
-    // 设置排序字段。排序需要读取文件元数据（例如按日期要 GetLastWriteTime），同样包 Task.Run
+    // 设置排序字段。按日期排序要读取文件元数据，所以整个目录重新读一遍
     private async Task SetSortField(FileExplorerSortField field)
     {
         if (_sortField == field)
@@ -286,20 +284,7 @@ public partial class FileExplorer : ComponentBase
             _sortAscending = true;
         }
 
-        _isLoading = true;
-        StateHasChanged();
-        try
-        {
-            await Task.Run(() =>
-            {
-                ListFolders();
-                ListFiles();
-            });
-        }
-        finally
-        {
-            _isLoading = false;
-        }
+        await LoadAsync();
     }
 
     // 获取排序图标
@@ -428,20 +413,7 @@ public partial class FileExplorer : ComponentBase
     {
         RefreshSystemDirectories();
         _pathInput = _currentDirectory;
-        _isLoading = true;
-        StateHasChanged();
-        try
-        {
-            await Task.Run(() =>
-            {
-                ListFolders();
-                ListFiles();
-            });
-        }
-        finally
-        {
-            _isLoading = false;
-        }
+        await LoadAsync();
     }
 
     // 最近选过的目录，最新的在前。加密后存在浏览器里，不能用 static 字段：那会被所有连接共享。
@@ -456,21 +428,21 @@ public partial class FileExplorer : ComponentBase
             var stored = await BrowserStorage.GetAsync<string[]>(RecentStorageKey);
             if (stored.Value != null) _recent.AddRange(stored.Value);
         }
-        catch (Exception ex) when (ex is CryptographicException or JsonException or JSException)
+        catch (Exception ex) when (ex is CryptographicException or JsonException or JSException or OperationCanceledException)
         {
             Log.Debug(ex, "读不出最近选过的目录，按没有记录处理");
         }
     }
 
-    private async Task SaveRecentAsync()
+    private async Task SaveRecentAsync(string directory)
     {
-        _recent.Remove(_currentDirectory);
-        _recent.Insert(0, _currentDirectory);
+        _recent.Remove(directory);
+        _recent.Insert(0, directory);
         try
         {
             await BrowserStorage.SetAsync(RecentStorageKey, _recent.Take(MaxRecent).ToArray());
         }
-        catch (JSException ex)
+        catch (Exception ex) when (ex is JSException or OperationCanceledException)
         {
             Log.Debug(ex, "浏览器不允许保存最近选过的目录");
         }
@@ -502,9 +474,28 @@ public partial class FileExplorer : ComponentBase
         if (_pathInput != _currentDirectory) await GoToTypedPathAsync();
         if (!CanConfirm) return;
 
-        await SaveRecentAsync();
-        // 返回完整路径而非仅文件名：文件模式下 _files 列表只存文件名（见 ListFiles 里 Path.GetFileName），
-        // 文件夹模式下 _subDirs 存的是完整路径；为统一调用方契约，这里始终返回 FullPath。
-        MudDialog.Close(DialogResult.Ok(FullPath));
+        // 下面要等磁盘和浏览器。先定下这次选的完整路径，检查、记住和返回的都是它
+        var path = FullPath;
+        var isFolder = SelectFolderMode == FileSelectMode.Folder;
+        _confirming = true;
+        try
+        {
+            // 单击选中的文件夹还没打开过，当前目录也可能刚断开，确认前再查一次
+            var reason = await Task.Run(() => isFolder ? CheckFolder(path)
+                : File.Exists(path) ? null : "找不到这个文件，请重新选择。");
+            if (_disposed) return; // 检查期间已经取消
+            if (reason != null)
+            {
+                _rejected = (path, reason);
+                return;
+            }
+
+            await SaveRecentAsync(isFolder ? path : Path.GetDirectoryName(path)!);
+            MudDialog.Close(DialogResult.Ok(path));
+        }
+        finally
+        {
+            _confirming = false;
+        }
     }
 }

@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.JSInterop;
 using MudBlazor;
 using NineKgTools.Components.Common;
+using NineKgTools.Components.FileExplorer;
 using NineKgTools.Components.Medias;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services;
@@ -197,6 +198,13 @@ public partial class SourcesPage : ComponentBase
 
     private async Task _addSourceFolder(string folder)
     {
+        // 网络盘可能刚断开，页面上列出的文件夹也可能已经删除。先确认能读，再改监控列表
+        if (await Task.Run(() => FileExplorer.CheckFolder(folder)) is { } reason)
+        {
+            Snackbar.Add($"没有添加监控：{reason}", Severity.Error);
+            return;
+        }
+
         if (_sourceConfig.WatchFolders.Contains(folder))
         {
             Snackbar.Add("目录已存在", Severity.Warning);
