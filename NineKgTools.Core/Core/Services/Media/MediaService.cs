@@ -434,23 +434,14 @@ public partial class MediaService
 
     public Task RemoveMediaAsync(int id) => RemoveMediaAsync(id, confirmed: null);
 
-    /// <param name="confirmed">用户确认移除时看到的版本。不为空时，记录必须和它一致。</param>
-    internal async Task RemoveMediaAsync(int id, MediaEdit? confirmed)
+    /// <param name="confirmed">用户确认移除的内容。不为空时，数据库里的记录必须和它一致。</param>
+    internal async Task RemoveMediaAsync(int id, MediaRemoval? confirmed)
     {
         await using (var transaction = await _dbContext.Database.BeginTransactionAsync())
         {
             try
             {
-                if (confirmed != null)
-                {
-                    var current = await GetMediaAsync(id)
-                        ?? throw new MediaConflictException("媒体记录已不存在，可能已在其他窗口移除。");
-                    if (!confirmed.Matches(_dbContext.Entry(current)))
-                        throw new MediaConflictException("媒体已被其他窗口或任务修改，没有移除。请核对最新内容后再试。");
-                    // 核对时加载了全部关联，下面仍按原来的方式只处理要删除的记录。
-                    _dbContext.ChangeTracker.Clear();
-                }
-
+                if (confirmed != null) await CheckRemovalAsync(confirmed);
                 var media = await _dbContext.Medias.SingleOrDefaultAsync(m => m.Id == id);
                 if (media == null) return;
 

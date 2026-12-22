@@ -244,6 +244,40 @@ public partial class DesktopLifetimeTests
             finally { window.Close(); }
         });
 
+    [Fact]
+    public Task Delete_StopsWhenTheWorkWasFavoritedWhileConfirming() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
+            await db.MediaFavorites.Where(f => f.MediaBaseId == 1).ExecuteDeleteAsync(ct);
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                while (page.IsLoading) await Task.Delay(10, ct);
+                Assert.Null(page.LoadError);
+                async Task ConfirmAsync(Func<Task>? meanwhile = null)
+                {
+                    page.EnterEditCommand.Execute(null);
+                    var delete = page.DeleteCommand.ExecuteAsync(window);
+                    var dialog = await WaitForDialogAsync(window, delete, ct);
+                    if (meanwhile != null) await meanwhile();
+                    dialog.Hide(FAContentDialogResult.Primary);
+                    await delete.WaitAsync(TimeSpan.FromSeconds(6), ct);
+                }
+
+                await ConfirmAsync(() => root.GetRequiredService<ScopedOperation<FavoriteService>>()
+                    .RunAsync(s => s.AddMediaToFavoriteAsync(1, 1)));
+                Assert.Contains("没有移除", page.SaveError);
+                Assert.True(await db.MediaFavorites.AnyAsync(f => f.MediaBaseId == 1, ct));
+
+                await page.CancelEditCommand.ExecuteAsync(null);
+                await ConfirmAsync();
+                Assert.False(await db.Medias.AnyAsync(m => m.Id == 1, ct));
+            }
+            finally { window.Close(); }
+        });
+
     private sealed class PauseCommit : DbTransactionInterceptor
     {
         public bool Armed { get; set; }

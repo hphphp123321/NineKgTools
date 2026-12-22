@@ -203,7 +203,7 @@ else
 
                     <!-- 媒体操作 -->
                     <MudCardActions Class="d-flex gap-2 justify-center pa-4">
-                        <FavoriteSelector MediaId="@_media.Id" />
+                        <FavoriteSelector @ref="_favoriteSelector" MediaId="@_media.Id" />
                         @if (_isEditMode)
                         {
                             <MudTooltip Duration="0" Text="更换封面">

@@ -81,6 +81,7 @@ public partial class MediaPage : ComponentBase
 
     // DescriptionEditor组件引用
     private DescriptionEditor? _descriptionEditor;
+    private FavoriteSelector? _favoriteSelector;
 
 
     // 标签颜色映射字典 - 根据标签类别分配不同颜色
@@ -461,6 +462,7 @@ public partial class MediaPage : ComponentBase
 
         try
         {
+            var removal = await MediaService.BeginRemovalAsync(edit);
             var confirmed = await NineKgConfirmDialog.ShowAsync(
                 DialogService,
                 "从库中移除",
@@ -468,7 +470,7 @@ public partial class MediaPage : ComponentBase
                 "如果它所在的文件夹还在监控，下次扫描可能会把它重新识别入库。",
                 intent: ConfirmIntent.Destructive,
                 confirmText: "移除",
-                targetName: edit.SavedTitle,
+                targetName: removal.Title,
                 targetIcon: Icons.Material.Filled.MovieFilter,
                 warningLine: "移除后，手工填写的资料无法恢复");
             if (!confirmed) return;
@@ -480,7 +482,7 @@ public partial class MediaPage : ComponentBase
                 return;
             }
 
-            await MediaService.RemoveAsync(edit);
+            await MediaService.ConfirmRemovalAsync(removal);
             Snackbar.Add("已从库中移除", Severity.Success);
             NavigationManager.NavigateTo("/");
         }
@@ -488,10 +490,11 @@ public partial class MediaPage : ComponentBase
         {
             Snackbar.Add(ex.Message, Severity.Warning);
             await LoadMedia();
+            if (_favoriteSelector != null) await _favoriteSelector.ReloadAsync(); // 变的可能就是收藏
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "移除媒体失败，媒体编号 {Id}", edit.Id);
+            Log.Error(ex, "移除媒体失败，媒体编号 {Id}", edit.Draft.Id);
             Snackbar.Add("移除失败，请稍后重试。", Severity.Error);
         }
         finally

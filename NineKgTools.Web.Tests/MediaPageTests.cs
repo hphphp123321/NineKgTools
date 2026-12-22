@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Pages.Medias;
 
@@ -77,18 +78,47 @@ public sealed class MediaPageTests : WebTest
         Assert.Equal(_before, await TitlesAsync());
     }
 
-    [Fact]
-    public async Task RemovalStops_WhenTheWorkWasChangedElsewhere()
+    [Theory]
+    [InlineData("标题")]
+    [InlineData("收藏")]
+    [InlineData("关联作品")]
+    public async Task RemovalStops_WhenTheWorkWasChangedElsewhere(string change)
     {
+        await using (var db = await Services.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync())
+            await db.MediaFavorites.Where(f => f.MediaBaseId == Id).ExecuteDeleteAsync();
         Assert.Equal(_before[Id], await AskToRemoveAsync());
         var media = Services.GetRequiredService<ScopedOperation<MediaService>>();
-        var edit = (await media.LoadEditAsync(Id))!;
-        edit.Draft.Title = _before[Id] = "另一个窗口改的标题";
-        await media.SaveEditAsync(edit);
+        switch (change)
+        {
+            case "标题":
+                var edit = (await media.LoadEditAsync(Id))!;
+                edit.Draft.Title = _before[Id] = "另一个窗口改的标题";
+                await media.SaveEditAsync(edit);
+                break;
+            case "收藏":
+                await Services.GetRequiredService<ScopedOperation<FavoriteService>>()
+                    .RunAsync(s => s.AddMediaToFavoriteAsync(1, Id));
+                break;
+            case "关联作品":
+                await media.RunAsync(s => s.UpdateRelatedMediasAsync(Id, [OtherId], []));
+                break;
+        }
 
         await AnswerAsync("移除");
-        _page.WaitForAssertion(() => Assert.Equal("另一个窗口改的标题", _page.Find(".media-title").TextContent.Trim()));
-        Assert.Contains(Toasts.ShownSnackbars, s => s.Severity == Severity.Warning);
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Severity == Severity.Warning));
+        Assert.Equal(_before, await TitlesAsync());
+
+        // 页面换成最新内容，看得到刚才的变化，核对后可以重新移除
+        _page.WaitForAssertion(() =>
+        {
+            Assert.Equal(_before[Id], _page.Find(".media-title").TextContent.Trim());
+            if (change == "收藏") Assert.Equal("已收藏", _page.Find(".favorite-button").TextContent.Trim());
+            if (change == "关联作品") Assert.Contains(_before[OtherId], _page.Markup);
+        });
+        await AskToRemoveAsync();
+        await AnswerAsync("移除");
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "已从库中移除"));
+        _before.Remove(Id);
         Assert.Equal(_before, await TitlesAsync());
     }
 

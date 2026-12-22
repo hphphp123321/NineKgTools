@@ -117,6 +117,9 @@
         await LoadData();
     }
     
+    /// <summary>收藏可能在别处改过，重新读取。</summary>
+    public Task ReloadAsync() => LoadData();
+
     private async Task LoadData()
     {
         _isLoading = true;

@@ -14,11 +14,7 @@ namespace NineKgTools.Core.Services.Media;
 public sealed class MediaEdit
 {
     public MediaBase Draft { get; }
-
-    /// <summary>读取时的编号和标题，不随草稿变化。移除前请用户确认的就是这部作品。</summary>
-    public int Id { get; }
-    public string SavedTitle { get; }
-
+    internal int Id { get; }
     private readonly string _original;
     private readonly int[] _originalFavorites;
 
@@ -29,7 +25,6 @@ public sealed class MediaEdit
     {
         Draft = entry.Entity;
         Id = Draft.Id;
-        SavedTitle = Draft.Title;
         _original = Snapshot(entry);
         _originalFavorites = Draft.Favorites.Select(f => f.Id).Order().ToArray();
     }
@@ -78,10 +73,6 @@ public static class MediaEditing
 
     public static Task<MediaEdit> SaveEditAsync(this ScopedOperation<MediaService> services, MediaEdit edit) =>
         services.RunAsync(service => service.ApplyDraftAsync(edit));
-
-    /// <summary>移除 <see cref="MediaEdit.SavedTitle"/> 对应的作品。读取之后记录又变过时不移除，抛出 <see cref="MediaConflictException"/>。</summary>
-    public static Task RemoveAsync(this ScopedOperation<MediaService> services, MediaEdit edit) =>
-        services.RunAsync(service => service.RemoveMediaAsync(edit.Id, edit));
 }
 
 public partial class MediaService
