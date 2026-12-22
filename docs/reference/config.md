@@ -665,6 +665,18 @@ Bangumi 网站配置。
     api_key: your_api_key_here
   ```
 
+#### bangumi.prefer_chinese_title
+
+- **类型**: `bool`
+- **默认值**: `false`
+- **说明**: 入库标题优先用 Bangumi 条目的中文名。条目没有中文名时仍用原名。没用上的那个名字保留在别名里，两个都能搜到。查找时原名和中文名都会参与比较，与这个设置无关。修改后只影响之后识别的作品
+- **使用位置**: Bangumi 服务
+- **示例**:
+  ```yaml
+  bangumi:
+    prefer_chinese_title: true
+  ```
+
 ### steam
 
 Steam 网站配置。只用于游戏。
@@ -1331,6 +1343,7 @@ website:
   bangumi:
     enable: true
     api_key: your_bangumi_api_key
+    prefer_chinese_title: false
   # Steam配置
   steam:
     enable: true

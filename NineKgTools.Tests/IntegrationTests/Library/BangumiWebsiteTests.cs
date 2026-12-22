@@ -174,6 +174,40 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         Assert.Null(Cache.Find(BangumiService.Site, "45"));
     }
 
+    private const string Train = """
+        {"id":60,"type":2,"name":"雲の列車","name_cn":"云端列车","infobox":[{"key":"别名","value":"Kumo no Ressha"}]}
+        """;
+
+    [Theory]
+    [InlineData(false, "雲の列車", new[] { "云端列车", "Kumo no Ressha" })]
+    [InlineData(true, "云端列车", new[] { "雲の列車", "Kumo no Ressha" })]
+    public async Task ChineseFileName_MatchesByTheChineseNameAndKeepsBothNames(bool preferChinese, string title, string[] aliases)
+    {
+        Config.Website.Bangumi.PreferChineseTitle = preferChinese;
+        _json["/v0/subjects/60"] = Train;
+        _search = """{"results":1,"list":[{"id":60,"type":2,"name":"雲の列車","name_cn":"云端列车"}]}""";
+        var match = Assert.IsType<IdentificationOutcome.Matched>(await Identify("云端列车 - 01.mp4"));
+        Assert.Equal(title, match.Draft.Preview.Title);
+        Assert.Equal(aliases, match.Draft.Preview.AliasTitles);
+        Assert.Equal(WorkMatchKind.SameTitle, match.Draft.Match!.Kind);
+        Assert.Equal("雲の列車（云端列车）", Assert.Single(match.Draft.Match.Candidates).DisplayTitle);
+
+        // 换了设置之后，不能再用按另一种名字缓存的资料。
+        Config.Website.Bangumi.PreferChineseTitle = !preferChinese;
+        Assert.Null(Cache.Find(BangumiService.Site, "60"));
+        Assert.NotEqual(title, (await Match("云端列车 - 01.mp4", "60")).Metadata.Title);
+    }
+
+    [Fact]
+    public async Task PreferringChinese_FallsBackToTheOriginalNameWhenThereIsNone()
+    {
+        Config.Website.Bangumi.PreferChineseTitle = true;
+        _json["/v0/subjects/42"] = Animation.Replace("轨道", " ");
+        var match = await Match("Orbit.mp4", "42");
+        Assert.Equal("Orbit", match.Metadata.Title);
+        Assert.Equal(["Sky", "Space"], match.Metadata.AliasTitles.ToArray());
+    }
+
     [Fact]
     public async Task IncorrectSubjectId_CannotProducePreviewOrCacheEntry()
     {
@@ -386,9 +420,9 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         var services = scope.ServiceProvider;
         IWebsite site = Assert.Single(services.GetServices<IWebsite>().OfType<BangumiService>());
         var direct = await site.GetWorkAsync(new("", TopCategory.Unknown, "42"));
-        Assert.IsType<WorkDetails.Video>(direct?.Details);
+        Assert.IsType<WorkDetails.Video>(direct?.Work.Details);
         var book = await site.GetWorkAsync(new("Orbit.epub", TopCategory.Text));
-        Assert.Equal("45", book?.ExternalId);
+        Assert.Equal("45", book?.Work.ExternalId);
         var api = new BangumiApi(services.GetRequiredService<HttpService>(), "");
         await api.SearchAsync("a/b?#", CancellationToken.None);
         Assert.Equal("/search/subject/a%2Fb%3F%23", _responses.Requests.Last().AbsolutePath);

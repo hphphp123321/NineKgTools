@@ -192,13 +192,13 @@ public partial class MediaService
     /// <param name="media"></param>
     /// <returns></returns>
     public async Task<MediaBase?> AddOrUpdateMediaAsync(MediaBase media) =>
-        (await ImportAsync(media, CancellationToken.None)).Media;
+        (await ImportAsync(media, ImportOrigin.Unknown, CancellationToken.None)).Media;
 
     /// <param name="Media">写入后的媒体。</param>
     /// <param name="MovedFrom">不为空时没有新建记录：库里已有的同一作品从这个旧路径跟随到了新路径。</param>
     internal sealed record ImportResult(MediaBase Media, string? MovedFrom);
 
-    internal async Task<ImportResult> ImportAsync(MediaBase media, CancellationToken cancellationToken)
+    internal async Task<ImportResult> ImportAsync(MediaBase media, ImportOrigin origin, CancellationToken cancellationToken)
     {
         MediaBase saved;
         string? movedFrom = null;
@@ -212,6 +212,7 @@ public partial class MediaService
             (!movedCandidate.Original.IsFolder && source.IsFolder && movedCandidate.Original.FileKey != entryKey)))
             throw new MediaConflictException("移动目标已变化，请重新识别。");
         // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
+        LibraryConflict? conflict = null;
         await using (var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken))
         {
             try
@@ -230,9 +231,13 @@ public partial class MediaService
                     await _sourceService.RelinkAsync(old, current, source, candidate.Entry, cancellationToken);
                     saved = moved;
                 }
+                else if (current?.MediaBase == null && (conflict = await FindTitleConflictAsync(media.Title, 0, cancellationToken)) != null)
+                {
+                    saved = media;
+                }
                 else
                 {
-                    saved = await SaveMediaAsync(media, current, fileKey, entryKey);
+                    saved = await SaveMediaAsync(media, origin, current, fileKey, entryKey);
                     if (pending != null)
                     {
                         _dbContext.PendingIdentifications.Remove(pending);
@@ -240,7 +245,7 @@ public partial class MediaService
                     }
                 }
                 cancellationToken.ThrowIfCancellationRequested();
-                await transaction.CommitAsync(cancellationToken);
+                if (conflict == null) await transaction.CommitAsync(cancellationToken);
             }
             catch
             {
@@ -248,6 +253,15 @@ public partial class MediaService
                 _dbContext.ChangeTracker.Clear();
                 throw;
             }
+        }
+
+        // 同名时没有写入任何内容。原位置可能在没有答复的网络盘上，释放写锁之后再去看。
+        if (conflict != null)
+        {
+            _dbContext.ChangeTracker.Clear();
+            var location = conflict.Path == null
+                ? SourceLocation.Present : await _sourceService.CheckLocationAsync(conflict.Path, cancellationToken);
+            throw new MediaConflictException(conflict.Describe(location)) { Existing = conflict };
         }
 
         if (movedFrom != null)
@@ -339,7 +353,7 @@ public partial class MediaService
         !SourceDiscovery.PathComparer.Equals(old.FullPath, incoming.Source!.FullPath) &&
         WorkPage(incoming) is { } page && page.Equals(WorkPage(existing));
 
-    private async Task<MediaBase> SaveMediaAsync(MediaBase media, MediaSource? dbSource,
+    private async Task<MediaBase> SaveMediaAsync(MediaBase media, ImportOrigin origin, MediaSource? dbSource,
         string? fileKey, string? entryKey)
     {
         var source = media.Source!;
@@ -379,6 +393,8 @@ public partial class MediaService
                 current.Pictures = await _imageService.ResolveGalleryAsync(media.Pictures, current.Id);
             dbSource!.MarkImported();
             await _dbContext.SaveChangesAsync();
+            current.SiteValues = MediaFields.RecordFilled(current.SiteValues, current, fill, titleFromSite: current.Title == origin.SiteTitle);
+            await _dbContext.SaveChangesAsync();
             return current;
         }
 
@@ -392,7 +408,7 @@ public partial class MediaService
         media.Source.MarkImported();
         await UpdateMediaBaseInfoAsync(media);
 
-        return media.Category.TopCategory switch
+        MediaBase saved = media.Category.TopCategory switch
         {
             TopCategory.Picture => await _pictureMediaService.AddOrUpdatePictureAsync((PictureMedia)media),
             TopCategory.Video => await _videoMediaService.AddOrUpdateVideoAsync((VideoMedia)media),
@@ -401,6 +417,13 @@ public partial class MediaService
             TopCategory.Text => await _textMediaService.AddOrUpdateTextAsync((TextMedia)media),
             _ => throw new MediaConflictException("请选择有效的媒体分类。")
         };
+        if (origin.IsKnown)
+        {
+            // 关联和图片保存之后才有编号。
+            saved.SiteValues = MediaFields.Record(saved, origin);
+            await _dbContext.SaveChangesAsync();
+        }
+        return saved;
     }
 
     /// <summary>
@@ -618,6 +641,11 @@ public partial class MediaService
             .Reference(t => t.Author)
             .LoadAsync();
     }
+
+    /// <summary>库里已经用了这个标题的作品。标题需要唯一。</summary>
+    public Task<LibraryConflict?> FindTitleConflictAsync(string title, int exceptId = 0, CancellationToken ct = default) =>
+        _dbContext.Medias.Where(m => m.Title == title && m.Id != exceptId)
+            .Select(m => new LibraryConflict(m.Id, m.Title, m.Source == null ? null : m.Source.FullPath)).FirstOrDefaultAsync(ct);
 
     private async Task CheckTitleAsync(string title, int mediaId)
     {

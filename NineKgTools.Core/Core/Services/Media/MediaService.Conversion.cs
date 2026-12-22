@@ -46,7 +46,9 @@ public partial class MediaService
 
             // 收藏、入口和关联作品允许在预览期间独立编辑。以写事务开始时的实际值为准。
             var protectedData = await ReadProtectedDataAsync(original, ct);
-            await SwitchSubtypeAsync(preview, ct);
+            int? author = preview.Target.Type == TopCategory.Text &&
+                preview.Roles.TryGetValue(nameof(AudioMedia.Authors), out var authors) ? authors.Single().Id : null;
+            await SwitchSubtypeAsync(id, original.Category, category, ct, author);
             _dbContext.ChangeTracker.Clear();
             var converted = await ReadConversionMediaAsync(id, ct);
             if (converted.GetType() != MediaConversion.Types[preview.Target.Type] ||
@@ -105,10 +107,9 @@ public partial class MediaService
     }
 
     // 只有这一步直接写入 SQLite。EF 无法把已跟踪的派生对象就地变成另一种 CLR 类型。
-    private async Task SwitchSubtypeAsync(MediaConversionPreview preview, CancellationToken ct)
+    private async Task SwitchSubtypeAsync(int id, Category from, Category target, CancellationToken ct, int? author = null)
     {
-        int id = preview.Source.MediaId;
-        FormattableString remove = preview.Source.From.Type switch
+        FormattableString remove = from.TopCategory switch
         {
             TopCategory.Audio => $"DELETE FROM Audios WHERE Id = {id}",
             TopCategory.Game => $"DELETE FROM Games WHERE Id = {id}",
@@ -117,9 +118,7 @@ public partial class MediaService
             TopCategory.Video => $"DELETE FROM Videos WHERE Id = {id}",
             _ => throw new MediaConflictException("无法转换未知类型。")
         };
-        int? author = preview.Roles.TryGetValue(nameof(AudioMedia.Authors), out var authors) &&
-            preview.Target.Type == TopCategory.Text ? authors.Single().Id : null;
-        FormattableString insert = preview.Target.Type switch
+        FormattableString insert = target.TopCategory switch
         {
             TopCategory.Audio => $"INSERT INTO Audios (Id) VALUES ({id})",
             TopCategory.Game => $"INSERT INTO Games (Id, Platforms) VALUES ({id}, '')",
@@ -132,7 +131,7 @@ public partial class MediaService
         if (await db.ExecuteSqlInterpolatedAsync(remove, ct) != 1 ||
             await db.ExecuteSqlInterpolatedAsync(insert, ct) != 1 ||
             await db.ExecuteSqlInterpolatedAsync(
-                $"UPDATE Medias SET CategoryId = {preview.Target.Id} WHERE Id = {id} AND CategoryId = {preview.Source.From.Id}", ct) != 1)
+                $"UPDATE Medias SET CategoryId = {target.Id} WHERE Id = {id} AND CategoryId = {from.Id}", ct) != 1)
             throw new MediaConflictException("未能切换类型，已取消转换。");
     }
 

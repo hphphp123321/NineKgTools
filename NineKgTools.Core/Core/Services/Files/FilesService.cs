@@ -268,7 +268,7 @@ public class FilesService
         }
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<MediaService>();
-        var (saved, movedFrom) = await writer.ImportAsync(draft.PrepareImport(), cancellationToken);
+        var (saved, movedFrom) = await writer.ImportAsync(draft.PrepareImport(), draft.Origin, cancellationToken);
         if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
         if (movedFrom != null) draft.AcceptMoved(saved, movedFrom);
         else draft.Accept(saved.Source, saved.Id);
@@ -280,7 +280,7 @@ public class FilesService
         cancellationToken.ThrowIfCancellationRequested();
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var pending = scope.ServiceProvider.GetRequiredService<PendingIdentificationService>();
-        var saved = await pending.SaveCandidateAsync(draft.Source, draft.Preview, cancellationToken);
+        var saved = await pending.SaveCandidateAsync(draft, cancellationToken);
         draft.Accept(saved, saved.Revision?.MediaId ?? 0);
         return saved.Id;
     }

@@ -50,6 +50,6 @@ public sealed class ManualAddTarget
         media.Category = new Category(selected.Id, selected.Name, top);
         if (!string.IsNullOrWhiteSpace(summary)) media.Summary = summary.Trim();
         media.Rating = rating;
-        return new MediaDraft(media);
+        return new MediaDraft(media) { IsManual = true };
     }
 }

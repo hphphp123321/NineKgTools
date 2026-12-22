@@ -36,6 +36,9 @@ public partial class WebsitesViewModel : PageViewModelBase
     [NotifyPropertyChangedFor(nameof(HasBangumiApiKey))]
     private string _bangumiApiKey = "";
 
+    [ObservableProperty]
+    private bool _bangumiPreferChineseTitle;
+
     public bool HasBangumiApiKey => !string.IsNullOrWhiteSpace(BangumiApiKey);
     public string BangumiApiKeyMasked => HasBangumiApiKey
         ? $"已配置 · 末 4 位 …{BangumiApiKey[^Math.Min(4, BangumiApiKey.Length)..]}"
@@ -100,6 +103,7 @@ public partial class WebsitesViewModel : PageViewModelBase
             if (w?.Bangumi is not null)
             {
                 BangumiApiKey = w.Bangumi.ApiKey ?? "";
+                BangumiPreferChineseTitle = w.Bangumi.PreferChineseTitle;
             }
             if (w?.Steam is not null)
             {
@@ -148,6 +152,13 @@ public partial class WebsitesViewModel : PageViewModelBase
     {
         if (_suppressSave || _config.Website?.Bangumi is null) return;
         _config.Website.Bangumi.ApiKey = value ?? "";
+        DebouncedSave();
+    }
+
+    partial void OnBangumiPreferChineseTitleChanged(bool value)
+    {
+        if (_suppressSave || _config.Website?.Bangumi is null) return;
+        _config.Website.Bangumi.PreferChineseTitle = value;
         DebouncedSave();
     }
 

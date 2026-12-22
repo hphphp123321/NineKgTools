@@ -1,0 +1,40 @@
+using System.Collections.Immutable;
+using System.Text.Json.Serialization;
+
+namespace NineKgTools.Core.Models.Identification;
+
+[JsonConverter(typeof(JsonStringEnumConverter<WorkMatchKind>))]
+public enum WorkMatchKind
+{
+    /// <summary>按作品编号找到，不看名称。</summary>
+    ById,
+
+    /// <summary>站点上的名称和文件名一致。</summary>
+    SameTitle,
+
+    /// <summary>名称相近，但有续作编号、副标题等差别，要由用户确认。</summary>
+    SimilarTitle
+}
+
+/// <summary>站点凭什么认定是这部作品。只描述这一次识别，不随作品资料缓存。</summary>
+/// <param name="Score">匹配度，0 到 1。只有名称一致或按编号找到时才是 1。</param>
+/// <param name="Candidates">同一次搜索里的全部候选，包括选中的这一部，按匹配度排列。</param>
+public sealed record WorkMatch(string Site, string? Id, WorkMatchKind Kind, double Score, ImmutableArray<WorkCandidate> Candidates)
+{
+    /// <summary>站点给出的标题。用户可以在确认前改掉入库标题，核对时仍要看到原来的。</summary>
+    public string? Title { get; init; }
+
+    /// <summary>可以不经用户确认直接入库。</summary>
+    [JsonIgnore]
+    public bool IsCertain => Kind != WorkMatchKind.SimilarTitle;
+
+    public static WorkMatch ById(string site, string? id) => new(site, id, WorkMatchKind.ById, 1, []);
+}
+
+/// <summary>站点搜索结果里的一部作品，还没有读取详情。</summary>
+/// <param name="AltTitle">同一部作品的另一个名字，例如 Bangumi 的中文名。</param>
+public sealed record WorkCandidate(string Site, string Id, string Title, string? AltTitle, double Score)
+{
+    [JsonIgnore]
+    public string DisplayTitle => string.IsNullOrWhiteSpace(AltTitle) || AltTitle == Title ? Title : $"{Title}（{AltTitle}）";
+}

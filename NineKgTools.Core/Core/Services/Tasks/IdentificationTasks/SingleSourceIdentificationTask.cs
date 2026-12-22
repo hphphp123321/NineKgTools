@@ -131,7 +131,9 @@ public class SingleSourceIdentificationTask : IExecutableTask
                     data["mediaType"] = preview.GetType().Name;
                     data["outcome"] = draft.MovedFrom != null ? "Relinked" : draft.Source.InDatabase ? "Imported" : "Pending";
                     message = draft.MovedFrom != null ? $"来源已移动，原记录已跟随到新路径: {preview.Title}"
-                        : draft.Source.InDatabase ? $"已入库: {preview.Title}" : $"已暂存待确认: {preview.Title}";
+                        : draft.Source.InDatabase ? $"已入库: {preview.Title}"
+                        : draft.Match is { IsCertain: false } ? $"名称不完全一致，已放进待入库等你确认: {preview.Title}"
+                        : $"已暂存待确认: {preview.Title}";
                 }
                 await progressReporter.CompleteAsync(message, 1, 0);
                 result = TaskResult.CreateSuccess(TaskId, TaskName, message, 1);
@@ -228,7 +230,8 @@ public class SingleSourceIdentificationTask : IExecutableTask
         }
 
         var draft = match.Draft;
-        if (_options is { AutoAddToDatabase: true, Strategy: not IdentificationStrategy.Manual })
+        // 名称只是相近时可能是续作或另一个版本，即使开了自动入库也先留给用户确认。
+        if (_options is { AutoAddToDatabase: true, Strategy: not IdentificationStrategy.Manual } && draft.Match is { IsCertain: true })
         {
             await reporter.PhaseAsync("正在保存到数据库", 90);
             try

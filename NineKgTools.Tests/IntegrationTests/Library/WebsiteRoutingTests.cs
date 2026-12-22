@@ -34,11 +34,11 @@ public class WebsiteRoutingTests : LibraryFixture
         public Func<CancellationToken, Task<WorkMetadata?>> Respond { get; init; } =
             _ => Task.FromResult<WorkMetadata?>(null);
 
-        public Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
+        public async Task<WebsiteResult?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
             CancellationToken ct = default)
         {
             Calls.Add(query.ExternalId ?? "search");
-            return Respond(ct);
+            return await Respond(ct) is { } work ? new WebsiteResult(work, WorkMatch.ById(name, work.ExternalId)) : null;
         }
     }
 

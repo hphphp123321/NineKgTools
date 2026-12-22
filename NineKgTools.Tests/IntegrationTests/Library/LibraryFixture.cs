@@ -152,12 +152,15 @@ public abstract class LibraryFixture : IAsyncLifetime
         public int Calls => _calls;
         public WebsiteDefinition Definition { get; } = new("Test", [TopCategory.Audio], EnabledByDefault: true);
         public Func<WebsiteQuery, CancellationToken, Task<WorkMetadata?>>? RespondAsync { get; set; }
+        /// <summary>按名称找到时站点给出的匹配信息，默认当作名称一致。</summary>
+        public WorkMatch? Match { get; set; }
 
-        public Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
+        public async Task<WebsiteResult?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
             CancellationToken ct = default)
         {
             Interlocked.Increment(ref _calls);
-            return RespondAsync?.Invoke(query, ct) ?? Task.FromResult<WorkMetadata?>(AudioWork("Online", query.ExternalId));
+            var work = RespondAsync == null ? AudioWork("Online", query.ExternalId) : await RespondAsync(query, ct);
+            return work == null ? null : new WebsiteResult(work, Match ?? new("Test", work.ExternalId, WorkMatchKind.SameTitle, 1, []));
         }
     }
 }

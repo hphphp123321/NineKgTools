@@ -15,8 +15,9 @@ public sealed record SourceIssue(int SourceId, string? FullPath, int? MediaId, i
 public sealed record InboxCounts(int Unidentified, int Pending, int NeedsReview, int Failed);
 
 /// <param name="NothingImported">库里没有任何作品和来源，用户还没有导入过。</param>
+/// <param name="TakenTitles">待入库的标题里，库里已经有同名作品的那些。</param>
 public sealed record PendingInbox(IReadOnlyList<MediaSource> Unidentified, IReadOnlyList<MediaDraft> Drafts,
-    IReadOnlyList<SourceIssue> Issues, bool NothingImported)
+    IReadOnlyList<SourceIssue> Issues, bool NothingImported, IReadOnlySet<string> TakenTitles)
 {
     /// <summary>因为站点没能答复而没识别成的来源，网络恢复后可以直接重试。</summary>
     public IReadOnlyList<MediaSource> Failed { get; } = Unidentified.Where(s => s.SiteFailures != null).ToArray();
@@ -31,7 +32,9 @@ public partial class PendingIdentificationService
         var issues = new List<SourceIssue>();
         await ReadInboxAsync(unidentified, drafts, issues, ct);
         var nothingImported = unidentified.Count + drafts.Count + issues.Count == 0 && !await db.Medias.AnyAsync(ct);
-        return new PendingInbox(unidentified, drafts, issues, nothingImported);
+        var titles = drafts.Select(d => d.Preview.Title).Distinct().ToArray();
+        var taken = titles.Length == 0 ? [] : await db.Medias.Where(m => titles.Contains(m.Title)).Select(m => m.Title).ToListAsync(ct);
+        return new PendingInbox(unidentified, drafts, issues, nothingImported, taken.ToHashSet());
     }
 
     public Task<InboxCounts> GetInboxCountsAsync(CancellationToken ct = default) =>

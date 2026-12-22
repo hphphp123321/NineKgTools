@@ -73,6 +73,7 @@ public partial class MediaDbContext(DbContextOptions<MediaDbContext> options) : 
             entity.Property(e => e.DescriptionTranslated);
             entity.Property(e => e.Size);
             entity.Property(e => e.Rating).HasColumnType("float");
+            entity.Property(e => e.SiteValues);
 
             // 设置Uri类型的Links转换
             entity.Property(e => e.Links)

@@ -14,7 +14,8 @@ public class DLsiteService : IWebsite
     public WebsiteDefinition Definition => Site;
     public static WebsiteDefinition Site { get; } = new("DLsite",
         [TopCategory.Audio, TopCategory.Video, TopCategory.Game, TopCategory.Picture],
-        new("RJ/VJ/BJ + 6-8位数字", "RJ01081508", DLsiteId.Normalize), Settings: static website => website.DLsite);
+        new("RJ/VJ/BJ + 6-8位数字", "RJ01081508", DLsiteId.Normalize), Settings: static website => website.DLsite,
+        ReadLink: static link => link.Host.EndsWith("dlsite.com", StringComparison.OrdinalIgnoreCase) ? DLsiteId.Extract(link.AbsolutePath) : null);
 
     private readonly Config _config;
     private readonly DLsiteClient _client;
@@ -26,16 +27,19 @@ public class DLsiteService : IWebsite
         _config = config;
         _tags = tagService;
         _client = new DLsiteClient(http);
-        _search = new DLsiteSearch(config, _client, splitterService);
+        _search = new DLsiteSearch(_client, splitterService);
     }
 
-    public async Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query,
+    public async Task<IReadOnlyList<WorkCandidate>> SearchAsync(WebsiteQuery query, CancellationToken cancellationToken = default) =>
+        RankedCandidate.ForUser(Site.Name, await _search.SearchTitleAsync(query.Name, query.Category, 0, cancellationToken));
+
+    public async Task<WebsiteResult?> GetWorkAsync(WebsiteQuery query,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var useSelenium = _config.Website.DLsite.UseSeleniumForRating;
-        var page = await FindPageAsync(query, cancellationToken);
-        if (page == null) return null;
+        if (await FindPageAsync(query, cancellationToken) is not { } found) return null;
+        var (page, match) = found;
         if (progressReporter != null)
             await progressReporter.DebugAsync($"[DLsite] 作品 {page.Id} {page.Title}，分类 {page.Category.Name}");
 
@@ -43,32 +47,32 @@ public class DLsiteService : IWebsite
         cancellationToken.ThrowIfCancellationRequested();
         var rating = useSelenium ? await _client.RatingAsync(page.Link, progressReporter, cancellationToken) : 0;
         cancellationToken.ThrowIfCancellationRequested();
-        return new WorkMetadata(Site.Name, page.Id, page.Title, page.Details())
+        return new WebsiteResult(new WorkMetadata(Site.Name, page.Id, page.Title, page.Details())
         {
             CategoryId = page.Category.Id, CategoryName = page.Category.Name, Category = page.Category.TopCategory,
             Summary = page.Summary, Description = page.Description, ReleaseDate = page.ReleaseDate,
             Tags = tags, Circle = page.Circle, Rating = rating, Links = [page.Link],
             Poster = page.Poster, Pictures = page.Pictures
-        };
+        }, match);
     }
 
-    private async Task<DLsiteWorkPage?> FindPageAsync(WebsiteQuery query, CancellationToken ct)
+    private async Task<(DLsiteWorkPage Page, WorkMatch Match)?> FindPageAsync(WebsiteQuery query, CancellationToken ct)
     {
         if (query.ExternalId != null)
         {
             var id = DLsiteId.Normalize(query.ExternalId.Trim());
-            if (id == null) return null;
-            return await ReadPageAsync(id, DLsiteUtils.GetUrlByDLsiteCode(id)!, ct);
+            if (id == null || await ReadPageAsync(id, DLsiteUtils.GetUrlByDLsiteCode(id)!, ct) is not { } direct) return null;
+            return (direct, WorkMatch.ById(Site.Name, direct.Id));
         }
 
-        var name = Path.GetFileNameWithoutExtension(query.FileName);
         var code = DLsiteUtils.TryGetDLsiteCodeByName(query.FileName);
         var candidates = code != null
-            ? DLsiteSearch.Direct(code, name)
-            : await _search.SearchTitleAsync(name, query.Category, ct);
+            ? DLsiteSearch.Direct(code, query.Name)
+            : await _search.SearchTitleAsync(query.Name, query.Category, _config.Identification.MinSimilarity, ct);
 
-        foreach (var (candidate, score) in candidates)
+        foreach (var ranked in candidates)
         {
+            var (candidate, score, _) = ranked;
             ct.ThrowIfCancellationRequested();
             var page = await ReadPageAsync(candidate.Id, candidate.Url!, ct);
             if (page == null) continue;
@@ -78,7 +82,8 @@ public class DLsiteService : IWebsite
                 continue;
             }
             IdentificationDiagnosticsContext.MarkChosen(page.Id, score);
-            return page;
+            // 文件名里写着编号，和用户直接指定编号一样可靠。
+            return (page, code != null ? WorkMatch.ById(Site.Name, page.Id) : RankedCandidate.Match(Site.Name, ranked, candidates));
         }
         return null;
     }

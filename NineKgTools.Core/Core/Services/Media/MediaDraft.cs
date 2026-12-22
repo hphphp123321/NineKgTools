@@ -1,3 +1,4 @@
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 
@@ -13,6 +14,15 @@ public sealed class MediaDraft
     public bool CacheOnly { get; }
     public MediaSource Source => _source.Copy();
     private MediaSource _source;
+
+    /// <summary>站点凭什么认定是这部作品，以及还有哪些候选。手动添加的、旧版本留下的待入库结果没有。</summary>
+    public WorkMatch? Match { get; }
+
+    /// <summary>手动添加的作品，全部资料都是用户填写的。</summary>
+    internal bool IsManual { get; init; }
+
+    internal ImportOrigin Origin => IsManual ? ImportOrigin.Manual
+        : Match?.Title is { } title ? ImportOrigin.Site(title) : ImportOrigin.Unknown;
 
     /// <summary>提交后不为空时，本次没有新建记录：库里已有的同一作品从这个旧路径跟随到了当前来源。</summary>
     public string? MovedFrom { get; private set; }
@@ -42,9 +52,10 @@ public sealed class MediaDraft
         else if (OriginalTitle != null) Preview.Title = OriginalTitle;
     }
 
-    internal MediaDraft(MediaBase preview)
+    internal MediaDraft(MediaBase preview, WorkMatch? match = null)
     {
         ArgumentNullException.ThrowIfNull(preview.Source);
+        Match = match;
         _source = preview.Source.Copy();
         CacheOnly = preview.CacheOnly;
         Preview = preview;

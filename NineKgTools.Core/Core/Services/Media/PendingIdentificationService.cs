@@ -11,8 +11,10 @@ namespace NineKgTools.Core.Services.Media;
 /// <summary>单个来源只保留一份待确认结果。读取版本必须和批准、丢弃时的版本一致。</summary>
 public partial class PendingIdentificationService(MediaDbContext db)
 {
-    internal async Task<MediaSource> SaveCandidateAsync(MediaSource candidate, MediaBase media, CancellationToken ct)
+    internal async Task<MediaSource> SaveCandidateAsync(MediaDraft draft, CancellationToken ct)
     {
+        var candidate = draft.Source;
+        var media = draft.Preview;
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var source = await db.MediaSources.Include(s => s.MediaBase)
             .SingleOrDefaultAsync(s => s.FullPath == candidate.FullPath, ct);
@@ -45,6 +47,7 @@ public partial class PendingIdentificationService(MediaDbContext db)
         }
         pending.MediaTypeName = media.GetType().Name;
         pending.MediaBaseJson = MediaBaseJsonSerializer.Serialize(media);
+        pending.Match = draft.Match;
         var now = DateTime.UtcNow;
         pending.IdentifiedAt = pending.Id != 0 && pending.IdentifiedAt >= now
             ? pending.IdentifiedAt.AddTicks(1) : now;
@@ -83,7 +86,7 @@ public partial class PendingIdentificationService(MediaDbContext db)
     {
         media.Source = source.Copy();
         media.Source.Revision = SourceRevision.Read(source, entry);
-        return new MediaDraft(media);
+        return new MediaDraft(media, entry.Match);
     }
 
     private IQueryable<PendingIdentification> ReadEntries() =>

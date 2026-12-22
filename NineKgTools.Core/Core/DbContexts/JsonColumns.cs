@@ -33,6 +33,15 @@ internal static class JsonColumns
         catch (JsonException) { return []; }
     }
 
+    public static string Write(WorkMatch match) => JsonSerializer.Serialize(match, Options);
+
+    /// <summary>匹配信息只供核对。读不出来时按没有处理，不影响待入库的资料。</summary>
+    public static WorkMatch? ReadMatch(string json)
+    {
+        try { return JsonSerializer.Deserialize<WorkMatch>(json, Options) is { Site: not null, Candidates.IsDefault: false } match ? match : null; }
+        catch (JsonException) { return null; }
+    }
+
     public static List<string> ReadStrings(string? json)
     {
         var values = new List<string>();

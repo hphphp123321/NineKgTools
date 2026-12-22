@@ -35,6 +35,7 @@ internal static class ModelConversionExtension
         {
             SearchKey = searchKey,
             Title = instance.Name,
+            AltTitle = string.IsNullOrWhiteSpace(instance.Name_Cn) ? null : instance.Name_Cn.Trim(),
             Url = instance.Url,
             Id = instance.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
         };

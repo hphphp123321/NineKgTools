@@ -363,10 +363,11 @@ public sealed class SteamWebsiteTests : LibraryFixture
         using var scope = Root.CreateScope();
         IWebsite steam = Assert.Single(scope.ServiceProvider.GetServices<IWebsite>().OfType<SteamService>());
         var direct = await steam.GetWorkAsync(new("", TopCategory.Unknown, "730"));
-        Assert.IsType<WorkDetails.Game>(direct?.Details);
-        Assert.Equal("730", direct.ExternalId);
+        Assert.IsType<WorkDetails.Game>(direct?.Work.Details);
+        Assert.Equal("730", direct.Work.ExternalId);
+        Assert.Equal(WorkMatchKind.ById, direct.Match.Kind);
         var search = await steam.GetWorkAsync(new("Orbit.exe", TopCategory.Game));
-        Assert.Equal(direct.ExternalId, search?.ExternalId);
-        Assert.Equal(direct.Title, search?.Title);
+        Assert.Equal(direct.Work.ExternalId, search?.Work.ExternalId);
+        Assert.Equal(direct.Work.Title, search?.Work.Title);
     }
 }

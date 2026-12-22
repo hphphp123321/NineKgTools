@@ -11,6 +11,10 @@ using Serilog;
 
 namespace NineKgTools.Core.Services.Websites;
 
+/// <param name="Works">各站点的候选，按匹配度排列。</param>
+/// <param name="Failures">没能答复的站点。其他站点的结果仍然可用。</param>
+public sealed record WorkSearch(IReadOnlyList<WorkCandidate> Works, IReadOnlyList<SiteFailure> Failures);
+
 public sealed class WebsiteService
 {
     private readonly IdentificationCacheService _cacheService;
@@ -45,7 +49,7 @@ public sealed class WebsiteService
             {
                 if (Catalog.Find(name) is not { } site || !site.IsEnabled(_config.Website)) continue;
                 if (!options.SkipCache && options.GetWebsiteId(name) is { } id && _cacheService.Find(site, id) is { } hit)
-                    return Match(hit, source, options, cached: true);
+                    return Match(hit, WorkMatch.ById(site.Name, hit.ExternalId), source, options, cached: true);
             }
             return new IdentificationOutcome.CacheMiss();
         }
@@ -86,7 +90,7 @@ public sealed class WebsiteService
             {
                 if (!manual && !options.SkipCache && options.Strategy != IdentificationStrategy.ForceRefresh &&
                     _cacheService.Find(site, id) is { } hit)
-                    return Match(hit, source, options, cached: true);
+                    return Match(hit, WorkMatch.ById(site.Name, hit.ExternalId), source, options, cached: true);
                 var direct = await QueryAsync(site, id, source, options, reporter, timeout.Token, cancellationToken);
                 if (direct is IdentificationOutcome.Matched || manual) return direct;
                 if (direct is IdentificationOutcome.SitesFailed error) failures.AddRange(error.Failures);
@@ -115,12 +119,16 @@ public sealed class WebsiteService
             id == null ? WebsiteAttemptSource.Search : WebsiteAttemptSource.ById, id);
         var generation = _cacheService.Generation;
         WorkMetadata? work;
+        WorkMatch match;
         try
         {
             siteToken.ThrowIfCancellationRequested();
-            var query = new WebsiteQuery(source.GetFileName(), source.PossibleTopCategory, id);
-            work = await _providers[site.Name].GetWorkAsync(query, reporter, siteToken);
+            var query = new WebsiteQuery(source.GetFileName(), source.PossibleTopCategory, id, source.IsFolder);
+            var result = await _providers[site.Name].GetWorkAsync(query, reporter, siteToken);
             siteToken.ThrowIfCancellationRequested();
+            work = result?.Work;
+            // 用户给出的编号总是可靠的，不由站点决定。
+            match = id != null || result == null ? WorkMatch.ById(site.Name, id) : result.Match;
             if (work != null)
             {
                 var actual = site.NormalizeId(work.ExternalId);
@@ -148,7 +156,7 @@ public sealed class WebsiteService
 
         if (work == null) return new IdentificationOutcome.NoMatch(source.FullPath, source.Id);
         _cacheService.Store(work, generation, manual: options.Strategy == IdentificationStrategy.Manual);
-        return Match(work, source, options, cached: false);
+        return Match(work, match, source, options, cached: false);
 
         // 说明原因给用户看，异常原文留在任务日志和诊断里供排查。
         async Task<IdentificationOutcome> FailAsync(Exception ex)
@@ -162,13 +170,50 @@ public sealed class WebsiteService
         }
     }
 
-    private static IdentificationOutcome.Matched Match(WorkMetadata work, MediaSource source,
+    /// <summary>
+    /// 在已启用的站点上按名称查找，供用户自己挑选。<paramref name="text"/> 是作品编号或作品页地址时，直接给出那一部，不再搜索。
+    /// </summary>
+    public async Task<WorkSearch> SearchAsync(string text, TopCategory category, CancellationToken cancellationToken = default)
+    {
+        text = text.Trim();
+        var sites = EnabledCatalog.Sites;
+        if (Uri.TryCreate(text, UriKind.Absolute, out var link) && link.Scheme is "http" or "https")
+            return new WorkSearch(Direct(site => site.ReadId(link)), []);
+        // 纯数字在几个站点上都可能是编号，也可能就是作品名，两种都给出来。
+        var byId = text.Any(char.IsAsciiDigit) ? Direct(site => site.IdRule == null ? null : site.NormalizeId(text)) : [];
+        if (byId.Any(work => !work.Id.All(char.IsAsciiDigit))) return new WorkSearch(byId, []);
+
+        var answers = await Task.WhenAll(sites.Where(site => site.Supports(category)).Select(async site =>
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, _config.Identification?.TimeoutSeconds ?? 30)));
+            try
+            {
+                var query = new WebsiteQuery(text, category, IsFolder: true);
+                return (Works: await _providers[site.Name].SearchAsync(query, timeout.Token), Failure: (SiteFailure?)null);
+            }
+            catch (Exception ex)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Log.Warning(ex, "在 {Website} 上按名称查找失败", site.Name);
+                return (Works: (IReadOnlyList<WorkCandidate>)[], Failure: SiteFailure.From(site.Name, ex));
+            }
+        }));
+        return new WorkSearch([.. byId, .. answers.SelectMany(a => a.Works).OrderByDescending(work => work.Score)],
+            answers.Select(a => a.Failure).OfType<SiteFailure>().ToArray());
+
+        WorkCandidate[] Direct(Func<WebsiteDefinition, string?> read) => sites
+            .Select(site => read(site) is { } id ? new WorkCandidate(site.Name, id, $"编号 {id}", null, 1) : null)
+            .OfType<WorkCandidate>().ToArray();
+    }
+
+    private static IdentificationOutcome.Matched Match(WorkMetadata work, WorkMatch match, MediaSource source,
         IdentificationOptions options, bool cached)
     {
         var preview = work.CreatePreview(source);
         preview.CacheOnly = options.Strategy == IdentificationStrategy.CacheOnly;
         if (cached) IdentificationDiagnosticsContext.RecordCacheHit(work);
-        var draft = new MediaDraft(preview);
+        var draft = new MediaDraft(preview, match with { Title = work.Title });
         draft.PrepareRefresh(options.Strategy == IdentificationStrategy.Manual ? options.CustomIdentificationName : null);
         return new IdentificationOutcome.Matched(work, draft);
     }

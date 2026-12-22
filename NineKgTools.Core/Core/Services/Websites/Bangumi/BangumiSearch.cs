@@ -6,13 +6,13 @@ using NineKgTools.Core.Services.Websites.Search;
 
 namespace NineKgTools.Core.Services.Websites.Bangumi;
 
-internal sealed class BangumiSearch(Config config, BangumiApi api, MediaNameSplitterService splitter)
+internal sealed class BangumiSearch(BangumiApi api, MediaNameSplitterService splitter)
 {
     internal async Task<IReadOnlyList<RankedCandidate>> SearchCandidatesAsync(
-        string fileName, TopCategory category, CancellationToken ct)
+        string name, TopCategory category, double minSimilarity, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var keywords = await splitter.ExtractKeywordsAsync(Path.GetFileNameWithoutExtension(fileName), ct);
+        var keywords = await splitter.ExtractKeywordsAsync(name, ct);
         IdentificationDiagnosticsContext.RecordKeywords(keywords);
         var queries = new SearchQueryBuilder().BuildBangumiSearchQueries(keywords);
         var results = new List<MediaSearchResult>();
@@ -33,7 +33,7 @@ internal sealed class BangumiSearch(Config config, BangumiApi api, MediaNameSpli
             await IdentificationDiagnosticsContext.DebugAsync($"[Bangumi] 本次查询有 {results.Count - before} 条候选");
             if (results.Count >= 30 || query.Priority >= 80 && results.Count > before) break;
         }
-        return RelevanceScorer.RankById(results, keywords, config.Identification.MinSimilarity);
+        return RelevanceScorer.RankById(results, keywords, TitleMatch.FromFileName(name, category), minSimilarity);
     }
 
     // 搜索列表没有漫画标志，必须读取详情后再区分漫画与小说。

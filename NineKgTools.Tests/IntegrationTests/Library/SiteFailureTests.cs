@@ -36,12 +36,12 @@ public class SiteFailureTests : LibraryFixture
         public int Calls { get; private set; }
         public Func<WorkMetadata?> Answer { get; set; } = () => null;
 
-        public async Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
+        public async Task<WebsiteResult?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
             CancellationToken ct = default)
         {
             Calls++;
             await Task.Yield();
-            return Answer();
+            return Answer() is { } work ? new WebsiteResult(work, WorkMatch.ById(name, work.ExternalId)) : null;
         }
     }
 

@@ -6,7 +6,7 @@ using NineKgTools.Core.Services.Websites.Search;
 
 namespace NineKgTools.Core.Services.Websites.DLsite;
 
-internal sealed class DLsiteSearch(Config config, DLsiteClient client, MediaNameSplitterService splitter)
+internal sealed class DLsiteSearch(DLsiteClient client, MediaNameSplitterService splitter)
 {
     internal static IReadOnlyList<RankedCandidate> Direct(string id, string title)
     {
@@ -14,13 +14,13 @@ internal sealed class DLsiteSearch(Config config, DLsiteClient client, MediaName
         {
             Id = id, SearchKey = id, Title = title, Url = DLsiteUtils.GetUrlByDLsiteCode(id)
         };
-        RankedCandidate[] candidates = [new(item, 1)];
+        RankedCandidate[] candidates = [new(item, 1, SameTitle: false)];
         IdentificationDiagnosticsContext.RecordCandidates(candidates, 1);
         return candidates;
     }
 
     internal async Task<IReadOnlyList<RankedCandidate>> SearchTitleAsync(string name,
-        TopCategory category, CancellationToken ct)
+        TopCategory category, double minSimilarity, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var keywords = await splitter.ExtractKeywordsAsync(name, ct);
@@ -49,7 +49,7 @@ internal sealed class DLsiteSearch(Config config, DLsiteClient client, MediaName
             if (results.Count >= 30 || query.Priority >= 80 && results.Count > before) break;
         }
 
-        return RelevanceScorer.RankById(results, keywords, config.Identification.MinSimilarity);
+        return RelevanceScorer.RankById(results, keywords, TitleMatch.FromFileName(name, category), minSimilarity);
     }
 
     private static MediaSearchResult? Parse(HtmlNode row, string query, TopCategory requested)

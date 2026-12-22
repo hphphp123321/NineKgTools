@@ -126,6 +126,67 @@ public class PendingInboxTests : LibraryFixture
             db.Medias.OrderBy(m => m.Title).Select(m => m.Title).ToListAsync()));
     }
 
+    [Theory]
+    [InlineData("present", "它的文件还在原位置", "请改一下入库标题")]
+    [InlineData("offline", "原位置暂不可访问，已保留原关联和候选", "先不要改标题")]
+    [InlineData("missing", "原位置已经找不到它的文件", "请先看看原来的存储有没有接上")]
+    public async Task SameTitle_SaysWhetherTheOriginalIsReachable(string state, string fact, string advice)
+    {
+        // 原作品在另一个监控目录里。清空它就和断开的网络盘一样，只剩一个空的挂载点。
+        var storage = Directory.CreateDirectory(Folder + "-nas").FullName;
+        try
+        {
+            Root.GetRequiredService<Config>().Source.WatchFolders.Add(storage);
+            var original = Audio("original.mp3", "同名作品");
+            original.Source = new MediaSource(Path.Combine(storage, "original.mp3"));
+            await File.WriteAllTextAsync(original.Source.FullPath, "test");
+            await SaveAsync(original);
+            if (state == "missing") await File.WriteAllTextAsync(Path.Combine(storage, "别的文件.mp3"), "test");
+            if (state != "present") File.Delete(original.Source.FullPath);
+
+            var draft = await StageAsync("copy.mp3", "同名作品");
+            Assert.Contains("同名作品", (await LoadAsync()).TakenTitles);
+            var failed = Assert.Single((await Batch.ApproveAsync([draft])).Items);
+            Assert.False(failed.Success);
+            Assert.Contains(fact, failed.Message);
+            Assert.Contains(advice, failed.Message);
+
+            // 不管哪种情况，两边都原样保留，改了标题才会存成另一部。
+            Assert.Equal(original.Source.FullPath, await Database.RunAsync(db => db.Medias.Select(m => m.Source!.FullPath).SingleAsync()));
+            draft = Assert.Single((await LoadAsync()).Drafts);
+            draft.Preview.Title = "同名作品（另一份）";
+            Assert.Equal(1, (await Batch.ApproveAsync([draft])).Succeeded);
+            Assert.Equal(2, await Database.RunAsync(db => db.Medias.CountAsync()));
+        }
+        finally
+        {
+            Directory.Delete(storage, recursive: true);
+        }
+    }
+
+    private sealed class HungStorage(MediaDbContext db, Config config, TaskCompletionSource<SourceLocation> answer) : SourceService(db, config)
+    {
+        protected override SourceLocation ProbeLocation(string path) => answer.Task.GetAwaiter().GetResult();
+    }
+
+    [Fact]
+    public async Task StorageThatNeverAnswers_CountsAsUnavailable()
+    {
+        var answer = new TaskCompletionSource<SourceLocation>();
+        try
+        {
+            await Database.RunAsync(async db =>
+            {
+                var sources = new HungStorage(db, Root.GetRequiredService<Config>(), answer);
+                Assert.Equal(SourceLocation.Unavailable, await sources.CheckLocationAsync("/nas/作品.mp3").WaitAsync(TimeSpan.FromSeconds(20)));
+            });
+        }
+        finally
+        {
+            answer.SetResult(SourceLocation.Present);
+        }
+    }
+
     [Fact]
     public async Task DiscardAndRemove_UseIndependentChecksAndPreserveNewerCandidates()
     {

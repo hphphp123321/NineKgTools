@@ -31,6 +31,11 @@ public class MediaBase
     public bool CacheOnly { get; internal set; }
 
     /// <summary>
+    /// 入库时站点给出的各项资料的摘要，用来认出之后哪些是手工改过的。旧版本入库的没有记录，为空。
+    /// </summary>
+    internal string? SiteValues { get; set; }
+
+    /// <summary>
     /// 媒体源，包含了媒体的文件路径等信息
     /// </summary>
     public MediaSource? Source { get; set; }

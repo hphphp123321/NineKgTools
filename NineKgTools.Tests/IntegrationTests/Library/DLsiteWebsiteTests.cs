@@ -446,11 +446,13 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         Assert.Null(await site.GetWorkAsync(new("", TopCategory.Video, "xxxRJ123456")));
         Assert.Empty(_responses.Requests);
         var direct = await site.GetWorkAsync(new("", TopCategory.Video, "RJ123456"));
-        Assert.Equal(0, Assert.IsType<WorkDetails.Video>(direct?.Details).Episodes);
+        Assert.Equal(0, Assert.IsType<WorkDetails.Video>(direct?.Work.Details).Episodes);
         var comic = await site.GetWorkAsync(new("Orbit.jpg", TopCategory.Picture));
-        Assert.Equal("BJ566243", comic?.ExternalId);
+        Assert.Equal("BJ566243", comic?.Work.ExternalId);
         var byCode = await site.GetWorkAsync(new("Orbit [rj123456].mp4", TopCategory.Video));
-        Assert.Equal("RJ123456", byCode?.ExternalId);
+        Assert.Equal("RJ123456", byCode?.Work.ExternalId);
+        // 文件名里写着编号，和直接指定编号一样可靠。
+        Assert.Equal(WorkMatchKind.ById, byCode!.Match.Kind);
     }
 
     [Theory]

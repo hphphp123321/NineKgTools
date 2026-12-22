@@ -48,6 +48,7 @@ public partial class MediaDbContext
             entity.Property(e => e.Id).ValueGeneratedOnAdd();
             entity.Property(e => e.MediaTypeName).HasMaxLength(64).IsRequired();
             entity.Property(e => e.MediaBaseJson).IsRequired();
+            entity.Property(e => e.Match).HasConversion(v => JsonColumns.Write(v!), v => JsonColumns.ReadMatch(v));
             entity.Property(e => e.IdentifiedAt).IsRequired();
 
             entity.HasOne(e => e.MediaSource)

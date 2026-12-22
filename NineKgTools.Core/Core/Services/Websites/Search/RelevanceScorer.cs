@@ -12,18 +12,38 @@ namespace NineKgTools.Core.Services.Websites.Search;
 /// </summary>
 internal sealed class RelevanceScorer
 {
-    /// <summary>按作品 ID 去重。分数相同的条目保持站点返回顺序，诊断与实际选择共享排序。</summary>
+    /// <summary>
+    /// 按作品 ID 去重。名称一致的排在最前面，其余按匹配度排列，分数相同的保持站点返回顺序。诊断与实际选择共享排序。
+    /// </summary>
+    /// <param name="fileTitle">文件名里的作品名，见 <see cref="TitleMatch.FromFileName"/>。</param>
     internal static IReadOnlyList<RankedCandidate> RankById(
-        IEnumerable<MediaSearchResult> results, MediaKeywords keywords, double minSimilarity)
+        IEnumerable<MediaSearchResult> results, MediaKeywords keywords, string fileTitle, double minSimilarity)
     {
         var scorer = new RelevanceScorer();
         var unique = results.DistinctBy(item => item.Id).ToArray();
-        var ranked = unique.Select(item => new RankedCandidate(item, scorer.CalculateRelevance(item, keywords)))
-            .Where(candidate => candidate.Score >= minSimilarity)
+        var ranked = unique.Select(item => scorer.Rate(item, keywords, fileTitle, minSimilarity)).OfType<RankedCandidate>()
             .OrderByDescending(candidate => candidate.Score)
             .ToArray();
         IdentificationDiagnosticsContext.RecordCandidates(ranked, unique.Length);
         return ranked;
+    }
+
+    // 只包含文件名的长标题原本也能得满分，续作会和本作并列，甚至排在前面。
+    // 名称不一致时按长度差距略减，满分只留给名称一致的候选。是否达到最低相似度仍按减分前判断。
+    private RankedCandidate? Rate(MediaSearchResult item, MediaKeywords keywords, string fileTitle, double minSimilarity)
+    {
+        RankedCandidate? best = null;
+        foreach (var title in new[] { item.Title, item.AltTitle })
+        {
+            if (string.IsNullOrWhiteSpace(title)) continue;
+            var normalized = TitleMatch.Normalize(title);
+            var same = fileTitle.Length > 0 && normalized == fileTitle;
+            var relevance = same ? 1 : CalculateRelevance(item with { Title = title }, keywords);
+            if (relevance < minSimilarity) continue;
+            var score = same ? 1 : relevance * (0.85 + 0.14 * TitleMatch.LengthRatio(normalized, fileTitle));
+            if (best is not { } current || score > current.Score) best = new RankedCandidate(item, score, same);
+        }
+        return best;
     }
 
     /// <summary>

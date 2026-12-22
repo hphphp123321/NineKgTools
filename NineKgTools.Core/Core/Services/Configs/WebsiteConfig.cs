@@ -116,12 +116,19 @@ public class BangumiConfig : IWebsiteSettings
     [YamlMember(Alias = "api_key", Description = "Bangumi API Key, 从https://next.bgm.tv/demo/access-token申请")]
     public string ApiKey { get; set; } = string.Empty;
 
+    [YamlMember(Alias = "prefer_chinese_title", Description = "入库标题优先用中文名。没有中文名时仍用原名，没用上的那个名字保留在别名里")]
+    public bool PreferChineseTitle { get; set; }
+
+    // 标题用哪个名字会影响缓存的作品资料，改设置后要重新读取。
+    public WebsiteLocale GetLocale() => new("", PreferChineseTitle ? "chinese" : "original");
+
     public BangumiConfig Copy()
     {
         return new BangumiConfig
         {
             Enable = Enable,
-            ApiKey = ApiKey
+            ApiKey = ApiKey,
+            PreferChineseTitle = PreferChineseTitle
         };
     }
 }

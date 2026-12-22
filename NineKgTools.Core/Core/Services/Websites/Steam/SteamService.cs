@@ -6,6 +6,7 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Http;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tags;
+using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.Interfaces;
 using NineKgTools.Core.Services.Websites.Steam.Models;
 
@@ -17,7 +18,7 @@ namespace NineKgTools.Core.Services.Websites.Steam;
 public partial class SteamService(Config config, HttpService http, TagService tagService, MediaNameSplitterService splitterService)
     : IWebsite
 {
-    private readonly SteamSearch _steamSearch = new(config, http, splitterService);
+    private readonly SteamSearch _steamSearch = new(http, splitterService);
 
     private const string StorefrontBaseUrl = "https://store.steampowered.com/api";
 
@@ -25,14 +26,19 @@ public partial class SteamService(Config config, HttpService http, TagService ta
     public static WebsiteDefinition Site { get; } = new("Steam",
         [TopCategory.Game, TopCategory.Unknown],
         new("Steam AppID（纯数字）", "730", PositiveWebsiteId.Normalize), Settings: static website => website.Steam,
-        Locale: static website => website.Steam.GetLocale());
+        Locale: static website => website.Steam.GetLocale(),
+        ReadLink: WebsiteDefinition.LinkUnder("app", "store.steampowered.com", "steamcommunity.com"));
 
-    public async Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query,
+    public async Task<IReadOnlyList<WorkCandidate>> SearchAsync(WebsiteQuery query, CancellationToken cancellationToken = default) =>
+        RankedCandidate.ForUser(Site.Name, await _steamSearch.SearchCandidatesAsync(query.Name, 0, cancellationToken));
+
+    public async Task<WebsiteResult?> GetWorkAsync(WebsiteQuery query,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var locale = config.Website.Steam.GetLocale();
         int appId;
+        var match = WorkMatch.ById(Site.Name, query.ExternalId);
         if (query.ExternalId is { } id)
         {
             if (!PositiveWebsiteId.TryParse(id.Trim(), out appId))
@@ -44,8 +50,13 @@ public partial class SteamService(Config config, HttpService http, TagService ta
         else
         {
             if (progressReporter != null) await progressReporter.DebugAsync($"[Steam] 开始解析: {query.FileName}");
-            if (await _steamSearch.FindAppIdAsync(query.FileName, cancellationToken) is not { } found) return null;
-            appId = found;
+            var candidates = await _steamSearch.SearchCandidatesAsync(query.Name, config.Identification.MinSimilarity, cancellationToken);
+            if (candidates.Count == 0) return null;
+            var (top, score, _) = candidates[0];
+            IdentificationDiagnosticsContext.MarkChosen(top.Id, score);
+            await IdentificationDiagnosticsContext.DebugAsync($"[Steam] 选中候选: AppID={top.Id} (得分 {score:F3}) {top.Title}");
+            match = RankedCandidate.Match(Site.Name, candidates[0], candidates);
+            appId = int.Parse(top.Id, CultureInfo.InvariantCulture);
         }
 
         if (progressReporter != null) await progressReporter.DebugAsync($"[Steam] 获取 AppID {appId} 的详情");
@@ -56,7 +67,7 @@ public partial class SteamService(Config config, HttpService http, TagService ta
             return null;
         }
 
-        return await CreateGameAsync(data, locale, progressReporter, cancellationToken);
+        return new WebsiteResult(await CreateGameAsync(data, locale, progressReporter, cancellationToken), match);
     }
 
     private async Task<SteamAppData?> FetchAppDetailsAsync(int appId, WebsiteLocale locale, CancellationToken ct)

@@ -11,6 +11,19 @@ using Serilog;
 
 namespace NineKgTools.Core.Services.Source;
 
+/// <summary>作品登记的位置现在的状态。读不到不等于不存在。</summary>
+public enum SourceLocation
+{
+    /// <summary>暂时不可访问：没有权限、设备没接上、网络盘没有答复，或者上级目录是空的。</summary>
+    Unavailable,
+
+    /// <summary>还在原来的位置。</summary>
+    Present,
+
+    /// <summary>存储读得到，但原来的位置上没有了。</summary>
+    Missing
+}
+
 /// <summary>
 /// 媒体源服务，负责处理媒体源的增删改查
 /// </summary>
@@ -149,6 +162,21 @@ public class SourceService
                 nested, oldPath, newPath);
         return state;
     }
+
+    private static readonly TimeSpan LocationTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>作品登记的位置现在能不能访问。断开的网络盘可能很久都没有答复，等几秒没有结果就按暂不可访问处理。</summary>
+    public async Task<SourceLocation> CheckLocationAsync(string path, CancellationToken ct = default)
+    {
+        var probe = Task.Run(() => ProbeLocation(path), ct);
+        try { return await probe.WaitAsync(LocationTimeout, ct); }
+        catch (TimeoutException) { return SourceLocation.Unavailable; }
+    }
+
+    /// <summary>实际读取文件系统的一步。测试用它模拟没有答复的存储。</summary>
+    protected virtual SourceLocation ProbeLocation(string path) =>
+        SourcePresence.Exists(path) ? SourceLocation.Present
+        : SourcePresence.IsConfirmedMissing(path, _config.Source.WatchFolders) ? SourceLocation.Missing : SourceLocation.Unavailable;
 
     /// <summary>来源路径确认已不存在。它所在的目录或监控目录读不到、为空时不算。</summary>
     internal bool IsConfirmedMissing(MediaSource source) =>
