@@ -182,28 +182,29 @@ public partial class MediaPage : ComponentBase
 
     private async Task SaveMedia()
     {
-        if (_edit == null || _media == null || _saveProcessing) return;
+        if (_edit is not { } edit || _saveProcessing) return;
 
         _saveProcessing = true;
         _saveError = null;
 
         try
         {
-            _media.Title = _media.Title?.Trim() ?? "";
-            _edit = await MediaService.SaveEditAsync(_edit);
+            edit.Draft.Title = edit.Draft.Title?.Trim() ?? "";
+            var saved = await MediaService.SaveEditAsync(edit);
+            Snackbar.Add("保存成功", Severity.Success);
+            if (Id != edit.Draft.Id) return; // 等保存时已经打开了另一部作品，不要把它换回来
+
+            _edit = saved;
             _previews.Clear();
             _isEditMode = false;
             _descriptionEditor?.ExitEditMode();
-            Snackbar.Add("保存成功", Severity.Success);
-        }
-        catch (MediaConflictException ex)
-        {
-            _saveError = ex.Message;
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "保存媒体失败，媒体编号 {Id}", Id);
-            _saveError = "保存失败，请稍后重试。";
+            if (ex is not MediaConflictException) Log.Error(ex, "保存媒体失败，媒体编号 {Id}", edit.Draft.Id);
+            var reason = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
+            if (Id == edit.Draft.Id) _saveError = reason;
+            else Snackbar.Add($"“{edit.Draft.Title}”没有保存。{reason}", Severity.Error);
         }
         finally
         {
@@ -214,7 +215,7 @@ public partial class MediaPage : ComponentBase
     private async Task TranslateSummary()
     {
         if (_translating) return;
-        if (_media == null || string.IsNullOrEmpty(_media.Summary))
+        if (_media is not { } media || string.IsNullOrEmpty(media.Summary))
         {
             Snackbar.Add("简介为空，无法翻译", Severity.Warning);
             return;
@@ -224,11 +225,12 @@ public partial class MediaPage : ComponentBase
         {
             _translating = true;
             
-            var translatedText = await OpenaiService.Translate(_media.Summary);
-            
+            var translatedText = await OpenaiService.Translate(media.Summary);
+            if (media != _media) return; // 等翻译时打开了另一部作品，或者取消了编辑
+
             if (!string.IsNullOrEmpty(translatedText))
             {
-                _media.SummaryTranslated = translatedText;
+                media.SummaryTranslated = translatedText;
                 Snackbar.Add("简介翻译完成", Severity.Success);
             }
             else
@@ -625,7 +627,7 @@ public partial class MediaPage : ComponentBase
     private async Task TranslateDescription()
     {
         if (_translating) return;
-        if (_media == null || string.IsNullOrEmpty(_media.Description))
+        if (_media is not { } media || string.IsNullOrEmpty(media.Description))
         {
             Snackbar.Add("描述为空，无法翻译", Severity.Warning);
             return;
@@ -633,7 +635,7 @@ public partial class MediaPage : ComponentBase
 
         try
         {
-            var content = _media.Description;
+            var content = media.Description;
             // 提取纯文本，去除HTML标签
             string plainText = System.Text.RegularExpressions.Regex.Replace(content, "<.*?>", " ");
             
@@ -648,11 +650,12 @@ public partial class MediaPage : ComponentBase
             _translating = true;
             
             var translatedText = await OpenaiService.Translate(plainText);
-            
+            if (media != _media) return;
+
             if (!string.IsNullOrEmpty(translatedText))
             {
                 // 设置翻译后的内容
-                _media.DescriptionTranslated = "<div class=\"translated-content\">" + translatedText + "</div>";
+                media.DescriptionTranslated = "<div class=\"translated-content\">" + translatedText + "</div>";
                 Snackbar.Add("描述翻译完成", Severity.Success);
             }
             else

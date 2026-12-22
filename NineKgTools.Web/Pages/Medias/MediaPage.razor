@@ -123,7 +123,7 @@ else
                                 </MudButton>
                                 @if (_isEditMode)
                                 {
-                                    <MudButton OnClick="CancelEditMode"
+                                    <MudButton OnClick="CancelEditMode" Disabled="@_saveProcessing"
                                                StartIcon="@Icons.Material.Filled.Cancel"
                                                Color="Color.Default"
                                                Variant="Variant.Outlined"
@@ -528,6 +528,7 @@ else
                                     <MudIconButton Icon="@Icons.Material.Filled.Translate"
                                                    Size="Size.Small"
                                                    Color="Color.Primary"
+                                                   aria-label="翻译简介"
                                                    OnClick="TranslateSummary"
                                                    Class="ml-auto"
                                                    Disabled="@_translating"/>
@@ -961,6 +962,7 @@ else
                                         <MudIconButton Icon="@Icons.Material.Filled.Translate"
                                                        Size="Size.Small"
                                                        Color="Color.Success"
+                                                       aria-label="翻译详情"
                                                        OnClick="TranslateDescription"
                                                        Disabled="@_translating"/>
                                     </MudTooltip>

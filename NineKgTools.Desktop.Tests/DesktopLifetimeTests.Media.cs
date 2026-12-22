@@ -295,6 +295,41 @@ public partial class DesktopLifetimeTests
     }
 
     [Fact]
+    public Task SaveThatFinishesAfterTheWindowMoved_LeavesTheNewWorkOnScreen()
+    {
+        var pause = new PauseCommit();
+        return RunDesktopAsync(async (root, _, ct) =>
+        {
+            await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
+            var other = await db.Medias.Where(m => m.Id == 2).Select(m => m.Title).SingleAsync(ct);
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                while (page.IsLoading) await Task.Delay(10, ct);
+                page.EnterEditCommand.Execute(null);
+                page.MediaTitle = "改好的标题";
+                pause.Armed = true;
+                var save = page.SaveCommand.ExecuteAsync(null);
+                await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                await page.LoadAsync(2); // 独立窗口里点关联作品，在同一个窗口打开
+                pause.Release.TrySetResult();
+                await save.WaitAsync(ct);
+
+                Assert.Null(page.SaveError);
+                Assert.Equal(other, page.MediaTitle);
+                Assert.Equal("改好的标题", await db.Medias.Where(m => m.Id == 1).Select(m => m.Title).SingleAsync(ct));
+            }
+            finally
+            {
+                pause.Release.TrySetResult();
+                window.Close();
+            }
+        }, services => services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(pause),
+            ServiceLifetime.Singleton));
+    }
+
+    [Fact]
     public Task CloseDetailWhileCommitting_ReopensTheCompletedWrite()
     {
         var pause = new PauseCommit();

@@ -1316,7 +1316,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     [RelayCommand]
     private async Task SaveAsync()
     {
-        if (_edit is null || _media is null || !IsEditMode || IsSaving) return;
+        if (_edit is not { } edit || _media is null || !IsEditMode || IsSaving) return;
         IsSaving = true;
         SaveError = null;
 
@@ -1351,17 +1351,20 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             _media.ReleaseDate = EditingReleaseDate?.DateTime;
 
             _media.Pictures = _editingPictures.ToList();
-            _edit = await _writer.SaveEditAsync(_edit);
-            Log.Information("MediaDetail 保存成功：mediaId={Id}, title={Title}", _media.Id, _media.Title);
+            var saved = await _writer.SaveEditAsync(edit);
+            Log.Information("MediaDetail 保存成功：mediaId={Id}, title={Title}", saved.Draft.Id, saved.Draft.Title);
+            if (_media?.Id != saved.Draft.Id) return; // 等保存时这个窗口已经换成另一部作品
 
+            _edit = saved;
             IsEditMode = false;
             ApplyToProperties(_edit.Draft);
             if (_edit.Draft.Poster is { } poster) await LoadCoverAsync(poster.Name);
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "MediaDetail 保存失败：mediaId={Id}", _media?.Id);
-            SaveError = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
+            Log.Error(ex, "MediaDetail 保存失败：mediaId={Id}", edit.Draft.Id);
+            var reason = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
+            SaveError = _media?.Id == edit.Draft.Id ? reason : $"“{edit.Draft.Title}”没有保存。{reason}";
         }
         finally
         {
@@ -1521,11 +1524,13 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     private async Task TranslateSummaryAsync()
     {
         if (!IsEditMode || IsTranslatingSummary || string.IsNullOrWhiteSpace(Summary)) return;
+        var edit = _edit;
         IsTranslatingSummary = true;
         SaveError = null;
         try
         {
             var translated = await _openaiService.RunAsync(service => service.Translate(Summary, "中文"));
+            if (_edit != edit) return; // 等翻译时换了作品，或者取消了编辑
             if (string.IsNullOrEmpty(translated))
             {
                 SaveError = "翻译失败：可能未启用 AI 或返回空。请到设置启用 AI + 配置 OpenAI Key。";
@@ -1537,7 +1542,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         catch (Exception ex)
         {
             Log.Error(ex, "TranslateSummaryAsync 失败");
-            SaveError = "翻译失败，请稍后重试。";
+            if (_edit == edit) SaveError = "翻译失败，请稍后重试。";
         }
         finally
         {

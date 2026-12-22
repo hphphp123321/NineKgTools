@@ -1,6 +1,8 @@
 using Bunit;
 using Microsoft.AspNetCore.Components;
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
 using NineKgTools.Core.DbContexts;
@@ -15,8 +17,29 @@ public sealed class MediaPageTests : WebTest
 {
     private const int Id = 1, OtherId = 2;
 
+    /// <summary>把数据库提交停在半路，模拟很慢的保存。</summary>
+    private sealed class PauseCommit : DbTransactionInterceptor
+    {
+        public bool Armed { get; set; }
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
+            TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
+        {
+            if (!Armed) return result;
+            Entered.TrySetResult();
+            await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+            return result;
+        }
+    }
+
+    private readonly PauseCommit _commit = new();
     private IRenderedComponent<MediaPage> _page = null!;
     private Dictionary<int, string> _before = null!;
+
+    protected override void ConfigureServices(IServiceCollection services) =>
+        services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(_commit));
 
     public override async Task InitializeAsync()
     {
@@ -119,6 +142,24 @@ public sealed class MediaPageTests : WebTest
         await AnswerAsync("移除");
         _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "已从库中移除"));
         _before.Remove(Id);
+        Assert.Equal(_before, await TitlesAsync());
+    }
+
+    [Fact]
+    public async Task SaveThatFinishesAfterThePageMoved_LeavesTheNewWorkOnScreen()
+    {
+        await ClickAsync("编辑");
+        await RenameAsync("改好的标题");
+        _commit.Armed = true;
+        await ClickAsync("保存");
+        await _commit.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        _page.Render(p => p.Add(x => x.Id, OtherId));
+        _page.WaitForAssertion(() => Assert.Equal(_before[OtherId], _page.Find(".media-title").TextContent.Trim()));
+
+        _commit.Release.SetResult();
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "保存成功"));
+        Assert.Equal(_before[OtherId], _page.Find(".media-title").TextContent.Trim());
+        _before[Id] = "改好的标题";
         Assert.Equal(_before, await TitlesAsync());
     }
 
