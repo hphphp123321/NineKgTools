@@ -95,11 +95,13 @@ public partial class DesktopLifetimeTests
         Assert.True(done());
     }
 
-    private static void PressEnter(Window window)
+    private static void Press(Window window, PhysicalKey key)
     {
-        window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
-        window.KeyReleaseQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+        window.KeyPressQwerty(key, RawInputModifiers.None);
+        window.KeyReleaseQwerty(key, RawInputModifiers.None);
     }
+
+    private static void PressEnter(Window window) => Press(window, PhysicalKey.Enter);
 
     private static void PressPrimary(FAContentDialog dialog) =>
         dialog.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "PrimaryButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -180,6 +182,15 @@ public partial class DesktopLifetimeTests
                 Assert.Contains("它的文件还在原位置", review.ConflictText);
                 Assert.Equal((original.Source.FullPath, Path.Combine(folder, "月下旅馆")), (review.OriginalPath, review.NewPath));
                 Assert.Equal(("稍后处理", false), (dialog.CloseButtonText, dialog.IsPrimaryButtonEnabled));
+                // 有焦点的“入库”刚被禁用，按 Esc 仍然能关掉。
+                Press(window, PhysicalKey.Escape);
+                await action.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                Assert.Equal(1, page.PendingDatabaseCount);
+
+                action = page.ReviewCommand.ExecuteAsync(page.PendingDatabaseItems[0]);
+                (dialog, view) = await WaitForAsync<PendingMediaPreviewDialog>(window, action, ct);
+                review = Assert.IsType<DraftReviewViewModel>(view.DataContext);
+                await WaitUntilAsync(() => review.ConflictChecked, ct);
                 Assert.True(view.ImportTitle.Focus());
                 PressEnter(window); // 主按钮禁用时，框架仍然会把回车当成点击
                 await Task.Delay(50, ct);
@@ -222,16 +233,27 @@ public partial class DesktopLifetimeTests
                 await page.CancelEditCommand.ExecuteAsync(null);
 
                 var action = page.ReplaceWorkCommand.ExecuteAsync(window.Content);
+                await WaitForAsync<WorkSearchPanel>(window, action, ct);
+                Press(window, PhysicalKey.Escape);
+                await action.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                Assert.Equal("月下旅馆 II", page.MediaTitle);
+
+                action = page.ReplaceWorkCommand.ExecuteAsync(window.Content);
                 var (picker, panel) = await WaitForAsync<WorkSearchPanel>(window, action, ct);
                 var search = Assert.IsType<WorkSearchViewModel>(panel.DataContext);
                 Assert.Equal("月下旅馆", search.Text);
                 await WaitUntilAsync(() => search.Works.Count == 2, ct);
-                search.Text = "https://example.invalid/work/EX-1";
-                await search.SearchCommand.ExecuteAsync(null);
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                // 打开后不用先点输入框，直接打字就换掉原来的名称，回车查找。
+                Assert.True(panel.FindControl<TextBox>("Query")!.IsFocused);
+                window.KeyTextInput("https://example.invalid/work/EX-1");
+                PressEnter(window);
+                await WaitUntilAsync(() => search.Works.Count == 1 && !search.IsSearching, ct);
                 search.ChooseCommand.Execute(Assert.Single(search.Works));
 
                 var (dialog, view) = await WaitForAsync<MediaReplacementDialog>(window, action, ct);
                 await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                Assert.True(dialog.IsKeyboardFocusWithin);
                 Assert.Contains("你手工改过的 1 项会被覆盖，换了之后不能恢复", TextsIn(view));
                 Assert.Contains("我写的感想", TextsIn(view));
                 Assert.Contains("→ 月下旅馆的简介", TextsIn(view));

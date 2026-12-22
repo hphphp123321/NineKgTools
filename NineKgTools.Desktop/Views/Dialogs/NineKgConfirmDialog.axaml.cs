@@ -22,6 +22,7 @@ public partial class NineKgConfirmDialog : UserControl
     ///   if (ok) await DeleteAsync();
     /// </code>
     /// </summary>
+    /// <param name="defaultToCancel">按回车算取消。用于随手一按就会丢东西、又不是用户主动发起的询问。</param>
     public static async Task<bool> ShowAsync(
         Visual? ownerVisual,
         string title,
@@ -31,7 +32,8 @@ public partial class NineKgConfirmDialog : UserControl
         string? cancelText = null,
         string? targetName = null,
         int? affectedCount = null,
-        IReadOnlyList<string>? targetItems = null)
+        IReadOnlyList<string>? targetItems = null,
+        bool defaultToCancel = false)
     {
         var context = new NineKgConfirmDialogContext
         {
@@ -55,7 +57,7 @@ public partial class NineKgConfirmDialog : UserControl
             Content = view,
             PrimaryButtonText = confirmText ?? context.DefaultConfirmText,
             CloseButtonText = cancelText ?? "取消",
-            DefaultButton = FAContentDialogButton.Primary,
+            DefaultButton = defaultToCancel ? FAContentDialogButton.Close : FAContentDialogButton.Primary,
         };
 
         var result = ownerVisual != null && TopLevel.GetTopLevel(ownerVisual) is { } owner

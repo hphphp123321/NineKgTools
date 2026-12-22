@@ -18,4 +18,11 @@ public partial class WorkSearchPanel : UserControl
         };
         Query.KeyUp += (_, e) => e.Handled |= e.Key == Key.Enter;
     }
+
+    /// <summary>选中输入框里的全部文字，可以直接改成别的名称或粘贴地址。</summary>
+    public void FocusQuery()
+    {
+        Query.Focus();
+        Query.SelectAll();
+    }
 }

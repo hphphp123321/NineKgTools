@@ -13,13 +13,15 @@ public static class WorkPickerDialog
     public static async Task<WorkCandidate?> ShowAsync(Visual? owner, WorkSearchViewModel search)
     {
         WorkCandidate? picked = null;
+        var panel = new WorkSearchPanel { DataContext = search, MinWidth = 460, MaxWidth = 620 };
         var dialog = new FAContentDialog
         {
             Title = "查找作品",
-            Content = new WorkSearchPanel { DataContext = search, MinWidth = 460, MaxWidth = 620 },
+            Content = panel,
             CloseButtonText = "取消",
             DefaultButton = FAContentDialogButton.None
         };
+        dialog.Opened += (_, _) => panel.FocusQuery();
 
         void Choose(WorkCandidate work)
         {

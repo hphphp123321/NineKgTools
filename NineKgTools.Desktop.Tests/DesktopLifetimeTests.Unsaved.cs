@@ -67,7 +67,9 @@ public partial class DesktopLifetimeTests
                     var dialog = Assert.Single(asking, d => d.IsHitTestVisible);
                     Assert.Contains("“改过的标题”", Assert.IsType<NineKgTools.Desktop.ViewModels.Dialogs.NineKgConfirmDialogContext>(
                         Assert.IsType<NineKgConfirmDialog>(dialog.Content).DataContext).Message);
-                    dialog.Hide(leave ? FluentAvalonia.UI.Controls.FAContentDialogResult.Primary : FluentAvalonia.UI.Controls.FAContentDialogResult.None);
+                    // 随手按回车不能丢掉修改。
+                    if (leave) dialog.Hide(FluentAvalonia.UI.Controls.FAContentDialogResult.Primary);
+                    else PressEnter(window);
                     await WaitUntilAsync(() => window.IsVisible != leave && !asking.Any(), ct);
                     if (leave) continue;
                     Assert.Equal(("改过的标题", true), (page.MediaTitle, page.IsEditMode));
