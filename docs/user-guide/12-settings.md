@@ -47,17 +47,9 @@ https://api.zhizengzeng.com/               # 国内代理示例
 
 ### 我想加 / 删监视文件夹
 
-Tab 5 任务配置里 **没有**这个——它在 `Settings.razor` 的"媒体源"专属编辑区（页面顶部子 Tab）。
+设置页里没有这一项。在 `/sources` 页的[监控文件夹列表](05-sources.md#我想加--移除监控文件夹)里添加或移除，立即生效。
 
-```
-/settings → 媒体源 → watch_folders
-  - F:\test                           ← 现有
-  + D:\Inbox\本周新增                  ← 新加
-```
-
-改完保存 → **重启 dotnet 生效**（FileSystemWatcher 在启动时挂上，运行时改 yaml 不会重挂）。
-
-> Docker 部署：路径写**容器内的**（如 `/app/media`），主机目录靠 volume 挂载。
+直接改 `config.yaml` 的 `source.watch_folders` 也可以，但要**重启后才生效**。
 
 ### 我想改识别并发数
 
