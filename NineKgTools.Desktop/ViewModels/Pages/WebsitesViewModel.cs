@@ -123,7 +123,7 @@ public partial class WebsitesViewModel : PageViewModelBase
             CreateRow("Video", "视频", "IconCategoryVideo", "BrandCategoryVideoBrush", "BrandCategoryVideoFillBrush", TopCategory.Video, catalog),
             CreateRow("Audio", "音频", "IconCategoryAudio", "BrandCategoryAudioBrush", "BrandCategoryAudioFillBrush", TopCategory.Audio, catalog),
             CreateRow("Picture", "图片", "IconCategoryPicture", "BrandCategoryPictureBrush", "BrandCategoryPictureFillBrush", TopCategory.Picture, catalog),
-            CreateRow("Text", "文字", "IconCategoryText", "BrandCategoryTextBrush", "BrandCategoryTextFillBrush", TopCategory.Text, catalog),
+            CreateRow("Text", "文本", "IconCategoryText", "BrandCategoryTextBrush", "BrandCategoryTextFillBrush", TopCategory.Text, catalog),
             CreateRow("Game", "游戏", "IconCategoryGame", "BrandCategoryGameBrush", "BrandCategoryGameFillBrush", TopCategory.Game, catalog),
             CreateRow("Unknown", "未知", "IconCategoryUnknown", "BrandCategoryAllBrush", "BrandCategoryAllFillBrush", TopCategory.Unknown, catalog),
         };
@@ -421,7 +421,7 @@ public partial class PriorityRowViewModel : ObservableObject
         TopCategory.Video => "视频",
         TopCategory.Audio => "音频",
         TopCategory.Picture => "图片",
-        TopCategory.Text => "文字",
+        TopCategory.Text => "文本",
         TopCategory.Game => "游戏",
         TopCategory.Unknown => "未知",
         _ => cat.ToString(),

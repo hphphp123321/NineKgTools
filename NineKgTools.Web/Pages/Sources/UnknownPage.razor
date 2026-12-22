@@ -142,74 +142,42 @@
             </div>
         </MudItem>
 
+        <!-- 统计卡片：始终按全部内容统计，点击可按类型筛选 -->
         <MudItem xs="12">
-            <MudGrid>
-                <MudItem xs="6" sm="4" md="2">
+            <div class="pending-stat-grid">
+                @foreach (var category in (TopCategory?[])[null, .. TopCategoryExtensions.All])
+                {
+                    var name = category?.GetCnName() ?? (IsUnidentifiedTab ? "待识别总计" : "待入库总计");
+                    var color = category is { } known ? GetCategoryColor(known) : Color.Primary;
+                    var count = GetCategoryCount(category);
                     <MudPaper Elevation="2"
-                              Class="@GetStatCardClass(null)"
-                              @onclick="@(() => SetCategoryFilter(null))"
+                              Class="@GetStatCardClass(category, color)"
+                              @onclick="@(() => SetCategoryFilter(category))"
                               tabindex="0"
                               role="button"
-                              aria-pressed="@(_categoryFilter == null)"
-                              aria-label="@($"筛选全部类型，当前 {(IsUnidentifiedTab ? "待识别" : "待入库")} 共 {CurrentTabTotal} 条")"
-                              @onkeydown="@(e => { if (e.Key is "Enter" or " ") SetCategoryFilter(null); })">
+                              aria-pressed="@(_categoryFilter == category ? "true" : "false")"
+                              aria-label="@($"{(category == null ? "显示全部类型" : $"筛选{name}类型")}，共 {count} 条")"
+                              @onkeydown="@(e => { if (e.Key is "Enter" or " ") SetCategoryFilter(category); })">
                         <div class="stat-card-body">
-                            <MudIcon Icon="@Icons.Material.Filled.Inbox"
-                                     Color="Color.Primary"
+                            <MudIcon Icon="@(category is { } type ? GetCategoryIcon(type) : Icons.Material.Filled.Inbox)"
+                                     Color="@color"
                                      Size="Size.Medium"
                                      Class="stat-card-icon"/>
                             <div class="stat-card-text">
-                                <div class="stat-card-label">
-                                    @(IsUnidentifiedTab ? "待识别总计" : "待入库总计")
-                                </div>
+                                <div class="stat-card-label">@name</div>
                                 @if (_isLoading)
                                 {
                                     <MudSkeleton Width="60px" Height="40px"/>
                                 }
                                 else
                                 {
-                                    <div class="stat-card-number stat-card-number-primary">@CurrentTabTotal</div>
+                                    <div class="stat-card-number stat-card-number-@GetColorSuffix(color)">@FormatCount(count)</div>
                                 }
                             </div>
                         </div>
                     </MudPaper>
-                </MudItem>
-
-                @foreach (var cat in StatCategories)
-                {
-                    var current = cat;
-                    <MudItem xs="6" sm="4" md="2">
-                        <MudPaper Elevation="2"
-                                  Class="@GetStatCardClass(current)"
-                                  @onclick="@(() => SetCategoryFilter(current))"
-                                  tabindex="0"
-                                  role="button"
-                                  aria-pressed="@(_categoryFilter == current)"
-                                  aria-label="@($"筛选 {GetCategoryName(current)} 类型，共 {GetCategoryCount(current)} 条")"
-                                  @onkeydown="@(e => { if (e.Key is "Enter" or " ") SetCategoryFilter(current); })">
-                            <div class="stat-card-body">
-                                <MudIcon Icon="@GetCategoryIcon(current)"
-                                         Color="@GetCategoryColor(current)"
-                                         Size="Size.Medium"
-                                         Class="stat-card-icon"/>
-                                <div class="stat-card-text">
-                                    <div class="stat-card-label">@GetCategoryName(current)</div>
-                                    @if (_isLoading)
-                                    {
-                                        <MudSkeleton Width="60px" Height="40px"/>
-                                    }
-                                    else
-                                    {
-                                        <div class="stat-card-number stat-card-number-@GetColorSuffix(GetCategoryColor(current))">
-                                            @GetCategoryCount(current)
-                                        </div>
-                                    }
-                                </div>
-                            </div>
-                        </MudPaper>
-                    </MudItem>
                 }
-            </MudGrid>
+            </div>
         </MudItem>
 
         <!-- 筛选和批量操作栏 —— 筛选在两 Tab 间共享；批量按钮随 Tab 切换 -->
@@ -236,12 +204,10 @@
                                    Disabled="@_isBatchProcessing"
                                    ValueChanged="@SetCategoryFilter">
                             <MudSelectItem T="TopCategory?" Value="@((TopCategory?)null)">全部</MudSelectItem>
-                            <MudSelectItem T="TopCategory?" Value="@((TopCategory?)TopCategory.Video)">视频</MudSelectItem>
-                            <MudSelectItem T="TopCategory?" Value="@((TopCategory?)TopCategory.Audio)">音频</MudSelectItem>
-                            <MudSelectItem T="TopCategory?" Value="@((TopCategory?)TopCategory.Picture)">图片</MudSelectItem>
-                            <MudSelectItem T="TopCategory?" Value="@((TopCategory?)TopCategory.Text)">文本</MudSelectItem>
-                            <MudSelectItem T="TopCategory?" Value="@((TopCategory?)TopCategory.Game)">游戏</MudSelectItem>
-                            <MudSelectItem T="TopCategory?" Value="@((TopCategory?)TopCategory.Unknown)">未知</MudSelectItem>
+                            @foreach (var category in TopCategoryExtensions.All)
+                            {
+                                <MudSelectItem T="TopCategory?" Value="@category">@category.GetCnName()</MudSelectItem>
+                            }
                         </MudSelect>
                     </MudItem>
                     <MudItem xs="6" sm="6" md="2">
@@ -249,9 +215,9 @@
                                    Variant="Variant.Outlined"
                                    FullWidth="true"
                                    Class="mt-2"
-                                   Disabled="@_isBatchProcessing"
+                                   Disabled="@(_isBatchProcessing || !HasFilter)"
                                    StartIcon="@Icons.Material.Filled.FilterAltOff">
-                            重置筛选
+                            清除筛选
                         </MudButton>
                     </MudItem>
 
@@ -351,7 +317,59 @@
                 }
                 <div role="tabpanel" id="pending-tabpanel" inert="@(_isBatchProcessing || _isLoading)"
                      aria-labelledby="@(IsUnidentifiedTab ? "tab-unidentified" : "tab-pending")">
-                @if (IsUnidentifiedTab)
+                @if (_loadFailed)
+                {
+                    <MudAlert Severity="Severity.Error" Dense="true" Class="ma-4">
+                        待处理列表没能加载出来，错误详情已写入日志
+                        <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="LoadAllAsync" Class="ml-1">重试</MudButton>
+                    </MudAlert>
+                }
+                else if (HasFilter && !_isLoading)
+                {
+                    <div class="pending-filter-summary" role="status">筛选出 @CurrentFilteredCount 项，共 @CurrentTabTotal 项</div>
+                }
+                @if (CurrentFilteredCount == 0)
+                {
+                    @if (!_isLoading && !_loadFailed)
+                    {
+                        <div class="pending-empty-state">
+                            @if (HasFilter)
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.FilterAlt" Color="Color.Default" Class="pending-empty-icon"/>
+                                <MudText Typo="Typo.h5" Class="pending-empty-title">没有符合筛选条件的媒体源</MudText>
+                                <MudButton OnClick="ResetFilters"
+                                           Variant="Variant.Outlined"
+                                           Color="Color.Primary"
+                                           StartIcon="@Icons.Material.Filled.FilterAltOff"
+                                           Class="mt-4">
+                                    清除筛选
+                                </MudButton>
+                            }
+                            else if (IsUnidentifiedTab)
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" Class="pending-empty-icon"/>
+                                <MudText Typo="Typo.h5" Class="pending-empty-title">没有待识别的媒体源</MudText>
+                                <MudText Typo="Typo.body2" Class="pending-empty-body">所有媒体源都已被识别过</MudText>
+                            }
+                            else
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.Inventory2" Color="Color.Success" Class="pending-empty-icon"/>
+                                <MudText Typo="Typo.h5" Class="pending-empty-title">没有待入库的识别结果</MudText>
+                                <MudText Typo="Typo.body2" Class="pending-empty-body">
+                                    关闭全局的"自动入库"后，后台识别结果会先出现在这里等你审阅。
+                                </MudText>
+                                <MudButton Href="/settings"
+                                           Variant="Variant.Outlined"
+                                           Color="Color.Warning"
+                                           StartIcon="@Icons.Material.Filled.Settings"
+                                           Class="mt-4">
+                                    前往设置
+                                </MudButton>
+                            }
+                        </div>
+                    }
+                }
+                else if (IsUnidentifiedTab)
                 {
                             <MudDataGrid Items="@_filteredSources"
                              T="MediaSource"
@@ -374,7 +392,7 @@
                                          Size="Size.Small"
                                          Color="@GetCategoryColor(context.Item.PossibleTopCategory)"
                                          Icon="@GetCategoryIcon(context.Item.PossibleTopCategory)">
-                                    @GetCategoryName(context.Item.PossibleTopCategory)
+                                    @context.Item.PossibleTopCategory.GetCnName()
                                 </MudChip>
                             </CellTemplate>
                         </TemplateColumn>
@@ -467,7 +485,7 @@
                                 <div class="d-flex d-md-none align-center">
                                     <MudMenu Icon="@Icons.Material.Filled.MoreVert"
                                              Size="Size.Medium"
-                                             aria-label="更多操作"
+                                             AriaLabel="更多操作"
                                              Disabled="@_isBatchProcessing"
                                              AnchorOrigin="Origin.BottomRight"
                                              TransformOrigin="Origin.TopRight">
@@ -509,13 +527,6 @@
                             </CellTemplate>
                         </TemplateColumn>
                     </Columns>
-                    <NoRecordsContent>
-                        <MudContainer Class="d-flex flex-column justify-center align-center py-8">
-                            <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" Size="Size.Large" Class="mb-4"/>
-                            <MudText Typo="Typo.h6" Color="Color.Success">没有待识别的媒体源</MudText>
-                            <MudText Typo="Typo.body2" Class="mud-text-secondary mt-2">所有媒体源都已被识别过</MudText>
-                        </MudContainer>
-                    </NoRecordsContent>
                     <PagerContent>
                         <MudDataGridPager T="MediaSource" PageSizeOptions="new int[]{10, 25, 50, 100}"/>
                     </PagerContent>
@@ -523,149 +534,190 @@
                 }
                 else
                 {
-                        @if (_filteredPendingSources.Count == 0)
-                        {
-                            <div class="pending-empty-state">
-                                <MudIcon Icon="@Icons.Material.Filled.Inventory2"
-                                         Color="Color.Success"
-                                         Class="pending-empty-icon"/>
-                                <MudText Typo="Typo.h5" Class="pending-empty-title">没有待入库的识别结果</MudText>
-                                <MudText Typo="Typo.body2" Class="pending-empty-body">
-                                    关闭全局的"自动入库"后，后台识别结果会先出现在这里等你审阅。
-                                </MudText>
-                                <MudButton Href="/settings"
-                                           Variant="Variant.Outlined"
-                                           Color="Color.Warning"
-                                           StartIcon="@Icons.Material.Filled.Settings"
-                                           Class="mt-4">
-                                    前往设置
-                                </MudButton>
-                            </div>
-                        }
-                        else
-                        {
-                            <MudDataGrid Items="@_filteredPendingSources"
-                                         T="MediaDraft"
-                                         Elevation="0"
-                                         Dense="true"
-                                         Hover="true"
-                                         ReadOnly="true"
-                                         Striped="true"
-                                         FixedHeader="true"
-                                         Height="calc(100vh - 480px)"
-                                         Class="unknown-datagrid"
-                                         MultiSelection="true"
-                                         SelectedItems="@_selectedPendingItems"
-                                         SelectedItemsChanged="@((HashSet<MediaDraft> items) => _selectedPendingItems = items)">
-                                <Columns>
-                                    <SelectColumn T="MediaDraft" ShowInFooter="false" ShowInHeader="true"/>
-                                    <TemplateColumn Title="类型" Sortable="true" SortBy="@(x => x.Source.PossibleTopCategory)">
-                                        <CellTemplate>
-                                            <MudChip T="string"
+                        <MudDataGrid Items="@_filteredPendingSources"
+                                     T="MediaDraft"
+                                     Elevation="0"
+                                     Dense="true"
+                                     Hover="true"
+                                     ReadOnly="true"
+                                     Striped="true"
+                                     FixedHeader="true"
+                                     Height="calc(100vh - 480px)"
+                                     Class="unknown-datagrid"
+                                     MultiSelection="true"
+                                     SelectedItems="@_selectedPendingItems"
+                                     SelectedItemsChanged="@((HashSet<MediaDraft> items) => _selectedPendingItems = items)">
+                            <Columns>
+                                <SelectColumn T="MediaDraft" ShowInFooter="false" ShowInHeader="true"/>
+                                <TemplateColumn Title="类型" Sortable="true" SortBy="@(x => x.Source.PossibleTopCategory)">
+                                    <CellTemplate>
+                                        <MudChip T="string"
+                                                 Size="Size.Small"
+                                                 Color="@GetCategoryColor(context.Item.Source.PossibleTopCategory)"
+                                                 Icon="@GetCategoryIcon(context.Item.Source.PossibleTopCategory)">
+                                            @context.Item.Source.PossibleTopCategory.GetCnName()
+                                        </MudChip>
+                                    </CellTemplate>
+                                </TemplateColumn>
+                                <TemplateColumn Title="类别" Sortable="true" SortBy="@(x => x.Source.IsFolder)">
+                                    <CellTemplate>
+                                        <div class="d-flex align-center">
+                                            <MudIcon Icon="@(context.Item.Source.IsFolder ? Icons.Material.Filled.Folder : Icons.Material.Filled.InsertDriveFile)"
                                                      Size="Size.Small"
-                                                     Color="@GetCategoryColor(context.Item.Source.PossibleTopCategory)"
-                                                     Icon="@GetCategoryIcon(context.Item.Source.PossibleTopCategory)">
-                                                @GetCategoryName(context.Item.Source.PossibleTopCategory)
-                                            </MudChip>
-                                        </CellTemplate>
-                                    </TemplateColumn>
-                                    <TemplateColumn Title="类别" Sortable="true" SortBy="@(x => x.Source.IsFolder)">
-                                        <CellTemplate>
-                                            <div class="d-flex align-center">
-                                                <MudIcon Icon="@(context.Item.Source.IsFolder ? Icons.Material.Filled.Folder : Icons.Material.Filled.InsertDriveFile)"
-                                                         Size="Size.Small"
-                                                         Color="@(context.Item.Source.IsFolder ? Color.Warning : Color.Default)"
-                                                         Class="mr-2"/>
-                                                <MudText Typo="Typo.body2">@(context.Item.Source.IsFolder ? "文件夹" : "文件")</MudText>
-                                            </div>
-                                        </CellTemplate>
-                                    </TemplateColumn>
-                                    <TemplateColumn Title="识别标题" Sortable="true" SortBy="@(x => x.Preview.Title)">
-                                        <CellTemplate>
-                                            @{
-                                                var title = string.IsNullOrWhiteSpace(context.Item.Preview.Title)
-                                                    ? context.Item.Source.GetFileName()
-                                                    : context.Item.Preview.Title;
-                                            }
-                                            <MudTooltip Text="@title" Delay="500">
-                                                <MudText Typo="Typo.body2" Class="unknown-cell-name">
-                                                    @title
-                                                </MudText>
+                                                     Color="@(context.Item.Source.IsFolder ? Color.Warning : Color.Default)"
+                                                     Class="mr-2"/>
+                                            <MudText Typo="Typo.body2">@(context.Item.Source.IsFolder ? "文件夹" : "文件")</MudText>
+                                        </div>
+                                    </CellTemplate>
+                                </TemplateColumn>
+                                <TemplateColumn Title="识别标题" Sortable="true" SortBy="@(x => x.Preview.Title)">
+                                    <CellTemplate>
+                                        @{
+                                            var title = string.IsNullOrWhiteSpace(context.Item.Preview.Title)
+                                                ? context.Item.Source.GetFileName()
+                                                : context.Item.Preview.Title;
+                                        }
+                                        <MudTooltip Text="@title" Delay="500">
+                                            <MudText Typo="Typo.body2" Class="unknown-cell-name">
+                                                @title
+                                            </MudText>
+                                        </MudTooltip>
+                                    </CellTemplate>
+                                </TemplateColumn>
+                                <TemplateColumn Title="路径" Sortable="true" SortBy="@(x => x.Source.FullPath)">
+                                    <CellTemplate>
+                                        <MudTooltip Text="@context.Item.Source.FullPath" Delay="500">
+                                            <MudText Typo="Typo.body2" Class="mud-text-secondary unknown-cell-path">
+                                                @GetDirectoryPath(context.Item.Source.FullPath)
+                                            </MudText>
+                                        </MudTooltip>
+                                    </CellTemplate>
+                                </TemplateColumn>
+                                <TemplateColumn Title="操作" Sortable="false">
+                                    <CellTemplate>
+                                        @{
+                                            var committing = IsCommitting(context.Item.Source.Id);
+                                            var rowDisabled = committing || _isBatchProcessing;
+                                        }
+                                        <!-- 桌面端 -->
+                                        <div class="d-none d-md-flex align-center gap-1">
+                                            <MudTooltip Text="预览并确认入库">
+                                                <MudIconButton Icon="@Icons.Material.Filled.Visibility"
+                                                               Size="Size.Small"
+                                                               Color="Color.Info"
+                                                               aria-label="预览并确认入库"
+                                                               Disabled="@rowDisabled"
+                                                               OnClick="@(() => HandlePendingPreviewAsync(context.Item))"/>
                                             </MudTooltip>
-                                        </CellTemplate>
-                                    </TemplateColumn>
-                                    <TemplateColumn Title="路径" Sortable="true" SortBy="@(x => x.Source.FullPath)">
-                                        <CellTemplate>
-                                            <MudTooltip Text="@context.Item.Source.FullPath" Delay="500">
-                                                <MudText Typo="Typo.body2" Class="mud-text-secondary unknown-cell-path">
-                                                    @GetDirectoryPath(context.Item.Source.FullPath)
-                                                </MudText>
-                                            </MudTooltip>
-                                        </CellTemplate>
-                                    </TemplateColumn>
-                                    <TemplateColumn Title="操作" Sortable="false">
-                                        <CellTemplate>
-                                            @{
-                                                var committing = IsCommitting(context.Item.Source.Id);
-                                                var rowDisabled = committing || _isBatchProcessing;
+                                            @if (committing)
+                                            {
+                                                <MudTooltip Text="正在入库…">
+                                                    <div class="pending-commit-spinner"
+                                                         role="status"
+                                                         aria-live="polite"
+                                                         aria-label="正在入库">
+                                                        <MudProgressCircular Size="Size.Small"
+                                                                             Indeterminate="true"
+                                                                             Color="Color.Success"/>
+                                                    </div>
+                                                </MudTooltip>
                                             }
-                                            <!-- 桌面端 -->
-                                            <div class="d-none d-md-flex align-center gap-1">
-                                                <MudTooltip Text="预览并确认入库">
-                                                    <MudIconButton Icon="@Icons.Material.Filled.Visibility"
+                                            else
+                                            {
+                                                <MudTooltip Text="直接入库（不预览）">
+                                                    <MudIconButton Icon="@Icons.Material.Filled.CheckCircle"
                                                                    Size="Size.Small"
-                                                                   Color="Color.Info"
-                                                                   aria-label="预览并确认入库"
+                                                                   Color="Color.Success"
+                                                                   aria-label="直接入库"
                                                                    Disabled="@rowDisabled"
-                                                                   OnClick="@(() => HandlePendingPreviewAsync(context.Item))"/>
+                                                                   OnClick="@(() => HandlePendingCommitAsync(context.Item))"/>
                                                 </MudTooltip>
-                                                @if (committing)
+                                            }
+                                            <MudTooltip Text="重新识别（替换结果）">
+                                                <MudIconButton Icon="@Icons.Material.Filled.FindInPage"
+                                                               Size="Size.Small"
+                                                               Color="Color.Primary"
+                                                               aria-label="重新识别"
+                                                               Disabled="@rowDisabled"
+                                                               OnClick="@(() => HandleIdentifyMediaAsync(context.Item.Source))"/>
+                                            </MudTooltip>
+                                            <MudTooltip Text="丢弃识别结果">
+                                                <MudIconButton Icon="@Icons.Material.Filled.RestartAlt"
+                                                               Size="Size.Small"
+                                                               Color="Color.Warning"
+                                                               aria-label="丢弃识别结果"
+                                                               Disabled="@rowDisabled"
+                                                               OnClick="@(() => HandlePendingDiscardAsync(context.Item))"/>
+                                            </MudTooltip>
+                                            <MudMenu Icon="@Icons.Material.Filled.MoreHoriz"
+                                                     Size="Size.Small"
+                                                     AriaLabel="更多操作"
+                                                     Disabled="@rowDisabled"
+                                                     AnchorOrigin="Origin.BottomRight"
+                                                     TransformOrigin="Origin.TopRight">
+                                                <MudMenuItem Icon="@Icons.Material.Filled.Visibility"
+                                                             IconColor="Color.Info"
+                                                             Href="@context.Item.Source.GetSourceLink()">
+                                                    查看详情
+                                                </MudMenuItem>
+                                                @if (!IsRemoteAccess)
                                                 {
-                                                    <MudTooltip Text="正在入库…">
-                                                        <div class="pending-commit-spinner"
-                                                             role="status"
-                                                             aria-live="polite"
-                                                             aria-label="正在入库">
-                                                            <MudProgressCircular Size="Size.Small"
-                                                                                 Indeterminate="true"
-                                                                                 Color="Color.Success"/>
-                                                        </div>
-                                                    </MudTooltip>
+                                                    <MudMenuItem Icon="@Icons.Material.Filled.FolderOpen"
+                                                                 IconColor="Color.Info"
+                                                                 OnClick="@(() => HandleOpenLocationAsync(context.Item.Source))">
+                                                        打开位置
+                                                    </MudMenuItem>
                                                 }
-                                                else
-                                                {
-                                                    <MudTooltip Text="直接入库（不预览）">
-                                                        <MudIconButton Icon="@Icons.Material.Filled.CheckCircle"
-                                                                       Size="Size.Small"
-                                                                       Color="Color.Success"
-                                                                       aria-label="直接入库"
-                                                                       Disabled="@rowDisabled"
-                                                                       OnClick="@(() => HandlePendingCommitAsync(context.Item))"/>
-                                                    </MudTooltip>
-                                                }
-                                                <MudTooltip Text="重新识别（替换结果）">
-                                                    <MudIconButton Icon="@Icons.Material.Filled.FindInPage"
-                                                                   Size="Size.Small"
-                                                                   Color="Color.Primary"
-                                                                   aria-label="重新识别"
-                                                                   Disabled="@rowDisabled"
-                                                                   OnClick="@(() => HandleIdentifyMediaAsync(context.Item.Source))"/>
-                                                </MudTooltip>
-                                                <MudTooltip Text="丢弃识别结果">
-                                                    <MudIconButton Icon="@Icons.Material.Filled.RestartAlt"
-                                                                   Size="Size.Small"
-                                                                   Color="Color.Warning"
-                                                                   aria-label="丢弃识别结果"
-                                                                   Disabled="@rowDisabled"
-                                                                   OnClick="@(() => HandlePendingDiscardAsync(context.Item))"/>
-                                                </MudTooltip>
-                                                <MudMenu Icon="@Icons.Material.Filled.MoreHoriz"
-                                                         Size="Size.Small"
-                                                         aria-label="更多操作"
-                                                         Disabled="@rowDisabled"
+                                                <MudMenuItem Icon="@Icons.Material.Filled.Delete"
+                                                             IconColor="Color.Error"
+                                                             OnClick="@(() => HandleDeleteSourceAsync(context.Item.Source))">
+                                                    删除媒体源
+                                                </MudMenuItem>
+                                            </MudMenu>
+                                        </div>
+                                        <!-- 移动端 -->
+                                        <div class="d-flex d-md-none align-center">
+                                            @if (committing)
+                                            {
+                                                <div class="pending-commit-spinner-mobile"
+                                                     role="status"
+                                                     aria-live="polite"
+                                                     aria-label="正在入库">
+                                                    <MudProgressCircular Size="Size.Small"
+                                                                         Indeterminate="true"
+                                                                         Color="Color.Success"/>
+                                                </div>
+                                            }
+                                            else
+                                            {
+                                                <MudMenu Icon="@Icons.Material.Filled.MoreVert"
+                                                         Size="Size.Medium"
+                                                         AriaLabel="更多操作"
+                                                         Disabled="@_isBatchProcessing"
                                                          AnchorOrigin="Origin.BottomRight"
                                                          TransformOrigin="Origin.TopRight">
                                                     <MudMenuItem Icon="@Icons.Material.Filled.Visibility"
+                                                                 IconColor="Color.Info"
+                                                                 OnClick="@(() => HandlePendingPreviewAsync(context.Item))">
+                                                        预览入库
+                                                    </MudMenuItem>
+                                                    <MudMenuItem Icon="@Icons.Material.Filled.CheckCircle"
+                                                                 IconColor="Color.Success"
+                                                                 OnClick="@(() => HandlePendingCommitAsync(context.Item))">
+                                                        直接入库
+                                                    </MudMenuItem>
+                                                    <MudMenuItem Icon="@Icons.Material.Filled.FindInPage"
+                                                                 IconColor="Color.Primary"
+                                                                 OnClick="@(() => HandleIdentifyMediaAsync(context.Item.Source))">
+                                                        重新识别
+                                                    </MudMenuItem>
+                                                    <MudMenuItem Icon="@Icons.Material.Filled.RestartAlt"
+                                                                 IconColor="Color.Warning"
+                                                                 OnClick="@(() => HandlePendingDiscardAsync(context.Item))">
+                                                        丢弃结果
+                                                    </MudMenuItem>
+                                                    <MudDivider/>
+                                                    <MudMenuItem Icon="@Icons.Material.Filled.OpenInNew"
                                                                  IconColor="Color.Info"
                                                                  Href="@context.Item.Source.GetSourceLink()">
                                                         查看详情
@@ -684,78 +736,15 @@
                                                         删除媒体源
                                                     </MudMenuItem>
                                                 </MudMenu>
-                                            </div>
-                                            <!-- 移动端 -->
-                                            <div class="d-flex d-md-none align-center">
-                                                @if (committing)
-                                                {
-                                                    <div class="pending-commit-spinner-mobile"
-                                                         role="status"
-                                                         aria-live="polite"
-                                                         aria-label="正在入库">
-                                                        <MudProgressCircular Size="Size.Small"
-                                                                             Indeterminate="true"
-                                                                             Color="Color.Success"/>
-                                                    </div>
-                                                }
-                                                else
-                                                {
-                                                    <MudMenu Icon="@Icons.Material.Filled.MoreVert"
-                                                             Size="Size.Medium"
-                                                             aria-label="更多操作"
-                                                             Disabled="@_isBatchProcessing"
-                                                             AnchorOrigin="Origin.BottomRight"
-                                                             TransformOrigin="Origin.TopRight">
-                                                        <MudMenuItem Icon="@Icons.Material.Filled.Visibility"
-                                                                     IconColor="Color.Info"
-                                                                     OnClick="@(() => HandlePendingPreviewAsync(context.Item))">
-                                                            预览入库
-                                                        </MudMenuItem>
-                                                        <MudMenuItem Icon="@Icons.Material.Filled.CheckCircle"
-                                                                     IconColor="Color.Success"
-                                                                     OnClick="@(() => HandlePendingCommitAsync(context.Item))">
-                                                            直接入库
-                                                        </MudMenuItem>
-                                                        <MudMenuItem Icon="@Icons.Material.Filled.FindInPage"
-                                                                     IconColor="Color.Primary"
-                                                                     OnClick="@(() => HandleIdentifyMediaAsync(context.Item.Source))">
-                                                            重新识别
-                                                        </MudMenuItem>
-                                                        <MudMenuItem Icon="@Icons.Material.Filled.RestartAlt"
-                                                                     IconColor="Color.Warning"
-                                                                     OnClick="@(() => HandlePendingDiscardAsync(context.Item))">
-                                                            丢弃结果
-                                                        </MudMenuItem>
-                                                        <MudDivider/>
-                                                        <MudMenuItem Icon="@Icons.Material.Filled.OpenInNew"
-                                                                     IconColor="Color.Info"
-                                                                     Href="@context.Item.Source.GetSourceLink()">
-                                                            查看详情
-                                                        </MudMenuItem>
-                                                        @if (!IsRemoteAccess)
-                                                        {
-                                                            <MudMenuItem Icon="@Icons.Material.Filled.FolderOpen"
-                                                                         IconColor="Color.Info"
-                                                                         OnClick="@(() => HandleOpenLocationAsync(context.Item.Source))">
-                                                                打开位置
-                                                            </MudMenuItem>
-                                                        }
-                                                        <MudMenuItem Icon="@Icons.Material.Filled.Delete"
-                                                                     IconColor="Color.Error"
-                                                                     OnClick="@(() => HandleDeleteSourceAsync(context.Item.Source))">
-                                                            删除媒体源
-                                                        </MudMenuItem>
-                                                    </MudMenu>
-                                                }
-                                            </div>
-                                        </CellTemplate>
-                                    </TemplateColumn>
-                                </Columns>
-                                <PagerContent>
-                                    <MudDataGridPager T="MediaDraft" PageSizeOptions="new int[]{10, 25, 50, 100}"/>
-                                </PagerContent>
-                            </MudDataGrid>
-                        }
+                                            }
+                                        </div>
+                                    </CellTemplate>
+                                </TemplateColumn>
+                            </Columns>
+                            <PagerContent>
+                                <MudDataGridPager T="MediaDraft" PageSizeOptions="new int[]{10, 25, 50, 100}"/>
+                            </PagerContent>
+                        </MudDataGrid>
                 }
                 </div>
             </MudCard>

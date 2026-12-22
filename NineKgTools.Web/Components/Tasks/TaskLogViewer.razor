@@ -57,7 +57,7 @@
             @foreach (var log in FilteredLogs)
             {
                 <div class="task-log-entry task-log-@log.Level.ToString().ToLower()">
-                    <span class="task-log-timestamp">@log.Timestamp.ToString("HH:mm:ss.fff")</span>
+                    <span class="task-log-timestamp">@log.Timestamp.ToLocalTime().ToString("HH:mm:ss.fff")</span>
                     <span class="task-log-level task-log-level-@log.Level.ToString().ToLower()">@GetLevelText(log.Level)</span>
                     @if (!string.IsNullOrEmpty(log.CurrentItem))
                     {

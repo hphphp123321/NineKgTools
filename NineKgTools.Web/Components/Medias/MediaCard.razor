@@ -72,15 +72,7 @@ else if (_media != null)
                     </MudText>
                 }
 
-                <!-- 评分区域：刻意避开 Color.Warning，它是语义"警告"色，不应代表评分 -->
-                <div class="d-flex align-center mt-1">
-                    <MudRating SelectedValue="@((int)(_rating/2))"
-                              Size="Size.Small" ReadOnly="true"
-                              Color="Color.Primary"/>
-                    <MudText Typo="Typo.body2" Class="ml-1 media-card-rating-value">
-                        @_rating.ToString("F1")
-                    </MudText>
-                </div>
+                <RatingStars Rating="_rating" Class="mt-1"/>
             </MudContainer>
         </MudCardContent>
     </MudCard>

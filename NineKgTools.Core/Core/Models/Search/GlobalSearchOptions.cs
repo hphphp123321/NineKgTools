@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using NineKgTools.Core.Models.Media;
 
 namespace NineKgTools.Core.Models.Search;
 
@@ -93,7 +94,7 @@ public sealed record TagFilter
 public sealed record RatingFilter
 {
     public float MinRating { get; set; } = 0;
-    public float MaxRating { get; set; } = 10;
+    public float MaxRating { get; set; } = RatingScale.Max;
 }
 
 /// <summary>

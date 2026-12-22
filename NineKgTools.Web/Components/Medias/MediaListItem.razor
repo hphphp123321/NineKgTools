@@ -63,15 +63,7 @@ else if (_media != null)
 
                 <!-- 评分和日期 -->
                 <div class="d-flex align-center gap-3">
-                    <div class="d-flex align-center gap-1">
-                        <MudRating SelectedValue="@((int)(_rating/2))"
-                                  Size="Size.Small"
-                                  ReadOnly="true"
-                                  Color="Color.Warning"/>
-                        <MudText Typo="Typo.caption" Color="Color.Warning">
-                            @_rating.ToString("F1")
-                        </MudText>
-                    </div>
+                    <RatingStars Rating="_rating"/>
                     <MudText Typo="Typo.caption" Color="Color.Secondary">
                         @(_media.ReleaseDate.HasValue ? _media.ReleaseDate.Value.ToString("yyyy-MM-dd") : "未知日期")
                     </MudText>

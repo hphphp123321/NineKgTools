@@ -1,5 +1,4 @@
 ﻿using Microsoft.AspNetCore.Components;
-using Microsoft.AspNetCore.Components.Web;
 using Microsoft.JSInterop;
 using MudBlazor;
 using NineKgTools.Components.Common;
@@ -51,8 +50,9 @@ public partial class MediaPage : ComponentBase
     private bool _isLoading = true;
     private bool _isEditMode = false;
     private bool _saveProcessing = false;
+    private string? _saveError;
+    private bool _justAdded; // 刚手动入库，接着补资料
     private bool _translating = false;
-    private int _rating;
     private int _currentId; // 跟踪当前加载的媒体ID
 
     // 远程访问检测
@@ -105,7 +105,14 @@ public partial class MediaPage : ComponentBase
 
         // 若通过 ?edit=true 进入（如手动添加媒体后的跳转），自动进入编辑模式
         if (Edit == true && _media != null)
-            _isEditMode = true;
+            _isEditMode = _justAdded = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // 从地址里去掉 edit=true，否则取消或保存后刷新页面，又会回到编辑模式。
+        if (firstRender && Edit == true)
+            await JsRuntime.InvokeVoidAsync("replaceUrl", $"/media/{Id}");
     }
 
     protected override async Task OnParametersSetAsync()
@@ -115,6 +122,9 @@ public partial class MediaPage : ComponentBase
         {
             _currentId = Id;
             _isLoading = true;
+            // 换成了另一部作品，上一部的编辑状态和提示不再适用。
+            _isEditMode = _justAdded = false;
+            _saveError = null;
             StateHasChanged();
             await LoadMedia();
             _isLoading = false;
@@ -128,8 +138,6 @@ public partial class MediaPage : ComponentBase
         {
             _edit = await MediaService.LoadEditAsync(Id);
             _previews.Clear();
-            if (_media == null) return;
-            _rating = (int)_media.Rating;
         }
         catch (Exception ex)
         {
@@ -154,7 +162,6 @@ public partial class MediaPage : ComponentBase
             if (_edit != edit || Id != conversion.MediaId) return;
             _edit = saved;
             _previews.Clear();
-            _rating = (int)saved.Draft.Rating;
             Snackbar.Add($"已转换为{preview.Target}", Severity.Success);
         }
         catch (MediaConflictException ex)
@@ -177,21 +184,25 @@ public partial class MediaPage : ComponentBase
         if (_edit == null || _media == null || _saveProcessing) return;
 
         _saveProcessing = true;
-        
+        _saveError = null;
+
         try
         {
-            // 只修改整数星级发生变动的评分，保留站点导入的小数。
-            if ((int)_media.Rating != _rating) _media.Rating = _rating;
-
+            _media.Title = _media.Title?.Trim() ?? "";
             _edit = await MediaService.SaveEditAsync(_edit);
             _previews.Clear();
             _isEditMode = false;
             _descriptionEditor?.ExitEditMode();
             Snackbar.Add("保存成功", Severity.Success);
         }
+        catch (MediaConflictException ex)
+        {
+            _saveError = ex.Message;
+        }
         catch (Exception ex)
         {
-            Snackbar.Add($"保存失败: {ex.Message}", Severity.Error);
+            Log.Error(ex, "保存媒体失败，媒体编号 {Id}", Id);
+            _saveError = "保存失败，请稍后重试。";
         }
         finally
         {
@@ -451,26 +462,27 @@ public partial class MediaPage : ComponentBase
         {
             var confirmed = await NineKgConfirmDialog.ShowAsync(
                 DialogService,
-                "删除媒体",
-                "删除后媒体信息将从数据库移除，文件本身不受影响。",
+                "从库中移除",
+                "资料、评分、标签和收藏记录会从数据库删除。磁盘上的文件不会删除，也不会移动。" +
+                "如果它所在的文件夹还在监控，下次扫描可能会把它重新识别入库。",
                 intent: ConfirmIntent.Destructive,
-                confirmText: "删除",
+                confirmText: "移除",
                 targetName: _media.Title,
                 targetIcon: Icons.Material.Filled.MovieFilter,
-                warningLine: "删除后无法恢复");
+                warningLine: "移除后，手工填写的资料无法恢复");
 
             if (confirmed)
             {
                 try
                 {
                     await MediaService.RunAsync(service => service.RemoveMediaAsync(_media.Id));
-                    Snackbar.Add("媒体已删除", Severity.Success);
+                    Snackbar.Add("已从库中移除", Severity.Success);
                     NavigationManager.NavigateTo("/");
                 }
                 catch (Exception ex)
                 {
                     Log.Error(ex, "删除媒体失败 MediaId={Id}", _media.Id);
-                    Snackbar.Add("删除失败，请稍后重试。", Severity.Error);
+                    Snackbar.Add("移除失败，请稍后重试。", Severity.Error);
                 }
             }
         }
@@ -481,20 +493,6 @@ public partial class MediaPage : ComponentBase
     }
 
     // 折叠面板键盘支持（Enter/Space触发展开/折叠）
-    private void OnCollapseKeyDown(KeyboardEventArgs e, string panel)
-    {
-        if (e.Key is "Enter" or " ")
-        {
-            switch (panel)
-            {
-                case "details": _mediaDetailsExpanded = !_mediaDetailsExpanded; break;
-                case "images": _mediaImagesExpanded = !_mediaImagesExpanded; break;
-                case "description": _descriptionExpanded = !_descriptionExpanded; break;
-                case "related": _relatedMediaExpanded = !_relatedMediaExpanded; break;
-            }
-        }
-    }
-
     private void OpenImagePreview(Image image)
     {
         _previewImage = image;
@@ -704,12 +702,14 @@ public partial class MediaPage : ComponentBase
     private void EnterEditMode()
     {
         _isEditMode = true;
+        _justAdded = false;
     }
 
     // 取消编辑模式，丢弃所有未保存的变更
     private async Task CancelEditMode()
     {
         _isEditMode = false;
+        _saveError = null;
         _descriptionEditor?.ExitEditMode();
         await LoadMedia();
     }

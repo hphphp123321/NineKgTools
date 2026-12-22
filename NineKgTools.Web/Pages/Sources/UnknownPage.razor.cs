@@ -58,36 +58,23 @@ public partial class UnknownPage : ComponentBase
     private HashSet<MediaSource> _selectedItems = new();
     private HashSet<MediaDraft> _selectedPendingItems = new();
 
-    // 统计：两个 Tab 各算一份分类计数，CurrentCategoryCounts 暴露当前 Tab 的那份
+    // 统计：两个 Tab 各算一份分类计数，都按全部内容统计，不受筛选影响
     private int _totalCount;
     private int _pendingTotalCount;
-    private readonly Dictionary<TopCategory, int> _unidentifiedCategoryCounts = new();
-    private readonly Dictionary<TopCategory, int> _pendingCategoryCounts = new();
-
-    private IReadOnlyDictionary<TopCategory, int> CurrentCategoryCounts =>
-        _activeTabIndex == 0 ? _unidentifiedCategoryCounts : _pendingCategoryCounts;
-
-    private int CurrentTabTotal => _activeTabIndex == 0 ? _totalCount : _pendingTotalCount;
+    private IReadOnlyDictionary<TopCategory, int> _unidentifiedCategoryCounts = new Dictionary<TopCategory, int>();
+    private IReadOnlyDictionary<TopCategory, int> _pendingCategoryCounts = new Dictionary<TopCategory, int>();
 
     private bool IsUnidentifiedTab => _activeTabIndex == 0;
 
-    private static readonly TopCategory[] StatCategories =
-    [
-        TopCategory.Video, TopCategory.Audio, TopCategory.Picture,
-        TopCategory.Game, TopCategory.Unknown
-    ];
+    private int CurrentTabTotal => IsUnidentifiedTab ? _totalCount : _pendingTotalCount;
 
-    private static readonly Dictionary<TopCategory, string> CategoryNames = new()
-    {
-        [TopCategory.Video] = "视频",
-        [TopCategory.Audio] = "音频",
-        [TopCategory.Picture] = "图片",
-        [TopCategory.Text] = "文本",
-        [TopCategory.Game] = "游戏",
-        [TopCategory.Unknown] = "未知"
-    };
+    /// <summary>当前 Tab 筛选后的数量，也就是列表里能看到的数量。</summary>
+    private int CurrentFilteredCount => IsUnidentifiedTab ? _filteredSources.Count : _filteredPendingSources.Count;
+
+    private bool HasFilter => _categoryFilter.HasValue || !string.IsNullOrWhiteSpace(_searchText);
 
     private bool _isLoading;
+    private bool _loadFailed;
     private bool _isBatchProcessing;
 
     private bool IsRemoteAccess => !FileExplorerService.IsLocalAccessSupported;
@@ -120,6 +107,7 @@ public partial class UnknownPage : ComponentBase
     private async Task LoadAllAsync()
     {
         _isLoading = true;
+        _loadFailed = false;
         StateHasChanged();
 
         try
@@ -137,7 +125,7 @@ public partial class UnknownPage : ComponentBase
         catch (Exception ex)
         {
             Log.Error(ex, "加载待处理媒体源失败");
-            Snackbar.Add("加载待处理媒体源失败", Severity.Error);
+            _loadFailed = true;
         }
         finally
         {
@@ -156,31 +144,18 @@ public partial class UnknownPage : ComponentBase
     /// </summary>
     private void UpdateStatistics()
     {
-        _unidentifiedCategoryCounts.Clear();
-        foreach (var kv in _allUnprocessedSources
-                     .GroupBy(s => s.PossibleTopCategory)
-                     .ToDictionary(g => g.Key, g => g.Count()))
-        {
-            _unidentifiedCategoryCounts[kv.Key] = kv.Value;
-        }
-
-        _pendingCategoryCounts.Clear();
-        foreach (var kv in _allPendingSources
-                     .GroupBy(p => p.Source.PossibleTopCategory)
-                     .ToDictionary(g => g.Key, g => g.Count()))
-        {
-            _pendingCategoryCounts[kv.Key] = kv.Value;
-        }
-
+        _unidentifiedCategoryCounts = _allUnprocessedSources.CountByTopCategory(s => s.PossibleTopCategory);
+        _pendingCategoryCounts = _allPendingSources.CountByTopCategory(p => p.Source.PossibleTopCategory);
         _totalCount = _allUnprocessedSources.Count;
         _pendingTotalCount = _allPendingSources.Count;
     }
 
     /// <summary>
-    /// 获取当前 Tab 下某分类的计数（供统计卡片使用）
+    /// 获取当前 Tab 下某分类的计数（供统计卡片使用），null 表示全部
     /// </summary>
-    private int GetCategoryCount(TopCategory category) =>
-        CurrentCategoryCounts.GetValueOrDefault(category, 0);
+    private int GetCategoryCount(TopCategory? category) => category is { } value
+        ? (IsUnidentifiedTab ? _unidentifiedCategoryCounts : _pendingCategoryCounts).GetValueOrDefault(value)
+        : CurrentTabTotal;
 
     /// <summary>
     /// 应用筛选条件（两个 Tab 共享同一份筛选条件）
@@ -517,12 +492,6 @@ public partial class UnknownPage : ComponentBase
     };
 
     /// <summary>
-    /// 获取类型显示名称
-    /// </summary>
-    private static string GetCategoryName(TopCategory category) =>
-        CategoryNames.GetValueOrDefault(category, "未知");
-
-    /// <summary>
     /// 获取类型颜色（复用 MediaUIHelper，Unknown 特殊处理）
     /// </summary>
     private static Color GetCategoryColor(TopCategory category) => category switch
@@ -551,21 +520,14 @@ public partial class UnknownPage : ComponentBase
     /// 批量处理期间追加 card-disabled 工具类：降低透明度 + pointer-events:none，
     /// 给出明确的禁用视觉反馈（键盘分支仍由 SetCategoryFilter 内的 guard 拦截）
     /// </summary>
-    private string GetStatCardClass(TopCategory? category)
+    private string GetStatCardClass(TopCategory? category, Color color)
     {
-        var isSelected = _categoryFilter == category;
         var baseClass = "pa-4 cursor-pointer card-stat";
 
         if (_isBatchProcessing)
             baseClass += " card-disabled";
 
-        if (!isSelected)
-            return baseClass;
-
-        var colorSuffix = category.HasValue
-            ? GetColorSuffix(GetCategoryColor(category.Value))
-            : "primary";
-        return $"{baseClass} card-bordered-{colorSuffix}";
+        return _categoryFilter == category ? $"{baseClass} card-bordered-{GetColorSuffix(color)}" : baseClass;
     }
 
     private static string GetColorSuffix(Color color) => color switch
@@ -588,7 +550,7 @@ public partial class UnknownPage : ComponentBase
 
     /// <summary>
     /// 格式化 Tab badge 数字：≤999 原样显示，≥1000 显示为 "999+"
-    /// 避免极大数字撑破 tab 布局；aria-label 仍用真实数字
+    /// 避免极大数字撑破 tab 布局；aria-label 仍用真实数字。没加载出来时显示“—”，不冒充 0
     /// </summary>
-    private static string FormatCount(int count) => count > 999 ? "999+" : count.ToString();
+    private string FormatCount(int count) => _loadFailed ? "—" : count > 999 ? "999+" : count.ToString();
 }

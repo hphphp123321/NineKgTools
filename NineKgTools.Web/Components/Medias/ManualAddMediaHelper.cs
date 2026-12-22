@@ -60,9 +60,7 @@ public sealed class ManualAddMediaHelper(IDialogService dialogService, ScopedOpe
 
         if (result is { Canceled: false, Data: ManualAddMediaResult ok })
         {
-            snackbar.Add(
-                ok.FullyFilled ? "已创建媒体" : "已创建媒体，即将进入编辑",
-                Severity.Success);
+            snackbar.Add("已入库", Severity.Success);
 
             // FullyFilled=true 表示用户在对话框里就填完了选填项，不再强制切到编辑模式
             var suffix = ok.FullyFilled ? string.Empty : "?edit=true";

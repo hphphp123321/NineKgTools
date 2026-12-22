@@ -2,6 +2,8 @@ using System.Data.Common;
 using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -165,6 +167,46 @@ public partial class DesktopLifetimeTests
         }
         finally { reopened.Close(); }
     }
+
+    [Fact]
+    public Task DetailRating_KeepsDecimalsUntilAStarIsClicked() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
+            await db.Database.ExecuteSqlAsync($"UPDATE Medias SET Rating = 3.7 WHERE Id = 1", ct);
+            Task<float> StoredAsync() => db.Medias.Where(m => m.Id == 1).Select(m => m.Rating).SingleAsync(ct);
+
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                while (page.IsLoading) await Task.Delay(10, ct);
+                Assert.Null(page.LoadError);
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background, ct);
+                Assert.Contains(window.GetVisualDescendants().OfType<TextBlock>(), text => text.Text == "3.7");
+                Assert.NotNull(page.RatingStar4);
+                Assert.Same(ResourceLookup.Geometry("IconStarFilled"), page.RatingStar3);
+                Assert.Same(ResourceLookup.Geometry("IconStarHalf"), page.RatingStar4);
+                Assert.Same(ResourceLookup.Geometry("IconStarOutline"), page.RatingStar5);
+
+                page.EnterEditCommand.Execute(null);
+                page.Summary = "只改了简介";
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.Null(page.SaveError);
+                Assert.Equal(3.7f, await StoredAsync());
+
+                // 小数分点第 4 颗星改成 4，再点同一颗才清除。
+                page.EnterEditCommand.Execute(null);
+                page.SetRatingCommand.Execute("4");
+                Assert.Equal("4.0", page.RatingText);
+                page.SetRatingCommand.Execute("4");
+                Assert.Equal("未评分", page.RatingText);
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.Null(page.SaveError);
+                Assert.Equal(0, await StoredAsync());
+            }
+            finally { window.Close(); }
+        });
 
     private sealed class PauseCommit : DbTransactionInterceptor
     {

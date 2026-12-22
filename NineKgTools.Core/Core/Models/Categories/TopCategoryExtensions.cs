@@ -2,6 +2,21 @@
 
 public static class TopCategoryExtensions
 {
+    /// <summary>全部类型，按界面上的展示顺序。分类卡、筛选框和计数都从这里取，少一种就会和总数对不上。</summary>
+    public static IReadOnlyList<TopCategory> All { get; } =
+    [
+        TopCategory.Video, TopCategory.Audio, TopCategory.Picture,
+        TopCategory.Text, TopCategory.Game, TopCategory.Unknown
+    ];
+
+    /// <summary>按类型计数。每种类型都有一项，没有的为 0。</summary>
+    public static IReadOnlyDictionary<TopCategory, int> CountByTopCategory<T>(
+        this IEnumerable<T> items, Func<T, TopCategory> category)
+    {
+        var counts = items.CountBy(category).ToDictionary();
+        return All.ToDictionary(c => c, c => counts.GetValueOrDefault(c));
+    }
+
     public static List<string> GetExtensions(TopCategory topCategory)
     {
         return Extensions[topCategory];
@@ -53,7 +68,7 @@ public static class TopCategoryExtensions
             TopCategory.Video => "视频",
             TopCategory.Audio => "音频",
             TopCategory.Picture => "图片",
-            TopCategory.Text => "文字",
+            TopCategory.Text => "文本",
             TopCategory.Game => "游戏",
             _ => "未知"
         };

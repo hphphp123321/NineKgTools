@@ -56,6 +56,21 @@ public class MediaWriteTests : LibraryFixture
         Assert.Equal(edit.Draft.ReleaseDate, reloaded.ReleaseDate);
     }
 
+    [Fact]
+    public async Task SummaryOnlyEdit_KeepsDecimalRating()
+    {
+        var original = Draft("A", TopCategory.Audio);
+        original.Rating = 3.7f;
+        await SaveAsync(original);
+        var service = Root.GetRequiredService<ScopedOperation<MediaService>>();
+        var edit = (await service.LoadEditAsync(original.Id))!;
+        edit.Draft.Summary = "只改了简介";
+        await service.SaveEditAsync(edit);
+        var reloaded = (await service.LoadEditAsync(original.Id))!.Draft;
+        Assert.Equal("只改了简介", reloaded.Summary);
+        Assert.Equal(3.7f, reloaded.Rating);
+    }
+
     [Theory]
     [InlineData(TopCategory.Audio, TopCategory.Audio)]
     [InlineData(TopCategory.Game, TopCategory.Game)]

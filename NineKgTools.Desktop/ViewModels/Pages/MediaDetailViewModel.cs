@@ -305,15 +305,12 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     [NotifyPropertyChangedFor(nameof(RatingStar3))]
     [NotifyPropertyChangedFor(nameof(RatingStar4))]
     [NotifyPropertyChangedFor(nameof(RatingStar5))]
+    [NotifyPropertyChangedFor(nameof(RatingText))]
     private float _rating;
 
-    [ObservableProperty]
-    private string _ratingText = "";
+    public string RatingText => RatingScale.Format(Rating);
 
-    [ObservableProperty]
-    private bool _hasRating;
-
-    /// <summary>5 颗星的 Geometry 派生：每颗按 Rating >= idx 决定 filled / outline。
+    /// <summary>5 颗星的 Geometry 派生：每颗按 Rating 决定 filled / half / outline。
     /// 由 Rating 字段 NotifyPropertyChangedFor 链触发——切 Rating 时自动重新解析图标。</summary>
     public Geometry? RatingStar1 => StarGeometryFor(1);
     public Geometry? RatingStar2 => StarGeometryFor(2);
@@ -323,7 +320,12 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
     private Geometry? StarGeometryFor(int idx)
     {
-        var key = (int)Math.Round(Rating) >= idx ? "IconStarFilled" : "IconStarOutline";
+        var key = RatingScale.Star(Rating, idx) switch
+        {
+            StarFill.Full => "IconStarFilled",
+            StarFill.Half => "IconStarHalf",
+            _ => "IconStarOutline"
+        };
         return ResourceLookup.Geometry(key);
     }
 
@@ -649,8 +651,6 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         ApplyCreatorsByType(media);
 
         Rating = media.Rating;
-        HasRating = Rating > 0;
-        RatingText = HasRating ? $"★ {Rating:F1}" : "";
 
         Summary = string.IsNullOrWhiteSpace(media.Summary) ? "" : media.Summary;
 
@@ -1087,19 +1087,15 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         else await OpenCircleAsync();
     }
 
-    /// <summary>评分 5 星：CommandParameter "1"-"5"；点击当前已选中星 → 清零（取消评分）。
-    /// 与 Web MudRating SelectedValue 逻辑一致：再点一下 = 取消。</summary>
+    /// <summary>评分 5 星：CommandParameter "1"-"5"。已经是这个整数分时再点一下 → 取消评分。
+    /// 原来是小数（如 3.7）时，点第 4 颗星改成 4，不会清零。</summary>
     [RelayCommand]
     private void SetRating(string? scoreStr)
     {
         if (!IsEditMode) return;
         if (!int.TryParse(scoreStr, out var score)) return;
         if (score < 0 || score > 5) return;
-        // 点同一星 → 清零（toggle off）
-        var current = (int)Math.Round(Rating);
-        Rating = current == score ? 0 : score;
-        HasRating = Rating > 0;
-        RatingText = HasRating ? $"★ {Rating:F1}" : "";
+        Rating = Rating == score ? 0 : score;
     }
 
     // ===== 编辑模式下 chip × 删除：标签 / 7 个 Creator 职责 =====

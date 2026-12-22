@@ -112,11 +112,12 @@ else
                                     </MudChip>
                                 </div>
                             </div>
-                            <div class="d-flex gap-3 media-header-actions">
+                            <div class="d-flex align-center gap-3 media-header-actions">
                                 <MudButton StartIcon="@Icons.Material.Filled.ArrowBack"
                                            Color="Color.Secondary"
                                            Variant="Variant.Outlined"
                                            Size="Size.Medium"
+                                           Class="@(_isEditMode ? "d-none d-sm-inline-flex" : null)"
                                            Href="/media/overview">
                                     返回媒体库
                                 </MudButton>
@@ -144,22 +145,6 @@ else
                                             @:保存
                                         }
                                     </MudButton>
-                                    <MudButton Disabled="@(_deleteProcessing || _saveProcessing)"
-                                               OnClick="DeleteMedia"
-                                               StartIcon="@(!_deleteProcessing ? Icons.Material.Filled.Delete : null)"
-                                               Color="Color.Error"
-                                               Variant="Variant.Filled"
-                                               Size="Size.Medium">
-                                        @if (_deleteProcessing)
-                                        {
-                                            <MudProgressCircular Class="ms-n1" Size="Size.Small" Indeterminate="true"/>
-                                            <span class="ms-2">删除中</span>
-                                        }
-                                        else
-                                        {
-                                            @:删除
-                                        }
-                                    </MudButton>
                                 }
                                 else
                                 {
@@ -171,13 +156,35 @@ else
                                         编辑
                                     </MudButton>
                                 }
+                                <MudMenu Icon="@Icons.Material.Filled.MoreVert"
+                                         AriaLabel="更多操作"
+                                         Disabled="@(_deleteProcessing || _saveProcessing)"
+                                         AnchorOrigin="Origin.BottomRight"
+                                         TransformOrigin="Origin.TopRight">
+                                    <MudMenuItem Icon="@Icons.Material.Filled.Delete"
+                                                 IconColor="Color.Error"
+                                                 OnClick="DeleteMedia">
+                                        从库中移除
+                                    </MudMenuItem>
+                                </MudMenu>
                             </div>
                         </div>
+                        @if (_saveError != null)
+                        {
+                            <MudAlert Severity="Severity.Error" Class="mt-3" role="alert">@_saveError</MudAlert>
+                        }
                     </MudCardContent>
                 </MudCard>
             </MudItem>
         </MudGrid>
         </div>
+
+        @if (_isEditMode && _justAdded)
+        {
+            <MudAlert Severity="Severity.Info" Class="mt-4">
+                作品已经入库，可以接着补资料。点“取消”只放弃没保存的修改，作品会留在库里。
+            </MudAlert>
+        }
 
         <!-- 媒体详情 -->
         <MudGrid Class="mt-4">
@@ -213,16 +220,16 @@ else
                     <!-- 媒体基本信息 -->
                     <MudCardContent Class="pa-4">
                         <!-- 评分 -->
-                        <div class="d-flex align-center mb-4">
+                        <div class="d-flex flex-wrap align-center mb-4">
                             <MudText Typo="Typo.subtitle1" Class="mr-2">评分:</MudText>
-                            <MudRating @bind-SelectedValue="_rating"
-                                       MaxValue="5"
-                                       ReadOnly="@(!_isEditMode)"
-                                       Color="Color.Warning"
-                                       Class="mr-2"
-                                       FullIcon="@Icons.Material.Filled.Star"
-                                       EmptyIcon="@Icons.Material.Filled.StarBorder"/>
-                            <MudText Typo="Typo.body1" Color="Color.Warning">@_rating</MudText>
+                            @if (_isEditMode)
+                            {
+                                <RatingStars @bind-Rating="_media.Rating"/>
+                            }
+                            else
+                            {
+                                <RatingStars Rating="_media.Rating"/>
+                            }
                         </div>
 
                         <!-- 文件源路径 -->
@@ -489,7 +496,15 @@ else
             <MudItem xs="12" md="9">
                 <!-- 媒体标题和基本信息 -->
                 <MudPaper Elevation="3" Class="card-base card-media-main">
-                    <MudText Typo="Typo.h4" Class="mb-2 media-title">@_media.Title</MudText>
+                    @if (_isEditMode)
+                    {
+                        <MudTextField @bind-Value="_media.Title" Label="标题" Variant="Variant.Outlined"
+                                      Required="true" RequiredError="请填写标题" Class="mb-3"/>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.h4" Class="mb-2 media-title">@_media.Title</MudText>
+                    }
 
                     <div class="mb-3 alias-section">
                         <EditableAliasList Aliases="_media.AliasTitles" AliasesChanged="OnAliasTitlesChanged" IsEditable="_isEditMode" />
@@ -595,7 +610,7 @@ else
 
                 <!-- 媒体特定信息 -->
                 <MudPaper Elevation="3" Class="rounded-lg mt-4 media-details-card card-media-details">
-                    <div class="d-flex align-center pa-4 cursor-pointer media-collapse-header" role="button" tabindex="0" aria-expanded="@_mediaDetailsExpanded" @onclick="() => _mediaDetailsExpanded = !_mediaDetailsExpanded" @onkeydown="@(e => OnCollapseKeyDown(e, "details"))" @onkeydown:preventDefault>
+                    <div class="d-flex align-center pa-4 cursor-pointer media-collapse-header" @onclick="() => _mediaDetailsExpanded = !_mediaDetailsExpanded">
                         <MudIcon Icon="@GetMediaIcon(_media.Category.TopCategory)"
                                  Color="@GetMediaColor(_media.Category.TopCategory)"
                                  Size="Size.Medium"
@@ -604,9 +619,7 @@ else
                             @GetMediaTypeName(_media.Category.TopCategory)详情
                         </MudText>
                         <MudSpacer />
-                        <MudIconButton Icon="@(_mediaDetailsExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
-                                       Size="Size.Small"
-                                       Class="ml-2" />
+                        @CollapseButton($"{GetMediaTypeName(_media.Category.TopCategory)}详情", _mediaDetailsExpanded)
                     </div>
 
                     <MudCollapse Expanded="_mediaDetailsExpanded">
@@ -870,7 +883,7 @@ else
 
                 <!-- 媒体图片 -->
                 <MudPaper Elevation="3" Class="rounded-lg mt-4 media-images-card card-media-images">
-                    <div class="d-flex align-center pa-4 cursor-pointer media-collapse-header" role="button" tabindex="0" aria-expanded="@_mediaImagesExpanded" @onclick="() => _mediaImagesExpanded = !_mediaImagesExpanded" @onkeydown="@(e => OnCollapseKeyDown(e, "images"))" @onkeydown:preventDefault>
+                    <div class="d-flex align-center pa-4 cursor-pointer media-collapse-header" @onclick="() => _mediaImagesExpanded = !_mediaImagesExpanded">
                         <MudIcon Icon="@Icons.Material.Filled.PhotoLibrary" Class="mr-2" Color="Color.Warning"/>
                         <MudText Typo="Typo.h6">媒体图片</MudText>
                         <MudSpacer />
@@ -886,9 +899,7 @@ else
                                 </MudButton>
                             }
                         </div>
-                        <MudIconButton Icon="@(_mediaImagesExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
-                                       Size="Size.Small"
-                                       Class="ml-2" />
+                        @CollapseButton("媒体图片", _mediaImagesExpanded)
                     </div>
 
                     <MudCollapse Expanded="_mediaImagesExpanded">
@@ -937,7 +948,7 @@ else
 
                 <!-- 详细描述 -->
                 <MudPaper Elevation="3" Class="rounded-lg mt-4 media-description-card card-media-description">
-                    <div class="d-flex align-center pa-4 cursor-pointer media-collapse-header" role="button" tabindex="0" aria-expanded="@_descriptionExpanded" @onclick="() => _descriptionExpanded = !_descriptionExpanded" @onkeydown="@(e => OnCollapseKeyDown(e, "description"))" @onkeydown:preventDefault>
+                    <div class="d-flex align-center pa-4 cursor-pointer media-collapse-header" @onclick="() => _descriptionExpanded = !_descriptionExpanded">
                         <MudIcon Icon="@Icons.Material.Filled.Description" Class="mr-2" Color="Color.Success"/>
                         <MudText Typo="Typo.h6">详细描述</MudText>
                         <MudSpacer />
@@ -970,9 +981,7 @@ else
                                 }
                             }
                         </div>
-                        <MudIconButton Icon="@(_descriptionExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
-                                       Size="Size.Small"
-                                       Class="ml-2" />
+                        @CollapseButton("详细描述", _descriptionExpanded)
                     </div>
 
                     <MudCollapse Expanded="_descriptionExpanded">
@@ -990,7 +999,7 @@ else
 
                 <!-- 相关媒体 -->
                 <MudPaper Elevation="3" Class="rounded-lg mt-4 mb-4 related-media-card card-related-media">
-                    <div class="d-flex align-center pa-4 cursor-pointer media-collapse-header" role="button" tabindex="0" aria-expanded="@_relatedMediaExpanded" @onclick="() => _relatedMediaExpanded = !_relatedMediaExpanded" @onkeydown="@(e => OnCollapseKeyDown(e, "related"))" @onkeydown:preventDefault>
+                    <div class="d-flex align-center pa-4 cursor-pointer media-collapse-header" @onclick="() => _relatedMediaExpanded = !_relatedMediaExpanded">
                         <MudIcon Icon="@Icons.Material.Filled.Link" Class="mr-2" Color="Color.Primary"/>
                         <MudText Typo="Typo.h6">相关媒体</MudText>
                         <MudSpacer />
@@ -1006,9 +1015,7 @@ else
                                 </MudButton>
                             }
                         </div>
-                        <MudIconButton Icon="@(_relatedMediaExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
-                                       Size="Size.Small"
-                                       Class="ml-2" />
+                        @CollapseButton("相关媒体", _relatedMediaExpanded)
                     </div>
 
                     <MudCollapse Expanded="_relatedMediaExpanded">
@@ -1112,4 +1119,14 @@ else
         <MudButton Color="Color.Primary" OnClick="AddNewLink" Disabled="@(!IsValidUrl(_newLinkUrl))">添加链接</MudButton>
     </DialogActions>
 </MudDialog>
+
+@code {
+    // 标题栏右侧的箭头。标题栏本身只响应点击，键盘和读屏都通过这个按钮展开、收起
+    private static RenderFragment CollapseButton(string name, bool expanded) =>
+        @<MudIconButton Icon="@(expanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                        Size="Size.Small"
+                        Class="ml-2"
+                        ClickPropagation="true"
+                        aria-label="@name"
+                        aria-expanded="@(expanded ? "true" : "false")"/>;
 }
