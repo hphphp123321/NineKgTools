@@ -11,6 +11,9 @@ public sealed record LibraryConflict(int MediaId, string Title, string? Path)
     /// </summary>
     public string Describe(SourceLocation location) => location switch
     {
+        _ when Path == null =>
+            $"库里已有同名作品“{Title}”，它没有登记文件位置。认错了作品时请换一个候选；" +
+            "两份都要保留时，请改一下入库标题，例如加上版本或年份。",
         SourceLocation.Present =>
             $"库里已有同名作品“{Title}”，它的文件还在原位置，这是另一份。认错了作品时请换一个候选；" +
             "两份都要保留时，请改一下入库标题，例如加上版本或年份。",

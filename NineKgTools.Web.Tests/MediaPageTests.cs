@@ -1,8 +1,6 @@
 using Bunit;
 using Microsoft.AspNetCore.Components;
-using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
 using NineKgTools.Core.DbContexts;
@@ -16,23 +14,6 @@ namespace NineKgTools.Web.Tests;
 public sealed class MediaPageTests : WebTest
 {
     private const int Id = 1, OtherId = 2;
-
-    /// <summary>把数据库提交停在半路，模拟很慢的保存。</summary>
-    private sealed class PauseCommit : DbTransactionInterceptor
-    {
-        public bool Armed { get; set; }
-        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public override async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
-            TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
-        {
-            if (!Armed) return result;
-            Entered.TrySetResult();
-            await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
-            return result;
-        }
-    }
 
     private readonly PauseCommit _commit = new();
     private IRenderedComponent<MediaPage> _page = null!;

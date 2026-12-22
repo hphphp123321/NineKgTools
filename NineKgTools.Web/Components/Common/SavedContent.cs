@@ -7,13 +7,33 @@ public sealed class SavedContent
 {
     private string? _saved;
 
-    public static string Read(object content) => JsonSerializer.Serialize(content);
+    /// <summary>把现在的内容当作已保存的，返回之前记住的，供没有保存成功时恢复。</summary>
+    public string? Remember(object content)
+    {
+        var before = _saved;
+        _saved = JsonSerializer.Serialize(content);
+        return before;
+    }
 
-    public void Remember(object content) => _saved = Read(content);
-
-    /// <summary>保存需要时间，期间可能又改了别的。保存前先 <see cref="Read"/>，成功后记住当时的内容。</summary>
-    public void RememberSaved(string content) => _saved = content;
+    public void Restore(string? before) => _saved = before;
 
     /// <summary>还没有读取到内容时不算有修改。</summary>
-    public bool Differs(object content) => _saved != null && _saved != Read(content);
+    public bool Differs(object content) => _saved != null && _saved != JsonSerializer.Serialize(content);
+
+    /// <summary>
+    /// 保存这时的内容。写入期间离开页面不会丢，所以一开始就算已保存，没有成功再恢复。期间又改的内容仍然算没保存。
+    /// </summary>
+    public async Task SaveAsync(object content, Func<Task> save)
+    {
+        var before = Remember(content);
+        try
+        {
+            await save();
+        }
+        catch
+        {
+            Restore(before);
+            throw;
+        }
+    }
 }

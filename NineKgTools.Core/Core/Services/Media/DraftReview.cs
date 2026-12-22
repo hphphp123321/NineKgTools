@@ -16,6 +16,7 @@ public sealed class DraftReview
     private readonly ScopedOperation<MediaService> _media;
     private readonly ScopedOperation<SourceService> _sources;
     private LibraryConflict? _sameTitle;
+    private int _check;
 
     public DraftReview(MediaDraft draft, ScopedOperation<FilesService> files, ScopedOperation<MediaService> media,
         ScopedOperation<SourceService> sources)
@@ -65,26 +66,27 @@ public sealed class DraftReview
     /// <summary>重新查找库里的同名作品，并检查它的原位置。</summary>
     public async Task CheckTitleAsync(CancellationToken ct = default)
     {
+        // 又检查了一次，或者改选了别的作品时，前一次的结果作废。断开的存储可能几秒后才有结果，不能盖掉恢复之后的。
+        var check = ++_check;
         (_sameTitle, ConflictLocation) = (null, null);
         Changed?.Invoke();
         if (IsRefresh || string.IsNullOrWhiteSpace(Title)) return;
         try
         {
-            var draft = Draft;
             var found = await _media.RunAsync(service => service.FindTitleConflictAsync(Title.Trim(), ct: ct));
-            if (draft != Draft || found == null) return;
+            if (check != _check || found == null) return;
             _sameTitle = found;
             Changed?.Invoke();
             // 原位置可能在很久没有答复的网络盘上，先让用户看到同名作品。
             var location = found.Path == null
                 ? SourceLocation.Present : await _sources.RunAsync(service => service.CheckLocationAsync(found.Path, ct));
-            if (found == _sameTitle) ConflictLocation = location;
+            if (check == _check) ConflictLocation = location;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             // 只是提前提醒，入库时还会再核对一次。
             Log.Warning(ex, "检查同名作品时出错");
-            _sameTitle = null;
+            if (check == _check) _sameTitle = null;
         }
         catch (Exception) when (ct.IsCancellationRequested) { }
         finally

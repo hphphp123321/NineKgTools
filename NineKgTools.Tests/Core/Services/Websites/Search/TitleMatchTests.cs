@@ -26,6 +26,7 @@ public class TitleMatchTests
     [InlineData("雨夜书店～静谧的声音～", "雨夜书店 〜静谧的声音〜")]
     [InlineData("Tom & Jerry", "Tom &amp; Jerry")]
     [InlineData("[月下旅馆]", "月下旅馆")]
+    [InlineData("Star.Voyager.v1.5.6-GOG", "Star Voyager")]
     public void SameName_IgnoresLabelsPunctuationAndWidth(string name, string title) => Assert.True(IsSame(name, title));
 
     [Theory]
@@ -35,6 +36,10 @@ public class TitleMatchTests
     [InlineData("云端列车 S01E02")]
     [InlineData("[某某字幕组] 云端列车 [03][1080p][CHS]")]
     [InlineData("云端列车 - 01v2")]
+    [InlineData("[某某字幕组][云端列车][01][HEVC-10bit 1080p]")]
+    [InlineData("【某某字幕组】★10月新番★[云端列车][01-12 Fin][1080p][简体]")]
+    [InlineData("[某某字幕组] 云端列车 [全12话][BDRip 1080p]")]
+    [InlineData("云端列车.S01E03.1080p.WEB-DL.H264")]
     public void EpisodeNumbers_AreIgnoredForVideoOnly(string name)
     {
         Assert.True(IsSame(name, "云端列车", TopCategory.Video));
@@ -56,6 +61,9 @@ public class TitleMatchTests
     [Theory]
     [InlineData("云端列车 S02E01", "云端列车")]
     [InlineData("云端列车 2 - 01", "云端列车")]
+    [InlineData("云端列车.S02E03.1080p.WEB-DL.H264", "云端列车")]
+    [InlineData("[某某字幕组][云端列车 第二季][01][1080p]", "云端列车")]
+    [InlineData("[某某字幕组][云端列车][外传][01][1080p]", "云端列车")]
     public void LaterSeasons_AreDifferentEvenForVideo(string name, string title) =>
         Assert.False(IsSame(name, title, TopCategory.Video));
 

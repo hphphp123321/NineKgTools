@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
+using NineKgTools.Components.Common;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services;
@@ -66,8 +67,9 @@ public partial class MediaInfoDialog : ComponentBase, IDisposable
 
     private async Task ConfirmAsync()
     {
-        if (await _review!.ImportAsync(draft => Files.RunAsync(service => service.CommitAsync(draft)), _closing.Token))
-            MudDialog.Close(DialogResult.Ok(_review.Draft));
+        if (await MudDialog.KeepOpenAsync(() =>
+                _review!.ImportAsync(draft => Files.RunAsync(service => service.CommitAsync(draft)), _closing.Token)))
+            MudDialog.Close(DialogResult.Ok(_review!.Draft));
     }
 
     public void Dispose()

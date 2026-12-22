@@ -15,11 +15,23 @@ internal static partial class TitleMatch
     /// <summary>从文件名（不含扩展名）取出作品名，并整理成可以直接比较的写法。</summary>
     internal static string FromFileName(string name, TopCategory category)
     {
+        var video = category == TopCategory.Video;
         var text = Version().Replace(ProductCode().Replace(name, " "), " ");
+        // 剧集的 S01E03 后面都是格式和发布信息。第二季以后要保留季数参与比较。
+        if (video) text = SeasonEpisode().Replace(Airing().Replace(text, ""), m => int.Parse(m.Groups["season"].Value) is > 1 and var season ? $" S{season}" : "");
+        bool IsLabel(string part) => Label().IsMatch(part) || (video && Episodes().IsMatch(part));
+
+        // 字幕组常把各部分全放在括号里：[字幕组][作品名][01][1080p]。去掉第一个和标注，剩下唯一的一个才是作品名。
+        if (video && string.IsNullOrWhiteSpace(Bracket().Replace(text, "")))
+        {
+            var names = Bracket().Matches(text).Skip(1).Select(m => m.Groups["text"].Value.Trim()).Where(part => !IsLabel(part)).ToArray();
+            if (names.Length == 1 && Normalize(names[0]) is { Length: > 0 } only) return only;
+        }
+
         // 开头的括号按惯例是社团、字幕组或展会，后面的括号只有写着格式、语言等标注时才去掉。
         while (LeadingBracket().Match(text) is { Success: true } leading) text = text[leading.Length..];
-        text = Bracket().Replace(text, group => Label().IsMatch(group.Groups["text"].Value.Trim()) ? " " : group.Value);
-        if (category == TopCategory.Video) text = Episode().Replace(text.TrimEnd(), "");
+        text = Bracket().Replace(text, group => IsLabel(group.Groups["text"].Value.Trim()) ? " " : group.Value);
+        if (video) text = Episode().Replace(text.TrimEnd(), "");
         var title = Normalize(text);
         return title.Length > 0 ? title : Normalize(name);
     }
@@ -43,7 +55,8 @@ internal static partial class TitleMatch
     [GeneratedRegex(@"(?<![A-Za-z])(?:RJ|BJ|VJ|RE|RG)\d{5,8}(?!\d)", RegexOptions.IgnoreCase)]
     private static partial Regex ProductCode();
 
-    [GeneratedRegex(@"(?<![A-Za-z])(?:ver(?:sion)?[.\s]*|v)\d+(?:[._]\d+)*[a-z]?(?![A-Za-z0-9])", RegexOptions.IgnoreCase)]
+    // 版本号后面紧跟的“-GOG”一类是发布渠道，一起去掉。
+    [GeneratedRegex(@"(?<![A-Za-z])(?:ver(?:sion)?[.\s]*|v)\d+(?:[._]\d+)*[a-z]?(?:-[A-Za-z][A-Za-z0-9]*\s*$|(?![A-Za-z0-9]))", RegexOptions.IgnoreCase)]
     private static partial Regex Version();
 
     [GeneratedRegex(@"^\s*(?:\[[^\[\]]*\]|【[^【】]*】|\([^()]*\)|（[^（）]*）)(?=\s*\S)")]
@@ -64,7 +77,16 @@ internal static partial class TitleMatch
         """, RegexOptions.IgnoreCase | RegexOptions.IgnorePatternWhitespace)]
     private static partial Regex Label();
 
-    // 第二季以后写成 S02E01，季数要保留下来参与比较。
-    [GeneratedRegex(@"(?:\s+-\s+|\s*第\s*|\s+(?:EP?|S0?1E)\s*|\s*[\[【])\d{1,3}(?:v\d)?\s*(?:[话話集]|[\]】])?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:\s+-\s+|\s*第\s*|\s+EP?\s*|\s*[\[【])\d{1,3}(?:v\d)?\s*(?:[话話集]|[\]】])?$", RegexOptions.IgnoreCase)]
     private static partial Regex Episode();
+
+    // 单独占一个括号的集数，例如 [01]、[01-12 Fin]、[全12话]。
+    [GeneratedRegex(@"^(?:全\s*\d{1,3}\s*[话話集]|(?:第\s*)?\d{1,3}(?:v\d)?(?:\s*[-~～]\s*\d{1,3})?\s*(?:[话話集]|END|FIN|完|全集|合集)*)$", RegexOptions.IgnoreCase)]
+    private static partial Regex Episodes();
+
+    [GeneratedRegex(@"[.\s_]+S(?<season>\d{1,2})[.\s_]*E\d{1,3}(?!\d).*$", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex SeasonEpisode();
+
+    [GeneratedRegex(@"★?\s*(?:\d{4}年)?\d{1,2}月新番\s*★?")]
+    private static partial Regex Airing();
 }

@@ -137,11 +137,8 @@ public partial class WebsitePage : ComponentBase
         {
             Log.Debug("保存网站配置项");
 
-            var config = ConfigForSave();
-            var saving = SavedContent.Read(config);
-            Config.Website = config;
-            await SettingsStore.SaveAsync();
-            _saved.RememberSaved(saving);
+            Config.Website = ConfigForSave();
+            await _saved.SaveAsync(Config.Website, () => SettingsStore.SaveAsync());
 
             Snackbar.Add("保存网站配置成功", Severity.Success);
         }

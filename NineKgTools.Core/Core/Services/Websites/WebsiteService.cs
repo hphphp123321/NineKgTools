@@ -13,13 +13,10 @@ namespace NineKgTools.Core.Services.Websites;
 
 /// <param name="Works">各站点的候选，按匹配度排列。</param>
 /// <param name="Failures">没能答复的站点。其他站点的结果仍然可用。</param>
-/// <param name="FromLink">用户给出的是作品页地址，没有按名称搜索。</param>
-public sealed record WorkSearch(IReadOnlyList<WorkCandidate> Works, IReadOnlyList<SiteFailure> Failures, bool FromLink = false)
+public sealed record WorkSearch(IReadOnlyList<WorkCandidate> Works, IReadOnlyList<SiteFailure> Failures)
 {
     /// <summary>没有结果时告诉用户接下来可以做什么。</summary>
-    public string? EmptyNote => Works.Count > 0 ? null
-        : FromLink ? "没有认出这个地址。请粘贴已启用站点的作品页地址，或者按名称查找。"
-        : Failures.Count > 0 ? "没有拿到结果。" : "没有找到。可以换个写法，或者粘贴作品页的地址。";
+    public string? EmptyNote { get; init; }
 }
 
 public sealed class WebsiteService
@@ -130,7 +127,11 @@ public sealed class WebsiteService
         try
         {
             siteToken.ThrowIfCancellationRequested();
-            var query = new WebsiteQuery(source.GetFileName(), source.PossibleTopCategory, id, source.IsFolder);
+            // 用户给出的名称代替文件名去搜索。手动模式按编号直查，那里的名称是入库标题。
+            var name = options.Strategy == IdentificationStrategy.Manual ? null : options.CustomIdentificationName?.Trim();
+            var query = string.IsNullOrEmpty(name)
+                ? new WebsiteQuery(source.GetFileName(), source.PossibleTopCategory, id, source.IsFolder)
+                : new WebsiteQuery(name, source.PossibleTopCategory, id, IsFolder: true);
             var result = await _providers[site.Name].GetWorkAsync(query, reporter, siteToken);
             siteToken.ThrowIfCancellationRequested();
             work = result?.Work;
@@ -180,23 +181,31 @@ public sealed class WebsiteService
     /// <summary>
     /// 在已启用的站点上按名称查找，供用户自己挑选。<paramref name="text"/> 是作品编号或作品页地址时，直接给出那一部，不再搜索。
     /// </summary>
+    /// <param name="category">按文件猜出的类型。猜错时作品可能在别的站点上，所以不支持这个类型的站点也会查，只是不限类型。</param>
     public async Task<WorkSearch> SearchAsync(string text, TopCategory category, CancellationToken cancellationToken = default)
     {
         text = text.Trim();
         var sites = EnabledCatalog.Sites;
+        if (sites.IsEmpty) return new WorkSearch([], []) { EmptyNote = "没有启用任何站点，请先到站点管理里启用。" };
         if (Uri.TryCreate(text, UriKind.Absolute, out var link) && link.Scheme is "http" or "https")
-            return new WorkSearch(Direct(site => site.ReadId(link)), [], FromLink: true);
+        {
+            var works = Direct(site => site.ReadId(link));
+            return new WorkSearch(works, [])
+            {
+                EmptyNote = works.Length > 0 ? null : "没有认出这个地址。请粘贴已启用站点的作品页地址，或者按名称查找。"
+            };
+        }
         // 纯数字在几个站点上都可能是编号，也可能就是作品名，两种都给出来。
         var byId = text.Any(char.IsAsciiDigit) ? Direct(site => site.IdRule == null ? null : site.NormalizeId(text)) : [];
         if (byId.Any(work => !work.Id.All(char.IsAsciiDigit))) return new WorkSearch(byId, []);
 
-        var answers = await Task.WhenAll(sites.Where(site => site.Supports(category)).Select(async site =>
+        var answers = await Task.WhenAll(sites.Select(async site =>
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(1, _config.Identification?.TimeoutSeconds ?? 30)));
             try
             {
-                var query = new WebsiteQuery(text, category, IsFolder: true);
+                var query = new WebsiteQuery(text, site.Supports(category) ? category : TopCategory.Unknown, IsFolder: true);
                 return (Works: await _providers[site.Name].SearchAsync(query, timeout.Token), Failure: (SiteFailure?)null);
             }
             catch (Exception ex)
@@ -206,8 +215,12 @@ public sealed class WebsiteService
                 return (Works: (IReadOnlyList<WorkCandidate>)[], Failure: SiteFailure.From(site.Name, ex));
             }
         }));
-        return new WorkSearch([.. byId, .. answers.SelectMany(a => a.Works).OrderByDescending(work => work.Score)],
-            answers.Select(a => a.Failure).OfType<SiteFailure>().ToArray());
+        WorkCandidate[] found = [.. byId, .. answers.SelectMany(a => a.Works).OrderByDescending(work => work.Score)];
+        var failures = answers.Select(a => a.Failure).OfType<SiteFailure>().ToArray();
+        return new WorkSearch(found, failures)
+        {
+            EmptyNote = found.Length > 0 ? null : failures.Length > 0 ? "没有拿到结果。" : "没有找到。可以换个写法，或者粘贴作品页的地址。"
+        };
 
         WorkCandidate[] Direct(Func<WebsiteDefinition, string?> read) => sites
             .Select(site => read(site) is { } id ? new WorkCandidate(site.Name, id, $"编号 {id}", null, 1) : null)

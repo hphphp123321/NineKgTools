@@ -176,8 +176,6 @@ public partial class Settings : ComponentBase
 
         try
         {
-            var saving = Tabs.ToDictionary(tab => tab, tab => SavedContent.Read(GetContent(tab)));
-
             // 保存所有配置
             Config.App = _appConfig.Copy();
             Config.Ai = _aiConfig.Copy();
@@ -188,8 +186,13 @@ public partial class Settings : ComponentBase
             Config.Search = _searchConfig.Copy();
             Config.Identification = _identificationConfig.Copy();
 
-            await SettingsStore.SaveAsync();
-            foreach (var (tab, content) in saving) _saved[tab].RememberSaved(content);
+            var before = Tabs.ToDictionary(tab => tab, tab => _saved[tab].Remember(GetContent(tab)));
+            try { await SettingsStore.SaveAsync(); }
+            catch
+            {
+                foreach (var tab in Tabs) _saved[tab].Restore(before[tab]);
+                throw;
+            }
             Snackbar.Add("所有配置保存成功", Severity.Success);
         }
         catch (Exception ex)
@@ -239,7 +242,6 @@ public partial class Settings : ComponentBase
 
         try
         {
-            var saving = SavedContent.Read(GetContent(tabName));
             switch (tabName.ToLower())
             {
                 case "app":
@@ -271,8 +273,7 @@ public partial class Settings : ComponentBase
                     throw new ArgumentException($"未知的配置标签页: {tabName}");
             }
 
-            await SettingsStore.SaveAsync();
-            _saved[tabName].RememberSaved(saving);
+            await _saved[tabName].SaveAsync(GetContent(tabName), () => SettingsStore.SaveAsync());
             Snackbar.Add($"{_getTabDisplayName(tabName)}保存成功", Severity.Success);
         }
         catch (Exception ex)
@@ -316,10 +317,8 @@ public partial class Settings : ComponentBase
 
     private async Task SaveAiConfigAsync()
     {
-        var saving = SavedContent.Read(GetContent("ai"));
         Config.Ai = _aiConfig.Copy();
-        await SettingsStore.SaveAsync();
-        _saved["ai"].RememberSaved(saving);
+        await _saved["ai"].SaveAsync(GetContent("ai"), () => SettingsStore.SaveAsync());
     }
 
     /// <summary>

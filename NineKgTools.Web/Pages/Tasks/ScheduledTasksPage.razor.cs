@@ -117,10 +117,8 @@ public partial class ScheduledTasksPage : ComponentBase
             }
 
             // 更新配置。保存后任务服务会按新配置重新登记调度，启用、停用和 Cron 的改动立即生效。
-            var saving = SavedContent.Read(_taskConfigs);
             Config.Tasks.ScheduledTasks = _taskConfigs.Select(t => t.Copy()).ToList();
-            await SettingsStore.SaveAsync();
-            _saved.RememberSaved(saving);
+            await _saved.SaveAsync(_taskConfigs, () => SettingsStore.SaveAsync());
 
             Snackbar.Add("定时任务配置已保存并生效", Severity.Success);
         }

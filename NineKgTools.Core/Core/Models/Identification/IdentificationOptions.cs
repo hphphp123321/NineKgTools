@@ -25,7 +25,7 @@ public class IdentificationOptions
     public string? WebsiteSpecificId { get; set; }
     
     /// <summary>
-    /// 自定义识别名称，用于搜索或覆盖默认名称
+    /// 自定义识别名称，代替文件名去搜索。手动模式下是入库标题
     /// </summary>
     public string? CustomIdentificationName { get; set; }
     

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
+using NineKgTools.Components.Common;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using Serilog;
@@ -35,16 +36,22 @@ public partial class MediaReplacementDialog : ComponentBase
         if (_saving || string.IsNullOrWhiteSpace(_title)) return;
         _saving = true;
         _error = null;
+        if (await Dialog.KeepOpenAsync(ReplaceAsync)) Dialog.Close(DialogResult.Ok(true));
+    }
+
+    private async Task<bool> ReplaceAsync()
+    {
         try
         {
             Replacement.Title = _title.Trim();
             await Media.ConfirmReplacementAsync(Replacement);
-            Dialog.Close(DialogResult.Ok(true));
+            return true;
         }
         catch (Exception ex)
         {
             if (ex is not MediaConflictException) Log.Error(ex, "替换作品失败，媒体编号 {Id}", Replacement.MediaId);
             _error = ex is MediaConflictException ? ex.Message : "没有替换成功，原来的资料没有变。请稍后重试。";
+            return false;
         }
         finally
         {

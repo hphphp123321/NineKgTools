@@ -460,7 +460,7 @@ public partial class UnknownPage : ComponentBase, IDisposable
         catch (Exception ex)
         {
             Log.Error(ex, "丢弃识别结果失败: {Path}", source.FullPath);
-            Snackbar.Add($"丢弃失败: {ex.Message}", Severity.Error);
+            Snackbar.Add($"没有丢弃。{(ex is MediaConflictException ? ex.Message : "请稍后重试。")}", Severity.Error);
         }
     }
 
@@ -493,7 +493,7 @@ public partial class UnknownPage : ComponentBase, IDisposable
         catch (Exception ex)
         {
             Log.Error(ex, "移除媒体源失败: {Path}", source.FullPath);
-            Snackbar.Add($"没有移除: {ex.Message}", Severity.Error);
+            Snackbar.Add($"没有移除。{(ex is MediaConflictException ? ex.Message : "请稍后重试。")}", Severity.Error);
         }
     }
 

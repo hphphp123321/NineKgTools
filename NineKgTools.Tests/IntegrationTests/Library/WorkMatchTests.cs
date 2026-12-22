@@ -45,9 +45,12 @@ public class WorkMatchTests : LibraryFixture
             return Task.FromResult<WebsiteResult?>(new(work, new WorkMatch("Shop", id, Kind, 0.93, [Sequel, Original])));
         }
 
+        public TopCategory? Asked { get; private set; }
+
         public Task<IReadOnlyList<WorkCandidate>> SearchAsync(WebsiteQuery query, CancellationToken ct = default)
         {
             Requests.Add(query.Name);
+            Asked = query.Category;
             return Error != null ? throw Error : Task.FromResult<IReadOnlyList<WorkCandidate>>([Original, Sequel]);
         }
     }
@@ -129,6 +132,36 @@ public class WorkMatchTests : LibraryFixture
 
     private Task<WorkSearch> SearchAsync(string text) =>
         Use<WebsiteService>().RunAsync(s => s.SearchAsync(text, TopCategory.Audio));
+
+    [Fact]
+    public async Task CustomName_ReplacesTheFileNameWhenSearching()
+    {
+        var path = Source("一个看不出作品的文件名.mp3").FullPath;
+        var options = new IdentificationOptions { CustomIdentificationName = " 月下旅馆 v1.0 特别版 " };
+        Assert.NotNull((await Files.RunAsync(s => s.IdentifyForPreviewAsync(path, options))).Draft);
+        Assert.Equal(["月下旅馆 v1.0 特别版"], _shop.Requests);
+
+        // 手动模式按编号查，名称用作入库标题。
+        var manual = IdentificationOptions.CreateManual("Shop", "1");
+        manual.CustomIdentificationName = "我取的名字";
+        var draft = (await Files.RunAsync(s => s.IdentifyForPreviewAsync(path, manual))).Draft!;
+        Assert.Equal(("我取的名字", "1"), (draft.Preview.Title, _shop.Requests[1]));
+    }
+
+    [Fact]
+    public async Task Search_AsksEverySiteEvenWhenTheGuessedTypeIsWrong()
+    {
+        // 文件夹里有很多音频的游戏会被猜成音频。用户自己查找时不能因此漏掉别的站点。
+        var found = await Use<WebsiteService>().RunAsync(s => s.SearchAsync("月下旅馆", TopCategory.Game));
+        Assert.Equal(["1", "2"], found.Works.Select(w => w.Id).Order());
+        Assert.Equal((TopCategory.Unknown, null), (_shop.Asked, found.EmptyNote));
+        await Use<WebsiteService>().RunAsync(s => s.SearchAsync("月下旅馆", TopCategory.Audio));
+        Assert.Equal(TopCategory.Audio, _shop.Asked);
+
+        foreach (var site in await Use<WebsiteService>().RunAsync(s => Task.FromResult(s.Catalog.Sites.ToArray())))
+            site.SetEnabled(Root.GetRequiredService<Config>().Website, false);
+        Assert.Contains("没有启用任何站点", (await Use<WebsiteService>().RunAsync(s => s.SearchAsync("月下旅馆", TopCategory.Audio))).EmptyNote);
+    }
 
     [Fact]
     public async Task Search_AcceptsNamesNumbersAndWorkPages()

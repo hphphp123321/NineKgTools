@@ -26,10 +26,13 @@ public class WorkMatchTests : WebTest
     private ScopedOperation<FilesService> Files => Services.GetRequiredService<ScopedOperation<FilesService>>();
     private ScopedOperation<MediaService> Media => Services.GetRequiredService<ScopedOperation<MediaService>>();
 
+    private readonly PauseCommit _commit = new();
+
     protected override void ConfigureServices(IServiceCollection services)
     {
         services.RemoveAll<IWebsite>();
         services.AddSingleton<IWebsite>(_site);
+        services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(_commit));
     }
 
     public override async Task InitializeAsync()
@@ -239,6 +242,25 @@ public class WorkMatchTests : WebTest
         await Dialogs.ClickAsync("button", "取消");
         Assert.False(await done);
         Assert.Equal("月下旅馆 II的简介", (await Media.LoadEditAsync(id))!.Draft.Summary);
+    }
+
+    [Fact]
+    public async Task DialogCannotBeDismissedWhileTheImportIsBeingWritten()
+    {
+        var page = await OpenPendingAsync();
+        await page.ClickAsync("button", "核对并入库 月下旅馆");
+        bool HasCloseButton() => Dialogs.FindAll(".mud-dialog-title button").Count > 0;
+        Dialogs.WaitForAssertion(() => Assert.True(HasCloseButton()));
+
+        _commit.Armed = true;
+        var import = Dialogs.ClickAsync("button", "入库");
+        await _commit.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Dialogs.WaitForAssertion(() => Assert.False(HasCloseButton()));
+        Assert.False(((MudBlazor.IMudDialogInstance)Dialogs.FindComponent<MudBlazor.MudDialogContainer>().Instance).Options.CloseOnEscapeKey);
+        _commit.Release.SetResult();
+        await import;
+        WaitToast("已入库：月下旅馆 II");
+        WaitClosed();
     }
 
     [Fact]
