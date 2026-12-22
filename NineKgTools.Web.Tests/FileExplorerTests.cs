@@ -1,5 +1,4 @@
 using Bunit;
-using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
@@ -9,18 +8,6 @@ namespace NineKgTools.Web.Tests;
 
 public sealed class FileExplorerTests : WebTest
 {
-    /// <summary>读取每个目录之前先执行一段代码，可以卡住或抛出异常。测试可能以 root 运行，改文件权限模拟不出无权访问。</summary>
-    public sealed class NetworkExplorer : FileExplorer
-    {
-        [Parameter] public Func<string, Task>? BeforeRead { get; set; }
-
-        protected override (string[] Folders, string[] Files) ListDirectory(string path)
-        {
-            BeforeRead?.Invoke(path).GetAwaiter().GetResult();
-            return base.ListDirectory(path);
-        }
-    }
-
     private sealed class Picker(IRenderedComponent<MudDialogProvider> dialogs, string confirm, Task<string?> result)
     {
         private const string List = ".file-explorer-panel--main .mud-list-item";
@@ -37,12 +24,16 @@ public sealed class FileExplorerTests : WebTest
         public Task ClickAsync(string button) => dialogs.ClickAsync(".mud-dialog button", button);
         public Task ConfirmAsync() => ClickAsync(confirm);
         public Task SelectAsync(string name) => dialogs.ClickAsync(List, name);
+        public Task ClickRecentAsync(string name) => dialogs.ClickAsync(".file-explorer-panel--sidebar .mud-list-item", name);
 
-        public Task GoAsync(string path) => dialogs.InvokeAsync(() =>
+        /// <summary>只在地址栏里写上路径，不按回车。</summary>
+        public Task TypeAsync(string path) => dialogs.ActAsync("input", "当前路径", input => input.Change(path));
+
+        public async Task GoAsync(string path)
         {
-            dialogs.Find("input[aria-label=当前路径]").Change(path);
-            dialogs.Find("form").Submit();
-        });
+            await TypeAsync(path);
+            await dialogs.InvokeAsync(() => dialogs.Find("form").Submit());
+        }
 
         public void Until(Action assertion) => dialogs.WaitForAssertion(assertion);
 
@@ -53,24 +44,26 @@ public sealed class FileExplorerTests : WebTest
         });
     }
 
-    private Picker Show(string mode = FileSelectMode.Folder) =>
-        Show(mode == FileSelectMode.Folder ? "选择此文件夹" : "选择此文件", dialogs => FileExplorer.ShowAsync(dialogs, mode));
-
-    private Picker Show(Func<string, Task> beforeRead) => Show("选择此文件夹", async dialogs =>
-    {
-        var dialog = await dialogs.ShowAsync<NetworkExplorer>(null, new DialogParameters<NetworkExplorer>
-        {
-            { x => x.SelectFolderMode, FileSelectMode.Folder }, { x => x.BeforeRead, beforeRead }
-        });
-        return (await dialog.Result)?.Data as string;
-    });
-
-    private Picker Show(string confirm, Func<IDialogService, Task<string?>> open)
+    private Picker Show(string mode = FileSelectMode.Folder)
     {
         Task<string?> result = null!;
-        Dialogs.InvokeAsync(() => { result = open(Services.GetRequiredService<IDialogService>()); });
+        Dialogs.InvokeAsync(() => { result = FileExplorer.ShowAsync(Services.GetRequiredService<IDialogService>(), mode); });
         Dialogs.WaitForElement(".mud-dialog input[aria-label=当前路径]");
-        return new Picker(Dialogs, confirm, result);
+        return new Picker(Dialogs, mode == FileSelectMode.Folder ? "选择此文件夹" : "选择此文件", result);
+    }
+
+    /// <summary>让这个目录读到一半停住。返回的两个任务分别表示已经开始读、可以读完了。</summary>
+    private (Task Reading, TaskCompletionSource Finish) Slow(string folder)
+    {
+        var reading = new TaskCompletionSource();
+        var finish = new TaskCompletionSource();
+        BeforeRead = path =>
+        {
+            if (path != folder) return Task.CompletedTask;
+            reading.TrySetResult();
+            return finish.Task;
+        };
+        return (reading.Task.WaitAsync(TimeSpan.FromSeconds(10)), finish);
     }
 
     private ProtectedLocalStorage Storage => Services.GetRequiredService<ProtectedLocalStorage>();
@@ -127,16 +120,10 @@ public sealed class FileExplorerTests : WebTest
         var local = Folder("本地");
         Folder("本地", "作品");
         await RememberAsync(slow);
-        var reading = new TaskCompletionSource();
-        var finish = new TaskCompletionSource();
+        var (reading, finish) = Slow(slow);
 
-        var picker = Show(path =>
-        {
-            if (path != slow) return Task.CompletedTask;
-            reading.SetResult();
-            return finish.Task;
-        });
-        await reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var picker = Show();
+        await reading;
         Assert.False(picker.CanConfirm);
 
         await picker.GoAsync(local);
@@ -166,7 +153,8 @@ public sealed class FileExplorerTests : WebTest
     {
         var folder = Folder("没有权限");
         var denied = true;
-        var picker = Show(path => path == folder && denied ? throw new UnauthorizedAccessException() : Task.CompletedTask);
+        BeforeRead = path => path == folder && denied ? throw new UnauthorizedAccessException() : Task.CompletedTask;
+        var picker = Show();
         await picker.GoAsync(folder);
         picker.UntilAt(folder);
         Assert.Contains("无权访问此目录", picker.Text);
@@ -203,6 +191,76 @@ public sealed class FileExplorerTests : WebTest
         Folder("网络盘", "作品");
         await picker.ConfirmAsync();
         Assert.Equal(child, await picker.Result);
+    }
+
+    /// <summary>确认之后要等磁盘：输入了路径时先读这个目录，单击选中时检查它能不能读。</summary>
+    private async Task<(Picker Picker, string Local, TaskCompletionSource Finish)> ConfirmSlowFolderAsync(bool typed)
+    {
+        var start = Folder("网络盘");
+        var slow = Folder("网络盘", "很慢的目录");
+        Folder("网络盘", "旁边的目录");
+        var local = Folder("本地");
+        await RememberAsync(start, local);
+        var picker = Show();
+        picker.UntilAt(start);
+        var (reading, finish) = Slow(slow);
+
+        if (typed) await picker.TypeAsync(slow);
+        else await picker.SelectAsync("很慢的目录");
+        await picker.ConfirmAsync();
+        await reading;
+        Assert.False(picker.IsEnabled("正在确认"));
+        return (picker, local, finish);
+    }
+
+    private async Task AssertDroppedAsync(Picker picker, TaskCompletionSource finish)
+    {
+        var before = await RememberedAsync();
+        finish.SetResult();
+        await Task.Delay(200);
+        Assert.False(picker.Result.IsCompleted);
+        Assert.Equal(before, await RememberedAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GoingElsewhere_DropsAConfirmationStillWaiting(bool typed)
+    {
+        var (picker, local, finish) = await ConfirmSlowFolderAsync(typed);
+        await picker.ClickRecentAsync("本地");
+        picker.UntilAt(local);
+        Assert.True(picker.CanConfirm); // 不用等旧的确认结束
+
+        await AssertDroppedAsync(picker, finish);
+        Assert.Equal(local, picker.Address);
+        await picker.ConfirmAsync();
+        Assert.Equal(local, await picker.Result);
+        Assert.Equal(local, (await RememberedAsync())[0]);
+    }
+
+    [Fact]
+    public async Task ChoosingAnotherFolder_DropsAConfirmationStillWaiting()
+    {
+        var (picker, _, finish) = await ConfirmSlowFolderAsync(typed: false);
+        await picker.SelectAsync("旁边的目录");
+        await AssertDroppedAsync(picker, finish);
+        await picker.ConfirmAsync();
+        Assert.EndsWith("旁边的目录", await picker.Result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Cancelling_DropsAConfirmationStillWaiting(bool typed)
+    {
+        var (picker, _, finish) = await ConfirmSlowFolderAsync(typed);
+        var before = await RememberedAsync();
+        await picker.ClickAsync("取消");
+        Assert.Null(await picker.Result);
+        finish.SetResult();
+        await Task.Delay(200);
+        Assert.Equal(before, await RememberedAsync());
     }
 
     [Theory]

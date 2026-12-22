@@ -82,8 +82,15 @@ public partial class FileExplorer : ComponentBase, IDisposable
     private string FullPath =>
         _currentSelectedName == null ? _currentDirectory : Path.Combine(_currentDirectory, _currentSelectedName);
 
-    private bool CanConfirm => !_isLoading && !_confirming && _directoryAccessError == null &&
-                               (SelectFolderMode == FileSelectMode.Folder || !string.IsNullOrEmpty(_currentSelectedName));
+    // 当前目录已经读出来，并且有东西可选
+    private bool HasSelection => !_isLoading && _directoryAccessError == null &&
+                                 (SelectFolderMode == FileSelectMode.Folder || !string.IsNullOrEmpty(_currentSelectedName));
+
+    private bool CanConfirm => HasSelection && _confirming == null;
+
+    // 正在进行的那次确认，每次点击是一个新对象。它要等磁盘，期间用户去了别的目录、改选或关掉选择框，
+    // 这里就会清空，等回来的旧确认发现不是自己，就此作废。
+    private object? _confirming;
 
     // 确认时才发现用不了的路径。换了选择就不再提示，仍可以再点一次重试
     private (string Path, string Reason)? _rejected;
@@ -100,8 +107,6 @@ public partial class FileExplorer : ComponentBase, IDisposable
     // 打开后要先读浏览器里的记录、探测默认位置，网络盘可能很慢，所以一开始就是 true。
     private bool _isLoading = true;
     private int _loadId; // 每次读取加一，用来认出已经过期的结果
-    private bool _confirming;
-    private bool _disposed;
 
     protected override async Task OnInitializedAsync()
     {
@@ -112,7 +117,7 @@ public partial class FileExplorer : ComponentBase, IDisposable
         if (_loadId == 0) await SetDirectoryAsync(start);
     }
 
-    public void Dispose() => _disposed = true;
+    public void Dispose() => _confirming = null;
 
     // 依次尝试上次选择的位置、已监控的文件夹、用户目录
     private string DefaultDirectory() => _recent
@@ -120,8 +125,14 @@ public partial class FileExplorer : ComponentBase, IDisposable
         .Append(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
         .FirstOrDefault(Directory.Exists) ?? Path.GetPathRoot(Directory.GetCurrentDirectory())!;
 
-    // 切换目录。读取时仍可以从侧栏或地址栏去别的目录，以最后一次为准
-    private async Task SetDirectoryAsync(string path, bool clearHistory = true)
+    // 用户去别的目录。上一个目录还没读完也可以去，以最后一次为准
+    private Task SetDirectoryAsync(string path, bool clearHistory = true)
+    {
+        _confirming = null;
+        return OpenDirectoryAsync(path, clearHistory);
+    }
+
+    private async Task OpenDirectoryAsync(string path, bool clearHistory = true)
     {
         // 地址栏可以被清空或填入无法解析的内容。这里不拦住的话，异常会一路抛到 Blazor 回路，整个页面都得刷新。
         string fullPath;
@@ -454,6 +465,8 @@ public partial class FileExplorer : ComponentBase, IDisposable
 
     private void Select(string name)
     {
+        if (_isLoading) return; // 列表已经换掉，这是点在旧列表上的
+        _confirming = null;
         _currentSelectedName = name;
         _pathInput = _currentDirectory; // 已经从列表里选了，地址栏里没跳转的输入作废
     }
@@ -464,38 +477,46 @@ public partial class FileExplorer : ComponentBase, IDisposable
     {
     }
 
+    // 手工改了地址栏或文件名，也算改选
+    private void OnTyped() => _confirming = null;
+
     // ==================== Dialog 生命周期 ====================
 
     private void Cancel() => MudDialog.Cancel();
 
     private async Task ConfirmAsync()
     {
-        // 地址栏里改了路径但没有按回车：以写着的路径为准，打不开就留在选择框里提示
-        if (_pathInput != _currentDirectory) await GoToTypedPathAsync();
         if (!CanConfirm) return;
-
-        // 下面要等磁盘和浏览器。先定下这次选的完整路径，检查、记住和返回的都是它
-        var path = FullPath;
-        var isFolder = SelectFolderMode == FileSelectMode.Folder;
-        _confirming = true;
+        var confirming = _confirming = new object();
         try
         {
+            // 地址栏里改了路径但没有按回车：以写着的路径为准，打不开就留在选择框里提示
+            if (_pathInput != _currentDirectory) await OpenDirectoryAsync(_pathInput);
+            if (_confirming != confirming || !HasSelection) return;
+
             // 单击选中的文件夹还没打开过，当前目录也可能刚断开，确认前再查一次
-            var reason = await Task.Run(() => isFolder ? CheckFolder(path)
-                : File.Exists(path) ? null : "找不到这个文件，请重新选择。");
-            if (_disposed) return; // 检查期间已经取消
+            var path = FullPath;
+            var reason = await Task.Run(() => Check(path));
+            if (_confirming != confirming) return;
             if (reason != null)
             {
                 _rejected = (path, reason);
                 return;
             }
 
-            await SaveRecentAsync(isFolder ? path : Path.GetDirectoryName(path)!);
+            // 发出写入后马上关闭，两步之间不等待，用户没有机会再去别处
+            var saving = SaveRecentAsync(SelectFolderMode == FileSelectMode.Folder ? path : Path.GetDirectoryName(path)!);
             MudDialog.Close(DialogResult.Ok(path));
+            await saving;
         }
         finally
         {
-            _confirming = false;
+            if (_confirming == confirming) _confirming = null;
         }
     }
+
+    /// <summary>检查选中的路径现在能不能用，返回不能用的原因。和 <see cref="ListDirectory"/> 一样只在后台线程调用。</summary>
+    protected virtual string? Check(string path) =>
+        SelectFolderMode == FileSelectMode.Folder ? CheckFolder(path)
+        : File.Exists(path) ? null : "找不到这个文件，请重新选择。";
 }

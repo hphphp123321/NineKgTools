@@ -14,6 +14,7 @@ using Microsoft.JSInterop;
 using MudBlazor;
 using MudBlazor.Services;
 using NineKgTools.Components.Common;
+using NineKgTools.Components.FileExplorer;
 using NineKgTools.Components.Medias;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Hosting;
@@ -37,6 +38,9 @@ public abstract class WebTest : BunitContext, IAsyncLifetime
     protected IRenderedComponent<MudPopoverProvider> Popovers { get; private set; } = null!;
     protected IRenderedComponent<MudDialogProvider> Dialogs { get; private set; } = null!;
     protected ISnackbar Toasts => Services.GetRequiredService<ISnackbar>();
+
+    /// <summary>选择框读取或检查一个路径之前先执行它，可以卡住或抛出异常，模拟很慢或没有权限的网络盘。</summary>
+    protected Func<string, Task>? BeforeRead { get; set; }
 
     protected virtual void ConfigureServices(IServiceCollection services) { }
 
@@ -76,6 +80,7 @@ public abstract class WebTest : BunitContext, IAsyncLifetime
         Services.AddScoped(sp => new ProtectedLocalStorage(Browser, sp.GetRequiredService<IDataProtectionProvider>()));
         ConfigureServices(Services);
         JSInterop.Mode = JSRuntimeMode.Loose;
+        ComponentFactories.Add<FileExplorer>(() => new NetworkExplorer(path => BeforeRead?.Invoke(path)));
 
         await using var db = await Services.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync();
         await MediaDbContextMigrator.EnsureSchemaAsync(db);
@@ -90,6 +95,22 @@ public abstract class WebTest : BunitContext, IAsyncLifetime
         using var connection = new SqliteConnection($"Data Source={DatabasePath}");
         SqliteConnection.ClearPool(connection);
         _root.Delete(recursive: true);
+    }
+
+    /// <summary>测试可能以 root 运行，改文件权限模拟不出无权访问，所以在读取之前插入一段代码。</summary>
+    private sealed class NetworkExplorer(Func<string, Task?> beforeRead) : FileExplorer
+    {
+        protected override (string[] Folders, string[] Files) ListDirectory(string path)
+        {
+            beforeRead(path)?.GetAwaiter().GetResult();
+            return base.ListDirectory(path);
+        }
+
+        protected override string? Check(string path)
+        {
+            beforeRead(path)?.GetAwaiter().GetResult();
+            return base.Check(path);
+        }
     }
 
     /// <summary>浏览器的 localStorage。<see cref="Answer"/> 没完成之前不答复读取，用来模拟很慢的连接。</summary>

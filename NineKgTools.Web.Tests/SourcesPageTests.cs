@@ -49,6 +49,47 @@ public sealed class SourcesPageTests : WebTest
         Assert.Contains("新作品", page.Markup);
     }
 
+    [Fact]
+    public async Task LeavingWhileAConfirmationWaits_AddsNothing()
+    {
+        var watched = Folder("已监控");
+        var local = Folder("已监控", "本地");
+        var slow = Folder("很慢的网络盘");
+        Settings.Current.Source.WatchFolders = [watched];
+        var reading = new TaskCompletionSource();
+        var finish = new TaskCompletionSource();
+        BeforeRead = path =>
+        {
+            if (path != slow) return Task.CompletedTask;
+            reading.TrySetResult();
+            return finish.Task;
+        };
+        var page = Render<SourcesPage>();
+        await ClickAddAsync(page);
+        Dialogs.WaitForAssertion(() => Assert.Equal(watched, Dialogs.Find("input[aria-label=当前路径]").GetAttribute("value")));
+
+        // 输入慢目录后不按回车，直接确认，没等读完又进了另一个目录
+        await Dialogs.ActAsync("input", "当前路径", input => input.Change(slow));
+        await Dialogs.ClickAsync("button", "选择此文件夹");
+        await reading.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Dialogs.ActAsync("input", "当前路径", input => input.Change(local));
+        await Dialogs.InvokeAsync(() => Dialogs.Find("form").Submit());
+        var confirm = () => Dialogs.FindAll("button").Single(b => b.TextContent.Trim() == "选择此文件夹");
+        Dialogs.WaitForAssertion(() => Assert.False(confirm().HasAttribute("disabled")));
+
+        finish.SetResult();
+        await Task.Delay(300);
+        Assert.Equal(local, Dialogs.Find("input[aria-label=当前路径]").GetAttribute("value"));
+        Assert.Equal([watched], Settings.Current.Source.WatchFolders);
+        Assert.False(File.Exists(Settings.ConfigPath));
+        Assert.Empty(Jobs.Submitted);
+
+        await Dialogs.ClickAsync("button", "选择此文件夹");
+        page.WaitForAssertion(() => Assert.Contains(local, File.Exists(Settings.ConfigPath) ? File.ReadAllText(Settings.ConfigPath) : ""));
+        Assert.Equal([watched, local], Settings.Current.Source.WatchFolders);
+        Assert.Single(Jobs.Submitted);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("刚断开的网络盘")]

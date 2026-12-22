@@ -50,6 +50,7 @@
                 <form class="file-explorer-path-field" @onsubmit="GoToTypedPathAsync">
                     <MudTextField T="string"
                                   @bind-Value="_pathInput"
+                                  @bind-Value:after="OnTyped"
                                   Variant="Variant.Outlined"
                                   Margin="Margin.Dense"
                                   Placeholder="输入路径后按回车跳转"
@@ -294,6 +295,7 @@
                         <MudItem xs="12" sm="8">
                             <MudTextField T="string"
                                           @bind-Value="@_currentSelectedName"
+                                          @bind-Value:after="OnTyped"
                                           Label="已选择文件"
                                           Variant="Variant.Outlined"
                                           Margin="Margin.Dense"
@@ -337,9 +339,9 @@
         <MudButton OnClick="ConfirmAsync"
                    Variant="Variant.Filled"
                    Color="Color.Primary"
-                   StartIcon="@(_confirming ? null : Icons.Material.Filled.Check)"
+                   StartIcon="@(_confirming == null ? Icons.Material.Filled.Check : null)"
                    Disabled="@(!CanConfirm)">
-            @if (_confirming)
+            @if (_confirming != null)
             {
                 <MudProgressCircular Class="ms-n1" Size="Size.Small" Indeterminate="true"/>
                 <span class="ms-2">正在确认</span>
