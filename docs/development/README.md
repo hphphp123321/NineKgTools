@@ -195,7 +195,11 @@ edit.Draft.Title = newTitle;
 edit = await media.SaveEditAsync(edit);
 ```
 
-两个操作之间可等待用户输入。保存成功后使用返回的新草稿继续编辑，发生 `MediaConflictException` 时保留原草稿并提示用户。放弃本地编辑后再读取当前版本。移除作品使用 `RemoveAsync(edit)`，确认框显示 `edit.SavedTitle`。`edit.Draft.Title` 可能还没保存，甚至和另一部作品重名。相关媒体在 `UpdateRelatedMediasAsync` 中双向保存，传入新增及移除的 ID。
+两个操作之间可等待用户输入。保存成功后使用返回的新草稿继续编辑，发生 `MediaConflictException` 时保留原草稿并提示用户。放弃本地编辑后再读取当前版本。相关媒体在 `UpdateRelatedMediasAsync` 中双向保存，传入新增及移除的 ID。
+
+移除作品先调用 `BeginRemovalAsync(edit)`，确认框显示返回的 `Title`，用户确认后再调用 `ConfirmRemovalAsync(removal)`。`edit.Draft.Title` 可能还没保存，不要拿它请用户确认。确认期间，标题、收藏、关联作品、创作者或来源有变化，都会抛出 `MediaConflictException`，不移除。这些关系在普通保存时会保留，移除时却会一起删掉，所以要单独核对。
+
+保存、翻译、读取磁盘和对话框都要等待。等待期间用户可能已经打开另一部作品，或者去了别的目录，回来后先核对还是不是原来那次操作，再写入界面或返回结果。
 
 跨类型转换使用 `BeginConversionAsync(edit)` 加载选项，调用 `Preview(categoryId, authorId)` 展示将移除的资料。需要选择作者时等待用户选择。有损失时由界面单独确认，再将同一份预览传给 `ConfirmConversionAsync(preview)`，后续编辑使用返回的新草稿。具体规则见[转换流程](../architecture/media-identification-flow.md#已入库媒体的类型转换)。
 
