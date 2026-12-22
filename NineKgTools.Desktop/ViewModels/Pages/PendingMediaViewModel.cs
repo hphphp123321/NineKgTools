@@ -202,7 +202,8 @@ public partial class PendingMediaViewModel : PageViewModelBase
                 row.PropertyChanged -= RowChanged;
             PendingIdentifyItems = new(inbox.Unidentified.Select(source => new PendingMediaItemViewModel(source)
             {
-                IsRetrying = _retrying.Contains(source.Id), SizeText = sizes.GetValueOrDefault(source.FullPath)
+                IsRetrying = _retrying.Contains(source.Id),
+                SizeText = sizes.GetValueOrDefault(source.FullPath)
             }));
             PendingDatabaseItems = new(inbox.Drafts.Select(draft =>
                 new PendingMediaItemViewModel(draft, inbox.TakenTitles.Contains(draft.Preview.Title))));

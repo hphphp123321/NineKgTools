@@ -14,7 +14,8 @@ internal static class JsonColumns
     // 库里保留可读的中日文，不转成 \uXXXX。
     private static readonly JsonSerializerOptions Options = new()
     {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
     public static string Write(IEnumerable<string> values) => JsonSerializer.Serialize(values, Options);

@@ -75,7 +75,10 @@ public partial class PendingMediaPreviewDialog : UserControl
         view.Details.DataContext = new PendingMediaPreviewDialogContext(media, media.Source);
         return new FAContentDialog
         {
-            Title = "已入库", Content = view, CloseButtonText = "关闭", DefaultButton = FAContentDialogButton.Close
+            Title = "已入库",
+            Content = view,
+            CloseButtonText = "关闭",
+            DefaultButton = FAContentDialogButton.Close
         }.ShowInAsync(owner);
     }
 }

@@ -20,7 +20,8 @@ public class WorkMatchTests : WebTest
 {
     private readonly ExampleSite _site = new()
     {
-        Works = { ["EX-1"] = "月下旅馆", ["EX-2"] = "月下旅馆 II", ["EX-3"] = "月下旅馆 特别篇" }, Unlisted = { "EX-1" }
+        Works = { ["EX-1"] = "月下旅馆", ["EX-2"] = "月下旅馆 II", ["EX-3"] = "月下旅馆 特别篇" },
+        Unlisted = { "EX-1" }
     };
 
     private ScopedOperation<FilesService> Files => Services.GetRequiredService<ScopedOperation<FilesService>>();

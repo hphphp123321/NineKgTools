@@ -63,7 +63,8 @@ public class WorkMatchTests : LibraryFixture
 
     private Task<TaskResult> RunAsync(string path) => Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(
         new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), path,
-            new IdentificationOptions { AutoAddToDatabase = true }) { IsDiscovery = true });
+            new IdentificationOptions { AutoAddToDatabase = true })
+        { IsDiscovery = true });
 
     [Theory]
     [InlineData(WorkMatchKind.SimilarTitle, false)]

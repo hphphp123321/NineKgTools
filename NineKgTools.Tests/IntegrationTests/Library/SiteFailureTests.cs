@@ -63,7 +63,7 @@ public class SiteFailureTests : LibraryFixture
 
     private Task<TaskResult> RunAsync(string path, bool routine = false) => Tasks.ExecuteTaskImmediatelyAsync(
         new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), path, new IdentificationOptions())
-            { IsDiscovery = true, SkipKnownUnmatched = routine });
+        { IsDiscovery = true, SkipKnownUnmatched = routine });
 
     public static TheoryData<Exception, SiteProblem, string> Reasons => new()
     {

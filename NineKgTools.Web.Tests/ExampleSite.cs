@@ -36,8 +36,12 @@ internal sealed class ExampleSite : IWebsite
         var category = StaticCategories.OtherAudio;
         var work = new WorkMetadata(Definition.Name, id, title, new WorkDetails.Audio([], [], [], [], []))
         {
-            CategoryId = category.Id, CategoryName = category.Name, Category = category.TopCategory,
-            Summary = $"{title}的简介", Description = "", Links = [new($"https://example.invalid/work/{id}")]
+            CategoryId = category.Id,
+            CategoryName = category.Name,
+            Category = category.TopCategory,
+            Summary = $"{title}的简介",
+            Description = "",
+            Links = [new($"https://example.invalid/work/{id}")]
         };
         return new WebsiteResult(work, query.ExternalId != null ? WorkMatch.ById(Definition.Name, id)
             : new WorkMatch(Definition.Name, id, title == query.Name ? WorkMatchKind.SameTitle : WorkMatchKind.SimilarTitle, found[0].Score, [.. found]));

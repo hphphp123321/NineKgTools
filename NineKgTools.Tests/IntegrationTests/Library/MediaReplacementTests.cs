@@ -37,16 +37,24 @@ public class MediaReplacementTests : LibraryFixture
 
     private static WorkMetadata Sequel => AudioWork("月下旅馆 II", "2") with
     {
-        Details = new WorkDetails.Audio([Person("旧作者")], [Person("旧配音")], [], [], []), Summary = "续作的简介", Description = "<p>续作的描述</p>",
-        Circle = new WorkCircle("旧社团", [], null, null, null), AliasTitles = ["Inn 2"], Rating = 4, ReleaseDate = new DateTime(2024, 5, 1),
-        Links = [new("https://shop.invalid/work/2")], Poster = new WorkImage("", new("https://images.invalid/2.jpg"), null, null, 0, 0),
+        Details = new WorkDetails.Audio([Person("旧作者")], [Person("旧配音")], [], [], []),
+        Summary = "续作的简介",
+        Description = "<p>续作的描述</p>",
+        Circle = new WorkCircle("旧社团", [], null, null, null),
+        AliasTitles = ["Inn 2"],
+        Rating = 4,
+        ReleaseDate = new DateTime(2024, 5, 1),
+        Links = [new("https://shop.invalid/work/2")],
+        Poster = new WorkImage("", new("https://images.invalid/2.jpg"), null, null, 0, 0),
         Pictures = [new WorkImage("", new("https://images.invalid/2-1.jpg"), null, null, 0, 0)]
     };
 
     private static WorkMetadata Original => AudioWork("月下旅馆", "1") with
     {
-        Details = new WorkDetails.Audio([Person("新作者")], [], [], [Person("新插画")], []), Summary = "本作的简介",
-        Circle = new WorkCircle("新社团", [], null, null, null), Links = [new("https://shop.invalid/work/1")],
+        Details = new WorkDetails.Audio([Person("新作者")], [], [], [Person("新插画")], []),
+        Summary = "本作的简介",
+        Circle = new WorkCircle("新社团", [], null, null, null),
+        Links = [new("https://shop.invalid/work/1")],
         Poster = new WorkImage("", new("https://images.invalid/1.jpg"), null, null, 0, 0)
     };
 

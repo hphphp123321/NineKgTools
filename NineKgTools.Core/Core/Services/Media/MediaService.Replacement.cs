@@ -68,13 +68,17 @@ public partial class MediaService
     // 只比较会被覆盖的内容，以及这条记录还是不是原来的来源。收藏、相关作品和入口在替换后保留，期间改动不影响。
     private string ReadReplacementVersion(MediaBase media) => JsonSerializer.Serialize(new
     {
-        Type = media.GetType().Name, Details = MediaEdit.Snapshot(_dbContext.Entry(media)),
-        Creators = media.Creators.Select(c => c.Id).Order(), Source = media.Source == null ? null : new { media.Source.Id, media.Source.FullPath }
+        Type = media.GetType().Name,
+        Details = MediaEdit.Snapshot(_dbContext.Entry(media)),
+        Creators = media.Creators.Select(c => c.Id).Order(),
+        Source = media.Source == null ? null : new { media.Source.Id, media.Source.FullPath }
     });
 
     private async Task<string> ReadKeptDataAsync(MediaBase media, CancellationToken ct) => JsonSerializer.Serialize(new
     {
-        Source = media.Source?.Copy(), media.StoreDate, media.LastOpenDate,
+        Source = media.Source?.Copy(),
+        media.StoreDate,
+        media.LastOpenDate,
         Related = media.RelatedMedias.Select(m => m.Id).Order(),
         RelatedFrom = await ReadIncomingRelationsAsync(media.Id, ct),
         Favorites = await _dbContext.MediaFavorites.AsNoTracking().Where(f => f.MediaBaseId == media.Id)

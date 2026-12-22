@@ -47,7 +47,8 @@ public partial class DesktopLifetimeTests
             services.RemoveAll<IWebsite>();
             services.AddSingleton<IWebsite>(new ExampleSite
             {
-                Works = { ["EX-1"] = "月下旅馆", ["EX-2"] = "月下旅馆 II", ["EX-3"] = "月下旅馆 特别篇" }, Unlisted = { "EX-1" }
+                Works = { ["EX-1"] = "月下旅馆", ["EX-2"] = "月下旅馆 II", ["EX-3"] = "月下旅馆 特别篇" },
+                Unlisted = { "EX-1" }
             });
         });
 
