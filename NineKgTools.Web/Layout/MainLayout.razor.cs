@@ -223,6 +223,7 @@ public partial class MainLayout : LayoutComponentBase, IDisposable
         Error = "#ff4466",
         LinesDefault = "#2a293a",
         TableLines = "#2a293a",
+        TableStriped = "#ffffff0a", // 默认的条纹太亮，上面的灰字和按钮看不清
         Divider = "#232233",
         OverlayLight = "#1c1c2e80",
         Black = "#0a0a14",
@@ -258,6 +259,7 @@ public partial class MainLayout : LayoutComponentBase, IDisposable
         Error = "#ff4466",
         LinesDefault = "#2a293a",
         TableLines = "#2a293a",
+        TableStriped = "#ffffff0a", // 默认的条纹太亮，上面的灰字和按钮看不清
         Divider = "#232233",
         OverlayLight = "#1c1c2e80",
         Black = "#0a0a14",

@@ -154,6 +154,13 @@ public class PendingInboxTests : LibraryFixture
             // 不管哪种情况，两边都原样保留，改了标题才会存成另一部。
             Assert.Equal(original.Source.FullPath, await Database.RunAsync(db => db.Medias.Select(m => m.Source!.FullPath).SingleAsync()));
             draft = Assert.Single((await LoadAsync()).Drafts);
+            if (state == "offline")
+            {
+                // 恢复连接后看到的是真实状态：原来那份还在，这一份仍然等用户核对。
+                await File.WriteAllTextAsync(original.Source.FullPath, "test");
+                Assert.Contains("它的文件还在原位置", Assert.Single((await Batch.ApproveAsync([draft])).Items).Message);
+                draft = Assert.Single((await LoadAsync()).Drafts);
+            }
             draft.Preview.Title = "同名作品（另一份）";
             Assert.Equal(1, (await Batch.ApproveAsync([draft])).Succeeded);
             Assert.Equal(2, await Database.RunAsync(db => db.Medias.CountAsync()));

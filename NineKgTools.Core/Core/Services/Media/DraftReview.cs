@@ -1,0 +1,165 @@
+using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Source;
+using Serilog;
+
+namespace NineKgTools.Core.Services.Media;
+
+/// <summary>
+/// 用户核对一条识别结果的过程：改选候选、对照库里的同名作品、改标题、确认入库。Web 和桌面端共用，界面只负责展示。
+/// 确认之前只换预览，已经保存的待入库结果不变。
+/// </summary>
+public sealed class DraftReview
+{
+    private readonly ScopedOperation<FilesService> _files;
+    private readonly ScopedOperation<MediaService> _media;
+    private readonly ScopedOperation<SourceService> _sources;
+    private LibraryConflict? _sameTitle;
+
+    public DraftReview(MediaDraft draft, ScopedOperation<FilesService> files, ScopedOperation<MediaService> media,
+        ScopedOperation<SourceService> sources)
+    {
+        (_files, _media, _sources) = (files, media, sources);
+        Candidates = draft.Match is { Candidates: { IsDefaultOrEmpty: false } candidates } ? candidates : [];
+        Draft = draft;
+        IsRefresh = draft.OriginalTitle != null;
+        Title = draft.Preview.Title;
+    }
+
+    /// <summary>内容有变化，界面需要刷新。在发起操作的线程上触发。</summary>
+    public event Action? Changed;
+
+    public MediaDraft Draft { get; private set; }
+    public MediaBase Work => Draft.Preview;
+
+    /// <summary>来源已经入库，确认后只补上空着的资料。</summary>
+    public bool IsRefresh { get; private set; }
+
+    /// <summary>入库标题，用户可以修改。</summary>
+    public string Title { get; set; }
+
+    /// <summary>可以改选的作品，包括当前这一部。</summary>
+    public IReadOnlyList<WorkCandidate> Candidates { get; private set; }
+    public WorkCandidate? Selected => Draft.Match is { Id: { } id } match
+        ? new WorkCandidate(match.Site, id, match.Title ?? "", null, match.Score) : null;
+
+    /// <summary>库里和入库标题同名的作品。标题改掉之后不再算冲突。更新已有记录不会新增一份，不检查。</summary>
+    public LibraryConflict? Conflict => _sameTitle != null && Title.Trim() == _sameTitle.Title ? _sameTitle : null;
+    /// <summary>同名作品登记的位置现在的状态，检查出来之前为空。</summary>
+    public SourceLocation? ConflictLocation { get; private set; }
+
+    /// <summary>上一步没有成功的原因，可以直接展示。</summary>
+    public string? Error { get; set; }
+    /// <summary>正在读取改选的作品。</summary>
+    public bool IsLoading { get; private set; }
+    public bool IsSaving { get; private set; }
+    public bool IsBusy => IsLoading || IsSaving;
+
+    /// <summary>
+    /// 原位置上找不到文件时，入库会核对是不是原来那份被移动了，能确认就让原记录跟过来，所以仍然可以试。
+    /// </summary>
+    public bool CanImport => !IsBusy && !string.IsNullOrWhiteSpace(Title) &&
+        (Conflict == null || ConflictLocation == SourceLocation.Missing);
+
+    /// <summary>重新查找库里的同名作品，并检查它的原位置。</summary>
+    public async Task CheckTitleAsync(CancellationToken ct = default)
+    {
+        (_sameTitle, ConflictLocation) = (null, null);
+        Changed?.Invoke();
+        if (IsRefresh || string.IsNullOrWhiteSpace(Title)) return;
+        try
+        {
+            var draft = Draft;
+            var found = await _media.RunAsync(service => service.FindTitleConflictAsync(Title.Trim(), ct: ct));
+            if (draft != Draft || found == null) return;
+            _sameTitle = found;
+            Changed?.Invoke();
+            // 原位置可能在很久没有答复的网络盘上，先让用户看到同名作品。
+            var location = found.Path == null
+                ? SourceLocation.Present : await _sources.RunAsync(service => service.CheckLocationAsync(found.Path, ct));
+            if (found == _sameTitle) ConflictLocation = location;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // 只是提前提醒，入库时还会再核对一次。
+            Log.Warning(ex, "检查同名作品时出错");
+            _sameTitle = null;
+        }
+        catch (Exception) when (ct.IsCancellationRequested) { }
+        finally
+        {
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>改选另一部作品，读取它的资料作为新的预览。</summary>
+    public async Task ChooseAsync(WorkCandidate work, CancellationToken ct = default)
+    {
+        if (IsBusy) return;
+        IsLoading = true;
+        Error = null;
+        Changed?.Invoke();
+        try
+        {
+            var found = await _files.RunAsync(service => service.IdentifyForPreviewAsync(Draft.Source.FullPath,
+                IdentificationOptions.CreateManual(work.Site, work.Id), null, ct, Draft.Source));
+            if (found.Draft == null)
+            {
+                Error = found.FailureMessage ?? "没有读到这部作品的资料，请换一个候选。";
+                return;
+            }
+            Draft = found.Draft;
+            IsRefresh = Draft.OriginalTitle != null;
+            Title = Work.Title;
+            if (!Candidates.Any(c => c.Site == work.Site && c.Id == work.Id))
+                Candidates = [work with { Title = Draft.Match?.Title ?? work.Title }, .. Candidates];
+            IsLoading = false;
+            await CheckTitleAsync(ct);
+        }
+        catch (Exception) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (ex is not MediaConflictException) Log.Error(ex, "读取候选作品失败: {Site} {Id}", work.Site, work.Id);
+            Error = ex is MediaConflictException ? ex.Message : "没有读到这部作品的资料，请稍后重试。";
+        }
+        finally
+        {
+            IsLoading = false;
+            Changed?.Invoke();
+        }
+    }
+
+    /// <param name="commit">实际写入的一步。桌面端要在退出前等它写完，所以由界面给出。</param>
+    /// <returns>是否已经入库。没有成功时 <see cref="Error"/> 是原因，草稿可以继续使用。</returns>
+    public async Task<bool> ImportAsync(Func<MediaDraft, Task> commit, CancellationToken ct = default)
+    {
+        if (!CanImport) return false;
+        IsSaving = true;
+        Error = null;
+        Changed?.Invoke();
+        var original = Work.Title;
+        try
+        {
+            Work.Title = Title.Trim();
+            await commit(Draft);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Work.Title = original;
+            IsSaving = false;
+            if (ex is not MediaConflictException) Log.Error(ex, "入库失败: {Path}", Draft.Source.FullPath);
+            if (ex is MediaConflictException { Existing: not null }) await CheckTitleAsync(ct);
+            // 同名作品的情况单独展示，这里不重复一遍。
+            Error = Conflict != null ? "没有入库：库里已有同名作品，请看下面的说明。"
+                : ex is MediaConflictException ? ex.Message : "没有入库成功，请稍后重试。";
+            return false;
+        }
+        finally
+        {
+            IsSaving = false;
+            Changed?.Invoke();
+        }
+    }
+}

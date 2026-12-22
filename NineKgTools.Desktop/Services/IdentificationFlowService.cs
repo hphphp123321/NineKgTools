@@ -1,33 +1,28 @@
-using NineKgTools.Core.Services;
-using NineKgTools.Core.Services.Media;
-using System;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
+using Avalonia;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks.Diagnostics;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.Progress;
 using NineKgTools.Core.Services.Websites;
+using NineKgTools.Desktop.ViewModels.Components;
+using NineKgTools.Desktop.ViewModels.Dialogs;
 using NineKgTools.Desktop.Views.Dialogs;
 using Serilog;
 
 namespace NineKgTools.Desktop.Services;
 
 /// <summary>
-/// 桌面端"交互式识别"共享流程：选项对话框（A）→ 进度+诊断对话框（B）→ 预览/入库对话框（C）。
+/// 桌面端"交互式识别"共享流程：选项或查找作品（A）→ 进度+诊断（B）→ 核对后入库，或整体替换已入库的记录（C）。
 ///
-/// 与 Web 端 <c>UnknownPage.HandleIdentifyMediaAsync</c> / <c>SourceDetailPage.HandleReidentifyAsync</c>
-/// 行为对齐：调 <see cref="FilesService.IdentifyForPreviewAsync"/> 同步等结果（不是 fire-and-forget Hangfire 队列）；
-/// 识别期间通过 <see cref="IdentificationDiagnosticsContext"/> 自开作用域采集诊断，实时反馈到 B 对话框。
-///
-/// 调用方：
-/// - <c>MediaDetailViewModel.ReidentifyAsync</c>（媒体详情窗右栏"重新识别"）
-/// - <c>PendingMediaViewModel.IdentifyAsync</c>（待识别 Tab"识别"行操作）
-/// - <c>PendingMediaViewModel.ReidentifyAsync</c>（待入库 Tab"重新识别"行操作）
+/// 与 Web 端 <c>IdentificationDialogService</c> 行为一致：调 <see cref="FilesService.IdentifyForPreviewAsync"/> 同步等结果
+/// （不是 fire-and-forget Hangfire 队列）；识别期间通过 <see cref="IdentificationDiagnosticsContext"/> 自开作用域采集诊断，
+/// 实时反馈到 B 对话框。待处理页和媒体详情窗共用。
 /// </summary>
 public class IdentificationFlowService
 {
@@ -35,18 +30,93 @@ public class IdentificationFlowService
     private readonly DesktopMediaWriter _writer;
     private readonly ScopedOperation<FilesService> _filesService;
     private readonly ScopedOperation<WebsiteService> _websiteService;
+    private readonly ScopedOperation<MediaService> _mediaService;
+    private readonly ScopedOperation<SourceService> _sourceService;
+    private readonly WindowManager _windows;
 
-    public IdentificationFlowService(Config config, DesktopMediaWriter writer, ScopedOperation<FilesService> filesService, ScopedOperation<WebsiteService> websiteService)
+    public IdentificationFlowService(Config config, DesktopMediaWriter writer, ScopedOperation<FilesService> filesService,
+        ScopedOperation<WebsiteService> websiteService, ScopedOperation<MediaService> mediaService,
+        ScopedOperation<SourceService> sourceService, WindowManager windows)
     {
         _config = config;
         _writer = writer;
         _filesService = filesService;
         _websiteService = websiteService;
+        _mediaService = mediaService;
+        _sourceService = sourceService;
+        _windows = windows;
+    }
+
+    /// <summary>用户自己指出是哪一部作品：按名称查找，或者给出编号、作品页地址。</summary>
+    /// <param name="replace">把已入库的记录整个换成选中的作品，否则核对后入库。</param>
+    public async Task<IdentificationFlowResult> RematchAsync(Visual? owner, MediaSource source, bool replace = false)
+    {
+        using var search = new WorkSearchViewModel(_websiteService, source);
+        if (await WorkPickerDialog.ShowAsync(owner, search) is not { } work) return IdentificationFlowResult.Canceled;
+        return await IdentifyAsync(owner, source.FullPath, IdentificationOptions.CreateManual(work.Site, work.Id), source, replace);
+    }
+
+    /// <summary>核对一条识别结果，由用户决定入库、改选还是以后再说。</summary>
+    public async Task<IdentificationFlowResult> ReviewAsync(Visual? owner, MediaDraft draft)
+    {
+        using var review = new DraftReviewViewModel(new DraftReview(draft, _filesService, _mediaService, _sourceService),
+            new WorkSearchViewModel(_websiteService, draft.Source));
+        review.OpenRequested += id => _windows.OpenMediaDetail(id);
+        switch (await PendingMediaPreviewDialog.ReviewAsync(owner, review, _writer.CommitAsync))
+        {
+            case ReviewAnswer.Imported:
+                Log.Information("核对后入库：{Title} ({Path})", review.Review.Work.Title, draft.Source.FullPath);
+                return IdentificationFlowResult.Imported;
+            case ReviewAnswer.Replace:
+                return await ReplaceAsync(owner, review.Review.Draft);
+            default:
+                return IdentificationFlowResult.UserDeclined;
+        }
+    }
+
+    /// <summary>不打开预览，直接入库。遇到同名作品时改为核对，让用户对照两边再决定。</summary>
+    public async Task<IdentificationFlowResult> ImportAsync(Visual? owner, MediaDraft draft)
+    {
+        try
+        {
+            await _writer.CommitAsync(draft);
+            return IdentificationFlowResult.Imported;
+        }
+        catch (MediaConflictException ex) when (ex.Existing != null)
+        {
+            return await ReviewAsync(owner, draft);
+        }
+        catch (Exception ex)
+        {
+            return await FailAsync(owner, "未能入库", ex, draft.Source.FullPath);
+        }
+    }
+
+    /// <summary>把已入库的记录整个换成草稿里的这部作品。替换前列出会失去的内容。</summary>
+    private async Task<IdentificationFlowResult> ReplaceAsync(Visual? owner, MediaDraft draft)
+    {
+        try
+        {
+            var replacement = await _mediaService.BeginReplacementAsync(draft);
+            return await MediaReplacementDialog.ShowAsync(owner, replacement, _writer.ConfirmReplacementAsync)
+                ? IdentificationFlowResult.Imported : IdentificationFlowResult.UserDeclined;
+        }
+        catch (Exception ex)
+        {
+            return await FailAsync(owner, "未能替换", ex, draft.Source.FullPath);
+        }
+    }
+
+    private static async Task<IdentificationFlowResult> FailAsync(Visual? owner, string title, Exception ex, string path)
+    {
+        if (ex is not MediaConflictException) Log.Error(ex, "{Title}: {Path}", title, path);
+        await NineKgConfirmDialog.ShowAsync(owner, title, ex is MediaConflictException ? ex.Message : "请稍后重试。",
+            confirmText: "知道了", cancelText: "");
+        return IdentificationFlowResult.Failed;
     }
 
     /// <summary>
-    /// 跑一次完整流程。返回 <see cref="IdentificationFlowResult"/> 让调用方按结果刷新 UI。
-    /// 错误均已 Log，UI 侧脱敏文案由调用方决定（通常 Serilog 已足够）。
+    /// 按识别选项跑一次完整流程。返回 <see cref="IdentificationFlowResult"/> 让调用方按结果刷新 UI。
     /// </summary>
     public async Task<IdentificationFlowResult> RunInteractiveAsync(string path, IdentificationFlowKind kind,
         MediaSource? expectedSource = null)
@@ -89,6 +159,12 @@ public class IdentificationFlowService
             return IdentificationFlowResult.Canceled;
         }
 
+        return await IdentifyAsync(null, path, options, expectedSource, replace: false);
+    }
+
+    private async Task<IdentificationFlowResult> IdentifyAsync(Visual? owner, string path, IdentificationOptions options,
+        MediaSource? expectedSource, bool replace)
+    {
         // ============= 步骤 2：进度 + 诊断对话框，并跑识别 =============
         var diagnostics = new IdentificationDiagnostics
         {
@@ -101,7 +177,7 @@ public class IdentificationFlowService
         diagnostics.Reporter = reporter; // 让深处 Search 类能写日志（即使桌面端非 SingleSourceIdentificationTask）
 
         using var cts = new CancellationTokenSource();
-        var handle = IdentificationProgressDialog.Show(reporter, diagnostics, onCancelRequested: () =>
+        var handle = IdentificationProgressDialog.Show(owner, reporter, diagnostics, onCancelRequested: () =>
         {
             try { cts.Cancel(); }
             catch (Exception ex) { Log.Warning(ex, "取消识别请求异常：{Path}", path); }
@@ -147,45 +223,17 @@ public class IdentificationFlowService
         if (preview == null || media == null || identifyError != null)
         {
             var message = preview?.FailureMessage ?? "识别失败，请稍后重试。";
-            await NineKgConfirmDialog.ShowAsync(null, "未能识别", message, confirmText: "知道了", cancelText: "");
+            await NineKgConfirmDialog.ShowAsync(owner, "未能识别", message, confirmText: "知道了", cancelText: "");
             return preview?.Outcome is IdentificationOutcome.NoMatch
                 ? IdentificationFlowResult.NoMatch : IdentificationFlowResult.Failed;
         }
 
-        // ============= 步骤 3：预览 + 用户确认入库 =============
-        bool approve;
-        try
-        {
-            approve = await PendingMediaPreviewDialog.ShowAsync(media, media.Source, preview.Draft?.RefreshNotice,
-                preview.Draft?.SuggestedTitle);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "识别结果预览对话框异常：{Path}", path);
-            return IdentificationFlowResult.Failed;
-        }
-
-        if (preview.Draft == null) return IdentificationFlowResult.Existing;
-        if (!approve)
-        {
-            // 用户在预览界面取消——与 Web 行为一致：识别结果丢弃，不保留 Pending（Web 也是这样）
-            Log.Information("用户取消入库：{Path}", path);
-            return IdentificationFlowResult.UserDeclined;
-        }
-
-        try
-        {
-            await _writer.CommitAsync(preview.Draft);
-            Log.Information("交互式识别入库成功：{Title} ({Path})", media.Title, path);
-            return IdentificationFlowResult.Imported;
-        }
-        catch (Exception ex)
-        {
-            if (ex is MediaConflictException)
-                await NineKgConfirmDialog.ShowAsync(null, "未能入库", ex.Message, confirmText: "知道了", cancelText: "");
-            Log.Error(ex, "交互式识别入库失败：{Path}", path);
-            return IdentificationFlowResult.Failed;
-        }
+        // ============= 步骤 3：核对后入库，或者整体替换 =============
+        // 取消核对时丢弃这次的结果，原来的待入库记录不变（与 Web 一致）。
+        if (preview.Draft is { } draft)
+            return replace ? await ReplaceAsync(owner, draft) : await ReviewAsync(owner, draft);
+        await PendingMediaPreviewDialog.ShowExistingAsync(owner, media);
+        return IdentificationFlowResult.Existing;
     }
 
     private static string TryGetPossibleTopCategory(string path)
@@ -228,6 +276,6 @@ public enum IdentificationFlowResult
     /// <summary>已查阅正式媒体，无需提交</summary>
     Existing,
 
-    /// <summary>识别成功且用户确认入库——调用方应刷新列表</summary>
+    /// <summary>用户确认后已经入库、补全或替换——调用方应刷新</summary>
     Imported,
 }

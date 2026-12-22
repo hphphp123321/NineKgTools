@@ -1,4 +1,5 @@
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Media;
 using MudBlazor;
 
 namespace NineKgTools.Utils;
@@ -29,5 +30,11 @@ public static class MediaUIHelper
         TopCategory.Game => Icons.Material.Filled.VideogameAsset,
         _ => Icons.Material.Filled.Category
     };
-    
-} 
+
+    /// <summary>
+    /// 能不能展示这张图片。图片接口在缺图时会去站点下载，“仅缓存”的预览只展示本地已有的
+    /// </summary>
+    public static bool CanPreview(this MediaBase media, Image image) => !media.CacheOnly ||
+        (image.Id > 0 && !string.IsNullOrEmpty(image.Name) &&
+         (image.Content is { Length: > 0 } || image.File?.Exists == true));
+}

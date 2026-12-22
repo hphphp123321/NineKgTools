@@ -236,6 +236,16 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
     }
 
     /// <summary>
+    /// 自己指出是哪一部作品。已入库的来源整个换掉，其余的核对后入库
+    /// </summary>
+    private async Task HandleRematchAsync()
+    {
+        if (_source is { } source && await IdentificationDialogs.RematchAsync(source,
+                source.InDatabase ? IdentificationGoal.Replace : IdentificationGoal.Import))
+            await LoadSourceAsync();
+    }
+
+    /// <summary>
     /// 获取类型图标
     /// </summary>
     private string GetCategoryIcon(TopCategory category) => category switch

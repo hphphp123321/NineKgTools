@@ -1198,8 +1198,8 @@
                                            Opacity="0.85" />
                             </StackPanel>
 
-                            <!-- 文件操作：等宽两个按钮，浏览/编辑态都可点（不修改 _media，无需进编辑模式）-->
-                            <Grid ColumnDefinitions="*,6,*">
+                            <!-- 文件操作：等宽两个按钮。识别完成后会重新读取资料，编辑时不可用，以免丢掉还没保存的内容 -->
+                            <Grid ColumnDefinitions="*,6,*" RowDefinitions="Auto,6,Auto">
                                 <Button Grid.Column="0"
                                         Command="{Binding OpenInExplorerCommand}"
                                         HorizontalAlignment="Stretch"
@@ -1213,13 +1213,26 @@
                                 </Button>
                                 <Button Grid.Column="2"
                                         Command="{Binding ReidentifyCommand}"
+                                        IsEnabled="{Binding !IsEditMode}"
                                         HorizontalAlignment="Stretch"
                                         HorizontalContentAlignment="Center"
                                         Padding="8,4"
-                                        ToolTip.Tip="重新识别（弹选项对话框 + 实时诊断）">
+                                        ToolTip.Tip="按识别选项重新查询，只补上空着的资料">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
                                         <PathIcon Data="{StaticResource IconRefresh}" Width="13" Height="13" />
                                         <TextBlock Text="重新识别" FontSize="11" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Grid.Row="2" Grid.ColumnSpan="3"
+                                        Command="{Binding ReplaceWorkCommand}" CommandParameter="{Binding $self}"
+                                        IsEnabled="{Binding !IsEditMode}"
+                                        HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Center"
+                                        Padding="8,4"
+                                        ToolTip.Tip="认错了作品时用：标题、简介、封面等资料整个换掉，来源、收藏和相关作品保留">
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <PathIcon Data="{StaticResource IconSearch}" Width="13" Height="13" />
+                                        <TextBlock Text="换成另一部作品" FontSize="11" />
                                     </StackPanel>
                                 </Button>
                             </Grid>

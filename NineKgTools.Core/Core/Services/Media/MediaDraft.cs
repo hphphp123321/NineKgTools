@@ -37,8 +37,8 @@ public sealed class MediaDraft
             var fields = MediaRefresh.Present(Preview) & ~present;
             var changes = fields == RefreshFields.None ? "没有其他空缺可补齐。" :
                 $"将补齐{string.Join("、", MediaRefresh.Describe(fields))}中仍为空的项目。";
-            return $"当前标题“{OriginalTitle}”，识别标题“{SuggestedTitle}”。确认后使用下方标题。" +
-                   changes + "收藏、关联和入口文件保持不变。";
+            return $"当前标题“{OriginalTitle}”，识别标题“{SuggestedTitle}”。“更新资料”只补空缺：{changes}" +
+                   "已经填写的内容、收藏、关联和入口文件保持不变。原来认错了作品时，请用“换成这部作品”。";
         }
     }
 

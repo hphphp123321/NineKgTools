@@ -1,0 +1,55 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:media="using:NineKgTools.Core.Services.Media"
+             x:Class="NineKgTools.Desktop.Views.Dialogs.MediaReplacementDialog"
+             MinWidth="480" MaxWidth="640">
+    <UserControl.Resources>
+        <DataTemplate x:Key="FieldTemplate" x:DataType="media:ReplacedField">
+            <Grid ColumnDefinitions="72,12,*" Margin="0,6,0,0">
+                <TextBlock Text="{Binding Name}" Opacity="0.7" TextWrapping="Wrap" />
+                <StackPanel Grid.Column="2" Spacing="2">
+                    <TextBlock Text="{Binding Before}" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding After, StringFormat='→ {0}'}" Opacity="0.7" TextWrapping="Wrap" />
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <!-- 先说清会失去什么、留下什么，再动手 -->
+    <ScrollViewer MaxHeight="520" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="12" Margin="0,0,12,0">
+            <Border x:Name="FailurePart" IsVisible="False" Padding="12,8" CornerRadius="6"
+                    Background="{DynamicResource SystemFillColorCriticalBackgroundBrush}">
+                <TextBlock x:Name="Failure" TextWrapping="Wrap" />
+            </Border>
+            <TextBlock x:Name="Heading" TextWrapping="Wrap" />
+            <TextBlock Text="来源、入口文件、收藏、相关作品和入库日期保持不变。" Opacity="0.7" TextWrapping="Wrap" />
+            <Border Padding="12" CornerRadius="6" Background="{DynamicResource LayerFillColorAltBrush}">
+                <StackPanel Spacing="4">
+                    <TextBlock x:Name="WorkTitle" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock x:Name="WorkSource" FontSize="12" Opacity="0.7" TextWrapping="Wrap" />
+                    <TextBlock x:Name="WorkSummary" TextWrapping="Wrap" MaxLines="4" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+            </Border>
+            <StackPanel Spacing="4">
+                <TextBlock Text="替换后的标题" FontSize="12" Opacity="0.7" />
+                <TextBox x:Name="NewTitle" AutomationProperties.Name="替换后的标题" />
+            </StackPanel>
+            <Border x:Name="EditedPart" IsVisible="False" Padding="12" CornerRadius="6"
+                    Background="{DynamicResource SystemFillColorCautionBackgroundBrush}">
+                <StackPanel>
+                    <TextBlock x:Name="EditedHeading" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <ItemsControl x:Name="Edited" ItemTemplate="{StaticResource FieldTemplate}" />
+                </StackPanel>
+            </Border>
+            <Border x:Name="UnknownPart" IsVisible="False" Padding="12" CornerRadius="6"
+                    Background="{DynamicResource SystemFillColorCautionBackgroundBrush}">
+                <TextBlock Text="这部作品是较早的版本入库的，分不出哪些是你手工改过的。请逐项看一下，要保留的先复制出来。"
+                           TextWrapping="Wrap" />
+            </Border>
+            <Expander x:Name="OthersPart" IsVisible="False" HorizontalAlignment="Stretch">
+                <ItemsControl x:Name="Others" ItemTemplate="{StaticResource FieldTemplate}" />
+            </Expander>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

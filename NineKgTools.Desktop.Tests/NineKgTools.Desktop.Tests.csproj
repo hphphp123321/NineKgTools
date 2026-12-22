@@ -9,6 +9,7 @@
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" PrivateAssets="all" />
     <ProjectReference Include="../NineKgTools.Desktop/NineKgTools.Desktop.csproj" />
+    <Compile Include="../NineKgTools.Web.Tests/ExampleSite.cs" Link="ExampleSite.cs" />
     <None Include="../docs/assets/seed/demo.db" Link="seed/demo.db" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -85,7 +85,7 @@ public partial class DesktopLifetimeTests
             Assert.Equal(expected, preview.GetType());
             if (preview is AudioMedia audio) Assert.Equal("声优", Assert.Single(audio.VoiceActors!).Name);
             preview.Title = "确认后的作品";
-            await pending.ApproveDatabaseCommand.ExecuteAsync(item);
+            await pending.ImportCommand.ExecuteAsync(item);
             Assert.DoesNotContain(pending.PendingDatabaseItems, row => row.FullPath == path);
             Assert.True(preview.Id > 0);
             await root.GetRequiredService<ScopedOperation<FavoriteService>>()

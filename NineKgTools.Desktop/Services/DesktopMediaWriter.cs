@@ -17,6 +17,9 @@ public sealed class DesktopMediaWriter(DesktopShutdown shutdown, ScopedOperation
     public Task<MediaEdit> ConfirmConversionAsync(MediaConversionPreview preview) =>
         shutdown.SaveAsync(() => media.ConfirmConversionAsync(preview));
 
+    public Task<MediaEdit> ConfirmReplacementAsync(MediaReplacement replacement) =>
+        shutdown.SaveAsync(() => media.ConfirmReplacementAsync(replacement));
+
     public Task<PendingBatchResult> ApproveAsync(IEnumerable<MediaDraft> drafts) =>
         shutdown.SaveAsync(() => batches.ApproveAsync(drafts), result => result.Failed == 0);
 }

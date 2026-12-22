@@ -136,7 +136,7 @@ public partial class DesktopLifetimeTests(DesktopSession desktop) : IClassFixtur
 
                 var cancel = page.SecondaryBatchCommand.ExecuteAsync(window.Content);
                 var dialog = await WaitForDialogAsync(window, cancel, ct);
-                Assert.Equal("批量丢弃", dialog.PrimaryButtonText);
+                Assert.Equal("丢弃结果", dialog.PrimaryButtonText);
                 dialog.Hide();
                 await cancel.WaitAsync(ct);
                 Assert.Equal(2, page.SelectedCount);

@@ -29,6 +29,14 @@ public sealed record WorkMatch(string Site, string? Id, WorkMatchKind Kind, doub
     public bool IsCertain => Kind != WorkMatchKind.SimilarTitle;
 
     public static WorkMatch ById(string site, string? id) => new(site, id, WorkMatchKind.ById, 1, []);
+
+    /// <summary>站点和匹配依据，供用户核对。</summary>
+    public string Describe() => Kind switch
+    {
+        WorkMatchKind.ById => $"{Site} · 按编号{(string.IsNullOrEmpty(Id) ? "" : $" {Id} ")}找到",
+        WorkMatchKind.SameTitle => $"{Site} · 名称一致",
+        _ => $"{Site} · 匹配度 {Score * 100:0}% · 名称不完全一致"
+    };
 }
 
 /// <summary>站点搜索结果里的一部作品，还没有读取详情。</summary>
@@ -37,4 +45,7 @@ public sealed record WorkCandidate(string Site, string Id, string Title, string?
 {
     [JsonIgnore]
     public string DisplayTitle => string.IsNullOrWhiteSpace(AltTitle) || AltTitle == Title ? Title : $"{Title}（{AltTitle}）";
+
+    /// <summary>站点和匹配度。用户自己给出编号或作品页时没有匹配度可言。</summary>
+    public string Describe() => Score is > 0 and < 1 ? $"{Site} · 匹配度 {Score * 100:0}%" : Site;
 }

@@ -160,6 +160,12 @@ else
                                              Disabled="@(_deleteProcessing || _saveProcessing)"
                                              AnchorOrigin="Origin.BottomRight"
                                              TransformOrigin="Origin.TopRight">
+                                        @if (_media.Source != null)
+                                        {
+                                            <MudMenuItem Icon="@Icons.Material.Filled.SwapHoriz" OnClick="ReplaceWorkAsync">
+                                                换成另一部作品
+                                            </MudMenuItem>
+                                        }
                                         <MudMenuItem Icon="@Icons.Material.Filled.Delete"
                                                      IconColor="Color.Error"
                                                      OnClick="DeleteMedia">

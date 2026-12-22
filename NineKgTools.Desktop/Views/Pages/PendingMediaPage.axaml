@@ -34,7 +34,7 @@
                         <TextBlock Text="{Binding OutageText}" TextWrapping="Wrap" />
                     </StackPanel>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Button Content="全部重试" Command="{Binding RetryFailedCommand}" Theme="{DynamicResource AccentButtonTheme}" />
+                        <Button Content="全部重试" Command="{Binding RetryFailedCommand}" Classes="accent" />
                         <Button Content="设置代理" Command="{Binding OpenProxySettingsCommand}" />
                     </StackPanel>
                 </Grid>
@@ -55,7 +55,7 @@
                                                IsVisible="{Binding !Success}" />
                                     <TextBlock Text="成功" Foreground="{DynamicResource SystemFillColorSuccessBrush}"
                                                IsVisible="{Binding Success}" />
-                                    <TextBlock Text="{Binding SourceId, StringFormat='来源 #{0}'}" />
+                                    <TextBlock Text="{Binding Name}" />
                                 </StackPanel>
                                 <TextBlock Text="{Binding Message}" TextWrapping="Wrap" />
                                 <SelectableTextBlock Text="{Binding FullPath}" TextWrapping="Wrap" FontSize="12" Opacity="0.7" />
@@ -71,7 +71,7 @@
             <Button Content="{Binding SelectAllLabel}" Command="{Binding ToggleAllCommand}" />
             <TextBlock Text="{Binding SelectedCount, StringFormat='已选 {0} 项'}" VerticalAlignment="Center" />
             <Button Content="{Binding PrimaryAction}" Command="{Binding PrimaryBatchCommand}" CommandParameter="{Binding #PageRoot}"
-                    IsEnabled="{Binding HasSelection}" Theme="{DynamicResource AccentButtonTheme}" />
+                    IsEnabled="{Binding HasSelection}" Classes="accent" />
             <Button Content="{Binding SecondaryAction}" Command="{Binding SecondaryBatchCommand}" CommandParameter="{Binding #PageRoot}"
                     IsEnabled="{Binding HasSelection}" />
         </StackPanel>
@@ -148,14 +148,8 @@
 
                                             <!-- 主信息 -->
                                             <StackPanel Grid.Column="3" Spacing="2" VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding DisplayName}"
-                                                           FontWeight="SemiBold"
-                                                           TextTrimming="CharacterEllipsis" />
-                                                <TextBlock FontSize="12" Opacity="0.65">
-                                                    <Run Text="{Binding PathPreview}" />
-                                                    <Run Text=" · " />
-                                                    <Run Text="{Binding SizeText}" />
-                                                </TextBlock>
+                                                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding LocationText}" FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
                                                 <TextBlock Text="{Binding ReasonText}" FontSize="12" Opacity="0.65"
                                                            IsVisible="{Binding !IsOutage}" />
                                                 <TextBlock Text="{Binding ReasonText}" FontSize="12" TextWrapping="Wrap"
@@ -166,15 +160,31 @@
                                             <!-- 操作按钮组 -->
                                             <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="6"
                                                         VerticalAlignment="Center">
-                                                <Button Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).IdentifyCommand}"
-                                                        CommandParameter="{Binding}"
-                                                        Content="识别" />
-                                                <Button Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).ManualAddCommand}"
-                                                        CommandParameter="{Binding}"
-                                                        Content="手动添加" />
-                                                <Button Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).DiscardIdentifyCommand}"
-                                                        CommandParameter="{Binding}"
-                                                        Content="丢弃" />
+                                                <Button Content="重试" IsVisible="{Binding IsOutage}"
+                                                        Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).RetryCommand}" CommandParameter="{Binding}"
+                                                        AutomationProperties.Name="{Binding DisplayName, StringFormat='重试 {0}'}"
+                                                        Classes="accent" />
+                                                <Button Content="重新匹配" IsVisible="{Binding !IsOutage}"
+                                                        Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).RematchCommand}" CommandParameter="{Binding}"
+                                                        AutomationProperties.Name="{Binding DisplayName, StringFormat='重新匹配 {0}'}"
+                                                        Classes="accent" />
+                                                <Button Content="更多" AutomationProperties.Name="{Binding DisplayName, StringFormat='{}{0} 的更多操作'}">
+                                                    <Button.Flyout>
+                                                        <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                                            <MenuItem Header="重新匹配" IsVisible="{Binding IsOutage}"
+                                                                      Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).RematchCommand}" CommandParameter="{Binding}" />
+                                                            <MenuItem Header="加入识别队列" IsVisible="{Binding !IsOutage}"
+                                                                      Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).RetryCommand}" CommandParameter="{Binding}" />
+                                                            <MenuItem Header="按识别选项识别"
+                                                                      Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).IdentifyCommand}" CommandParameter="{Binding}" />
+                                                            <MenuItem Header="手动添加媒体"
+                                                                      Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).ManualAddCommand}" CommandParameter="{Binding}" />
+                                                            <Separator />
+                                                            <MenuItem Header="从列表移除"
+                                                                      Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).RemoveCommand}" CommandParameter="{Binding}" />
+                                                        </MenuFlyout>
+                                                    </Button.Flyout>
+                                                </Button>
                                             </StackPanel>
                                         </Grid>
                                     </Border>
@@ -218,7 +228,7 @@
                                        HorizontalAlignment="Center"
                                        FontSize="18"
                                        FontWeight="SemiBold" />
-                            <TextBlock Text="关闭&quot;自动入库&quot;后，识别完成的媒体会先停在这里供你审核。"
+                            <TextBlock Text="名称和文件名不完全一致的结果会先停在这里等你确认。关闭“自动入库”后，全部结果都会先到这里。"
                                        HorizontalAlignment="Center"
                                        TextAlignment="Center"
                                        Opacity="0.7"
@@ -251,43 +261,37 @@
                                             </Border>
 
                                             <StackPanel Grid.Column="3" Spacing="2" VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                                    <TextBlock Text="{Binding DisplayName}"
-                                                               FontSize="12"
-                                                               Opacity="0.6"
-                                                               TextTrimming="CharacterEllipsis"
-                                                               MaxWidth="240" />
-                                                    <TextBlock Text="→" Opacity="0.4" />
-                                                    <TextBlock Text="{Binding IdentifiedTitle}"
-                                                               FontWeight="SemiBold"
-                                                               TextTrimming="CharacterEllipsis" />
-                                                </StackPanel>
-                                                <StackPanel Orientation="Horizontal" Spacing="10">
-                                                    <TextBlock Text="{Binding IdentifiedRatingText}"
-                                                               FontSize="11"
-                                                               Foreground="{DynamicResource SystemFillColorAttentionBrush}"
-                                                               IsVisible="{Binding HasIdentifiedRating}" />
-                                                    <TextBlock Text="{Binding PathPreview}"
-                                                               FontSize="11"
-                                                               Opacity="0.55" />
-                                                </StackPanel>
+                                                <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding PathPreview}" FontSize="12" Opacity="0.65" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding IdentifiedText}" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding MatchText}" FontSize="12" Opacity="0.65" TextWrapping="Wrap"
+                                                           IsVisible="{Binding !NeedsCare}" />
+                                                <TextBlock Text="{Binding MatchText}" FontSize="12" TextWrapping="Wrap"
+                                                           Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                                           IsVisible="{Binding NeedsCare}" />
                                             </StackPanel>
 
                                             <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="6"
                                                         VerticalAlignment="Center">
-                                                <Button Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).PreviewDatabaseCommand}"
-                                                        CommandParameter="{Binding}"
-                                                        Content="预览" />
-                                                <Button Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).ApproveDatabaseCommand}"
-                                                        CommandParameter="{Binding}"
-                                                        Content="入库"
-                                                        Theme="{DynamicResource AccentButtonTheme}" />
-                                                <Button Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).ReidentifyCommand}"
-                                                        CommandParameter="{Binding}"
-                                                        Content="重新识别" />
-                                                <Button Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).DiscardDatabaseCommand}"
-                                                        CommandParameter="{Binding}"
-                                                        Content="丢弃" />
+                                                <Button Content="核对并入库"
+                                                        Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).ReviewCommand}" CommandParameter="{Binding}"
+                                                        AutomationProperties.Name="{Binding DisplayName, StringFormat='核对并入库 {0}'}"
+                                                        Classes="accent" />
+                                                <Button Content="更多" AutomationProperties.Name="{Binding DisplayName, StringFormat='{}{0} 的更多操作'}">
+                                                    <Button.Flyout>
+                                                        <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                                            <MenuItem Header="直接入库"
+                                                                      Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).ImportCommand}" CommandParameter="{Binding}" />
+                                                            <MenuItem Header="重新匹配"
+                                                                      Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).RematchCommand}" CommandParameter="{Binding}" />
+                                                            <MenuItem Header="按识别选项识别"
+                                                                      Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).IdentifyCommand}" CommandParameter="{Binding}" />
+                                                            <Separator />
+                                                            <MenuItem Header="丢弃识别结果"
+                                                                      Command="{Binding #PageRoot.((vm:PendingMediaViewModel)DataContext).DiscardCommand}" CommandParameter="{Binding}" />
+                                                        </MenuFlyout>
+                                                    </Button.Flyout>
+                                                </Button>
                                             </StackPanel>
                                         </Grid>
                                     </Border>

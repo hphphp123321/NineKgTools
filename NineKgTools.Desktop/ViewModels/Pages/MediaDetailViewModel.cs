@@ -8,6 +8,7 @@ using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Media.Audio;
 using NineKgTools.Core.Models.Media.Game;
 using NineKgTools.Core.Models.Media.Picture;
@@ -855,16 +856,20 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     }
 
     [RelayCommand]
-    private async Task ReidentifyAsync()
+    private Task ReidentifyAsync() => IdentifyAgainAsync(source =>
+        _identificationFlow.RunInteractiveAsync(source.FullPath, IdentificationFlowKind.Reidentify, source));
+
+    /// <summary>认错了作品时把资料整个换掉。来源、入口、收藏和相关作品保留。</summary>
+    [RelayCommand]
+    private Task ReplaceWorkAsync(Avalonia.Visual? owner) => IdentifyAgainAsync(source =>
+        _identificationFlow.RematchAsync(owner, source, replace: true));
+
+    private async Task IdentifyAgainAsync(Func<MediaSource, Task<IdentificationFlowResult>> run)
     {
-        if (string.IsNullOrEmpty(FilePath)) return;
-
-        var result = await _identificationFlow.RunInteractiveAsync(FilePath, IdentificationFlowKind.Reidentify, _media?.Source);
-
-        if (result == IdentificationFlowResult.Imported && _media != null)
-        {
-            await LoadAsync(_media.Id);
-        }
+        // 完成后会重新读取资料，编辑中的内容会丢，所以先保存或取消编辑。
+        if (_edit is not { Draft.Source: { } source } edit || IsEditMode || IsSaving || IsLoading) return;
+        if (await run(source) == IdentificationFlowResult.Imported && _edit == edit && !IsEditMode)
+            await LoadAsync(edit.Draft.Id);
     }
 
     // ========== 相关媒体（与 Web MediaPage 即时持久化语义一致） ==========

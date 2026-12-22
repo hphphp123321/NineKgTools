@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Game;
 using NineKgTools.Core.Models.Media.Picture;
@@ -19,6 +20,8 @@ public sealed class MediaReplacement
     public string CurrentTitle { get; }
     /// <summary>新作品的资料，只供核对。</summary>
     public MediaBase Work { get; }
+    /// <summary>新作品来自哪个站点，怎么找到的。</summary>
+    public WorkMatch? Match { get; }
     /// <summary>替换后的标题，默认用站点给出的。</summary>
     public string Title { get; set; }
     /// <summary>会被覆盖的内容，手工改过的排在前面。</summary>
@@ -33,6 +36,7 @@ public sealed class MediaReplacement
         CurrentTitle = current.Title;
         Work = MediaDraft.ForImport(draft.Preview);
         Work.Title = Title = draft.SuggestedTitle ?? draft.Preview.Title;
+        Match = draft.Match;
         Changes = MediaFields.Compare(current, Work);
         KnowsEdits = current.SiteValues != null;
         Version = version;

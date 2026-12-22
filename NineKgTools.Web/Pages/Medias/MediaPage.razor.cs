@@ -42,6 +42,7 @@ public partial class MediaPage : ComponentBase
     [Inject] private OpenaiService OpenaiService { get; set; }
     [Inject] private NavigationManager NavigationManager { get; set; }
     [Inject] private IFileExplorerService FileExplorerService { get; set; } = null!;
+    [Inject] private IdentificationDialogService IdentificationDialogs { get; set; } = null!;
 
     [Inject] private IJSRuntime JsRuntime { get; set; }
 
@@ -178,6 +179,15 @@ public partial class MediaPage : ComponentBase
         {
             _saveProcessing = false;
         }
+    }
+
+    /// <summary>认错了作品时把资料整个换掉。来源、入口、收藏和相关作品保留。</summary>
+    private async Task ReplaceWorkAsync()
+    {
+        if (_isEditMode || _saveProcessing || _edit is not { Draft.Source: { } source } edit) return;
+        if (!await IdentificationDialogs.RematchAsync(source, IdentificationGoal.Replace)) return;
+        // 核对期间可能已经打开了另一部作品，或者开始编辑，不要把页面换掉。
+        if (_edit == edit && Id == edit.Draft.Id && !_isEditMode) await LoadMedia();
     }
 
     private async Task SaveMedia()

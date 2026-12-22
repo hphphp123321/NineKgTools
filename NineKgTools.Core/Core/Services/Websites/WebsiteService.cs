@@ -13,7 +13,14 @@ namespace NineKgTools.Core.Services.Websites;
 
 /// <param name="Works">各站点的候选，按匹配度排列。</param>
 /// <param name="Failures">没能答复的站点。其他站点的结果仍然可用。</param>
-public sealed record WorkSearch(IReadOnlyList<WorkCandidate> Works, IReadOnlyList<SiteFailure> Failures);
+/// <param name="FromLink">用户给出的是作品页地址，没有按名称搜索。</param>
+public sealed record WorkSearch(IReadOnlyList<WorkCandidate> Works, IReadOnlyList<SiteFailure> Failures, bool FromLink = false)
+{
+    /// <summary>没有结果时告诉用户接下来可以做什么。</summary>
+    public string? EmptyNote => Works.Count > 0 ? null
+        : FromLink ? "没有认出这个地址。请粘贴已启用站点的作品页地址，或者按名称查找。"
+        : Failures.Count > 0 ? "没有拿到结果。" : "没有找到。可以换个写法，或者粘贴作品页的地址。";
+}
 
 public sealed class WebsiteService
 {
@@ -178,7 +185,7 @@ public sealed class WebsiteService
         text = text.Trim();
         var sites = EnabledCatalog.Sites;
         if (Uri.TryCreate(text, UriKind.Absolute, out var link) && link.Scheme is "http" or "https")
-            return new WorkSearch(Direct(site => site.ReadId(link)), []);
+            return new WorkSearch(Direct(site => site.ReadId(link)), [], FromLink: true);
         // 纯数字在几个站点上都可能是编号，也可能就是作品名，两种都给出来。
         var byId = text.Any(char.IsAsciiDigit) ? Direct(site => site.IdRule == null ? null : site.NormalizeId(text)) : [];
         if (byId.Any(work => !work.Id.All(char.IsAsciiDigit))) return new WorkSearch(byId, []);

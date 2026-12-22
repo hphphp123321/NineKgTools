@@ -1,0 +1,67 @@
+@using NineKgTools.Core.Services.Media
+@using NineKgTools.Utils
+
+@* 确认“换成另一部作品”。先说清会失去什么、留下什么，再动手。 *@
+<MudDialog>
+    <DialogContent>
+        @if (_error != null)
+        {
+            <MudAlert Severity="Severity.Error" Class="mb-3" role="alert">@_error</MudAlert>
+        }
+        <MudText Typo="Typo.body1">
+            把<strong>“@Replacement.CurrentTitle”</strong>换成<strong>“@Replacement.Work.Title”</strong>，标题、简介、封面、链接、标签和创作者等资料全部换掉。
+        </MudText>
+        <MudText Typo="Typo.body2" Class="mud-text-secondary mt-1">
+            来源、入口文件、收藏、相关作品和入库日期保持不变。
+        </MudText>
+
+        <div class="replacement-work">
+            @if (Replacement.Work.Poster is { } poster && Replacement.Work.CanPreview(poster))
+            {
+                <img src="@poster.GetImageUrl()" alt="新作品的封面"/>
+            }
+            <div>
+                <strong>@Replacement.Work.Title</strong>
+                @if (Replacement.Match is { } match)
+                {
+                    <div class="replacement-work__source">@match.Describe()</div>
+                }
+                @if (!string.IsNullOrWhiteSpace(Replacement.Work.Summary))
+                {
+                    <div class="replacement-work__summary">@Replacement.Work.Summary</div>
+                }
+            </div>
+        </div>
+
+        <MudTextField T="string" Label="替换后的标题" @bind-Value="_title" Immediate="true" Variant="Variant.Outlined"
+                      Class="mt-4" Disabled="@_saving"/>
+
+        @if (Edited.Length > 0)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mt-4">
+                <strong>你手工改过的 @Edited.Length 项会被覆盖</strong>，换了之后不能恢复：
+                <ReplacedFieldList Fields="Edited"/>
+            </MudAlert>
+        }
+        else if (!Replacement.KnowsEdits && Replacement.Changes.Count > 0)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mt-4">
+                这部作品是较早的版本入库的，分不出哪些是你手工改过的。请逐项看一下，要保留的先复制出来。
+            </MudAlert>
+        }
+        @if (Others.Length > 0)
+        {
+            <details class="replacement-others" open="@(!Replacement.KnowsEdits)">
+                <summary>@(Edited.Length > 0 ? "其他" : "")会换掉的资料，共 @Others.Length 项</summary>
+                <ReplacedFieldList Fields="Others"/>
+            </details>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Disabled="@_saving" OnClick="@(() => Dialog.Cancel())">取消</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.SwapHoriz"
+                   Disabled="@(_saving || string.IsNullOrWhiteSpace(_title))" OnClick="ConfirmAsync">
+            @(_saving ? "正在替换…" : "换成这部作品")
+        </MudButton>
+    </DialogActions>
+</MudDialog>

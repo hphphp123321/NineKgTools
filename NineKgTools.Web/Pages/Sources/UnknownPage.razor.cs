@@ -5,6 +5,7 @@ using NineKgTools.Components.Medias;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Progress;
@@ -42,6 +43,7 @@ public partial class UnknownPage : ComponentBase, IDisposable
     private IReadOnlyList<SourceIssue> _issues = [];
     private IReadOnlyList<MediaSource> _failed = [];
     private bool _nothingImported;
+    private IReadOnlySet<string> _takenTitles = new HashSet<string>();
     private PendingBatchResult? _lastBatch;
     private IReadOnlyList<MediaSource> _allUnprocessedSources = [];
     private List<MediaSource> _filteredSources = new();
@@ -167,6 +169,7 @@ public partial class UnknownPage : ComponentBase, IDisposable
             _issues = inbox.Issues;
             _failed = inbox.Failed;
             _nothingImported = inbox.NothingImported;
+            _takenTitles = inbox.TakenTitles;
             // 只保留内容没有变过的行，不能让一次批量操作处理用户没看过的新结果。
             _selectedItems = !quiet ? [] : _allUnprocessedSources
                 .Where(s => _selectedItems.Any(old => old.Id == s.Id && old.FullPath == s.FullPath)).ToHashSet();
@@ -294,6 +297,20 @@ public partial class UnknownPage : ComponentBase, IDisposable
         await LoadAllAsync();
     }
 
+    /// <summary>按名称、编号或作品页重新找一部作品，核对后入库。</summary>
+    private async Task HandleRematchAsync(MediaSource source)
+    {
+        await IdentificationDialogs.RematchAsync(source);
+        await LoadAllAsync();
+    }
+
+    /// <summary>待入库结果的来历。需要用户留意的情况用醒目的颜色。</summary>
+    private (string Text, bool NeedsCare) DescribeResult(MediaDraft draft)
+    {
+        if (_takenTitles.Contains(draft.Preview.Title)) return ("库里已有同名作品，请核对", true);
+        return draft.Match is { } match ? (match.Describe(), !match.IsCertain) : ("", false);
+    }
+
     private Task HandleManualAddMediaAsync(MediaSource source) =>
         ManualAdd.OpenByPathAsync(source.FullPath, source.Id);
 
@@ -349,14 +366,8 @@ public partial class UnknownPage : ComponentBase, IDisposable
 
         try
         {
-            await FilesService.RunAsync(service => service.CommitAsync(draft));
-            Snackbar.Add($"已入库: {draft.Preview.Title}", Severity.Success);
+            await IdentificationDialogs.ImportAsync(draft);
             await LoadAllAsync();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "入库失败: {Path}", source.FullPath);
-            Snackbar.Add($"入库失败: {ex.Message}", Severity.Error);
         }
         finally
         {
@@ -460,10 +471,10 @@ public partial class UnknownPage : ComponentBase, IDisposable
     {
         var confirm = await NineKgConfirmDialog.ShowAsync(
             DialogService,
-            "确认删除",
-            "删除后该媒体源将从数据库中移除。",
+            "从列表移除",
+            "只移除这条记录，磁盘上的文件不会删除。它还在监视文件夹里时，下次扫描会重新出现。",
             intent: ConfirmIntent.Destructive,
-            confirmText: "删除",
+            confirmText: "移除",
             targetName: Path.GetFileName(source.FullPath),
             targetIcon: source.IsFolder
                 ? Icons.Material.Filled.Folder
@@ -476,13 +487,13 @@ public partial class UnknownPage : ComponentBase, IDisposable
         {
             await SourceService.RunAsync(service => service.RemoveUnidentifiedAsync(source.Id));
 
-            Snackbar.Add("删除成功", Severity.Success);
+            Snackbar.Add("已从列表移除", Severity.Success);
             await LoadUnprocessedSourcesAsync();
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "删除媒体源失败: {Path}", source.FullPath);
-            Snackbar.Add($"删除失败: {ex.Message}", Severity.Error);
+            Log.Error(ex, "移除媒体源失败: {Path}", source.FullPath);
+            Snackbar.Add($"没有移除: {ex.Message}", Severity.Error);
         }
     }
 
@@ -526,10 +537,10 @@ public partial class UnknownPage : ComponentBase, IDisposable
         var selection = _selectedItems.ToArray();
         var confirm = await NineKgConfirmDialog.ShowAsync(
             DialogService,
-            "确认批量删除",
-            "所有选中的媒体源记录将被永久删除。",
+            "从列表移除",
+            "只移除选中的记录，磁盘上的文件不会删除。还在监视文件夹里的，下次扫描会重新出现。",
             intent: ConfirmIntent.DestructiveBatch,
-            confirmText: "删除",
+            confirmText: "移除",
             affectedCount: selection.Length);
 
         if (confirm) await RunBatchAsync(() => Batches.RemoveAsync(selection));
@@ -575,21 +586,6 @@ public partial class UnknownPage : ComponentBase, IDisposable
         TopCategory.Unknown => Color.Warning,
         _ => MediaUIHelper.GetMediaColor(category)
     };
-
-    /// <summary>
-    /// 获取目录路径（不包含文件名）
-    /// </summary>
-    private string GetDirectoryPath(string fullPath)
-    {
-        try
-        {
-            return Path.GetDirectoryName(fullPath) ?? fullPath;
-        }
-        catch
-        {
-            return fullPath;
-        }
-    }
 
     /// <summary>
     /// 获取统计卡片的 CSS 类（与 MediaOverviewPage 保持一致）。

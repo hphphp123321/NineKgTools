@@ -1,6 +1,7 @@
 @page "/source/{Id:int}"
 @using NineKgTools.Components.FileExplorer
 @using NineKgTools.Core.Models.Categories
+@using NineKgTools.Core.Models.Identification
 
 <PageTitle>媒体源详情</PageTitle>
 
@@ -92,6 +93,13 @@ else if (_source != null)
                            OnClick="HandleReidentifyAsync">
                     重新识别
                 </MudButton>
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Primary"
+                           StartIcon="@(_source.InDatabase ? Icons.Material.Filled.SwapHoriz : Icons.Material.Filled.FindReplace)"
+                           Size="Size.Medium"
+                           OnClick="HandleRematchAsync">
+                    @(_source.InDatabase ? "换成另一部作品" : "重新匹配")
+                </MudButton>
                 @if (!IsRemoteAccess)
                 {
                     <MudButton Variant="Variant.Outlined"
@@ -104,6 +112,13 @@ else if (_source != null)
                 }
             </Actions>
         </PageHeader>
+
+        @if (_source.SiteFailures is { } failures)
+        {
+            <MudAlert Severity="Severity.Warning" Class="my-4">
+                没能识别这个来源。@SiteFailure.Describe(failures)下次启动时会自动再试。
+            </MudAlert>
+        }
 
         <MudGrid>
             <!-- 左侧：基本信息和操作 -->

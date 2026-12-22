@@ -221,6 +221,9 @@ public class MediaSource
         return Path.GetFileName(FullPath);
     }
 
+    /// <summary>不含扩展名的名字，用来按名称查找作品。文件夹没有扩展名，名字里的点要保留。</summary>
+    public string GetWorkName() => IsFolder ? GetFileName() : Path.GetFileNameWithoutExtension(FullPath);
+
     public void Update(MediaSource target)
     {
         FullPath = target.FullPath;
