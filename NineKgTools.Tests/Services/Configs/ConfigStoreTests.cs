@@ -98,20 +98,23 @@ public sealed class ConfigStoreTests : IDisposable
         Assert.Equal(contents, await File.ReadAllTextAsync(path));
     }
 
-    [Fact]
-    public async Task RetiredQueuePathIsRejectedAndNeverSerialized()
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")] // Windows 上保存的配置
+    public async Task RetiredQueuePathIsRejectedAndNeverSerialized(string newLine)
     {
         var store = await ConfigStore.OpenAsync(Folder);
         await store.SaveAsync();
         var yaml = await File.ReadAllTextAsync(store.ConfigPath);
         Assert.DoesNotContain("hangfire_path", yaml);
-        var retired = yaml.Replace("database:", "database:\n  hangfire_path: jobs.db");
+        var retired = yaml.Replace("database:", "database:\n  hangfire_path: jobs.db").ReplaceLineEndings(newLine);
         await File.WriteAllTextAsync(store.ConfigPath, retired);
         var error = await Assert.ThrowsAsync<InvalidDataException>(() => ConfigStore.OpenAsync(Folder));
         Assert.Equal(retired, await File.ReadAllTextAsync(store.ConfigPath));
 
         // 旧配置升级时会遇到：要说清删哪一行、保留哪一行。
-        var line = Array.IndexOf(retired.Split('\n'), "  hangfire_path: jobs.db") + 1;
+        var line = Array.IndexOf(retired.Split(newLine), "  hangfire_path: jobs.db") + 1;
+        Assert.NotEqual(0, line);
         Assert.Contains($"第 {line} 行的 hangfire_path", error.Message);
         Assert.Contains("path 是媒体库数据库的位置，要保留", error.Message);
     }
