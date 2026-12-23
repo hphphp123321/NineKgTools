@@ -519,6 +519,38 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     }
 
     [Theory]
+    [InlineData("replaced", true)]
+    [InlineData("replaced", false)]
+    [InlineData("discarded", true)]
+    [InlineData("discarded", false)]
+    public async Task CandidateChangedWhileTheDiskWasBeingChecked_IsLeftAlone(string change, bool autoAdd)
+    {
+        // 用户让已有的来源重新识别，提交时先看一眼磁盘。硬盘还没转起来，他又自己改选或丢弃了候选。
+        var path = Source("作品.mp3").FullPath;
+        var draft = await StageAsync(path, "A", Page);
+        var changed = false;
+        _storage.Alter = (at, found) =>
+        {
+            if (at != path || changed) return found;
+            changed = true;
+            (change == "replaced" ? Use<FilesService>().RunAsync(async s => await s.SavePendingAsync((await s.BeginManualAddAsync(path)).CreateDraft("B", TopCategory.Audio)))
+                : Pending.RunAsync(s => s.DiscardAsync(draft))).Wait();
+            return found;
+        };
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("C", "3"));
+        var id = await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(path, new IdentificationOptions { AutoAddToDatabase = autoAdd }));
+        Assert.True(changed);
+        Task<string[]> ReadAsync() => Database.RunAsync(db => db.PendingIdentifications.AsNoTracking().Select(p => p.Id + "|" + p.IdentifiedAt + "|" + p.MediaBaseJson).ToArrayAsync());
+        var before = await ReadAsync();
+
+        await Tasks.ExecuteTaskAsync(id, null);
+        Assert.Contains("识别结果已经换过", Shown(id));
+        Assert.Equal(before, await ReadAsync());
+        Assert.Equal(change == "replaced" ? ["B"] : [], (await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts.Select(d => d.Preview.Title));
+        Assert.Equal((0, false), (Website.Calls, await Database.RunAsync(db => db.Medias.AnyAsync())));
+    }
+
+    [Theory]
     [InlineData(true)] // 重试期间恢复
     [InlineData(false)] // 重试用完了还没有恢复
     public async Task OutageDuringAScan_LosesNothing(bool shortly)

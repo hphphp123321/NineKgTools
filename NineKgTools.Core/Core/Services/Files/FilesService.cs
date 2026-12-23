@@ -123,6 +123,8 @@ public class FilesService
     private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId,
         bool isDiscovery = false)
     {
+        // 先记下来源现在的样子，再去看磁盘。休眠的硬盘可能十几秒才有答复，用户这时改选或丢弃的也算在提交之后，不能再动它。
+        var baseline = await ReadBaselineAsync(path, CancellationToken.None);
         // 监控已经检查过一遍。存储恰好在这时没有答复的话，也要留给任务去重试，否则这个新文件就漏掉了。
         if (!isDiscovery && (await LookAsync(path, filter: true, mustExist: true)).Obstacle is { } obstacle)
             throw new MediaConflictException($"没有加入队列：{obstacle}。");
@@ -139,7 +141,7 @@ public class FilesService
         {
             ExpectedUnidentifiedId = expectedUnidentifiedId,
             IsDiscovery = isDiscovery,
-            Baseline = await ReadBaselineAsync(path, CancellationToken.None)
+            Baseline = baseline
         };
 
         // SubmitTaskAsync 返回 Hangfire JobId（仅 Hangfire 内部用），调用方需要的是
