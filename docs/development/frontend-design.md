@@ -410,7 +410,7 @@ Text: Color.Info (青色)
 <MudContainer data-unsaved-guard="">
 ```
 
-- `Unsaved` 返回没保存的内容叫什么，没有修改时返回 `null`。用 [SavedContent](../../NineKgTools.Web/Components/Common/SavedContent.cs) 记住读取和保存时的内容再比较，改回原样就不再询问。写入都交给它的 `SaveAsync`，保存期间又改的内容会算作没保存，没有成功会恢复成没保存的样子。
+- `Unsaved` 返回没保存的内容叫什么，没有修改时返回 `null`。用 [SavedContent](../../NineKgTools.Web/Components/Common/SavedContent.cs) 记住读取和保存时的内容再比较，改回原样就不再询问。写入都交给它的 `SaveAsync`，保存期间又改的内容会算作没保存，没有成功会回到上一次写好的内容，连着几次都没有成功也一样。
 - `Saving` 返回正在进行的保存，没有时返回 `null`。“提交后没有再改”不等于“已经保存”，写好之前不能放用户离开，草稿只在这个页面上。写好之后还要更新搜索索引时，用 `SaveAsync` 传来的参数说明已经写好，离开不必再等。
 - 保存期间锁住表单：编辑区域加上 `lock-while-saving` 类，保存时设 `inert`，并在写入之前 `await Task.Yield()`，让界面先锁住。锁住之前发出的输入、先前开始的翻译仍可能在这期间到达，保存之后再比较一次，有新的修改就留在编辑状态，不能用保存的结果盖掉。
 - 选好就保存的内容（收藏、相关作品、入口文件）不算在内。

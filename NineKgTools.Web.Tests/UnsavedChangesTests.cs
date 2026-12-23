@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using MudBlazor;
 using NineKgTools.Auth;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Search;
@@ -432,6 +433,64 @@ public class UnsavedChangesTests : WebTest
         Assert.True(await editor.IsStored());
         await LeavesQuietlyAsync();
         _index.Release.SetException(new HttpRequestException("offline"));
+    }
+
+    /// <summary>单页保存还没写完又点了保存全部，两次都没有写成。磁盘上还是原来的，要继续提醒。</summary>
+    [Fact]
+    public async Task SettingsSavedTwiceWithoutSuccess_StillCountAsUnsaved()
+    {
+        var editor = await OpenAsync("保存应用设置");
+        await editor.Change();
+        var finish = await editor.Hold();
+        await editor.Page.ClickAsync("button", "保存应用设置");
+        await editor.Page.ClickAsync("button", "保存全部");
+        finish(false);
+        await EventuallyAsync(() => Toasts.ShownSnackbars.Count(s => s.Severity == Severity.Error) == 2);
+        Assert.False(await editor.IsStored());
+        await BrowserPromptAsync(true);
+        Assert.Contains("改过之后还没有保存", await AsksAsync());
+
+        (await editor.Hold())(true);
+        await editor.Page.ClickAsync("button", "保存全部");
+        await BrowserPromptAsync(false);
+        Assert.True(await editor.IsStored());
+        await LeavesQuietlyAsync();
+    }
+
+    [Theory]
+    [InlineData(false, false, "甲")]
+    [InlineData(true, false, "甲1")]
+    [InlineData(false, true, "甲2")]
+    [InlineData(true, true, "甲2")]
+    public async Task SavedContent_IsTheLastOneThatWasWritten(bool first, bool second, string written)
+    {
+        var content = new SavedContent();
+        content.Remember("甲");
+        TaskCompletionSource one = new(), two = new();
+        Task[] saves = [content.SaveAsync("甲1", () => one.Task), content.SaveAsync("甲2", () => two.Task)];
+        Assert.False(content.Differs("甲2"));
+        foreach (var (save, source, succeeds) in new[] { (saves[0], one, first), (saves[1], two, second) })
+        {
+            if (succeeds) source.SetResult();
+            else source.SetException(new IOException("disk full"));
+            await Record.ExceptionAsync(() => save);
+        }
+        Assert.Null(content.Saving);
+        Assert.Equal([written], new[] { "甲", "甲1", "甲2" }.Where(text => !content.Differs(text)));
+    }
+
+    [Fact]
+    public async Task SavedContent_ReadAgainWhileSaving_StillWaitsForTheResult()
+    {
+        // 保存期间点了重置，页面读到的正是还没写好的内容。
+        var content = new SavedContent();
+        content.Remember("甲");
+        var writing = new TaskCompletionSource();
+        var save = content.SaveAsync("甲1", () => writing.Task);
+        content.Remember("甲1");
+        writing.SetException(new IOException("disk full"));
+        await Assert.ThrowsAsync<IOException>(() => save);
+        Assert.Equal((true, false), (content.Differs("甲1"), content.Differs("甲")));
     }
 
     [Fact]
