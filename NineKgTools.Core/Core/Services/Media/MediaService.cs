@@ -215,10 +215,11 @@ public partial class MediaService
         // 已入库的作品只补资料，不用文件，存储没接上时也可以更新。
         if (source.Revision?.MediaId == null)
         {
-            var before = await CheckFileAsync(source, source.EntryFilePath, acceptedFile, cancellationToken);
+            var isManual = origin == ImportOrigin.Manual;
+            var before = await CheckFileAsync(source, source.EntryFilePath, acceptedFile, isManual, cancellationToken);
             movedCandidate = await FindMovedCandidateAsync(media, isSeparate, before.File.Identity, acceptedFile != null, cancellationToken);
             // 确认是不是移动时可能等了很久，开始写之前从头再核对一遍，这期间换掉的不能用原来的资料入库
-            var now = await CheckFileAsync(source, movedCandidate == null ? source.EntryFilePath : movedCandidate.Entry, acceptedFile, cancellationToken);
+            var now = await CheckFileAsync(source, movedCandidate == null ? source.EntryFilePath : movedCandidate.Entry, acceptedFile, isManual, cancellationToken);
             if (now.File != before.File || now.Entry != (movedCandidate == null ? before.Entry : movedCandidate.EntryFile))
                 throw new MediaConflictException("要入库的文件刚刚变化过，没有入库。请稍后再试。");
             entryKey = now.Entry?.Identity;
@@ -306,8 +307,9 @@ public partial class MediaService
         source.IsFolder && path is { Length: > 0 } ? new(SourcePresence.Exists(path), FileIdentity.Read(path)) : null;
 
     /// <summary>要入库的还是识别时的那个，或者用户核对过的那个。不是的话说明原因，不入库。</summary>
+    /// <param name="isManual">资料是用户自己填的，来源上记着的是打开表单时看到的文件。</param>
     /// <returns>现在看到的来源和入口文件，以及核对时用的是哪一份记录。</returns>
-    private async Task<(FoundFile File, EntryFile? Entry, string? Seen)> CheckFileAsync(MediaSource source, string? entry, string? acceptedFile, CancellationToken ct)
+    private async Task<(FoundFile File, EntryFile? Entry, string? Seen)> CheckFileAsync(MediaSource source, string? entry, string? acceptedFile, bool isManual, CancellationToken ct)
     {
         var (file, change, entryFile, seen) = await ReadFileAsync<(FoundFile, string?, EntryFile?, string?)>(source, () =>
         {
@@ -319,8 +321,9 @@ public partial class MediaService
                 if (acceptedFile != null && (acceptedFile == source.FileKey || !SeenFile.IsProven(source.FileKey, found.Identity, source.FullPath, _storage.Inspect)))
                     return (found, SeenFile.IsStill(acceptedFile, found.Identity, source.FullPath, _storage.Inspect) ? null
                         : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。", ReadEntry(source, entry), acceptedFile);
-                return (found, SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect) is { } replacement
-                    ? $"{replacement}，没有入库。请核对还是不是这部作品。" : null, ReadEntry(source, entry), source.FileKey);
+                return (found, SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect, isManual ? "填写" : "识别") is { } replacement
+                    ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。")
+                    : null, ReadEntry(source, entry), source.FileKey);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

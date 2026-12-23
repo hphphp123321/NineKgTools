@@ -165,8 +165,7 @@ public class FilesService
         var look = await LookAsync(path, filter: false, mustExist: false, cancellationToken);
         source = look.IsOutage || await DescribeAsync(source, look, cancellationToken) is not { } described
             ? throw new MediaConflictException($"不能手动添加：{StorageProbe.NoAnswer}。") : described;
-        // 资料是用户对着现在的文件填的，没有识别结果可以张冠李戴，入库时不用再核对是不是同一个文件。
-        source.FileKey = null;
+        // 资料是用户对着现在的这个文件填的，提交时要核对还是不是它
         return new ManualAddTarget(source);
     }
 
@@ -401,7 +400,7 @@ public class FilesService
     public async Task<int> SavePendingAsync(MediaDraft draft, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        // 没有经过识别的（例如手动填写的），以现在的文件为准。
+        // 没有记过的，以现在的文件为准。
         if (draft.Source is { FileKey: null } unseen) draft.Remember(await _storage.SeeAsync(unseen.FullPath, cancellationToken));
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var pending = scope.ServiceProvider.GetRequiredService<PendingIdentificationService>();

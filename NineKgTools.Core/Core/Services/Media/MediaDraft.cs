@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
@@ -43,13 +44,20 @@ public sealed class MediaDraft
     private string? _replacement;
 
     /// <param name="found">说明时这个位置上是哪个文件，见 <see cref="Files.SeenFile"/>。</param>
-    internal void ReportReplaced(string notice, string? found) => (ReplacedNotice, _replacement) = (notice, found);
+    internal void ReportReplaced(string notice, string? found) => (ReplacedNotice, _replacement, _reportedAt) = (notice, found, Stopwatch.GetTimestamp());
+    private long _reportedAt;
+
+    /// <summary>说明出来有一会儿了。双击“入库”时，第二下点下去说明才刚出来，不能算用户看过了。</summary>
+    internal bool HasBeenRead => Stopwatch.GetElapsedTime(_reportedAt) >= TimeSpan.FromSeconds(1);
 
     /// <summary>用户看过说明，确认现在的文件还是这部作品。只对这一次入库有效，没有成功的话还要核对的仍然是同一个文件。</summary>
     internal bool IsFileAccepted { get; set; }
 
     /// <summary>用户核对过的是哪个文件。没有核对过时为空。说明过换掉了，他又看着换上来的那个改选了作品，也算核对过。</summary>
     internal string? AcceptedFile => IsFileAccepted || ReplacedNotice == null ? _replacement : null;
+
+    /// <summary>同样的内容又提交了一次。上一次说明过文件换掉了的，他核对过的就是说明时的那个，原来的放回来了也行。</summary>
+    internal void Repeat(MediaDraft last) => _replacement = last._replacement;
 
     /// <summary>用户是看着 <paramref name="other"/> 说的那个文件改选了这部作品的。</summary>
     internal void LookAtFileOf(MediaDraft other) => (_source.FileKey, _replacement) = (other._replacement ?? other._source.FileKey ?? _source.FileKey, other._replacement);

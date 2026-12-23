@@ -212,6 +212,47 @@ public partial class DesktopLifetimeTests(DesktopSession desktop) : IClassFixtur
             finally { window.Close(); }
         });
 
+    /// <summary>资料是对着打开时的那个文件填的。之后换掉了，填写的内容要留着，说明的话要看得完整，用户核对之后再点一次才入库。</summary>
+    [Fact]
+    public Task ManualDialog_KeepsTheInputWhenTheFileWasReplacedMeanwhile() =>
+        RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var path = Path.Combine(Directory.CreateDirectory(Path.Combine(folder, "专辑")).FullName, "01 - 名字比较长的一首歌.mp3");
+            await File.WriteAllTextAsync(path, "原来的", ct);
+            var target = await root.GetRequiredService<ScopedOperation<FilesService>>().RunAsync(s => s.BeginManualAddAsync(Path.GetDirectoryName(path)!));
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var window = new Window { Content = new Border(), Width = 1140, Height = 840 };
+            window.Show();
+            try
+            {
+                var submit = ManualAddMediaDialog.ShowAsync(target, root.GetRequiredService<DesktopMediaWriter>(), window);
+                var view = Assert.IsType<ManualAddMediaDialog>((await WaitForDialogAsync(window, submit, ct)).Content);
+                var fields = Assert.IsType<ManualAddMediaDialogContext>(view.DataContext);
+                (fields.TitleValue, fields.Summary) = ("自己填的标题", "写了很久");
+                File.Move(path, Path.Combine(folder, "移走的.mp3"));
+                await File.WriteAllTextAsync(Path.Combine(Path.GetDirectoryName(path)!, "另一首.mp3"), "完全不同的另一张", ct);
+                void PressEnter()
+                {
+                    window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+                    window.KeyReleaseQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+                }
+                PressEnter();
+                await WaitUntilAsync(() => fields.HasError, ct);
+                Assert.Equal("文件夹里的“01 - 名字比较长的一首歌.mp3”在填写之后不见了，没有入库。填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。", fields.ErrorMessage);
+                Assert.Equal(("自己填的标题", "写了很久", false), (fields.TitleValue, fields.Summary, submit.IsCompleted));
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background, ct);
+                var notice = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == fields.ErrorMessage);
+                Assert.True(notice.Bounds.Height > 2 * notice.FontSize && notice.Bounds.Right <= view.Bounds.Width, $"{notice.Bounds}"); // 换了行，没有伸到对话框外面
+
+                await Task.Delay(1100, ct); // 说明刚出来，紧接着的一下不算看过
+                PressEnter();
+                var id = Assert.IsType<ManualAddMediaDialog.Result>(await submit.WaitAsync(TimeSpan.FromSeconds(6), ct)).MediaId;
+                await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
+                Assert.Equal("自己填的标题", (await db.Medias.SingleAsync(m => m.Id == id, ct)).Title);
+            }
+            finally { window.Close(); }
+        });
+
     [Fact]
     public Task TypeConversion_RequiresAuthorAndAcknowledgmentThenReloadsTheSameDetail() =>
         RunDesktopAsync(async (root, _, ct) =>

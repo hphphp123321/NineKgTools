@@ -13,6 +13,7 @@ namespace NineKgTools.Core.Services.Media;
 public sealed class ManualAddTarget
 {
     private readonly MediaSource _source;
+    private MediaDraft? _last; // 上一次提交的
     public MediaSource Source => _source.Copy();
     /// <summary>里面有几个文件。</summary>
     public int FileCount => _source.Content?.FileCount ?? 0;
@@ -52,6 +53,11 @@ public sealed class ManualAddTarget
         media.Category = new Category(selected.Id, selected.Name, top);
         if (!string.IsNullOrWhiteSpace(summary)) media.Summary = summary.Trim();
         media.Rating = rating;
-        return new MediaDraft(media) { IsManual = true };
+        media.Size = _source.Content?.Size ?? 0;
+        // 上次说明过文件换掉了，双击的第二下不能算用户看过说明
+        if (_last is { ReplacedNotice: { } notice } && !_last.HasBeenRead) throw new MediaConflictException(notice);
+        var draft = new MediaDraft(media) { IsManual = true };
+        if (_last != null) draft.Repeat(_last);
+        return _last = draft;
     }
 }
