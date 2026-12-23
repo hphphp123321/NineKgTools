@@ -1452,7 +1452,7 @@ SourcesPage 是监视文件夹**唯一**编辑入口——Settings 不再有"媒
 
 **macOS / Linux 不用命名互斥量的原因**（按 .NET 10.0.16 核实）：
 - `Local\` 只在同一个会话（`getsid`）内可见。从另一个终端启动，或桌面环境给每次启动分配独立会话时，看不到已有实例。后来的进程会打开同一个数据库，还会删掉并重建已有实例的套接字，让它收不到命令。
-- `Global\` 跨会话有效，但文件放在 `$HOME/.dotnet/corefx/Runtime/SharedMemory` 下。两边的 `HOME` 不同就互相看不见，目录不可用时直接抛异常。
+- `Global\` 跨会话有效，但 Linux 上它的文件放在 `$HOME/.dotnet/corefx/Runtime/SharedMemory` 下。两边的 `HOME` 不同就互相看不见，目录不可用时直接抛异常。
 - 锁文件用 `FileShare.None` 打开，对应 `flock(LOCK_EX | LOCK_NB)`。它与会话和 `HOME` 无关，也不会被子进程继承。文件被占用时抛 `IOException`，`HResult` 是 `EAGAIN`（Linux 为 11，macOS 为 35）。其他错误按启动失败处理，不能当成已有实例。
 
 **IPC 通道**：NamedPipe（跨平台 .NET 抽象，Win / Mac / Linux 都能用）：
