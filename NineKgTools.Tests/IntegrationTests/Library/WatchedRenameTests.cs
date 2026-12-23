@@ -17,8 +17,10 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 /// <summary>监视文件夹里改名。系统的通知只有一次，处理却可能晚一点，这期间又有别的变化时，记录要跟到对的文件上，跟不准的留在原处。</summary>
 public sealed class WatchedRenameTests : LibraryFixture, IDisposable
 {
+    private static readonly bool IsMac = OperatingSystem.IsMacOS(); // 通知来得慢，挨得很近的几次改名还会合并成一条
+
     // 再看一次的间隔设得很长，测试里能跟过去就说明不是碰巧等到的
-    private readonly HungStorage _storage = new() { Limit = TimeSpan.FromSeconds(1), PatientLimit = TimeSpan.FromSeconds(1), RetryAfter = TimeSpan.FromMinutes(5) };
+    private readonly HungStorage _storage = new() { Limit = TimeSpan.FromSeconds(1), PatientLimit = TimeSpan.FromSeconds(IsMac ? 3 : 1), RetryAfter = TimeSpan.FromMinutes(5) };
 
     private ScopedOperation<T> Use<T>() where T : notnull => Root.GetRequiredService<ScopedOperation<T>>();
     private MonitorService Monitor => Root.GetRequiredService<MonitorService>();
@@ -73,13 +75,13 @@ public sealed class WatchedRenameTests : LibraryFixture, IDisposable
     private void PretendTheyAreOld() =>
         _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Shift(identity, TimeSpan.FromHours(-1)) } : found;
 
-    /// <summary>一个接一个地改名。macOS 把挨得很近的几次合并成一条通知，要隔开。</summary>
+    /// <summary>一个接一个地改名。macOS 上等通知到了再改下一个，已经处理完的看不到，等一秒。</summary>
     private async Task RenameAsync(params (string From, string To)[] names)
     {
         foreach (var (from, to) in names)
         {
             Directory.Move(At(from), At(to));
-            if (OperatingSystem.IsMacOS()) await Task.Delay(1000);
+            for (var i = 0; IsMac && i < 20 && !Monitor.FindBeingRenamed().Contains(At(to)); i++) await Task.Delay(50);
         }
     }
 
@@ -234,7 +236,7 @@ public sealed class WatchedRenameTests : LibraryFixture, IDisposable
         var looking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _storage.Failing = path =>
         {
-            if (Path.GetDirectoryName(path) == Folder && looking.TrySetResult()) Thread.Sleep(OperatingSystem.IsMacOS() ? 5000 : 800);
+            if (Path.GetDirectoryName(path) == Folder && looking.TrySetResult()) Thread.Sleep(IsMac ? 2500 : 800);
             return null;
         };
         await RenameAsync(("E", "临时"), ("F", "E"), ("临时", "F"));
