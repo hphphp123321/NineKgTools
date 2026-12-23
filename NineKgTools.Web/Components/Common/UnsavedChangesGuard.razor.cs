@@ -21,7 +21,7 @@ public partial class UnsavedChangesGuard : ComponentBase
     /// <summary>没保存的内容叫什么，例如“作品资料”。没有修改时返回 null。</summary>
     [Parameter, EditorRequired] public Func<string?> Unsaved { get; set; } = null!;
 
-    /// <summary>正在进行的保存，结束时说明有没有成功。没有在保存时返回 null。</summary>
+    /// <summary>正在进行的保存，结束时说明有没有成功。没有在保存时返回 null，有好几次时先返回哪一次都可以。</summary>
     [Parameter, EditorRequired] public Func<Task<bool>?> Saving { get; set; } = null!;
 
     private Task<bool>? _asking;
@@ -29,12 +29,16 @@ public partial class UnsavedChangesGuard : ComponentBase
     /// <summary>页面上的动作会丢掉没保存的内容时先问一句。没有修改时直接返回 true。</summary>
     public async Task<bool> ConfirmAsync()
     {
-        // 写完之前还不知道能不能保存成功，草稿也只在这个页面上，不能先走。
-        var saved = true;
-        if (Saving() is { } saving)
+        // 写完之前还不知道能不能保存成功，草稿也只在这个页面上，不能先走。同时进行的几次都要等，等的时候又开始的也一样。
+        var (saved, told) = (true, false);
+        while (Saving() is { } saving)
         {
-            if (await Task.WhenAny(saving, Task.Delay(1000)) != saving) Snackbar.Add("正在保存，请稍等。", Severity.Info);
-            saved = await saving;
+            if (!told && await Task.WhenAny(saving, Task.Delay(1000)) != saving)
+            {
+                Snackbar.Add("正在保存，请稍等。", Severity.Info);
+                told = true;
+            }
+            saved &= await saving;
         }
         if (Unsaved() is not { } name) return true;
         // 询问期间又发生一次跳转（例如按了浏览器的后退）时不再弹第二个框，两次用同一个回答。

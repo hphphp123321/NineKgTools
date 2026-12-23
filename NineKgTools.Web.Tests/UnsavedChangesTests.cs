@@ -510,6 +510,47 @@ public class UnsavedChangesTests : WebTest
         await LeavesQuietlyAsync();
     }
 
+    /// <summary>点了保存全部，没写完又改了文件配置单独保存，然后离开。前一次写好了，后一次还不知道能不能成功。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LeavingDuringTwoSettingsSaves_WaitsForBoth(bool succeeds)
+    {
+        const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        var page = Render<SettingsPage>();
+        var tabs = (Dictionary<string, SavedContent>)typeof(SettingsPage).GetField("_saved", hidden)!.GetValue(page.Instance)!;
+        object Content(string tab) => typeof(SettingsPage).GetMethod("GetContent", hidden)!.Invoke(page.Instance, [tab])!;
+        // 两次写入各自控制什么时候结束，其余和页面上的两个按钮一样
+        TaskCompletionSource all = new(), files = new();
+        var first = SavedContent.SaveAsync([.. tabs.Select(tab => (tab.Value, Content(tab.Key)))], () => all.Task);
+        await page.InvokeAsync(() => page.FindAll(".mud-tab").Single(t => t.TextContent.Trim() == "文件配置").Click());
+        await FillAsync(page, "最小文件大小（字节）", "2048");
+        var second = tabs["files"].SaveAsync(Content("files"), () => files.Task);
+
+        await GoAsync("/elsewhere");
+        all.SetResult();
+        await first;
+        await Task.Delay(300);
+        Assert.NotEqual("/elsewhere", Location);
+        Assert.Empty(Dialogs.FindAll(".mud-dialog"));
+        if (succeeds)
+        {
+            files.SetResult();
+            await second;
+            await EventuallyAsync(() => Location == "/elsewhere");
+            Assert.Empty(Dialogs.FindAll(".mud-dialog"));
+            Assert.Single(Navigation.History, entry => entry.Uri.EndsWith("elsewhere") && entry.State == NavigationState.Succeeded);
+            return;
+        }
+        files.SetException(new IOException("disk full"));
+        await Assert.ThrowsAsync<IOException>(() => second);
+        Assert.Contains("“文件配置”刚才没有保存成功", Dialogs.WaitForElement(".nk-dialog-content").TextContent);
+        await Dialogs.ClickAsync("button", "继续编辑");
+        Dialogs.WaitForAssertion(() => Assert.Empty(Dialogs.FindAll(".mud-dialog")));
+        Assert.NotEqual("/elsewhere", Location);
+        Assert.Equal("2048", page.Find($"#{page.FindAll("label").Single(l => l.TextContent.Trim() == "最小文件大小（字节）").GetAttribute("for")}").GetAttribute("value"));
+    }
+
     /// <summary>编辑期间另一个窗口把它删除了，这次保存没有写到任何地方。</summary>
     [Theory]
     [InlineData("标签", "这个标签已经被删除，没有保存。")]
