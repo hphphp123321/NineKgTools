@@ -121,30 +121,13 @@ public partial class App : Application
 
             var shutdown = Program.Services.GetRequiredService<DesktopShutdown>();
             shutdown.Attach(desktop);
-            shutdown.ConfirmExit = () => Program.Services.GetRequiredService<WindowManager>().CanExitAsync(window);
+            var windows = Program.Services.GetRequiredService<WindowManager>();
+            shutdown.ConfirmExit = () => windows.CanExitAsync(window);
+            shutdown.HasUnsavedWork = () => windows.HasUnsavedWork;
             var autoSave = Program.Services.GetRequiredService<AutoSave>();
             shutdown.BeforeExit = autoSave.FlushAsync;
             shutdown.ConfirmLosingSettings = () => WindowManager.ConfirmLosingSettingsAsync(window, autoSave.FindProblem());
-            window.Closing += (_, e) =>
-            {
-                if (e.CloseReason == WindowCloseReason.ApplicationShutdown || e.Cancel) return;
-                e.Cancel = true;
-                if (prefs.CloseAction == CloseAction.Exit)
-                {
-                    shutdown.RequestExit();
-                    return;
-                }
-
-                // close-to-tray：首次提示一次（不阻塞此次最小化，dialog 在隐藏后浮在屏幕上）
-                if (!prefs.TrayHintShown)
-                {
-                    prefs.TrayHintShown = true;
-                    prefs.RequestSave(isChoice: false);
-                    _ = ShowFirstTimeTrayHintAsync();
-                }
-                window.Hide();
-                Log.Information("主窗最小化到托盘（close-to-tray）");
-            };
+            AttachCloseAction(window, prefs, shutdown);
 
             desktop.MainWindow = window;
 
@@ -155,6 +138,31 @@ public partial class App : Application
 
         base.OnFrameworkInitializationCompleted();
     }
+
+    /// <summary>
+    /// 用户关闭主窗时收进托盘，或者按设置退出。能不能退出在 <see cref="DesktopShutdown"/> 里已经问过了，
+    /// 这时系统要关机、注销的，程序自己要退出的，都不能再拦，否则系统会说这个应用阻止关机。
+    /// </summary>
+    internal static void AttachCloseAction(Window window, DesktopPreferences prefs, DesktopShutdown shutdown) => window.Closing += (_, e) =>
+    {
+        if (e.Cancel || e.CloseReason is WindowCloseReason.ApplicationShutdown or WindowCloseReason.OSShutdown) return;
+        e.Cancel = true;
+        if (prefs.CloseAction == CloseAction.Exit)
+        {
+            shutdown.RequestExit();
+            return;
+        }
+
+        // close-to-tray：首次提示一次（不阻塞此次最小化，dialog 在隐藏后浮在屏幕上）
+        if (!prefs.TrayHintShown)
+        {
+            prefs.TrayHintShown = true;
+            prefs.RequestSave(isChoice: false);
+            _ = ShowFirstTimeTrayHintAsync();
+        }
+        window.Hide();
+        Log.Information("主窗最小化到托盘（close-to-tray）");
+    };
 
     private static void ApplyPersistedTheme(string? themeName)
     {

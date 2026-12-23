@@ -265,6 +265,108 @@ public partial class DesktopLifetimeTests
             else await asked.Task.WaitAsync(ct);
         });
 
+    /// <summary>作品改了一半，系统要注销、关机。</summary>
+    [Theory]
+    [InlineData(true, false)] // 在独立的窗口里改，选择继续编辑
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public Task UnsavedEditWhenTheSystemAsksToExit_IsAskedAbout(bool inWindow, bool discard) =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var (manager, navigation, shutdown) = (root.GetRequiredService<WindowManager>(), root.GetRequiredService<NavigationService>(), root.GetRequiredService<DesktopShutdown>());
+            var main = new Window { Width = 1140, Height = 780 };
+            main.Show();
+            var lifetime = Attach(shutdown);
+            shutdown.ConfirmExit = () => manager.CanExitAsync(main);
+            shutdown.HasUnsavedWork = () => manager.HasUnsavedWork;
+            shutdown.BeforeExit = root.GetRequiredService<AutoSave>().FlushAsync;
+            try
+            {
+                Window window = main;
+                if (inWindow) window = manager.OpenMediaDetail(1);
+                else await navigation.NavigateToAsync<MediaDetailViewModel>(vm => vm.RequestOpenDetail(1));
+                var page = Assert.IsType<MediaDetailViewModel>(inWindow ? window.DataContext : navigation.CurrentPage);
+                await WaitUntilAsync(() => page.MediaTitle.Length > 0 && !page.IsLoading, ct);
+                page.EnterEditCommand.Execute(null);
+                var original = page.MediaTitle;
+                Assert.False(lifetime.AskToExit()); // 只是打开了编辑，没有改过
+
+                page.MediaTitle = "改了一半的标题";
+                Assert.True(lifetime.AskToExit());
+                var asking = window.GetVisualDescendants().OfType<FAContentDialog>();
+                await WaitUntilAsync(() => asking.Any(d => d.IsHitTestVisible), ct);
+                Assert.True(lifetime.AskToExit()); // 用户还没有回答，系统又问了一次
+                await Task.Delay(100, ct);
+                Assert.Equal(0, lifetime.Exits);
+                asking.Single().Hide(discard ? FAContentDialogResult.Primary : FAContentDialogResult.None);
+                if (discard)
+                {
+                    await WaitUntilAsync(() => lifetime.Exits == 1, ct);
+                    Assert.Equal(original, await TitleAsync(root));
+                    return;
+                }
+                await WaitUntilAsync(() => !asking.Any(), ct);
+                await Task.Delay(100, ct);
+                Assert.Equal((0, true, "改了一半的标题"), (lifetime.Exits, page.IsEditMode, page.MediaTitle));
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.Equal("改了一半的标题", await TitleAsync(root));
+                Assert.False(lifetime.AskToExit()); // 保存好了，没有什么要问的
+            }
+            finally
+            {
+                manager.CloseAll();
+                main.Close();
+            }
+        });
+
+    /// <summary>不能让系统一直等着，也不能当作已经写好：先取消这一次，写好了自己退出，写不好再问用户。</summary>
+    [Theory]
+    [InlineData("written")]
+    [InlineData("failed")]
+    [InlineData("silent")] // 数据目录所在的存储一直没有答复
+    public Task SettingsStillBeingWrittenWhenTheSystemAsksToExit_AreWaitedFor(string what) =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            var shutdown = root.GetRequiredService<DesktopShutdown>();
+            var (lifetime, asked) = (Attach(shutdown), 0);
+            shutdown.WriteLimit = TimeSpan.FromSeconds(3);
+            shutdown.BeforeExit = async () =>
+            {
+                await Task.Delay(what == "silent" ? Timeout.Infinite : 2500, ct);
+                return what == "written";
+            };
+            shutdown.ConfirmLosingSettings = () =>
+            {
+                asked++;
+                return Task.FromResult(false);
+            };
+            Assert.True(lifetime.AskToExit());
+            Assert.Equal((0, 0), (lifetime.Exits, asked));
+            await WaitUntilAsync(() => lifetime.Exits + asked > 0, ct);
+            Assert.Equal(what == "written" ? (1, 0) : (0, 1), (lifetime.Exits, asked));
+        });
+
+    /// <summary>平时关掉主窗是收进托盘。系统要关机时还这么做的话，系统会说这个应用阻止关机。</summary>
+    [Theory]
+    [InlineData(WindowCloseReason.WindowClosing, false)]
+    [InlineData(WindowCloseReason.OSShutdown, true)]
+    [InlineData(WindowCloseReason.ApplicationShutdown, true)]
+    public Task MainWindow_OnlyHidesWhenTheUserClosesIt(WindowCloseReason reason, bool closes) =>
+        RunDesktopAsync((root, _, _) =>
+        {
+            var preferences = root.GetRequiredService<DesktopPreferences>();
+            preferences.TrayHintShown = true;
+            var (window, closed) = (new Window(), false);
+            window.Closed += (_, _) => closed = true;
+            App.AttachCloseAction(window, preferences, root.GetRequiredService<DesktopShutdown>());
+            window.Show();
+            typeof(Window).GetMethod("CloseCore", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(window, [reason, false, false]);
+            Assert.Equal((closes, false), (closed, window.IsVisible));
+            return Task.CompletedTask;
+        });
+
     [Fact]
     public Task RerunningTheWizardThatCannotBeRemembered_SaysSo() =>
         RunDesktopAsync(async (root, folder, ct) =>
@@ -294,11 +396,14 @@ public partial class DesktopLifetimeTests
             asked();
             return Task.FromResult(false);
         };
+        return Attach(shutdown).AskToExit();
+    }
+
+    private static LifetimeStub Attach(DesktopShutdown shutdown)
+    {
         var lifetime = DispatchProxy.Create<IClassicDesktopStyleApplicationLifetime, LifetimeStub>();
         shutdown.Attach(lifetime);
-        var request = new ShutdownRequestedEventArgs();
-        ((LifetimeStub)(object)lifetime).Requested!(lifetime, request);
-        return request.Cancel;
+        return (LifetimeStub)(object)lifetime;
     }
 
     /// <summary>只是打开看看，什么都没有改。离开时选择框先失去数据，不能把空值当成用户的选择写进配置。</summary>
@@ -325,14 +430,26 @@ public partial class DesktopLifetimeTests
             Assert.Contains(chosen, item => item is SteamCountryOption { Code: "us" });
         }));
 
-    /// <summary>只记下谁在等退出的通知。</summary>
+    /// <summary>只记下谁在等退出的通知，还有退出过几次。</summary>
     public class LifetimeStub : DispatchProxy
     {
-        public EventHandler<ShutdownRequestedEventArgs>? Requested { get; private set; }
+        private EventHandler<ShutdownRequestedEventArgs>? _requested;
+
+        public int Exits { get; private set; }
+
+        /// <summary>系统要注销、关机。</summary>
+        /// <returns>是不是拦了下来。</returns>
+        public bool AskToExit()
+        {
+            var request = new ShutdownRequestedEventArgs();
+            _requested!(this, request);
+            return request.Cancel;
+        }
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
-            if (method?.Name == "add_ShutdownRequested") Requested += (EventHandler<ShutdownRequestedEventArgs>)args![0]!;
+            if (method?.Name == "add_ShutdownRequested") _requested += (EventHandler<ShutdownRequestedEventArgs>)args![0]!;
+            else if (method?.Name == "Shutdown") Exits++;
             return null;
         }
     }

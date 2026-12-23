@@ -74,6 +74,10 @@ public sealed class WindowManager
         return await UnsavedChangesDialog.ConfirmAsync(owner, titles);
     }
 
+    /// <summary><see cref="CanExitAsync"/> 有没有要等的保存、要问的修改。</summary>
+    internal bool HasUnsavedWork => _openWindows.Values.Any(w => w.Saving != null || w.UnsavedChanges != null) ||
+        _services.GetRequiredService<NavigationService>().Pages.Any(page => page.Saving != null || page.UnsavedChanges != null);
+
     /// <summary>设置写不进去时，问用户还要不要退出。</summary>
     /// <param name="problem">什么没能写进去，见 <see cref="AutoSave.FindProblem"/>。</param>
     internal static Task<bool> ConfirmLosingSettingsAsync(Window main, string? problem)
