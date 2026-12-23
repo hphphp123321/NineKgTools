@@ -216,6 +216,8 @@ public partial class MediaService
         {
             var file = await ReadFileAsync(source, () => _storage.Inspect(source.FullPath), cancellationToken);
             EnsureFound(source, file);
+            if (FileIdentity.IsReplaced(source.FileKey, file.Identity))
+                throw new MediaConflictException($"这个位置的{Kind(file.IsFolder)}在识别之后换成了另一个，没有入库。" + Rematch);
             fileKey = file.Identity;
             movedCandidate = await FindMovedCandidateAsync(media, isSeparate, fileKey, cancellationToken);
             if (movedCandidate != null || source.IsFolder)
@@ -224,7 +226,7 @@ public partial class MediaService
                 (var current, entryKey) = await ReadFileAsync(source, () =>
                     (_storage.Inspect(source.FullPath), source.IsFolder ? FileIdentity.Read(entry) : null), cancellationToken);
                 if (current != file || movedCandidate is { Original: { IsFolder: false } original } && source.IsFolder && original.FileKey != entryKey)
-                    throw new MediaConflictException("要入库的文件刚刚变化过，请重新识别。");
+                    throw new MediaConflictException("要入库的文件刚刚变化过，没有入库。请稍后再试。");
             }
         }
         // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
@@ -311,10 +313,11 @@ public partial class MediaService
         if (file.State == PathState.Unknown)
             throw new MediaConflictException("暂时读不到要入库的文件，没有入库。请检查它所在的存储有没有接上、有没有访问权限，再重试。");
         if (file.IsFolder != source.IsFolder)
-            throw new MediaConflictException($"这个位置识别时是{Kind(source.IsFolder)}，现在是{Kind(file.IsFolder)}，没有入库。请重新识别。");
-
-        static string Kind(bool isFolder) => isFolder ? "文件夹" : "文件";
+            throw new MediaConflictException($"这个位置识别时是{Kind(source.IsFolder)}，现在是{Kind(file.IsFolder)}，没有入库。" + Rematch);
     }
+
+    private const string Rematch = "请重新匹配，确认还是不是这部作品。";
+    private static string Kind(bool isFolder) => isFolder ? "文件夹" : "文件";
 
     /// <summary>
     /// 程序没在运行时被改名或移动的来源，会以新路径再次被识别。库里已有同一作品、

@@ -223,7 +223,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
 
         var detached = Nas + "-detached";
         if (kind == "error") _storage.Alter = (at, found) => at == path ? new FoundFile(PathState.Unknown, false, null) : found;
-        else if (kind == "folder") { File.Delete(file); await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(file).FullName, "a.mp3"), "test"); }
+        else if (kind == "folder") { File.Move(file, detached); await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(file).FullName, "a.mp3"), "test"); }
         else Directory.Move(Nas, detached);
         if (kind == "empty") Directory.CreateDirectory(Nas);
 
@@ -235,10 +235,76 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         Assert.Equal(path, kept.Source.FullPath);
 
         if (kind == "error") _storage.Alter = null;
-        else if (kind == "folder") { Directory.Delete(file, true); await File.WriteAllTextAsync(file, "test"); }
+        else if (kind == "folder") { Directory.Delete(file, true); File.Move(detached, file); }
         else { if (kind == "empty") Directory.Delete(Nas); Directory.Move(detached, Nas); }
         Assert.Equal(1, (await Batch.ApproveAsync([kept])).Succeeded);
         Assert.Equal([second.Source.FullPath, path], await PathsAsync());
+    }
+
+    [Theory]
+    [InlineData(false, "identify")]
+    [InlineData(true, "identify")]
+    [InlineData(true, "put back")]
+    public async Task AnotherFileAtTheSamePath_IsNotImportedWithTheOldCandidate(bool batch, string then)
+    {
+        // 同名、同类型，但已经是另一个文件。候选说的是原来那个。
+        var path = Path.Combine(Nas, "新作品.mp3");
+        await File.WriteAllTextAsync(path, "A");
+        await StageAsync(path, "A 的资料", Page);
+        var second = await StageAsync(Source("普通.mp3").FullPath, "另一部", new("https://works.example/item/2"));
+        File.Move(path, path + ".原来的");
+        await File.WriteAllTextAsync(path, "B");
+        async Task<MediaDraft> ReloadAsync() => (await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts.Single(d => d.Source.FullPath == path);
+
+        var draft = await ReloadAsync(); // 重启之后重新读出来的
+        const string reason = "这个位置的文件在识别之后换成了另一个，没有入库。请重新匹配，确认还是不是这部作品。";
+        if (batch)
+        {
+            var result = await Batch.ApproveAsync([draft, second]);
+            Assert.Equal([(false, reason), (true, "已入库")], result.Items.Select(i => (i.Success, i.Message)));
+        }
+        else Assert.Equal(reason, (await Assert.ThrowsAsync<MediaConflictException>(() => Use<FilesService>().RunAsync(s => s.CommitAsync(draft)))).Message);
+        Assert.Equal(batch ? [second.Source.FullPath] : [], await PathsAsync());
+        Assert.Equal("A 的资料", (await ReloadAsync()).Preview.Title);
+
+        if (then == "put back") File.Move(path + ".原来的", path, overwrite: true);
+        else
+        {
+            Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("B 的资料", "2"));
+            await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(new SingleSourceIdentificationTask(
+                Root.GetRequiredService<IServiceScopeFactory>(), path, new IdentificationOptions { AutoAddToDatabase = false }));
+        }
+        await Use<FilesService>().RunAsync(async s => await s.CommitAsync(await ReloadAsync()));
+        Assert.Equal(then == "put back" ? "A 的资料" : "B 的资料",
+            await Database.RunAsync(db => db.Medias.Where(m => m.Source!.FullPath == path).Select(m => m.Title).SingleAsync()));
+    }
+
+    [Theory]
+    [InlineData("linux:1:2:a:b", "linux:1:2:a:c", true)]
+    [InlineData("linux:1:2:a:b", "linux:9:8:a:b", false)] // 重新挂载之后，设备号和文件编号都可能变
+    [InlineData("win:1:2:a", "win:1:3:b", true)]
+    [InlineData("win:1:2:a", "linux:1:2:a:b", false)] // 数据库换了系统，没法比
+    [InlineData(null, "linux:1:2:a:b", false)]
+    [InlineData("linux:1:2:a:b", null, false)]
+    [InlineData("无效", "linux:1:2:a:b", false)]
+    public void FileIsReplaced_OnlyWhenItWasCreatedAtAnotherTime(string? before, string? now, bool replaced) =>
+        Assert.Equal(replaced, FileIdentity.IsReplaced(before, now));
+
+    [Theory]
+    [InlineData("remounted")] // 网络盘重新挂载之后，设备号和文件编号都可能变，创建时间不变
+    [InlineData("no longer provided")]
+    [InlineData("never provided")]
+    public async Task SameFileWithAnUnstableIdentity_IsImported(string kind)
+    {
+        if (kind == "never provided") _storage.Alter = (_, found) => found with { Identity = null };
+        var draft = await StageAsync(Source("作品.mp3").FullPath, "作品", Page);
+        Assert.Equal(kind == "never provided", draft.Source.FileKey == null);
+        _storage.Alter = (_, found) => found with
+        {
+            Identity = kind == "remounted" ? string.Join(':', found.Identity!.Split(':').Select((part, i) => i is 1 or 2 ? "7f" : part)) : null
+        };
+        await Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
+        Assert.Equal([draft.Source.FullPath], await PathsAsync());
     }
 
     [Theory]

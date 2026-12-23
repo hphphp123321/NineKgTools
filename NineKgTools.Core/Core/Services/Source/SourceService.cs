@@ -121,8 +121,9 @@ public class SourceService
         SourceState? state = null;
         var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
             .SingleOrDefaultAsync(s => s.FullPath == oldPath, ct);
-        // 拒绝迟到的改名事件。旧库没有凭证时仍可依据系统的成对改名事件。
-        if (source?.FileKey != null && source.FileKey != newKey) return null;
+        // 拒绝迟到的改名事件。旧库没有凭证时仍可依据系统的成对改名事件，还没入库的只要不是明显换了一个文件就行。
+        if (source?.MediaBase == null ? FileIdentity.IsReplaced(source?.FileKey, newKey)
+            : source.FileKey != null && source.FileKey != newKey) return null;
         if (source != null && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == newPath, ct))
         {
             var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);

@@ -103,6 +103,25 @@ public class SourceMoveTests : LibraryFixture
         Assert.Equal((oldPath, album.Id), (source.FullPath, source.MediaBase!.Id));
     }
 
+    [Theory]
+    [InlineData(false, true)] // 网络盘重新挂载过，设备号和文件编号都变了，文件还是原来那个
+    [InlineData(true, false)] // 迟到的改名事件，新路径上已经是另一个文件
+    public async Task MoveAsync_PendingSourceFollowsUnlessItIsAnotherFile(bool another, bool follows)
+    {
+        Respond("待确认的");
+        var path = Source("old.mp3").FullPath;
+        Assert.True((await IdentifyAsync(path, autoAdd: false)).Success);
+        var key = (await Database.RunAsync(db => db.MediaSources.Select(s => s.FileKey).SingleAsync()))!.Split(':');
+        if (another) key[^1] += "0";
+        else (key[1], key[2]) = ("7f", "7f");
+        await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, string.Join(':', key))));
+
+        var target = Move("old.mp3", "new.mp3");
+        var state = await Sources.RunAsync(s => s.MoveAsync(path, target, default));
+        Assert.Equal(follows ? SourceState.Pending : null, state);
+        Assert.Equal(follows ? target : path, await Database.RunAsync(db => db.MediaSources.Select(s => s.FullPath).SingleAsync()));
+    }
+
     [Fact]
     public async Task MoveAsync_ReguessesTheCategoryOfAnUnmatchedFileWhenItsExtensionChanges()
     {

@@ -49,6 +49,19 @@ internal static class FileIdentity
         return null;
     }
 
+    /// <summary>
+    /// 同一个位置上的文件是不是换成了另一个。只比较创建时间：网络盘重新挂载后，设备号和文件编号都可能变，文件还是原来那个。
+    /// 有一边不知道时看不出来，不算换过。
+    /// </summary>
+    public static bool IsReplaced(string? before, string? now) =>
+        ReadCreated(before) is { } a && ReadCreated(now) is { } b && a.System == b.System && a.Time != b.Time;
+
+    private static (string System, string Time)? ReadCreated(string? key) => key?.Split(':') switch
+    {
+        [var system, _, _, .. var created] when created.Length > 0 => (system, string.Join(':', created)),
+        _ => null
+    };
+
     // Win32 BY_HANDLE_FILE_INFORMATION。只比较同一平台内的值，文件编号的两个 DWORD 作为整体保存。
     [StructLayout(LayoutKind.Explicit, Size = 52)]
     private struct WinFileInfo

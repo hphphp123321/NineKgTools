@@ -123,7 +123,7 @@ public class FilesService
     private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId,
         bool isDiscovery = false)
     {
-        if (await LookAsync(path, filter: true, mustExist: true) is { } obstacle)
+        if ((await LookAsync(path, filter: true, mustExist: true)).Obstacle is { } obstacle)
             throw new MediaConflictException($"没有加入队列：{obstacle}。");
 
         Log.Information("提交单个媒体识别任务: {Path}", path);
@@ -155,33 +155,35 @@ public class FilesService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         cancellationToken.ThrowIfCancellationRequested();
-        if (await LookAsync(path, filter: false, mustExist: false, cancellationToken) is { } obstacle)
-            throw new MediaConflictException($"不能手动添加：{obstacle}。");
+        var (obstacle, identity) = await LookAsync(path, filter: false, mustExist: false, cancellationToken);
+        if (obstacle != null) throw new MediaConflictException($"不能手动添加：{obstacle}。");
         var (answered, found) = await _storage.DescribeAsync(path, cancellationToken);
         if (!answered) throw new MediaConflictException($"不能手动添加：{NoAnswer}。");
         var (source, _) = await _sourceService.ReadForIdentificationAsync(found!, cancellationToken);
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
             throw new MediaConflictException("来源已移除或已处理，请刷新后核对。");
         CorrectType(source, found!);
+        source.FileKey = identity;
         return new ManualAddTarget(source);
     }
 
     /// <summary>
-    /// 看一眼要识别的位置，返回不能识别的原因，可以时为空。断开的网络盘可能一直没有答复，所以有时限：
+    /// 看一眼要识别的位置，返回不能识别的原因和现在是哪个文件。断开的网络盘可能一直没有答复，所以有时限：
     /// 不能卡住界面，也不能让后面的项目轮不到。
     /// </summary>
     /// <param name="filter">按设置里的过滤规则检查。</param>
     /// <param name="mustExist">要不要读得到文件。用户更新已入库作品的资料时，存储没接上也可以继续。</param>
-    private async Task<string?> LookAsync(string path, bool filter, bool mustExist, CancellationToken ct = default)
+    private async Task<(string? Obstacle, string? Identity)> LookAsync(string path, bool filter, bool mustExist, CancellationToken ct = default)
     {
-        var (answered, obstacle) = await _storage.ReadAsync(path, () =>
+        var (answered, seen) = await _storage.ReadAsync(path, () =>
         {
             var file = _storage.Inspect(path);
-            return mustExist && file.State == PathState.Missing ? "找不到这个文件或文件夹"
+            var obstacle = mustExist && file.State == PathState.Missing ? "找不到这个文件或文件夹"
                 : mustExist && file.State == PathState.Unknown ? "这个位置暂时读不到，或者里面是空的"
                 : filter && !IsValidMediaSource(path) ? "文件名不合法或已被过滤" : null;
+            return (obstacle, file.Identity);
         }, ct, patient: true);
-        return answered ? obstacle : NoAnswer;
+        return answered ? seen : (NoAnswer, null);
     }
 
     /// <returns>不能扫描这个文件夹的原因，可以时为空。</returns>
@@ -209,8 +211,8 @@ public class FilesService
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path)) return new IdentificationOutcome.Unavailable("文件名不合法或已被过滤。");
-        if (await LookAsync(path, options?.Strategy != IdentificationStrategy.Manual, mustExist, cancellationToken) is { } obstacle)
-            return new IdentificationOutcome.Unavailable($"没有识别：{obstacle}。");
+        var (obstacle, identity) = await LookAsync(path, options?.Strategy != IdentificationStrategy.Manual, mustExist, cancellationToken);
+        if (obstacle != null) return new IdentificationOutcome.Unavailable($"没有识别：{obstacle}。");
 
         var (answered, found) = await _storage.DescribeAsync(path, cancellationToken);
         if (!answered) return new IdentificationOutcome.Unavailable($"没有识别：{NoAnswer}。");
@@ -256,6 +258,7 @@ public class FilesService
             return new IdentificationOutcome.KnownUnmatched(source.FullPath, source.Id);
 
         CorrectType(source, found!);
+        if (!source.InDatabase) source.FileKey = identity ?? source.FileKey;
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
         var outcome = await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
         return pending == null && source.MediaBase == null ? outcome : outcome with { HadResult = true };
@@ -356,6 +359,10 @@ public class FilesService
     public async Task<int> SavePendingAsync(MediaDraft draft, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // 没有经过识别的（例如手动填写的），以现在的文件为准。
+        var path = draft.Source.FullPath;
+        if (draft.Source.FileKey == null)
+            draft.Remember((await _storage.ReadAsync(path, () => _storage.Inspect(path), cancellationToken)).Value?.Identity);
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var pending = scope.ServiceProvider.GetRequiredService<PendingIdentificationService>();
         var saved = await pending.SaveCandidateAsync(draft, cancellationToken);

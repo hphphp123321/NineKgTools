@@ -39,6 +39,7 @@ public partial class PendingIdentificationService(MediaDbContext db)
         }
         // 新来源已从候选复制。已有来源使用事务内读到的分类和入口，避免回写过期值，识别时发现类型变了的除外。
         source.CorrectType(candidate);
+        source.FileKey = candidate.FileKey;
         source.MarkPending();
 
         if (pending == null)
