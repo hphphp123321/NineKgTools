@@ -162,6 +162,23 @@ public sealed class ConfigStoreTests : IDisposable
         Assert.Equal(saved, await File.ReadAllBytesAsync(backup));
     }
 
+    // 这些内容在 YAML 里另有含义，保存时少了引号，重启后就会变成空值或缺字。
+    [Theory]
+    [InlineData("null")]
+    [InlineData("~")]
+    [InlineData("\ttab\t")]
+    [InlineData("a: b #c 'd' \"e\"")]
+    public async Task SavedSecretsAreReadBackUnchanged(string secret)
+    {
+        var store = await ConfigStore.OpenAsync(Folder);
+        store.Current.App.Proxy.ProxyPassword = secret;
+        store.Current.Ai.OpenAi.ApiKey = secret;
+        await store.SaveAsync();
+        var reopened = (await ConfigStore.OpenAsync(Folder)).Current;
+        Assert.Equal(secret, reopened.App.Proxy.ProxyPassword);
+        Assert.Equal(secret, reopened.Ai.OpenAi.ApiKey);
+    }
+
     [Fact]
     public async Task FailedReplacementKeepsReadOnlyOriginalAndRemovesTemporaryFile()
     {
