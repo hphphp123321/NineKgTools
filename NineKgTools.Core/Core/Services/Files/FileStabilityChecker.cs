@@ -169,7 +169,7 @@ public class FileStabilityChecker(StorageProbe storage)
         long totalSize = 0;
         var count = 0;
         // 读取失败交给外层轮询重置计数，不能让连续三次不可读被当作稳定。
-        foreach (var file in new DirectoryInfo(directoryPath).EnumerateFiles("*", SearchOption.AllDirectories))
+        foreach (var file in StorageProbe.Reporting(new DirectoryInfo(directoryPath).EnumerateFiles("*", SearchOption.AllDirectories)))
         {
             ct.ThrowIfCancellationRequested();
             totalSize += file.Length;

@@ -5,6 +5,8 @@ using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Source;
+using NineKgTools.Core.Services.Tasks;
+using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Files;
@@ -127,7 +129,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// <summary>
     /// 文件创建事件处理
     /// </summary>
-    private async Task OnFileCreatedAsync(string filePath, FolderMonitor context)
+    /// <param name="isExisting">补扫时看到的，不是刚放进来的。和扫描用同样的规则：没有直接放着媒体文件的文件夹（例如按年份整理的架子、群晖的 @eaDir）不是作品。</param>
+    private async Task OnFileCreatedAsync(string filePath, FolderMonitor context, bool isExisting = false)
     {
         try
         {
@@ -147,7 +150,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
 
             // 验证文件是否有效。存储恰好在这时没有答复的，留给识别任务去重试
-            if (await storage.ListAsync(filePath, () => filesService.IsValidMediaSource(filePath), context.Token) is (true, false))
+            if (await storage.ListAsync(filePath, () => filesService.IsValidMediaSource(filePath) &&
+                    (!isExisting || !Directory.Exists(filePath) || BatchSourceIdentificationTask.IsWorkFolder(filePath)), context.Token) is (true, false))
             {
                 Log.Debug("文件不符合媒体源要求，跳过: {FilePath}", filePath);
                 return;
@@ -248,14 +252,17 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         var ct = context.Token;
         using var scope = scopes.CreateScope();
         var sources = scope.ServiceProvider.GetRequiredService<SourceService>();
-        var (answered, entries) = await storage.ListAsync(context.FolderPath, () => Directory.GetFileSystemEntries(context.FolderPath), ct);
+        var (answered, entries) = await storage.ListAsync(context.FolderPath, () => StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(context.FolderPath)).ToArray(), ct);
         if (!answered) throw new IOException("监控目录所在的存储没有答复");
-        foreach (var paths in entries!.Chunk(256))
+        // 断开之前就在排队的还会轮到，再交一次的话会多查一遍站点
+        var tasks = scope.ServiceProvider.GetRequiredService<TaskMetadataStore>();
+        var queued = tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Select(task => task.SourcePath).ToHashSet(SourceDiscovery.PathComparer);
+        foreach (var paths in entries!.Where(path => !queued.Contains(path)).Chunk(256))
         {
             ct.ThrowIfCancellationRequested();
             var settled = await sources.FindSettledAsync(paths, ct);
             foreach (var path in paths)
-                if (!settled.Contains(path)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context));
+                if (!settled.Contains(path)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, isExisting: true));
         }
     }
 

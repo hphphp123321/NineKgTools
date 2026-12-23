@@ -51,10 +51,16 @@ public partial class WatchFolderItemViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(StatsText))]
     private bool _directoryExists;
 
+    /// <summary>上次没能开始监听的原因。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StatusText))]
+    [NotifyPropertyChangedFor(nameof(StatsText))]
+    private string? _problem;
+
     public string StatusText => State switch
     {
         MonitorState.Active => "监控中",
-        MonitorState.Recovering => DirectoryExists ? "正在重连并补扫" : "读不到，等它恢复",
+        MonitorState.Recovering => !DirectoryExists ? "读不到，等它恢复" : Problem != null ? "现在不能监听" : "正在重连并补扫",
         MonitorState.Stopped => "已停止",
         MonitorState.Missing => "读不到",
         _ => "等待启动",
@@ -92,6 +98,7 @@ public partial class WatchFolderItemViewModel : ObservableObject
         get
         {
             if (State == MonitorState.Recovering && !DirectoryExists) return "请检查 NAS 或硬盘有没有接上，恢复后自动继续，漏掉的会补扫";
+            if (State == MonitorState.Recovering && Problem is { } problem) return $"{problem}（会自动重试）"; // 例如系统的监听数量到了上限
             if (State == MonitorState.Missing) return "请检查路径有没有改过，NAS 或硬盘有没有接上";
             if (ProcessedCount == 0 && FailedCount == 0)
                 return State == MonitorState.Active ? "启动后尚未触发识别" : "暂无统计";
@@ -119,6 +126,7 @@ public partial class WatchFolderItemViewModel : ObservableObject
             not null => MonitorState.Active,
             _ => DirectoryExists ? MonitorState.Stopped : MonitorState.Missing
         };
+        Problem = stats?.Problem;
         ProcessedCount = stats?.ProcessedCount ?? 0;
         FailedCount = stats?.FailedCount ?? 0;
         StartTimeText = stats?.StartTime.ToLocalTime().ToString("HH:mm:ss");

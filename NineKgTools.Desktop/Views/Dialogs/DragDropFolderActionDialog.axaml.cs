@@ -62,7 +62,7 @@ public partial class DragDropFolderActionDialog : UserControl
         {
             var folder = FolderPath;
             var (answered, count) = await storage.ListAsync(folder,
-                () => Directory.EnumerateFiles(folder, "*", SearchOption.TopDirectoryOnly).Count());
+                () => StorageProbe.Reporting(Directory.EnumerateFiles(folder)).Count());
             if (answered) ItemCountText = count > 0 ? $"包含 {count} 个文件（顶层）" : "（空文件夹）";
         }
         catch (Exception ex)

@@ -167,22 +167,21 @@ public partial class WatchFoldersViewModel : PageViewModelBase
 
         try
         {
-            _config.Source.WatchFolders.Add(path);
+            _config.Source.WatchFolders = [.. _config.Source.WatchFolders, path]; // 后台可能正在读，不能改原来的列表
             await _store.SaveAsync();
+            Folders.Add(new WatchFolderItemViewModel(path));
+            ShowEmpty = false;
 
-            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path, startMonitoringAfterCompletion: true));
+            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path));
             StatusMessage = $"已加入监视：{System.IO.Path.GetFileName(path.TrimEnd(System.IO.Path.DirectorySeparatorChar))}（任务 {taskId}）";
             Log.Information("WatchFoldersViewModel 加入监视：{Path}, TaskId={TaskId}", path, taskId);
-
-            Folders.Add(new WatchFolderItemViewModel(path));
-            RefreshStatesOnly();
-            ShowEmpty = false;
         }
         catch (Exception ex)
         {
             Log.Error(ex, "添加监视文件夹失败：{Path}", path);
-            StatusMessage = ex is MediaConflictException ? ex.Message : "添加失败，请稍后重试";
+            StatusMessage = ex is MediaConflictException ? $"已加入监视，但{ex.Message}" : "添加失败，请稍后重试";
         }
+        RefreshStatesOnly();
     }
 
     [RelayCommand]
@@ -200,13 +199,10 @@ public partial class WatchFoldersViewModel : PageViewModelBase
 
         try
         {
+            // 先移出列表再停止。正在等存储答复、还没有开始的监视看到它不在列表里，就不会再开始
+            if (_config.Source is { } source) source.WatchFolders = [.. source.WatchFolders.Where(p => p != item.Path)];
             await _monitorService.StopAsync(item.Path);
-            if (_config.Source is not null)
-            {
-                _config.Source.WatchFolders.RemoveAll(p =>
-                    string.Equals(p, item.Path, StringComparison.OrdinalIgnoreCase));
-                await _store.SaveAsync();
-            }
+            if (_config.Source is not null) await _store.SaveAsync();
             Folders.Remove(item);
             ShowEmpty = Folders.Count == 0;
             StatusMessage = "已移除";
@@ -226,7 +222,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
         {
             var options = _config.Identification?.ToIdentificationOptions() ?? new IdentificationOptions();
             options.SkipCache = true;
-            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(item.Path, options, startMonitoringAfterCompletion: false));
+            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(item.Path, options, startMonitoring: false));
             StatusMessage = $"已开始重新扫描：{item.FolderName}（任务 {taskId}）。未入库的来源会忽略缓存重新查询，已入库的作品保持不变、只补回缺失的图片";
             Log.Information("Rescan (SkipCache=true)：{Path}, TaskId={TaskId}", item.Path, taskId);
         }

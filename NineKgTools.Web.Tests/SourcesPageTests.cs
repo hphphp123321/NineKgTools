@@ -46,7 +46,7 @@ public sealed class SourcesPageTests : WebTest
         page.WaitForAssertion(() => Assert.Equal([folder], Settings.Current.Source.WatchFolders));
         page.WaitForAssertion(() => Assert.Contains(folder, File.ReadAllText(Settings.ConfigPath)));
         Assert.Single(Jobs.Submitted);
-        Assert.Contains("新作品", page.Markup);
+        page.WaitForAssertion(() => Assert.Contains("新作品", page.Markup)); // 写完配置之后才刷新页面
     }
 
     [Fact]

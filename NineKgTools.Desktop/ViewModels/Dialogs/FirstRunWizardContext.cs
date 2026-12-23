@@ -132,7 +132,7 @@ public partial class FirstRunWizardContext : ObservableObject
 
         _config.Source ??= new SourceConfig();
         if (!_config.Source.WatchFolders.Contains(path))
-            _config.Source.WatchFolders.Add(path);
+            _config.Source.WatchFolders = [.. _config.Source.WatchFolders, path];
 
         WatchFolders.Add(path);
 

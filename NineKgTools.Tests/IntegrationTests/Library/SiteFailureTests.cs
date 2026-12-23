@@ -280,7 +280,7 @@ public class SiteFailureTests : LibraryFixture
         if (kind != "unidentified") Reconnect();
         await Tasks.ExecuteTaskImmediatelyAsync(new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), path,
             new IdentificationOptions { AutoAddToDatabase = kind == "imported" }));
-        var scan = await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Folder, startMonitoringAfterCompletion: false));
+        var scan = await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Folder, startMonitoring: false));
         await Tasks.ExecuteParentTaskAsync(scan, null);
         var id = Assert.Single(Metadata.GetActiveTaskIds(), task => task != scan);
         if (kind == "imported") await Use<MediaService>().RunAsync(async s => await s.RemoveMediaAsync((await Database.RunAsync(db => db.Medias.SingleAsync())).Id));

@@ -57,28 +57,28 @@ public class FilesService
     /// <param name="directoryPath">文件夹路径</param>
     /// <param name="options">识别选项，为空即默认</param>
     /// <param name="maxDepth">识别深度，0即directoryPath下的一层所有子文件夹</param>
-    /// <param name="startMonitoringAfterCompletion">完成后是否启动监控</param>
+    /// <param name="startMonitoring">在监视列表里的，同时开始监视。扫描有没有完成、成不成功都不影响监视</param>
     /// <returns>任务ID，可用于查询进度或取消任务</returns>
-    public Task<string> IdentifyBatchMedia(string directoryPath, IdentificationOptions? options = null, int maxDepth = 0, bool startMonitoringAfterCompletion = true) =>
-        IdentifyBatchMediaAsync(directoryPath, options, maxDepth, startMonitoringAfterCompletion, automatic: false);
+    public Task<string> IdentifyBatchMedia(string directoryPath, IdentificationOptions? options = null, int maxDepth = 0, bool startMonitoring = true) =>
+        IdentifyBatchMediaAsync(directoryPath, options, maxDepth, startMonitoring, automatic: false);
 
     /// <param name="automatic">启动时的例行扫描。此前没有匹配结果的来源不再联网重查，用户主动扫描时才重试。</param>
     private async Task<string> IdentifyBatchMediaAsync(string directoryPath, IdentificationOptions? options, int maxDepth,
-        bool startMonitoringAfterCompletion, bool automatic)
+        bool startMonitoring, bool automatic)
     {
         Log.Information("开始解析文件夹: {DirectoryPath}", directoryPath);
         var requestedAt = _discovery.Now; // 先记下时刻，再去看磁盘
+        // 先开始监视再扫描，扫描期间放进去的文件不会漏掉。两边碰到同一个文件时只识别一次
+        startMonitoring &= IsWatched(directoryPath);
+        if (startMonitoring) await StartMonitoringAsync(directoryPath, options);
         if (await FindFolderObstacleAsync(directoryPath) is { } obstacle)
-            throw new MediaConflictException($"没有开始扫描：{obstacle}。");
+        {
+            if (!startMonitoring) throw new MediaConflictException($"没有开始扫描：{obstacle}。");
+            ScanWhenReady(directoryPath, options, automatic);
+            throw new MediaConflictException("现在读不到这个文件夹，恢复连接后会自动扫描并开始监视。");
+        }
 
         if (maxDepth != 0) Log.Warning("当前仅扫描第一层目录，忽略 maxDepth={MaxDepth}", maxDepth);
-
-        // 检查重复监控
-        if (startMonitoringAfterCompletion && _monitorService.GetStatus(directoryPath) is not null)
-        {
-            Log.Warning("文件夹已在监控中，跳过启动新监控: {Path}", directoryPath);
-            startMonitoringAfterCompletion = false;
-        }
 
         // 创建文件夹批量识别任务
         var task = new BatchSourceIdentificationTask(
@@ -87,20 +87,31 @@ public class FilesService
             options ?? _config.Identification.ToIdentificationOptions(), // 使用配置的默认识别选项
             maxDepth: 0, // 只处理一级
             extensions: null, // 处理所有支持的扩展名
-            TaskPriority.Normal,
-            startMonitoringAfterCompletion,
-            options  // monitorOptions
+            TaskPriority.Normal
         ) { SkipKnownUnmatched = automatic, RequestedAt = requestedAt };
 
         // 提交任务到队列。SubmitParentTaskAsync 返回 Hangfire JobId（仅 Hangfire 内部用），
         // 调用方需要的是真正能查 TaskProgressService 的 TaskId——直接用 task.TaskId。
         var jobId = await _taskService.SubmitParentTaskAsync(task);
 
-        Log.Information("文件夹处理任务已提交: {Path}, TaskId: {TaskId}, JobId: {JobId}. {MonitorMessage}",
-            directoryPath, task.TaskId, jobId,
-            startMonitoringAfterCompletion ? "任务完成后将自动开始监控文件夹" : "");
+        Log.Information("文件夹处理任务已提交: {Path}, TaskId: {TaskId}, JobId: {JobId}", directoryPath, task.TaskId, jobId);
 
         return task.TaskId;
+    }
+
+    /// <summary>开始监视列表里的一个文件夹，等到已经在监听时返回。现在读不到的也登记，恢复后自动开始并补扫。</summary>
+    private async Task StartMonitoringAsync(string folder, IdentificationOptions? options)
+    {
+        if (_monitorService.GetStatus(folder) is not null) return;
+        try
+        {
+            await _taskService.ExecuteTaskImmediatelyAsync(new FolderMonitorTask(_serviceScopeFactory, folder,
+                options ?? _config.Identification.ToIdentificationOptions()) { IsWanted = () => IsWatched(folder) });
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "开始监视文件夹失败: {Folder}", folder);
+        }
     }
 
     /// <summary>
@@ -623,40 +634,14 @@ public class FilesService
             if (string.IsNullOrWhiteSpace(folder) || !_config.Source.WatchFolders.Contains(folder))
                 continue;
 
-            // Step 1: 独立启动监控，不依赖批量识别结果。现在读不到的文件夹也登记，恢复后自动开始并补扫。
-            if (_monitorService.GetStatus(folder) is null)
-            {
-                try
-                {
-                    var monitorTask = new FolderMonitorTask(
-                        _serviceScopeFactory,
-                        folder,
-                        _config.Identification.ToIdentificationOptions(),
-                        TaskPriority.Low
-                    ) { IsWanted = () => _config.Source.WatchFolders.Contains(folder) };
-                    await _taskService.SubmitTaskAsync(monitorTask);
-                    Log.Information("已提交文件夹监控任务: {Folder}", folder);
-                }
-                catch (Exception ex)
-                {
-                    Log.Error(ex, "提交文件夹监控任务失败: {Folder}", folder);
-                }
-            }
-            else
-            {
-                Log.Debug("文件夹已在监控中，跳过重复启动: {Folder}", folder);
-            }
-
-            // Step 2: 异步扫描已有文件（监控只负责新增/删除事件）；不再由批量识别负责起监控。
             try
             {
-                await IdentifyBatchMediaAsync(folder, null, 0, startMonitoringAfterCompletion: false, automatic: true);
+                await IdentifyBatchMediaAsync(folder, null, 0, startMonitoring: true, automatic: true);
             }
             catch (MediaConflictException ex)
             {
                 // 断开的网络盘可能一直没有答复，不能让后面的文件夹和失败的来源轮不到。
-                Log.Warning("{Folder}：{Reason}恢复后由监控补扫", folder, ex.Message);
-                ScanWhenReady(folder, null, automatic: true);
+                Log.Warning("{Folder}：{Reason}", folder, ex.Message);
             }
             catch (Exception ex)
             {
@@ -670,8 +655,8 @@ public class FilesService
     /// <param name="afterRecovery">扫描进行过，只是什么都没有找到。文件夹断开再恢复之后才补。</param>
     internal void ScanWhenReady(string folder, IdentificationOptions? options, bool automatic, bool afterRecovery = false)
     {
-        if (afterRecovery && !WatchedPaths().Contains(SourceDiscovery.Normalize(folder), SourceDiscovery.PathComparer)) return; // 单次扫描的空文件夹没有什么可等的
-        _monitorService.ScanWhenReady(folder, files => files.IdentifyBatchMediaAsync(folder, options, 0, startMonitoringAfterCompletion: false, automatic), afterRecovery);
+        if (!IsWatched(folder)) return; // 单次扫描的，或者用户已经移除的，没有谁会去补
+        _monitorService.ScanWhenReady(folder, files => files.IdentifyBatchMediaAsync(folder, options, 0, startMonitoring: false, automatic), afterRecovery);
     }
 
     /// <summary>
@@ -703,6 +688,8 @@ public class FilesService
     }
 
     private string[] WatchedPaths() => _config.Source.WatchFolders.Where(folder => !string.IsNullOrWhiteSpace(folder)).Select(SourceDiscovery.Normalize).ToArray();
+
+    private bool IsWatched(string folder) => WatchedPaths().Contains(SourceDiscovery.Normalize(folder), SourceDiscovery.PathComparer);
 
     private async Task<bool> IsThereAsync(string path, CancellationToken ct) =>
         (await _storage.ReadAsync(path, () => SourcePresence.Exists(path), ct, patient: true)).Value;

@@ -188,7 +188,7 @@ public class DragDropDispatcher
                 if (DescribeObstacle(kind) is { } obstacle) throw new MediaConflictException(obstacle);
                 if (kind == DroppedKind.Folder)
                 {
-                    var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(p, startMonitoringAfterCompletion: false));
+                    var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(p, startMonitoring: false));
                     if (!string.IsNullOrEmpty(taskId))
                         RaiseTaskSubmitted(taskId, p, DropTaskKind.BatchFolder);
                 }
@@ -216,10 +216,10 @@ public class DragDropDispatcher
         if (_config.Source is null) _config.Source = new SourceConfig();
         if (!_config.Source.WatchFolders.Contains(path))
         {
-            _config.Source.WatchFolders.Add(path);
+            _config.Source.WatchFolders = [.. _config.Source.WatchFolders, path];
             await _store.SaveAsync();
         }
-        var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path, startMonitoringAfterCompletion: true));
+        var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path));
         if (!string.IsNullOrEmpty(taskId))
             RaiseTaskSubmitted(taskId, path, DropTaskKind.WatchFolder);
         Log.Information("拖入文件夹已加入监视：{Path}", path);
@@ -227,7 +227,7 @@ public class DragDropDispatcher
 
     private async Task IdentifyOnceAsync(string path)
     {
-        var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path, startMonitoringAfterCompletion: false));
+        var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path, startMonitoring: false));
         if (!string.IsNullOrEmpty(taskId))
             RaiseTaskSubmitted(taskId, path, DropTaskKind.BatchFolder);
         Log.Information("拖入文件夹已一次性识别（不加监视）：{Path}", path);
@@ -245,7 +245,7 @@ public class DragDropDispatcher
         {
             var options = _config.Identification?.ToIdentificationOptions() ?? new IdentificationOptions();
             options.SkipCache = true;
-            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(folderPath, options, startMonitoringAfterCompletion: false));
+            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(folderPath, options, startMonitoring: false));
             Log.Information("RescanFolderAsync 已提交（SkipCache=true）：{Path}, TaskId={TaskId}", folderPath, taskId);
             return taskId;
         }

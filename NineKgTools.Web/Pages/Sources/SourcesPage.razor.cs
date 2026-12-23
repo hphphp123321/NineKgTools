@@ -205,6 +205,8 @@ public partial class SourcesPage : ComponentBase
 
     private async Task _deleteSourceFolder(string folder)
     {
+        // 先移出列表再停止。正在等存储答复、还没有开始的监视看到它不在列表里，就不会再开始
+        Config.Source.WatchFolders = [.. WatchFolders.Where(f => f != folder)];
         try
         {
             await MonitorService.StopAsync(folder);
@@ -214,7 +216,6 @@ public partial class SourcesPage : ComponentBase
             Log.Warning(ex, "停止监控文件夹失败: {Folder}", folder);
         }
 
-        Config.Source.WatchFolders = [.. WatchFolders.Where(f => f != folder)];
         await SettingsStore.SaveAsync();
 
         Snackbar.Add("删除成功", Severity.Success);
@@ -328,9 +329,9 @@ public partial class SourcesPage : ComponentBase
         List<FileInfo> files = [];
         string? error = null;
         // 跳过无权访问的条目
-        try { directories.AddRange(SortDirectories(folder.GetDirectories())); }
+        try { directories.AddRange(SortDirectories(StorageProbe.Reporting(folder.EnumerateDirectories()))); }
         catch (UnauthorizedAccessException) { error = "没有权限读取此目录的子文件夹"; }
-        try { files.AddRange(SortFiles(folder.GetFiles())); }
+        try { files.AddRange(SortFiles(StorageProbe.Reporting(folder.EnumerateFiles()))); }
         catch (UnauthorizedAccessException) { error = error != null ? "没有权限读取此目录" : "没有权限读取此目录的文件"; }
         return (directories, files, error);
     }

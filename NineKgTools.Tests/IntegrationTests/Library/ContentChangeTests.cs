@@ -364,7 +364,7 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
             else await Pending.RunAsync(async s => await s.DiscardAsync((await s.LoadInboxAsync()).Drafts.Single()));
         }
 
-        var scan = await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Folder, new IdentificationOptions { AutoAddToDatabase = true }, startMonitoringAfterCompletion: false));
+        var scan = await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Folder, new IdentificationOptions { AutoAddToDatabase = true }, startMonitoring: false));
         if (!listing) await DismissAsync();
         else
         {

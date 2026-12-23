@@ -102,7 +102,7 @@ public partial class DirectoryTreeView : ComponentBase
             var dirInfo = new DirectoryInfo(path);
 
             // 加载子目录
-            foreach (var dir in dirInfo.GetDirectories())
+            foreach (var dir in StorageProbe.Reporting(dirInfo.EnumerateDirectories()))
             {
                 // 跳过隐藏目录
                 if (!ShowHidden && (dir.Attributes & FileAttributes.Hidden) != 0)
@@ -151,7 +151,7 @@ public partial class DirectoryTreeView : ComponentBase
             // 加载文件
             if (ShowFiles)
             {
-                foreach (var file in dirInfo.GetFiles())
+                foreach (var file in StorageProbe.Reporting(dirInfo.EnumerateFiles()))
                 {
                     // 跳过隐藏文件
                     if (!ShowHidden && (file.Attributes & FileAttributes.Hidden) != 0)

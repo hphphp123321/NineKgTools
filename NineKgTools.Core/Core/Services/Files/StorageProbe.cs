@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using NineKgTools.Core.Models.Media.Source;
 using Serilog;
 
@@ -23,7 +24,9 @@ public class StorageProbe
     /// <summary>要入库或加入队列时等多久。休眠的硬盘转起来常常要十秒左右，太早放弃会让整批作品都失败。</summary>
     internal TimeSpan PatientLimit { get; init; } = TimeSpan.FromSeconds(15);
 
-    /// <summary>要列出文件夹里全部文件时等多久。文件很多时本来就慢，这里只是不让它一直等下去。</summary>
+    /// <summary>
+    /// 列出文件夹里的内容时，多久没有进展就当作没有答复。文件很多时本来就慢，只要还在一个个往下列就接着等，见 <see cref="Reporting"/>。
+    /// </summary>
     internal TimeSpan ListLimit { get; init; } = TimeSpan.FromMinutes(2);
     internal TimeSpan RetryAfter { get; init; } = TimeSpan.FromSeconds(30);
 
@@ -35,6 +38,20 @@ public class StorageProbe
     private sealed record Stuck(Task Call, DateTime StartedAt, DateTime RetryAt, TimeSpan Wait);
 
     private readonly ConcurrentDictionary<string, Stuck> _stuck = new(SourceDiscovery.PathComparer);
+
+    /// <summary>一次读取最近有进展的时间。</summary>
+    private sealed class Progress { public long At = Stopwatch.GetTimestamp(); }
+    [ThreadStatic] private static Progress? _reading; // 读取在单独的线程上执行
+
+    /// <summary>逐个列出，每列出一个就记一次进展。在 <see cref="ReadAsync{T}(string, Func{T}, CancellationToken, bool)"/> 执行的读取里使用。</summary>
+    public static IEnumerable<T> Reporting<T>(IEnumerable<T> items)
+    {
+        foreach (var item in items)
+        {
+            if (_reading is { } progress) Volatile.Write(ref progress.At, Stopwatch.GetTimestamp());
+            yield return item;
+        }
+    }
 
     /// <param name="path">要访问的位置。</param>
     /// <param name="read">读取的内容，在单独的线程上执行。</param>
@@ -79,16 +96,17 @@ public class StorageProbe
             if (!stuck.Call.IsCompleted) return (false, default);
         }
 
-        var (current, startedAt) = (path, DateTime.UtcNow);
+        var (current, startedAt, progress) = (path, DateTime.UtcNow, new Progress());
         var call = Task.Factory.StartNew(() =>
         {
+            _reading = progress;
             // 从上往下逐级访问，卡住时就知道没有答复的是哪个目录，不会连累别的存储。
             foreach (var folder in Parents(path)) Touch(current = folder);
             Touch(current = path);
             return read();
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         // 调用方取消之后，卡住的调用仍然要记下来。
-        return await ReturnsAsync(call, limit, startedAt, () => current).WaitAsync(ct) ? (true, await call) : (false, default);
+        return await ReturnsAsync(call, limit, startedAt, progress, () => current).WaitAsync(ct) ? (true, await call) : (false, default);
     }
 
     /// <summary>它所在的目录上没有返回、而且还没到再试一次的时间的调用。</summary>
@@ -107,23 +125,25 @@ public class StorageProbe
         return new FoundFile(state, isFolder, state == PathState.Present ? FileIdentity.Read(path) : null);
     }
 
-    private async Task<bool> ReturnsAsync(Task call, TimeSpan limit, DateTime startedAt, Func<string> current)
+    private async Task<bool> ReturnsAsync(Task call, TimeSpan limit, DateTime startedAt, Progress progress, Func<string> current)
     {
-        try
+        while (limit - Stopwatch.GetElapsedTime(Volatile.Read(ref progress.At)) is var rest && rest > TimeSpan.Zero)
         {
-            await call.WaitAsync(limit);
-            return true;
+            try
+            {
+                await call.WaitAsync(rest);
+                return true;
+            }
+            catch (TimeoutException) when (!call.IsCompleted) { } // 等的时候可能有了进展
         }
-        catch (TimeoutException) when (!call.IsCompleted)
-        {
-            var folder = current();
-            var wait = _stuck.TryGetValue(folder, out var earlier) && !earlier.Call.IsCompleted ? earlier.Wait * 2 : RetryAfter;
-            if (wait > MaxRetryAfter) wait = MaxRetryAfter;
-            var stuck = _stuck[folder] = new(call, startedAt, DateTime.UtcNow + wait, wait);
-            _ = call.ContinueWith(_ => _stuck.TryRemove(KeyValuePair.Create(folder, stuck)), TaskScheduler.Default);
-            Log.Warning("存储没有答复，暂时按不可访问处理: {Path}", folder);
-            return false;
-        }
+        if (call.IsCompleted) return true;
+        var folder = current();
+        var wait = _stuck.TryGetValue(folder, out var earlier) && !earlier.Call.IsCompleted ? earlier.Wait * 2 : RetryAfter;
+        if (wait > MaxRetryAfter) wait = MaxRetryAfter;
+        var stuck = _stuck[folder] = new(call, startedAt, DateTime.UtcNow + wait, wait);
+        _ = call.ContinueWith(_ => _stuck.TryRemove(KeyValuePair.Create(folder, stuck)), TaskScheduler.Default);
+        Log.Warning("存储没有答复，暂时按不可访问处理: {Path}", folder);
+        return false;
     }
 
     private static Stack<string> Parents(string path)

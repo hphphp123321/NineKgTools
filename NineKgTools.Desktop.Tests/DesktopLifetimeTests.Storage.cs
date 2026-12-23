@@ -48,6 +48,8 @@ public partial class DesktopLifetimeTests
                 await WaitUntilAsync(() => rows[nas].State == MonitorState.Recovering, ct);
                 Assert.Equal(("读不到，等它恢复", false), (rows[nas].StatusText, rows[nas].DirectoryExists));
                 Assert.Contains("恢复后自动继续", rows[nas].StatsText);
+                var limited = new WatchFolderItemViewModel(local) { State = MonitorState.Recovering, DirectoryExists = true, Problem = "监听的数量到了系统的上限" };
+                Assert.Equal(("现在不能监听", "监听的数量到了系统的上限（会自动重试）"), (limited.StatusText, limited.StatsText)); // 文件夹读得到，不能说读不到
 
                 storage.Recover();
                 page.RefreshCommand.Execute(null);
@@ -153,6 +155,47 @@ public partial class DesktopLifetimeTests
     }
 
     [Fact]
+    public Task WatchFolderAddedWhileItsStorageIsSilent_IsKeptAndWatchedOnceItAnswers()
+    {
+        var storage = new SilentStorage();
+        return RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var nas = Directory.CreateDirectory(Path.Combine(folder, "nas")).FullName;
+            var config = root.GetRequiredService<ConfigStore>().ConfigPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(config)!);
+            var page = root.GetRequiredService<WatchFoldersViewModel>();
+            var monitors = root.GetRequiredService<MonitorService>();
+            var window = new Window { Width = 1140, Height = 840 };
+            await page.OnEnterAsync();
+            try
+            {
+                await WithActiveWindowAsync(window, async () =>
+                {
+                    Picker.Install(window, nas);
+                    storage.Folder = nas;
+                    await page.AddFolderCommand.ExecuteAsync(null).WaitAsync(ct);
+                });
+                Assert.Equal("已加入监视，但现在读不到这个文件夹，恢复连接后会自动扫描并开始监视。", page.StatusMessage);
+                Assert.Equal([nas], page.Folders.Select(f => f.Path));
+                Assert.Contains(nas, File.ReadAllText(config));
+                Assert.True(monitors.GetStatus(nas)!.IsRecovering);
+                storage.Recover();
+                await WaitUntilAsync(() => monitors.GetStatus(nas) is { IsRecovering: false }, ct);
+            }
+            finally
+            {
+                storage.Recover();
+                await page.OnLeaveAsync();
+                await monitors.DisposeAsync();
+            }
+        }, services =>
+        {
+            services.RemoveAll<StorageProbe>();
+            services.AddSingleton<StorageProbe>(storage);
+        });
+    }
+
+    [Fact]
     public Task PendingSizes_AreShownForTheOthersWhileOneStorageIsSilent()
     {
         var storage = new SilentStorage();
@@ -206,14 +249,15 @@ public partial class DesktopLifetimeTests
         }
     }
 
-    /// <summary>把系统的文件选择框换成直接返回一个文件。</summary>
+    /// <summary>把系统的选择框换成直接返回一个文件或者文件夹。</summary>
     public class Picker : DispatchProxy
     {
         private string _path = "";
 
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
         {
-            nameof(IStorageProvider.OpenFilePickerAsync) => Task.FromResult<IReadOnlyList<IStorageFile>>([PickedFile.For(_path)]),
+            nameof(IStorageProvider.OpenFilePickerAsync) => Task.FromResult<IReadOnlyList<IStorageFile>>([PickedItem.For<IStorageFile>(_path)]),
+            nameof(IStorageProvider.OpenFolderPickerAsync) => Task.FromResult<IReadOnlyList<IStorageFolder>>([PickedItem.For<IStorageFolder>(_path)]),
             nameof(IStorageProvider.TryGetFolderFromPathAsync) => Task.FromResult<IStorageFolder?>(null),
             _ => throw new NotSupportedException(method.Name)
         };
@@ -226,17 +270,17 @@ public partial class DesktopLifetimeTests
         }
     }
 
-    public class PickedFile : DispatchProxy
+    public class PickedItem : DispatchProxy
     {
         private string _path = "";
 
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name == "get_Path" ? new Uri(_path) : null;
 
-        public static IStorageFile For(string path)
+        public static T For<T>(string path) where T : class, IStorageItem
         {
-            var file = Create<IStorageFile, PickedFile>();
-            ((PickedFile)(object)file)._path = path;
-            return file;
+            var item = Create<T, PickedItem>();
+            ((PickedItem)(object)item)._path = path;
+            return item;
         }
     }
 

@@ -17,6 +17,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private readonly SemaphoreSlim _scan = new(1, 1);
     private volatile TaskCompletionSource<Exception> _fault = NewSignal();
     private volatile bool _recovering = true; // 第一次开始监听之前也算
+    private volatile bool _hasContent; // 监听以来里面有过东西
+    private volatile string? _problem;
     private WatchRoot _root;
     private int _processedCount, _failedCount;
     private long _lastActivity;
@@ -38,15 +40,15 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         {
             var ticks = Interlocked.Read(ref _lastActivity);
             return new(TaskId, FolderPath, _startTime, ProcessedCount, FailedCount,
-                ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc), _recovering || _fault.Task.IsCompleted);
+                ticks == 0 ? null : new DateTime(ticks, DateTimeKind.Utc), _recovering || _fault.Task.IsCompleted) { Problem = _problem };
         }
     }
 
     /// <summary>
     /// 一直在监听，而且还是开始监听时的那个文件夹。这时里面空了就是真的空了，不是存储没有接上。
-    /// 要访问磁盘，通过 <see cref="StorageProbe"/> 调用。
+    /// 开始监听时就是空的不算，那可能只是一个空的挂载点。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。
     /// </summary>
-    public bool IsIntact => !Status.IsRecovering && _root != default && WatchRoot.Read(FolderPath) == _root;
+    public bool IsIntact => _hasContent && !Status.IsRecovering && _root != default && WatchRoot.Read(FolderPath) == _root;
 
     private static TaskCompletionSource<Exception> NewSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -59,7 +61,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         // 每次订阅独占一个信号。旧监听器迟到的事件不能影响新监听器。
         Subscription Subscribe(TaskCompletionSource<Exception> fault)
         {
-            var root = WatchRoot.Read(FolderPath) ?? throw new DirectoryNotFoundException(FolderPath);
+            var root = WatchRoot.Read(FolderPath) ?? throw new DirectoryNotFoundException($"找不到这个文件夹: {FolderPath}");
             var watcher = new FileSystemWatcher(FolderPath)
             {
                 NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName
@@ -67,6 +69,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             void Dispatch(Func<string, Task> callback, string path)
             {
                 if (fault.Task.IsCompleted) return;
+                _hasContent = true;
                 // FSEvents 按路径投递。根目录被快速替换时，旧订阅可能先收到新卷的文件事件，
                 // 早于后台轮询。此时只能重新订阅并补扫，不能把原有来源当成新增或改名。
                 if (OperatingSystem.IsMacOS() && !CheckRoot(root, fault)) return;
@@ -89,7 +92,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             try
             {
                 watcher.EnableRaisingEvents = true;
-                return new(watcher, root);
+                return new(watcher, root, Directory.EnumerateFileSystemEntries(FolderPath).Any());
             }
             catch
             {
@@ -102,7 +105,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         await Task.WhenAny(started.Task, TrackAsync(() => Task.Run(() => WatchAsync(Subscribe, reconcile, isReady, started))));
     }
 
-    private sealed record Subscription(FileSystemWatcher Watcher, WatchRoot Root);
+    private sealed record Subscription(FileSystemWatcher Watcher, WatchRoot Root, bool HasContent);
 
     /// <summary>
     /// 开始监听。它要访问文件夹，断开的网络盘可能一直不返回，所以有时限。超时或者停止监控之后才返回的监听器没有人要了，马上释放。
@@ -115,7 +118,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         var waiting = true;
         try
         {
-            await storage.ReadAsync(FolderPath, () =>
+            var (answered, _) = await storage.ReadAsync(FolderPath, () =>
             {
                 var created = subscribe(fault);
                 lock (gate)
@@ -125,10 +128,13 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 }
                 return true;
             }, ct, patient: true);
+            if (!answered) _problem = "它所在的存储没有答复";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            Log.Warning(ex, "现在不能监听，稍后重试: {Path}", FolderPath);
+            // 拔掉的硬盘每次重试都是同一个原因，不用反复地记
+            if (_problem != ex.Message) Log.Warning(ex, "现在不能监听，稍后重试: {Path}", FolderPath);
+            _problem = ex.Message;
         }
         catch (OperationCanceledException)
         {
@@ -145,7 +151,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             fault.TrySetCanceled(CancellationToken.None); // 之后才开始监听的，在释放之前收到的事件也不处理
             return null;
         }
-        (_root, _fault) = (found.Root, fault);
+        (_root, _fault, _problem) = (found.Root, fault, null);
+        _hasContent |= found.HasContent;
         return found.Watcher;
     }
 
@@ -189,15 +196,19 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                         await Task.WhenAny(fault.Task, Task.Delay(TimeSpan.FromSeconds(5), ct));
                         ct.ThrowIfCancellationRequested();
                         if (fault.Task.IsCompleted) break;
-                        if (!watcher.EnableRaisingEvents)
-                            fault.TrySetResult(new IOException("系统监听已停止"));
-                        else if (await AnswersAsync(() => CheckRoot(_root, fault), ct))
-                            retrySeconds = 1;
-                        else
-                            fault.TrySetResult(new IOException("监控目录所在的存储没有答复"));
+                        try
+                        {
+                            if (!watcher.EnableRaisingEvents)
+                                fault.TrySetResult(new IOException("系统监听已停止"));
+                            else if (await AnswersAsync(() => CheckRoot(_root, fault), ct))
+                                retrySeconds = 1;
+                            else
+                                fault.TrySetResult(new IOException("监控目录所在的存储没有答复"));
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException) { fault.TrySetResult(ex); } // 不管是什么原因都重新来过，不能就此不再监视
                     }
 
-                    _recovering = true;
+                    (_recovering, _hasContent) = (true, false);
                     Log.Warning(await fault.Task, "文件监控中断，将重试并补扫，保留库记录: {Path}", FolderPath);
                     watcher.Dispose();
                     watcher = null;

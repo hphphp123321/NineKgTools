@@ -142,6 +142,20 @@ public sealed class SilentStorageTests : WebTest
     }
 
     [Fact]
+    public async Task WatchFolderThatCannotBeWatched_ShowsWhy()
+    {
+        var monitors = Services.GetRequiredService<MonitorService>();
+        var missing = Path.Combine(Folder("硬盘"), "拔掉了");
+        Assert.True(await monitors.StartAsync(missing, "watch", null));
+        try
+        {
+            var page = Render<BackgroundTasksPage>();
+            page.WaitForAssertion(() => Assert.Contains($"现在不能监听：找不到这个文件夹: {missing}（会自动重试）", page.Markup));
+        }
+        finally { await monitors.StopAsync(missing); }
+    }
+
+    [Fact]
     public async Task IdentifyingAgainFromTheHistory_ExplainsTheSilentStorage()
     {
         var nas = Folder("nas");

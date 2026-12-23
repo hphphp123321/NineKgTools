@@ -26,8 +26,6 @@ public class BatchSourceIdentificationTask : IParentTask
     private readonly IdentificationOptions? _options;
     private readonly int _maxDepth;
     private readonly string[]? _extensions;
-    private readonly bool _startMonitoringAfterCompletion;
-    private readonly IdentificationOptions? _monitorOptions;
 
     public string TaskId { get; }
     public string TaskName { get; }
@@ -51,17 +49,13 @@ public class BatchSourceIdentificationTask : IParentTask
         IdentificationOptions? options = null,
         int maxDepth = -1,
         string[]? extensions = null,
-        TaskPriority priority = TaskPriority.Normal,
-        bool startMonitoringAfterCompletion = true,
-        IdentificationOptions? monitorOptions = null)
+        TaskPriority priority = TaskPriority.Normal)
     {
         _serviceScopeFactory = serviceScopeFactory;
         _folderPath = folderPath;
         _options = options;
         _maxDepth = maxDepth;
         _extensions = extensions;
-        _startMonitoringAfterCompletion = startMonitoringAfterCompletion;
-        _monitorOptions = monitorOptions;
         Priority = priority;
         TaskId = Guid.NewGuid().ToString();
         TaskName = $"批量识别: {Path.GetFileName(folderPath)}";
@@ -120,47 +114,7 @@ public class BatchSourceIdentificationTask : IParentTask
         return childTasks;
     }
 
-    /// <summary>
-    /// 部分文件识别失败仍可以启动监控，取消批次或子任务时跳过。
-    /// </summary>
-    public async Task OnAllChildTasksCompletedAsync(List<TaskResult> childResults)
-    {
-        if (_startMonitoringAfterCompletion && !childResults.Any(r => r.Cancelled)) await StartMonitoringAsync();
-    }
-
-    private async Task StartMonitoringAsync()
-    {
-        try
-        {
-            using var scope = _serviceScopeFactory.CreateScope();
-            var monitorService = scope.ServiceProvider.GetRequiredService<MonitorService>();
-            var taskService = scope.ServiceProvider.GetRequiredService<UnifiedTaskService>();
-
-            // 检查是否已在监控
-            if (monitorService.GetStatus(_folderPath) is null)
-            {
-                // 创建FolderMonitorTask
-                var monitorTask = new MonitorTasks.FolderMonitorTask(
-                    _serviceScopeFactory,
-                    _folderPath,
-                    _monitorOptions ?? _options,
-                    TaskPriority.Low,
-                    reconcileOnStart: true
-                );
-
-                await taskService.SubmitTaskAsync(monitorTask);
-                Log.Information("已提交文件夹监控任务: {Path}", _folderPath);
-            }
-            else
-            {
-                Log.Information("文件夹已在监控中，跳过创建新监控任务: {Path}", _folderPath);
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "启动文件夹监控任务失败: {Path}", _folderPath);
-        }
-    }
+    public Task OnAllChildTasksCompletedAsync(List<TaskResult> childResults) => Task.CompletedTask;
 
     #endregion
 
@@ -171,38 +125,44 @@ public class BatchSourceIdentificationTask : IParentTask
         // 排队期间网络盘可能断开了
         if (await filesService.FindFolderObstacleAsync(_folderPath, cancellationToken) is { } obstacle)
         {
-            await ScanLaterAsync();
+            ScanLater();
             throw new IOException($"没有扫描：{obstacle}。");
         }
         var found = new List<Found>();
-        try
+        for (var attempt = 1; ; attempt++)
         {
-            await ScanDirectoryAsync(_folderPath, 0, filesService, storage, found, cancellationToken);
-        }
-        catch (IOException)
-        {
-            // 列到一半断开。文件夹还读得到的话是别的问题，重新扫描一样会失败，不能反复地补
-            if (await filesService.FindFolderObstacleAsync(_folderPath, cancellationToken) != null) await ScanLaterAsync();
-            throw;
+            try
+            {
+                await ScanDirectoryAsync(_folderPath, 0, filesService, storage, found, cancellationToken);
+                break;
+            }
+            catch (IOException ex)
+            {
+                // 列到一半断开的，漏掉的扫描由监控补上。文件夹还读得到的话可能只是偶然出错，再列一次，总是这样就报告失败
+                if (await filesService.FindFolderObstacleAsync(_folderPath, cancellationToken) != null) ScanLater();
+                else if (attempt < 3)
+                {
+                    Log.Warning(ex, "没能列出文件夹里的内容，再试一次: {FolderPath}", _folderPath);
+                    found.Clear();
+                    await Task.Delay(TimeSpan.FromSeconds(attempt), cancellationToken);
+                    continue;
+                }
+                throw;
+            }
         }
         // 上次没识别成的，扫描的规则不收（例如用户单独加进来的、媒体文件都在下一层的专辑），也一起再试
         var known = found.Select(f => f.Path).ToHashSet(SourceDiscovery.PathComparer);
         found.AddRange((await filesService.FindFailedAsync(_folderPath, known, cancellationToken)).Select(path => new Found(path)));
         return found;
 
-        // 漏掉的扫描由监控补上。本来要等扫描完成才开始的监控，现在就登记，恢复后自动开始
-        async Task ScanLaterAsync()
-        {
-            filesService.ScanWhenReady(_folderPath, _options, SkipKnownUnmatched);
-            if (_startMonitoringAfterCompletion) await StartMonitoringAsync();
-        }
+        void ScanLater() => filesService.ScanWhenReady(_folderPath, _options, SkipKnownUnmatched);
     }
 
     // 未能枚举的目录必须报告失败，不能当作一次成功的空扫描。
     private async Task ScanDirectoryAsync(string path, int depth, FilesService filesService, StorageProbe storage, List<Found> results, CancellationToken cancellationToken)
     {
-        var (answered, entries) = await storage.ListAsync(path, () => (Files: Directory.EnumerateFiles(path).Where(filesService.IsValidMediaSource).ToArray(),
-            Folders: Directory.GetDirectories(path)), cancellationToken);
+        var (answered, entries) = await storage.ListAsync(path, () => (Files: StorageProbe.Reporting(Directory.EnumerateFiles(path)).Where(filesService.IsValidMediaSource).ToArray(),
+            Folders: StorageProbe.Reporting(Directory.EnumerateDirectories(path)).ToArray()), cancellationToken);
         if (!answered) throw new IOException($"没有扫描：{StorageProbe.NoAnswer}。");
         results.AddRange(entries.Files.Select(file => new Found(file)));
 
@@ -261,7 +221,7 @@ public class BatchSourceIdentificationTask : IParentTask
         }
 
         // 检查文件夹内是否包含媒体文件
-        return Directory.EnumerateFiles(dirPath).Any(f => IsMediaFileExtension(Path.GetExtension(f)));
+        return StorageProbe.Reporting(Directory.EnumerateFiles(dirPath)).Any(f => IsMediaFileExtension(Path.GetExtension(f)));
     }
 
     /// <summary>

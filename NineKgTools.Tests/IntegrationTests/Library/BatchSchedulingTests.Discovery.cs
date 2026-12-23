@@ -20,8 +20,7 @@ public partial class BatchSchedulingTests
 
     private BatchSourceIdentificationTask Scan(bool autoAdd, IdentificationStrategy strategy = IdentificationStrategy.Auto) =>
         new(Root.GetRequiredService<IServiceScopeFactory>(), Folder,
-            new IdentificationOptions { AutoAddToDatabase = autoAdd, Strategy = strategy }, maxDepth: 0,
-            startMonitoringAfterCompletion: false);
+            new IdentificationOptions { AutoAddToDatabase = autoAdd, Strategy = strategy }, maxDepth: 0);
 
     [Theory]
     [InlineData(true, IdentificationStrategy.Auto)]

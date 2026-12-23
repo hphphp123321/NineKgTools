@@ -15,7 +15,6 @@ using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
-using NineKgTools.Core.Services.Tasks.MonitorTasks;
 using NineKgTools.Core.Services.Tasks.ScheduledTasks;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
@@ -761,7 +760,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         foreach (var path in paths) await File.WriteAllTextAsync(path, "test");
         Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork(query.Name));
         var scan = new BatchSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), Nas,
-            new IdentificationOptions { AutoAddToDatabase = false }, maxDepth: 0, startMonitoringAfterCompletion: false);
+            new IdentificationOptions { AutoAddToDatabase = false }, maxDepth: 0);
         await Tasks.SubmitParentTaskAsync(scan);
         await Tasks.ExecuteParentTaskAsync(scan.TaskId, null);
         async Task RunQueuedAsync()
@@ -797,7 +796,6 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     [Theory]
     [InlineData("silent")] // 开机时 NAS 还没有答复
     [InlineData("missing")] // 还没有挂载好
-    [InlineData("back in time")] // 扫描已经放弃，轮到监控任务时又恢复了
     public async Task WatchFolderThatIsNotReadyAtStartup_IsMonitoredAndScannedLater(string kind)
     {
         Root.GetRequiredService<Config>().Source.WatchFolders = [Nas];
@@ -805,10 +803,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         else _storage.Hang(Nas);
         await Use<FilesService>().RunAsync(s => s.StartProcessConfiguredFolders()).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Empty(Queued<BatchSourceIdentificationTask>());
-        var monitor = Assert.Single(Queued<FolderMonitorTask>());
-        if (kind == "back in time") _storage.Recover();
-        await Tasks.ExecuteTaskAsync(monitor.TaskId, null).WaitAsync(TimeSpan.FromSeconds(30));
-        Assert.Equal(kind != "back in time", Monitor.GetStatus(Nas)!.IsRecovering);
+        Assert.True(Monitor.GetStatus(Nas)!.IsRecovering);
 
         if (kind == "missing") Directory.Move(Nas + "-detached", Nas);
         else _storage.Recover();
@@ -821,19 +816,14 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         await Monitor.StopAsync(Nas);
     }
 
-    [Theory]
-    [InlineData(true)] // 刚添加的监视文件夹，扫描完成后才开始监控
-    [InlineData(false)] // 已经在监控，用户又让它重新扫描
-    public async Task ScanThatCouldNotStart_IsMadeUpByTheMonitor(bool adding)
+    [Fact]
+    public async Task ScanThatCouldNotStart_IsMadeUpByTheMonitor()
     {
-        var options = new IdentificationOptions();
-        if (!adding) Assert.True(await Monitor.StartAsync(Nas, "watch", options));
-        var id = await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas, options, startMonitoringAfterCompletion: adding));
+        var id = await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas));
         _storage.Hang(Nas); // 排队期间断开
         await Tasks.ExecuteParentTaskAsync(id, null).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Contains("没有扫描：它所在的存储没有答复", Shown(id));
         _storage.Recover();
-        if (adding) await Tasks.ExecuteTaskAsync(Assert.Single(Queued<FolderMonitorTask>()).TaskId, null);
         await UntilAsync(() => Queued<BatchSourceIdentificationTask>().Length == 1);
         await Tasks.ExecuteParentTaskAsync(Queued<BatchSourceIdentificationTask>()[0].TaskId, null);
         Assert.Single(Queued<SingleSourceIdentificationTask>());
@@ -896,8 +886,9 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         Directory.Move(Nas, Nas + "-detached");
         Assert.True(await Monitor.StartAsync(Nas, "nas", null));
         Assert.True(Monitor.GetStatus(Nas)!.IsRecovering);
+        Assert.Contains("找不到这个文件夹", Monitor.GetStatus(Nas)!.Problem);
         Directory.Move(Nas + "-detached", Nas);
-        await UntilAsync(() => Monitor.GetStatus(Nas) is { IsRecovering: false });
+        await UntilAsync(() => Monitor.GetStatus(Nas) is { IsRecovering: false, Problem: null });
         await UntilAsync(() => Queued<SingleSourceIdentificationTask>().Length == 1); // 补扫到原有的文件
         await Monitor.StopAsync(Nas);
     }

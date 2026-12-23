@@ -36,6 +36,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
 
     public string? ParentTaskId { get; set; }
 
+    internal string SourcePath => _filePath;
     internal bool IsDiscovery { get; init; }
     internal bool SkipKnownUnmatched { get; init; }
     internal int? ExpectedUnidentifiedId { get; init; }

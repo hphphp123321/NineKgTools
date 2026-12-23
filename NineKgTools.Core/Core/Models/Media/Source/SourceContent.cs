@@ -40,7 +40,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         catch (IOException) { return file; }
     }
 
-    internal static IEnumerable<FileInfo> List(string folder) => new DirectoryInfo(folder).EnumerateFiles("*", Everything);
+    internal static IEnumerable<FileInfo> List(string folder) => StorageProbe.Reporting(new DirectoryInfo(folder).EnumerateFiles("*", Everything));
 
     /// <param name="category">按哪一类挑代表作品的文件，默认按里面有什么决定。</param>
     public static SourceContent Read(string path, bool isFolder, TopCategory? category = null)

@@ -19,7 +19,6 @@ public class FolderMonitorTask : IBackgroundTask
 {
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly string _folderPath;
-    private readonly bool _reconcileOnStart;
     private readonly IdentificationOptions? _options;
 
     public string TaskId { get; }
@@ -40,12 +39,10 @@ public class FolderMonitorTask : IBackgroundTask
         IServiceScopeFactory serviceScopeFactory,
         string folderPath,
         IdentificationOptions? options = null,
-        TaskPriority priority = TaskPriority.Low,
-        bool reconcileOnStart = false)
+        TaskPriority priority = TaskPriority.Low)
     {
         _serviceScopeFactory = serviceScopeFactory;
         _folderPath = folderPath;
-        _reconcileOnStart = reconcileOnStart;
         _options = options;
         Priority = priority;
         TaskId = Guid.NewGuid().ToString();
@@ -91,8 +88,9 @@ public class FolderMonitorTask : IBackgroundTask
             if (success)
             {
                 // 启动期间的扫描可能因为存储断开没能进行。还在等它恢复的，恢复之后自己会补
-                var isWatching = monitorService.GetStatus(_folderPath) is { IsRecovering: false };
-                if (isWatching) await (_reconcileOnStart ? monitorService.ReconcileAsync(_folderPath) : monitorService.ScanMissedAsync(_folderPath));
+                var status = monitorService.GetStatus(_folderPath);
+                var isWatching = status is { IsRecovering: false };
+                if (isWatching) await monitorService.ScanMissedAsync(_folderPath);
 
                 // 标记任务为运行中
                 IsRunning = true;
@@ -100,7 +98,7 @@ public class FolderMonitorTask : IBackgroundTask
 
                 // 监控成功启动，任务立即完成返回
                 // 监控在后台持续运行，通过MonitorService管理
-                var message = isWatching ? "监控已启动，正在后台运行" : $"{obstacle ?? "现在还不能监听这个文件夹"}。恢复后自动开始监控，并补上漏掉的内容";
+                var message = isWatching ? "监控已启动，正在后台运行" : $"{obstacle ?? "现在还不能监听这个文件夹"}{(obstacle == null && status?.Problem is { } problem ? $"（{problem}）" : "")}。恢复后自动开始监控，并补上漏掉的内容";
                 await progressReporter.CompleteAsync(message, 0, 0);
 
                 Log.Information("文件夹监控任务已启动: {FolderPath} (TaskId: {TaskId})，{Message}",
