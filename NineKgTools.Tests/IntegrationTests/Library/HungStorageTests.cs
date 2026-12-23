@@ -236,6 +236,74 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         Assert.Equal([second.Source.FullPath, path], await PathsAsync());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReplacedByAFolder_CanBeImportedAfterIdentifyingAgain(bool automatic)
+    {
+        // 待入库的单个文件后来整理成了同名文件夹。提示要重新识别，照做之后就能入库。
+        var path = Path.Combine(Folder, "Dr.作品.mp3");
+        await File.WriteAllTextAsync(path, "test");
+        await StageAsync(path, "作品", Page);
+        File.Delete(path);
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(path).FullName, "01.mp3"), "test");
+        var names = new List<string>();
+        var offline = true;
+        Website.RespondAsync = (query, _) =>
+        {
+            names.Add(query.Name);
+            return offline ? throw new HttpRequestException("offline") : Task.FromResult<WorkMetadata?>(AudioWork("作品", "1"));
+        };
+        Task<TaskResult> IdentifyAsync() => Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(new SingleSourceIdentificationTask(
+            Root.GetRequiredService<IServiceScopeFactory>(), path, new IdentificationOptions { AutoAddToDatabase = automatic }));
+
+        // 站点没能答复时还是原来的结果，不能当成已经重新识别过。
+        Assert.Contains("连不上", (await IdentifyAsync()).ErrorMessage);
+        var draft = Assert.Single((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts);
+        Assert.Contains("识别时是文件，现在是文件夹", Assert.Single((await Batch.ApproveAsync([draft])).Items).Message);
+
+        offline = false;
+        Assert.True((await IdentifyAsync()).Success);
+        Assert.Equal(["Dr.作品.mp3", "Dr.作品.mp3"], names); // 文件夹的名字里没有扩展名
+        if (!automatic)
+        {
+            draft = Assert.Single((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts);
+            Assert.Equal(1, (await Batch.ApproveAsync([draft])).Succeeded);
+        }
+        var saved = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        Assert.Equal((path, true, TopCategory.Audio, true), (saved.FullPath, saved.IsFolder, saved.PossibleTopCategory, saved.InDatabase));
+        Assert.NotEqual(path, saved.EntryFilePath);
+    }
+
+    [Fact]
+    public async Task RegisteredWhileTheStorageWasGone_IsCorrectedOnceItIsBack()
+    {
+        // 识别期间存储和站点一起断开，登记时看不出是文件夹。恢复之后重试，照常入库。
+        var album = Directory.CreateDirectory(Path.Combine(Nas, "Dr.专辑")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(album, "01.mp3"), "test");
+        Website.RespondAsync = (_, _) =>
+        {
+            Directory.Move(Nas, Nas + "-detached");
+            throw new HttpRequestException("offline");
+        };
+        Task<TaskResult> IdentifyAsync() => Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(new SingleSourceIdentificationTask(
+            Root.GetRequiredService<IServiceScopeFactory>(), album, new IdentificationOptions { AutoAddToDatabase = true }));
+        Assert.False((await IdentifyAsync()).Success);
+        Directory.Move(Nas + "-detached", Nas);
+
+        var names = new List<string>();
+        Website.RespondAsync = (query, _) =>
+        {
+            names.Add($"{query.Name} {query.Category}");
+            return Task.FromResult<WorkMetadata?>(AudioWork("专辑", "1"));
+        };
+        var result = await IdentifyAsync();
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(["Dr.专辑 Audio"], names);
+        Assert.Equal([album], await PathsAsync());
+        Assert.True(await Database.RunAsync(db => db.MediaSources.Select(s => s.IsFolder).SingleAsync()));
+    }
+
     [Fact]
     public async Task RetryAll_ReportsTheSilentStorageAndQueuesTheRest()
     {

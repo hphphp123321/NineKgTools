@@ -448,6 +448,7 @@ public partial class MediaService
         if (media.Id != 0)
             throw new MediaConflictException("媒体来源已变更，请刷新后重试。");
 
+        dbSource?.CorrectType(source);
         media.Source = dbSource ?? source.Copy();
         if (dbSource == null) media.Source.Id = 0;
         media.Source.FileKey = fileKey;

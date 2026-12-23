@@ -152,9 +152,11 @@ public class FilesService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         cancellationToken.ThrowIfCancellationRequested();
-        var (source, _) = await _sourceService.ReadForIdentificationAsync(MediaSourceFactory.Create(path), cancellationToken);
+        var found = MediaSourceFactory.Create(path);
+        var (source, _) = await _sourceService.ReadForIdentificationAsync(found, cancellationToken);
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
             throw new MediaConflictException("来源已移除或已处理，请刷新后核对。");
+        CorrectType(source, found);
         return new ManualAddTarget(source);
     }
 
@@ -177,9 +179,10 @@ public class FilesService
 
         MediaSource source;
         MediaBase? pending;
+        var found = MediaSourceFactory.Create(path);
         try
         {
-            (source, pending) = await _sourceService.ReadForIdentificationAsync(MediaSourceFactory.Create(path), cancellationToken);
+            (source, pending) = await _sourceService.ReadForIdentificationAsync(found, cancellationToken);
         }
         catch (MediaConflictException ex)
         {
@@ -212,9 +215,18 @@ public class FilesService
         if (skipKnownUnmatched && !refresh && source is { Id: > 0, MediaBase: null, SiteFailures: null } && pending == null)
             return new IdentificationOutcome.KnownUnmatched(source.FullPath, source.Id);
 
+        CorrectType(source, found);
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
         var outcome = await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
         return pending == null && source.MediaBase == null ? outcome : outcome with { HadResult = true };
+    }
+
+    // 磁盘上读得到时才更正。随新的识别结果一起保存，这次没有结果时库里的登记不变。
+    private static void CorrectType(MediaSource source, MediaSource found)
+    {
+        if (!source.InDatabase && source.IsFolder != found.IsFolder &&
+            SourcePresence.Inspect(source.FullPath) is { State: PathState.Present } now && now.IsFolder == found.IsFolder)
+            source.CorrectType(found);
     }
 
     private async Task<MediaBase> ReadExistingAsync(IdentificationOutcome.Existing existing, bool cacheOnly,

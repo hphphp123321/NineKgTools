@@ -224,6 +224,16 @@ public class MediaSource
     /// <summary>不含扩展名的名字，用来按名称查找作品。文件夹没有扩展名，名字里的点要保留。</summary>
     public string GetWorkName() => IsFolder ? GetFileName() : Path.GetFileNameWithoutExtension(FullPath);
 
+    /// <summary>
+    /// 登记之后文件换成了同名的文件夹（或者反过来），或者登记时存储断开、分不出是哪一种时，改成 <paramref name="found"/> 的样子。
+    /// 不改的话名称、分类和入口都不对，入库时也永远对不上磁盘。
+    /// </summary>
+    internal void CorrectType(MediaSource found)
+    {
+        if (IsFolder == found.IsFolder) return;
+        (IsFolder, PossibleTopCategory, EntryFilePath, EntryFileKey) = (found.IsFolder, found.PossibleTopCategory, found.EntryFilePath, null);
+    }
+
     public void Update(MediaSource target)
     {
         FullPath = target.FullPath;
