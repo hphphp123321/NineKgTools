@@ -398,11 +398,24 @@ public class CreatorService
     public async Task DeleteCreatorAsync(int creatorId)
     {
         var creator = await _dbContext.Creators.FindAsync(creatorId);
-        if (creator != null)
+        if (creator != null) await DeleteAsync(creator, creatorId);
+    }
+
+    // 作品上直接记着编号的列（社团、文本作者）要先清空，不然数据库拒绝删除。关联表里的行会跟着删除。
+    private async Task DeleteAsync(object entity, int id)
+    {
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync();
+        foreach (var reference in _dbContext.Entry(entity).Metadata.GetReferencingForeignKeys().Where(key => !key.IsRequired))
         {
-            _dbContext.Creators.Remove(creator);
-            await SaveChangesAsync();
+            var column = reference.Properties.Single().GetColumnName();
+#pragma warning disable EF1002 // 拼进 SQL 的只有来自模型的表名和列名
+            await _dbContext.Database.ExecuteSqlRawAsync(
+                $"UPDATE \"{reference.DeclaringEntityType.GetTableName()}\" SET \"{column}\" = NULL WHERE \"{column}\" = {{0}}", id);
+#pragma warning restore EF1002
         }
+        _dbContext.Remove(entity);
+        await SaveChangesAsync();
+        await transaction.CommitAsync();
     }
 
     // ===== Circle 管理方法 =====
@@ -491,11 +504,7 @@ public class CreatorService
     public async Task DeleteCircleAsync(int circleId)
     {
         var circle = await _dbContext.Circles.FindAsync(circleId);
-        if (circle != null)
-        {
-            _dbContext.Circles.Remove(circle);
-            await SaveChangesAsync();
-        }
+        if (circle != null) await DeleteAsync(circle, circleId);
     }
 
     /// <summary>

@@ -122,4 +122,33 @@ public class CreatorMergeTests : LibraryFixture
         await Assert.ThrowsAsync<MediaConflictException>(() => People.RunAsync(s => s.MergeCreatorsAsync(id, id + 100)));
         Assert.NotNull(await People.RunAsync(s => s.GetCreatorAsync(id)));
     }
+
+    [Fact]
+    public async Task Deleting_UnlinksTheWorksInsteadOfFailing()
+    {
+        var text = new TextMedia
+        {
+            Title = "小说",
+            Source = Source("A.txt"),
+            Category = StaticCategories.Novel,
+            Circle = new Circle { Name = "社团甲" },
+            Author = Person("作者甲", CreatorType.Author)
+        };
+        await SaveAsync(text);
+        var audio = Audio("B.mp3", "音声");
+        (audio.Circle, audio.VoiceActors) = (new Circle { Name = "社团甲" }, [Person("作者甲", CreatorType.VoiceActor)]);
+        await SaveAsync(audio);
+        var database = Root.GetRequiredService<ScopedOperation<MediaDbContext>>();
+        var circle = await database.RunAsync(db => db.Circles.Select(c => c.Id).SingleAsync());
+
+        await People.RunAsync(s => s.DeleteCircleAsync(circle));
+        await People.RunAsync(async s => await s.DeleteCreatorAsync(await IdOf("作者甲")));
+        await database.RunAsync(async db =>
+        {
+            Assert.False(await db.Circles.AnyAsync());
+            Assert.False(await db.Creators.AnyAsync());
+            var left = await db.Medias.Include(m => m.Circle).Include(m => m.Creators).OrderBy(m => m.Title).ToListAsync();
+            Assert.Equal([("小说", true, 0), ("音声", true, 0)], left.Select(m => (m.Title, m.Circle == null, m.Creators.Count)));
+        });
+    }
 }
