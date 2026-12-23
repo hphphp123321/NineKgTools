@@ -8,6 +8,9 @@ public abstract record IdentificationOutcome
 {
     private IdentificationOutcome() { }
 
+    /// <summary>查询之前来源就已经有识别结果，待入库或者已入库。</summary>
+    internal bool HadResult { get; init; }
+
     public sealed record Existing(int MediaId, string Title, string MediaType) : IdentificationOutcome;
     internal sealed record Pending(MediaBase Preview) : IdentificationOutcome;
     public sealed record Matched(WorkMetadata Metadata, MediaDraft Draft) : IdentificationOutcome;

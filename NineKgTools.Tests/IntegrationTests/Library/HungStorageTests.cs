@@ -3,13 +3,17 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
+using NineKgTools.Core.Services.Tasks;
+using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
@@ -57,7 +61,7 @@ internal sealed class HungStorage : StorageProbe
 public sealed class HungStorageTests : LibraryFixture, IDisposable
 {
     private static readonly Uri Page = new("https://works.example/item/1");
-    private readonly HungStorage _storage = new() { Limit = TimeSpan.FromSeconds(1) };
+    private readonly HungStorage _storage = new() { Limit = TimeSpan.FromSeconds(1), PatientLimit = TimeSpan.FromSeconds(1) };
 
     private ScopedOperation<T> Use<T>() where T : notnull => Root.GetRequiredService<ScopedOperation<T>>();
     private ScopedOperation<MediaDbContext> Database => Use<MediaDbContext>();
@@ -230,6 +234,51 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         else { if (kind == "empty") Directory.Delete(Nas); Directory.Move(detached, Nas); }
         Assert.Equal(1, (await Batch.ApproveAsync([kept])).Succeeded);
         Assert.Equal([second.Source.FullPath, path], await PathsAsync());
+    }
+
+    [Fact]
+    public async Task RetryAll_ReportsTheSilentStorageAndQueuesTheRest()
+    {
+        var silent = Path.Combine(Nas, "没有答复.mp3");
+        await File.WriteAllTextAsync(silent, "test");
+        var items = new[] { new MediaSource(silent), new MediaSource(Source("普通.mp3").FullPath) };
+        foreach (var item in items) await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(item));
+        await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set =>
+            set.SetProperty(s => s.SiteFailures, new[] { new SiteFailure("Test", SiteProblem.Unreachable) })));
+        string[] Queued() => Root.GetRequiredService<TaskMetadataStore>() is var store
+            ? store.GetActiveTaskIds().Select(id => store.Find(id)!.Task).OfType<SingleSourceIdentificationTask>().Select(task => task.TaskName).ToArray() : [];
+
+        _storage.Hang(Nas);
+        var result = await Batch.QueueAsync(items).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal([false, true], result.Items.Select(i => i.Success));
+        Assert.Contains("存储没有答复，没有加入队列", result.Items[0].Message);
+        Assert.Contains("普通.mp3", Assert.Single(Queued()));
+
+        // 启动时的自动重试也不会停在这里。监视文件夹本身的检查不在这个测试里。
+        Root.GetRequiredService<Config>().Source.WatchFolders.Clear();
+        await Use<FilesService>().RunAsync(s => s.StartProcessConfiguredFolders()).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(2, Queued().Length);
+        Assert.All(Queued(), name => Assert.Contains("普通.mp3", name));
+    }
+
+    [Fact]
+    public async Task BatchImport_WaitsForADiskThatIsWakingUp()
+    {
+        // 休眠的硬盘要等一会儿才转起来。只看状态时很快放弃，入库时接着等，整批都能成功。
+        var storage = new HungStorage { Limit = TimeSpan.FromMilliseconds(300), PatientLimit = TimeSpan.FromSeconds(8) };
+        var paths = Enumerable.Range(1, 3).Select(i => Path.Combine(Nas, $"{i}.mp3")).ToArray();
+        storage.Hang(Nas);
+        Assert.False((await storage.ReadAsync(paths[0], () => 1)).Answered);
+        var clock = Stopwatch.StartNew();
+        Assert.False((await storage.ReadAsync(paths[1], () => 1)).Answered); // 已经等够了，不再等
+        Assert.InRange(clock.Elapsed, TimeSpan.Zero, TimeSpan.FromMilliseconds(250));
+
+        var reading = paths.Select(path => storage.ReadAsync(path, () => 1, patient: true)).ToArray();
+        await Task.Delay(700);
+        Assert.All(reading, r => Assert.False(r.IsCompleted));
+        Assert.Equal(1, storage.Waiting); // 都在等同一个调用，没有越积越多
+        storage.Recover();
+        Assert.All(await Task.WhenAll(reading), r => Assert.True(r.Answered));
     }
 
     [Fact]

@@ -276,7 +276,7 @@ public partial class MediaService
         {
             _dbContext.ChangeTracker.Clear();
             var location = conflict.Path == null
-                ? SourceLocation.Present : await _sourceService.CheckLocationAsync(conflict.Path, cancellationToken);
+                ? SourceLocation.Present : await _sourceService.CheckLocationAsync(conflict.Path, cancellationToken, patient: true);
             throw new MediaConflictException(conflict.Describe(location)) { Existing = conflict };
         }
 
@@ -299,7 +299,7 @@ public partial class MediaService
     /// <summary>要入库的文件自己也可能在没有答复的存储上，这时不入库。</summary>
     private async Task<T> ReadFileAsync<T>(MediaSource source, Func<T> read, CancellationToken ct)
     {
-        var (answered, value) = await _storage.ReadAsync(source.FullPath, read, ct);
+        var (answered, value) = await _storage.ReadAsync(source.FullPath, read, ct, patient: true);
         return answered ? value! : throw new MediaConflictException("这个作品所在的存储没有答复，没有入库。请恢复连接后重试。");
     }
 
@@ -354,7 +354,7 @@ public partial class MediaService
             }, ct);
             if (!sameObject) continue;
 
-            var location = await _sourceService.CheckLocationAsync(old.FullPath, ct);
+            var location = await _sourceService.CheckLocationAsync(old.FullPath, ct, patient: true);
             if (location == SourceLocation.Unavailable && !isSeparate(candidate.Id))
             {
                 // 读不到时不能当成移动，也不能另存一份，否则存储恢复后同一个文件会有两条记录。

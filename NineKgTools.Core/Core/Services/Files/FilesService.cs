@@ -30,13 +30,15 @@ public class FilesService
     private readonly IServiceScopeFactory _serviceScopeFactory;
 
     private readonly UnifiedTaskService _taskService;
+    private readonly StorageProbe _storage;
 
     public FilesService(Config config, SourceService sourceService,
         WebsiteService websiteService, MediaService mediaService,
         UnifiedTaskService taskService,
         IServiceScopeFactory serviceScopeFactory,
-        MonitorService monitorService)
+        MonitorService monitorService, StorageProbe storage)
     {
+        _storage = storage;
         _taskService = taskService;
         _sourceService = sourceService;
         _websiteService = websiteService;
@@ -118,7 +120,10 @@ public class FilesService
     private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId,
         bool isDiscovery = false)
     {
-        if (!IsValidMediaSource(path))
+        // 断开的网络盘可能一直没有答复，不能卡住界面，也不能让后面的项目轮不到。
+        var (answered, valid) = await _storage.ReadAsync(path, () => IsValidMediaSource(path), patient: true);
+        if (!answered) throw new MediaConflictException("这个作品所在的存储没有答复，没有加入队列。请恢复连接后重试。");
+        if (!valid)
         {
             throw new ArgumentException($"路径 '{path}' 不是有效的媒体源", nameof(path));
         }
@@ -208,7 +213,8 @@ public class FilesService
             return new IdentificationOutcome.KnownUnmatched(source.FullPath, source.Id);
 
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
-        return await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
+        var outcome = await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
+        return pending == null && source.MediaBase == null ? outcome : outcome with { HadResult = true };
     }
 
     private async Task<MediaBase> ReadExistingAsync(IdentificationOutcome.Existing existing, bool cacheOnly,
@@ -228,6 +234,9 @@ public class FilesService
     /// <returns>来源编号。没有登记或更新时为 0。</returns>
     internal Task<int> RememberUnidentifiedAsync(IdentificationOutcome outcome, CancellationToken ct) => outcome switch
     {
+        // 查询之前就有识别结果的，原来的结果留着，不用记进待识别列表。
+        IdentificationOutcome.NoMatch { HadResult: true } miss => Task.FromResult(miss.SourceId),
+        IdentificationOutcome.SitesFailed { HadResult: true } failed => Task.FromResult(failed.SourceId),
         IdentificationOutcome.NoMatch miss => _sourceService.RememberUnidentifiedAsync(miss.Path, miss.SourceId, null, ct),
         IdentificationOutcome.SitesFailed failed =>
             _sourceService.RememberUnidentifiedAsync(failed.Path, failed.SourceId, failed.Failures, ct),
@@ -548,8 +557,8 @@ public class FilesService
     }
 
     /// <summary>
-    /// 上次因为站点没能答复而没识别成的来源，启动时再试一次。扫描只看监视文件夹的第一层，会自己重试那里的来源；
-    /// 其余的（例如单独加入队列的文件）在这里补上。
+    /// 上次因为站点没能答复而没识别成的来源，启动时再试一次。扫描会自己重试它收的来源，也就是监视文件夹第一层的文件和直接放着媒体文件的文件夹；
+    /// 其余的（例如单独加入队列的文件，或者媒体文件都在下一层的文件夹）在这里补上。
     /// </summary>
     private async Task RetryFailedSourcesAsync(HashSet<string> scanned)
     {
@@ -557,11 +566,12 @@ public class FilesService
         {
             foreach (var source in await _sourceService.GetFailedAsync(CancellationToken.None))
             {
-                if (scanned.Contains(Path.GetDirectoryName(source.FullPath) ?? "") || !SourcePresence.Exists(source.FullPath))
-                    continue;
+                var inFirstLevel = scanned.Contains(Path.GetDirectoryName(source.FullPath) ?? "");
                 try
                 {
-                    await QueueUnidentifiedAsync(source, CancellationToken.None);
+                    var (answered, retry) = await _storage.ReadAsync(source.FullPath, () => SourcePresence.Exists(source.FullPath) &&
+                        !(inFirstLevel && (!source.IsFolder || BatchSourceIdentificationTask.IsWorkFolder(source.FullPath))), patient: true);
+                    if (answered && retry) await QueueUnidentifiedAsync(source, CancellationToken.None);
                 }
                 catch (Exception ex)
                 {

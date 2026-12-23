@@ -245,6 +245,25 @@ public class SiteFailureTests : LibraryFixture
         else Assert.Equal(SourceState.Unidentified, (await OnlySourceAsync()).Classify(false, false));
     }
 
+    [Fact]
+    public async Task IdentifyingAPendingSourceAgain_ReportsTheOutageAndKeepsTheCandidate()
+    {
+        // 待入库里已经有候选，用户再次把它加入识别队列，这时站点连不上。来源还在，不能说它已经移除。
+        Disconnect();
+        var source = Source("again.mp3");
+        await Use<FilesService>().RunAsync(async s =>
+            await s.SavePendingAsync((await s.BeginManualAddAsync(source.FullPath)).CreateDraft("Mine", TopCategory.Audio)));
+        var id = await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(source.FullPath, new IdentificationOptions()));
+        await Tasks.ExecuteTaskAsync(id, null);
+        Assert.Equal(1, Metadata.GetRetryCount(id)); // 照常等着再试
+        var result = await Tasks.ExecuteTaskImmediatelyAsync(
+            new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), source.FullPath, new IdentificationOptions()));
+        Assert.Equal((false, true), (result.Success, result.Retryable));
+        Assert.Contains("连不上 DLsite", result.ErrorMessage);
+        Assert.Equal("Mine", Assert.Single((await Use<PendingIdentificationService>().RunAsync(s => s.LoadInboxAsync())).Drafts).Preview.Title);
+        Assert.Null((await OnlySourceAsync()).SiteFailures);
+    }
+
     [Theory]
     [InlineData("removed")]
     [InlineData("imported")]
@@ -292,6 +311,26 @@ public class SiteFailureTests : LibraryFixture
         var searched = await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(path, new IdentificationOptions()));
         Assert.Equal("连不上 DLsite、Steam、Bangumi，请检查网络或代理。", searched.FailureMessage);
         Assert.Equal(3, (await OnlySourceAsync()).SiteFailures!.Count);
+    }
+
+    [Fact]
+    public async Task Startup_RetriesFailedFoldersTheScanDoesNotPickUp()
+    {
+        // 媒体文件都在下一层的文件夹，扫描不会收。用户单独识别过、因为站点连不上而失败的，启动时要自己再试。
+        Disconnect();
+        async Task<string> AlbumAsync(string name, string inside)
+        {
+            var file = Path.Combine(Folder, name, inside);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            await File.WriteAllTextAsync(file, "test");
+            await RunAsync(Path.Combine(Folder, name));
+            return Path.Combine(Folder, name);
+        }
+        await AlbumAsync("扫描会收的", "01.mp3");
+        await AlbumAsync("分了两张碟的", Path.Combine("Disc 1", "01.mp3"));
+        await Use<FilesService>().RunAsync(s => s.StartProcessConfiguredFolders());
+        var queued = Metadata.GetActiveTaskIds().Select(id => Metadata.Find(id)!.Task).OfType<SingleSourceIdentificationTask>();
+        Assert.Equal("识别: 分了两张碟的", Assert.Single(queued).TaskName);
     }
 
     [Fact]

@@ -169,7 +169,7 @@ public class BatchSourceIdentificationTask : IParentTask
         foreach (var dir in Directory.EnumerateDirectories(path))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (IsValidMediaSource(dir)) results.Add(dir);
+            if (IsWorkFolder(dir)) results.Add(dir);
             if (_maxDepth == -1 || depth < _maxDepth)
                 ScanDirectoryWithDepth(dir, depth + 1, filesService, results, cancellationToken);
         }
@@ -186,7 +186,7 @@ public class BatchSourceIdentificationTask : IParentTask
     /// <summary>
     /// 检查文件夹是否可能是媒体源
     /// </summary>
-    private bool IsValidMediaSource(string dirPath)
+    internal static bool IsWorkFolder(string dirPath)
     {
         var dirName = Path.GetFileName(dirPath);
 
@@ -214,7 +214,7 @@ public class BatchSourceIdentificationTask : IParentTask
     /// <summary>
     /// 检查是否为媒体文件扩展名
     /// </summary>
-    private bool IsMediaFileExtension(string extension)
+    private static bool IsMediaFileExtension(string extension)
     {
         return TopCategoryExtensions.Extensions
             .Where(kvp => kvp.Key != TopCategory.Unknown)

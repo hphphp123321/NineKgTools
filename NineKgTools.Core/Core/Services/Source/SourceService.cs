@@ -167,14 +167,15 @@ public class SourceService
 
     /// <summary>
     /// 作品登记的位置现在能不能访问。它所在的目录或监控目录读不到、为空时不算找不到。
-    /// 断开的网络盘可能很久都没有答复，等几秒没有结果也按暂不可访问处理。
+    /// 断开的网络盘可能很久都没有答复，等一会儿没有结果也按暂不可访问处理。
     /// </summary>
-    public async Task<SourceLocation> CheckLocationAsync(string path, CancellationToken ct = default)
+    /// <param name="patient">结果决定要不要写入时多等一会儿，见 <see cref="StorageProbe.PatientLimit"/>。</param>
+    public async Task<SourceLocation> CheckLocationAsync(string path, CancellationToken ct = default, bool patient = false)
     {
         var watchFolders = _config.Source.WatchFolders.ToArray();
         var (answered, location) = await _storage.ReadAsync(path, () =>
             SourcePresence.Inspect(path).State == PathState.Present ? SourceLocation.Present
-            : SourcePresence.IsConfirmedMissing(path, watchFolders) ? SourceLocation.Missing : SourceLocation.Unavailable, ct);
+            : SourcePresence.IsConfirmedMissing(path, watchFolders) ? SourceLocation.Missing : SourceLocation.Unavailable, ct, patient);
         return answered ? location : SourceLocation.Unavailable;
     }
 
