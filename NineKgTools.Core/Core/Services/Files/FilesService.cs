@@ -134,7 +134,12 @@ public class FilesService
             path,
             options ?? _config.Identification.ToIdentificationOptions(),
             TaskPriority.High  // 用户手动触发的任务优先级更高
-        ) { ExpectedUnidentifiedId = expectedUnidentifiedId, IsDiscovery = isDiscovery };
+        )
+        {
+            ExpectedUnidentifiedId = expectedUnidentifiedId,
+            IsDiscovery = isDiscovery,
+            Baseline = await ReadRevisionAsync(path, CancellationToken.None)
+        };
 
         // SubmitTaskAsync 返回 Hangfire JobId（仅 Hangfire 内部用），调用方需要的是
         // 能查 TaskProgressService 的 TaskId——直接用 task.TaskId。
@@ -195,12 +200,12 @@ public class FilesService
 
     /// <param name="keepImported">后台任务没有用户确认，不会改写已入库的记录，因此也不为它查询站点。</param>
     /// <param name="skipKnownUnmatched">例行扫描遇到此前没有匹配结果的来源时不再联网重查。</param>
-    /// <param name="expectedSourceId">重试时原来处理的那条来源。它已被移除，或者同一路径登记成了另一条时不再识别。</param>
+    /// <param name="baseline">后台任务提交时来源的版本。它已被移除、同一路径登记成了另一条，或者识别结果已经换过时不再识别。</param>
     /// <param name="mustExist">见 <see cref="LookAsync"/>。</param>
     internal async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options,
         IProgressReporter? reporter, CancellationToken cancellationToken, int? expectedUnidentifiedId,
         MediaSource? expectedSource = null, bool preservePending = false, bool keepImported = false,
-        bool skipKnownUnmatched = false, int? expectedSourceId = null, bool mustExist = false)
+        bool skipKnownUnmatched = false, SourceRevision? baseline = null, bool mustExist = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path)) return new IdentificationOutcome.Unavailable("文件名不合法或已被过滤。");
@@ -229,7 +234,7 @@ public class FilesService
             expectedSource.Revision != null && source.Revision != expectedSource.Revision))
             return new IdentificationOutcome.Unavailable("来源或待入库结果已变更，请刷新后重试。");
 
-        if (expectedSourceId is int known && source.Id != known) return new IdentificationOutcome.Unavailable(SourceGone);
+        if (baseline is { SourceId: > 0 } && source.Id != baseline.SourceId) return new IdentificationOutcome.Unavailable(SourceGone);
 
         // 仅从待识别列表排队的任务有这个前置条件。读取后到写入前的变化由同一快照保护。
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
@@ -243,6 +248,8 @@ public class FilesService
             options?.Strategy is IdentificationStrategy.ForceRefresh or IdentificationStrategy.Manual;
         if ((keepImported || !refresh) && source.MediaBase is { } media)
             return new IdentificationOutcome.Existing(media.Id, media.Title, media.GetType().Name);
+        // 排队或等待重试期间用户改选、丢弃或另外得到了结果，以现在的为准。读取后到写入前的变化由同一快照保护。
+        if (baseline != null && source.Revision.Pending != baseline.Pending) return new IdentificationOutcome.Unavailable(ResultChanged);
         // 到这里状态已核对一致：有记录、没有正式媒体也没有待确认结果，就是此前未匹配的来源。
         // 上次是站点没能答复的不算，还不知道有没有匹配，每次扫描都再试。
         if (skipKnownUnmatched && !refresh && source is { Id: > 0, MediaBase: null, SiteFailures: null } && pending == null)
@@ -289,8 +296,10 @@ public class FilesService
     };
 
     internal const string SourceGone = "来源在识别期间已移除或已处理，不再识别。";
+    internal const string ResultChanged = "等待期间识别结果已经换过，保留现在的，不再识别。";
 
-    internal Task<int> FindSourceIdAsync(string path, CancellationToken ct) => _sourceService.FindIdAsync(Path.GetFullPath(path), ct);
+    internal Task<SourceRevision> ReadRevisionAsync(string path, CancellationToken ct) =>
+        _sourceService.ReadRevisionAsync(Path.GetFullPath(path), ct);
 
     public async Task<IdentificationPreview> IdentifyForPreviewAsync(string path, IdentificationOptions? options,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default,

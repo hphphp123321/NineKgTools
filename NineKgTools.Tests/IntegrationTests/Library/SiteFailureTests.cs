@@ -11,6 +11,7 @@ using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
@@ -262,6 +263,68 @@ public class SiteFailureTests : LibraryFixture
         Assert.Contains("连不上 DLsite", result.ErrorMessage);
         Assert.Equal("Mine", Assert.Single((await Use<PendingIdentificationService>().RunAsync(s => s.LoadInboxAsync())).Drafts).Preview.Title);
         Assert.Null((await OnlySourceAsync()).SiteFailures);
+    }
+
+    [Theory]
+    [InlineData("replaced", true)]
+    [InlineData("replaced", false)]
+    [InlineData("discarded", true)]
+    [InlineData("added", true)]
+    [InlineData("nothing", false)]
+    public async Task CandidateChangedBeforeTheRetry_IsLeftAlone(string change, bool autoAdd)
+    {
+        await CheckOldTaskAsync(change, autoAdd, failsFirst: true);
+    }
+
+    [Theory]
+    [InlineData("replaced", true)]
+    [InlineData("discarded", false)]
+    [InlineData("nothing", true)]
+    public async Task CandidateChangedWhileTheTaskWasQueued_IsLeftAlone(string change, bool autoAdd)
+    {
+        await CheckOldTaskAsync(change, autoAdd, failsFirst: false);
+    }
+
+    /// <summary>用户让已有的来源重新识别，任务还没有得出结果时，他又自己改了识别结果。</summary>
+    private async Task CheckOldTaskAsync(string change, bool autoAdd, bool failsFirst)
+    {
+        Disconnect();
+        var path = Source("again.mp3").FullPath;
+        var files = Use<FilesService>();
+        var inbox = Use<PendingIdentificationService>();
+        async Task StageAsync(string title) => await files.RunAsync(async s =>
+            await s.SavePendingAsync((await s.BeginManualAddAsync(path)).CreateDraft(title, TopCategory.Audio)));
+        async Task<string[]> CandidatesAsync() => (await inbox.RunAsync(s => s.LoadInboxAsync())).Drafts.Select(d => d.Preview.Title).ToArray();
+        if (change != "added") await StageAsync("A");
+
+        var id = await files.RunAsync(s => s.IdentifySingleMedia(path, new IdentificationOptions { AutoAddToDatabase = autoAdd }));
+        if (failsFirst)
+        {
+            await Tasks.ExecuteTaskAsync(id, null);
+            Assert.Equal(1, Metadata.GetRetryCount(id)); // 站点没有答复，等着再试
+        }
+        if (change is "replaced" or "added") await StageAsync("B");
+        else if (change == "discarded")
+        {
+            var draft = Assert.Single((await inbox.RunAsync(s => s.LoadInboxAsync())).Drafts);
+            await inbox.RunAsync(s => s.DiscardAsync(draft));
+        }
+        var before = await Database.RunAsync(db => db.PendingIdentifications.AsNoTracking().Select(p => new { p.Id, p.IdentifiedAt, p.MediaBaseJson }).ToArrayAsync());
+
+        _dlsite.Answer = () => AudioWork("C", "1") with { Website = "DLsite" };
+        await Tasks.ExecuteTaskAsync(id, null);
+        Assert.Empty(Metadata.GetActiveTaskIds());
+        var titles = await Database.RunAsync(db => db.Medias.Select(m => m.Title).ToArrayAsync());
+        if (change == "nothing")
+        {
+            Assert.Equal(autoAdd ? ["C"] : [], titles);
+            Assert.Equal(autoAdd ? [] : ["C"], await CandidatesAsync());
+            return;
+        }
+        Assert.Empty(titles);
+        Assert.Equal(before, await Database.RunAsync(db => db.PendingIdentifications.AsNoTracking().Select(p => new { p.Id, p.IdentifiedAt, p.MediaBaseJson }).ToArrayAsync()));
+        Assert.Equal(change == "discarded" ? [] : ["B"], await CandidatesAsync());
+        Assert.Contains("识别结果已经换过", Root.GetRequiredService<TaskProgressService>().GetProgress(id)!.ErrorMessage);
     }
 
     [Theory]

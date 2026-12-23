@@ -40,9 +40,11 @@ public class SingleSourceIdentificationTask : IExecutableTask
     internal bool SkipKnownUnmatched { get; init; }
     internal int? ExpectedUnidentifiedId { get; init; }
 
-    // 这个路径上登记的来源，还没有登记过时为 0。之后用户可能把它移除，同一路径也可能登记成了新的来源，
-    // 重试时两种都不能再碰：前一种会把移除的来源加回来，后一种归登记它的操作处理。
-    private int? _sourceId;
+    /// <summary>
+    /// 这个路径上的来源在提交时的版本。没有指定时，以第一次执行时读到的为准。之后用户可能把它移除、改选了别的结果，
+    /// 同一路径也可能登记成了新的来源，排队的和重试的都不能再碰：移除的会被加回来，改选的会被盖掉，重新登记的归登记它的操作处理。
+    /// </summary>
+    internal SourceRevision? Baseline { get; set; }
 
     public SingleSourceIdentificationTask(
         IServiceScopeFactory serviceScopeFactory,
@@ -198,17 +200,17 @@ public class SingleSourceIdentificationTask : IExecutableTask
 
     private async Task<IdentificationOutcome> IdentifyAndSaveAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)
     {
-        _sourceId ??= await files.FindSourceIdAsync(_filePath, ct);
+        Baseline ??= await files.ReadRevisionAsync(_filePath, ct);
         // 后台没有用户确认，不能覆盖已入库记录的字段，所以已入库的来源直接保留，不为它查询站点。
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
             preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched,
-            expectedSourceId: _sourceId is > 0 ? _sourceId : null, mustExist: _options?.Strategy != IdentificationStrategy.Manual);
+            baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual);
         ct.ThrowIfCancellationRequested();
         if (outcome is not IdentificationOutcome.Matched match)
         {
             if (_options?.Strategy == IdentificationStrategy.Manual) return outcome;
             var remembered = await files.RememberUnidentifiedAsync(outcome, ct);
-            if (remembered != 0) _sourceId = remembered;
+            if (remembered != 0) Baseline = Baseline with { SourceId = remembered };
             // 没有更新到原来的来源：查询期间它被移除，或者已经由别的操作处理。站点有没有答复都不必再试了。
             else if (outcome is IdentificationOutcome.NoMatch { SourceId: not 0 } or IdentificationOutcome.SitesFailed { SourceId: not 0 })
                 return new IdentificationOutcome.Unavailable(FilesService.SourceGone);
