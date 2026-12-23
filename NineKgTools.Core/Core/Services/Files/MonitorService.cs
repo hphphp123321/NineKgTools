@@ -17,28 +17,29 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     private readonly Dictionary<string, Func<FilesService, Task>> _missed = new(SourceDiscovery.PathComparer); // 没能进行的扫描，等文件夹读得到了补上
     private bool _shutdown;
 
+    /// <summary>登记并开始监控一个文件夹，等到已经在监听，或者现在还读不到、转为等它恢复时返回。</summary>
     /// <param name="isReady">文件夹现在读得到。读不到时先登记，状态是正在重连，恢复后自动开始监听并补扫。</param>
     /// <returns>已经登记。同一个文件夹不能重复登记。</returns>
-    public bool TryStart(string folderPath, string taskId, IdentificationOptions? options, bool isReady = true)
+    public async Task<bool> StartAsync(string folderPath, string taskId, IdentificationOptions? options, bool isReady = true)
     {
         try
         {
             folderPath = SourceDiscovery.Normalize(folderPath);
+            var context = new FolderMonitor(folderPath, taskId, options, storage);
 
-            // 注册和应用停机共用一个入口，避免补扫任务在停机后重新启动监控。
+            // 注册和应用停机共用一个入口，避免补扫任务在停机后重新启动监控。锁里只登记：开始监听要访问磁盘，
+            // 断开的网络盘可能一直不返回，这时别的文件夹还要能启动和停止，程序也要能退出。
             lock (_lifecycle)
             {
-                if (_shutdown || _activeMonitors.ContainsKey(folderPath)) return false;
-                var context = new FolderMonitor(folderPath, taskId, options, storage);
-                context.Start(
-                    path => OnFileCreatedAsync(path, context),
-                    path => OnFileDeletedAsync(path, context),
-                    (oldPath, newPath) => OnFileRenamedAsync(oldPath, newPath, context),
-                    () => ReconcileCoreAsync(context), isReady);
-                _activeMonitors[folderPath] = context;
+                if (_shutdown || !_activeMonitors.TryAdd(folderPath, context)) return false;
             }
+            await context.StartAsync(
+                path => OnFileCreatedAsync(path, context),
+                path => OnFileDeletedAsync(path, context),
+                (oldPath, newPath) => OnFileRenamedAsync(oldPath, newPath, context),
+                () => ReconcileCoreAsync(context), isReady);
 
-            Log.Information(isReady ? "文件夹监控已启动: {FolderPath}, TaskId: {TaskId}" : "文件夹恢复后开始监控: {FolderPath}, TaskId: {TaskId}", folderPath, taskId);
+            Log.Information(context.Status.IsRecovering ? "文件夹恢复后开始监控: {FolderPath}, TaskId: {TaskId}" : "文件夹监控已启动: {FolderPath}, TaskId: {TaskId}", folderPath, taskId);
             return true;
         }
         catch (Exception ex)

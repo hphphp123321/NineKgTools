@@ -52,18 +52,18 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <param name="isReady">文件夹现在读得到。读不到时先登记，等它恢复后再监听和补扫。</param>
-    public void Start(Func<string, Task> created, Func<string, Task> deleted, Func<string, string, Task> renamed,
+    /// <returns>已经在监听，或者现在还不能监听、转为等它恢复时完成。</returns>
+    public async Task StartAsync(Func<string, Task> created, Func<string, Task> deleted, Func<string, string, Task> renamed,
         Func<Task> reconcile, bool isReady)
     {
-        FileSystemWatcher Subscribe()
+        // 每次订阅独占一个信号。旧监听器迟到的事件不能影响新监听器。
+        Subscription Subscribe(TaskCompletionSource<Exception> fault)
         {
-            var root = _root = WatchRoot.Read(FolderPath) ?? throw new DirectoryNotFoundException(FolderPath);
+            var root = WatchRoot.Read(FolderPath) ?? throw new DirectoryNotFoundException(FolderPath);
             var watcher = new FileSystemWatcher(FolderPath)
             {
                 NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName
             };
-            // 每次订阅独占一个信号。旧监听器迟到的事件不能影响新监听器。
-            var fault = _fault;
             void Dispatch(Func<string, Task> callback, string path)
             {
                 if (fault.Task.IsCompleted) return;
@@ -89,7 +89,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             try
             {
                 watcher.EnableRaisingEvents = true;
-                return watcher;
+                return new(watcher, root);
             }
             catch
             {
@@ -98,16 +98,56 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             }
         }
 
-        FileSystemWatcher? initial = null;
-        _recovering = !isReady;
-        try { if (isReady) initial = Subscribe(); }
-        catch
+        _recovering = true;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await Task.WhenAny(started.Task, TrackAsync(() => Task.Run(() => WatchAsync(Subscribe, reconcile, isReady, started))));
+    }
+
+    private sealed record Subscription(FileSystemWatcher Watcher, WatchRoot Root);
+
+    /// <summary>
+    /// 开始监听。它要访问文件夹，断开的网络盘可能一直不返回，所以有时限。超时或者停止监控之后才返回的监听器没有人要了，马上释放。
+    /// </summary>
+    /// <returns>现在不能监听时为空。</returns>
+    private async Task<FileSystemWatcher?> TrySubscribeAsync(Func<TaskCompletionSource<Exception>, Subscription> subscribe, CancellationToken ct)
+    {
+        var (gate, fault) = (new Lock(), NewSignal());
+        Subscription? found = null;
+        var waiting = true;
+        try
         {
-            _scan.Dispose();
-            _cts.Dispose();
+            await storage.ReadAsync(FolderPath, () =>
+            {
+                var created = subscribe(fault);
+                lock (gate)
+                {
+                    if (waiting) found = created;
+                    else created.Watcher.Dispose();
+                }
+                return true;
+            }, ct, patient: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Log.Warning(ex, "现在不能监听，稍后重试: {Path}", FolderPath);
+        }
+        catch (OperationCanceledException)
+        {
+            lock (gate)
+            {
+                waiting = false;
+                found?.Watcher.Dispose();
+            }
             throw;
         }
-        _ = TrackAsync(() => Task.Run(() => WatchAsync(initial, Subscribe, reconcile)));
+        lock (gate) waiting = false;
+        if (found == null)
+        {
+            fault.TrySetCanceled(CancellationToken.None); // 之后才开始监听的，在释放之前收到的事件也不处理
+            return null;
+        }
+        (_root, _fault) = (found.Root, fault);
+        return found.Watcher;
     }
 
     private bool CheckRoot(WatchRoot expected, TaskCompletionSource<Exception> fault)
@@ -128,12 +168,16 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private async Task<bool> AnswersAsync(Func<bool> read, CancellationToken ct) =>
         (await storage.ReadAsync(FolderPath, read, ct, patient: true)).Value;
 
-    private async Task WatchAsync(FileSystemWatcher? watcher, Func<FileSystemWatcher> subscribe, Func<Task> reconcile)
+    private async Task WatchAsync(Func<TaskCompletionSource<Exception>, Subscription> subscribe, Func<Task> reconcile, bool isReady, TaskCompletionSource started)
     {
         var ct = Token;
         var retrySeconds = 1;
+        FileSystemWatcher? watcher = null;
         try
         {
+            // 开始监控时另外安排了扫描，第一次就能监听时不用补扫。
+            if (isReady && (watcher = await TrySubscribeAsync(subscribe, ct)) != null) _recovering = false;
+            started.TrySetResult();
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
@@ -163,15 +207,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 {
                     await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct);
                     retrySeconds = Math.Min(30, retrySeconds * 2);
-                    _fault = NewSignal();
-                    try
-                    {
-                        if (await AnswersAsync(() => Directory.Exists(FolderPath), ct)) watcher = subscribe();
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-                    {
-                        Log.Warning(ex, "重新监听失败，{Seconds} 秒后重试: {Path}", retrySeconds, FolderPath);
-                    }
+                    watcher = await TrySubscribeAsync(subscribe, ct);
                 }
 
                 // 先订阅再补扫，两条路径共用稳定性检测器，避免漏掉枚举期间的新文件。

@@ -775,7 +775,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         Assert.Equal(6, inbox.Unidentified.Count);
         Assert.All(inbox.Unidentified, s => Assert.Equal("所在的存储读不到", SiteFailure.Summarize(s.SiteFailures!)));
         _storage.Recover();
-        Assert.True(Monitor.TryStart(Nas, "watch", new IdentificationOptions { AutoAddToDatabase = false }));
+        Assert.True(await Monitor.StartAsync(Nas, "watch", new IdentificationOptions { AutoAddToDatabase = false }));
         await Monitor.ReconcileAsync(Nas);
         await UntilAsync(() => Queued<SingleSourceIdentificationTask>().Length == 6);
         await Monitor.StopAsync(Nas);
@@ -816,7 +816,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     public async Task ScanThatCouldNotStart_IsMadeUpByTheMonitor(bool adding)
     {
         var options = new IdentificationOptions();
-        if (!adding) Assert.True(Monitor.TryStart(Nas, "watch", options));
+        if (!adding) Assert.True(await Monitor.StartAsync(Nas, "watch", options));
         var id = await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas, options, startMonitoringAfterCompletion: adding));
         _storage.Hang(Nas); // 排队期间断开
         await Tasks.ExecuteParentTaskAsync(id, null).WaitAsync(TimeSpan.FromSeconds(30));
@@ -844,11 +844,59 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     }
 
     [Theory]
+    [InlineData("recovers")]
+    [InlineData("removed")] // 等的时候用户移除了它
+    [InlineData("exit")] // 等的时候退出程序
+    public async Task StorageLostWhileStartingToWatch_HoldsUpNothingElse(string then)
+    {
+        // 刚确认过有答复，开始监听时断开了。这时启动、停止别的监视文件夹和退出程序都不能跟着等。
+        var other = Directory.CreateDirectory(Path.Combine(Folder, "本地的")).FullName;
+        _storage.Hang(Nas);
+        var starting = Monitor.StartAsync(Nas, "nas", null);
+        await UntilAsync(() => _storage.Waiting > 0);
+        Assert.False(starting.IsCompleted);
+        Assert.True(await Monitor.StartAsync(other, "local", null).WaitAsync(TimeSpan.FromSeconds(1)));
+        Assert.False(await Monitor.StartAsync(Nas, "again", null).WaitAsync(TimeSpan.FromSeconds(1))); // 已经登记了
+        await File.WriteAllTextAsync(Path.Combine(other, "本地的新作品.mp3"), "test");
+        await UntilAsync(() => Queued<SingleSourceIdentificationTask>().Length == 1);
+        Assert.True(await Monitor.StopAsync(other).WaitAsync(TimeSpan.FromSeconds(5)));
+        if (then == "removed") Assert.True(await Monitor.StopAsync(Nas).WaitAsync(TimeSpan.FromSeconds(5)));
+        if (then == "exit") await Monitor.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(await starting.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(then == "recovers" ? true : null, Monitor.GetStatus(Nas)?.IsRecovering);
+
+        _storage.Recover(); // 这时那次监听才返回
+        if (then == "recovers") await UntilAsync(() => Monitor.GetStatus(Nas) is { IsRecovering: false });
+        await File.WriteAllTextAsync(Path.Combine(Nas, "新作品.mp3"), "test");
+        if (then == "recovers") await UntilAsync(() => Queued<SingleSourceIdentificationTask>().Length == 3); // 连同恢复时补扫到的
+        else
+        {
+            await Task.Delay(3000);
+            Assert.Single(Queued<SingleSourceIdentificationTask>()); // 已经移除的不会又开始监视
+            Assert.Null(Monitor.GetStatus(Nas));
+        }
+        await Monitor.StopAsync(Nas);
+    }
+
+    [Fact]
+    public async Task FolderLostJustBeforeWatching_IsWatchedOnceItIsBack()
+    {
+        // 开始监听时马上报错，和没有答复一样，等它恢复
+        Directory.Move(Nas, Nas + "-detached");
+        Assert.True(await Monitor.StartAsync(Nas, "nas", null));
+        Assert.True(Monitor.GetStatus(Nas)!.IsRecovering);
+        Directory.Move(Nas + "-detached", Nas);
+        await UntilAsync(() => Monitor.GetStatus(Nas) is { IsRecovering: false });
+        await UntilAsync(() => Queued<SingleSourceIdentificationTask>().Length == 1); // 补扫到原有的文件
+        await Monitor.StopAsync(Nas);
+    }
+
+    [Theory]
     [InlineData("stop")] // 移除监视文件夹
     [InlineData("exit")]
     public async Task MonitoringASilentStorage_CanBeStopped(string how)
     {
-        Assert.True(Monitor.TryStart(Nas, "watch", null));
+        Assert.True(await Monitor.StartAsync(Nas, "watch", null));
         _storage.Hang(Nas);
         await UntilAsync(() => Monitor.GetStatus(Nas)!.IsRecovering); // 几秒检查一次，没有答复就算断开
         await (how == "stop" ? Monitor.StopAsync(Nas) : Monitor.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(5));

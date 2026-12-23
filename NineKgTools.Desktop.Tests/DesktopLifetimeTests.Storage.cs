@@ -34,7 +34,7 @@ public partial class DesktopLifetimeTests
         {
             var (nas, local) = (Directory.CreateDirectory(Path.Combine(folder, "nas")).FullName, Directory.CreateDirectory(Path.Combine(folder, "本机")).FullName);
             root.GetRequiredService<Config>().Source.WatchFolders = [nas, local];
-            Assert.True(root.GetRequiredService<MonitorService>().TryStart(nas, "watch", null, isReady: false));
+            Assert.True(await root.GetRequiredService<MonitorService>().StartAsync(nas, "watch", null, isReady: false));
             storage.Folder = nas;
             var page = root.GetRequiredService<WatchFoldersViewModel>();
             var watch = System.Diagnostics.Stopwatch.StartNew();

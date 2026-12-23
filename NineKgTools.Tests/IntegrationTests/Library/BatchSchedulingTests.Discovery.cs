@@ -68,7 +68,7 @@ public partial class BatchSchedulingTests
         };
         using var general = Server("default");
         using var workers = Server("identification", 2);
-        Assert.True(Monitor.TryStart(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = autoAdd }));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = autoAdd }));
         try
         {
             Source("overlap.mp3");
@@ -101,7 +101,7 @@ public partial class BatchSchedulingTests
         await SaveAsync(existing);
         var before = WatchRoot.Read(Folder);
         Assert.NotNull(before);
-        Assert.True(Monitor.TryStart(Folder, "replace-root", null));
+        Assert.True(await Monitor.StartAsync(Folder, "replace-root", null));
         Directory.Move(Folder, Folder + "-detached");
         Directory.CreateDirectory(Folder);
         Source("saved.mp3");
@@ -129,7 +129,7 @@ public partial class BatchSchedulingTests
     [Fact]
     public async Task MissingRoot_RetriesWithoutEventsAndStopCancelsRecovery()
     {
-        Assert.True(Monitor.TryStart(Folder, "detach", null));
+        Assert.True(await Monitor.StartAsync(Folder, "detach", null));
         Directory.Move(Folder, Folder + "-detached");
         await UntilAsync(() => Monitor.GetStatus(Folder)?.IsRecovering == true, 12);
         // 让首次重试在路径仍不可用时失败。多次补扫和重试共用一个监控周期。
@@ -138,7 +138,7 @@ public partial class BatchSchedulingTests
         Assert.True(Monitor.GetStatus(Folder)!.IsRecovering);
         Assert.True(await Monitor.StopAsync(Folder).WaitAsync(TimeSpan.FromSeconds(3)));
         Directory.CreateDirectory(Folder);
-        Assert.True(Monitor.TryStart(Folder, "reconnected", null));
+        Assert.True(await Monitor.StartAsync(Folder, "reconnected", null));
         Assert.Equal("reconnected", Assert.Single(Monitor.GetStatuses()).TaskId);
         Assert.False(Monitor.GetStatus(Folder)!.IsRecovering);
         Assert.Empty(Metadata.GetActiveTaskIds());
@@ -149,14 +149,14 @@ public partial class BatchSchedulingTests
     {
         Source("restart.mp3");
         var alias = Folder + Path.DirectorySeparatorChar;
-        Assert.True(Monitor.TryStart(alias, "old", null));
-        Assert.False(Monitor.TryStart(Folder, "duplicate", null));
+        Assert.True(await Monitor.StartAsync(alias, "old", null));
+        Assert.False(await Monitor.StartAsync(Folder, "duplicate", null));
         await Monitor.ReconcileAsync(Folder);
         Assert.True(await Monitor.StopAsync(Folder).WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Empty(Metadata.GetActiveTaskIds());
         Assert.Equal(TaskExecutionStatus.Succeeded, Progress.GetProgress("old")!.Status);
 
-        Assert.True(Monitor.TryStart(Folder, "new", null));
+        Assert.True(await Monitor.StartAsync(Folder, "new", null));
         Assert.False(await Tasks.CancelByIdAsync("old"));
         Assert.Equal("new", Monitor.GetStatus(Folder)!.TaskId);
         await Monitor.ReconcileAsync(alias);
@@ -168,7 +168,7 @@ public partial class BatchSchedulingTests
         await Monitor.ReconcileAsync(alias);
         await Monitor.DisposeAsync();
         Assert.Empty(Monitor.GetStatuses());
-        Assert.False(Monitor.TryStart(Folder, "after shutdown", null));
+        Assert.False(await Monitor.StartAsync(Folder, "after shutdown", null));
         Assert.Single(Metadata.GetActiveTaskIds());
     }
 

@@ -181,7 +181,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
     public async Task LastFileOfAWatchedFolder_IsOnlyGoneWhenTheFolderIsStillTheSame(bool moved)
     {
         var path = Path.Combine(Nas, "别的作品.mp3");
-        Assert.True(Monitor.TryStart(Nas, "watch", null));
+        Assert.True(await Monitor.StartAsync(Nas, "watch", null));
         await Use<FilesService>().RunAsync(s => s.IdentifyDiscoveredAsync(path, null));
         if (moved) File.Move(path, Path.Combine(Folder, "整理好的.mp3"));
         else
@@ -201,7 +201,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
     public async Task ManyWorksBeingCopiedWhenTheStorageHangs_DoNotOccupyTheThreadPool()
     {
         for (var i = 0; i < 60; i++) await AddAsync($"作品{i:00}", "01.mp3");
-        Assert.True(Monitor.TryStart(Nas, "watch", null));
+        Assert.True(await Monitor.StartAsync(Nas, "watch", null));
         await Monitor.ReconcileAsync(Nas); // 每个都在等写入完成
         await Task.Delay(1000);
         _storage.Hang(Nas);

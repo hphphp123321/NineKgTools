@@ -193,7 +193,7 @@ public class SourceMoveTests : LibraryFixture
     {
         var album = Audio("before.mp3", "Kept", favorite: true);
         await SaveAsync(album);
-        Assert.True(Monitor.TryStart(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = true }));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = true }));
         try
         {
             var newPath = Move("before.mp3", "after.mp3");
@@ -219,7 +219,7 @@ public class SourceMoveTests : LibraryFixture
         Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
         Assert.False((await IdentifyAsync(Source("mystery.mp3").FullPath)).Success);
         var row = await Database.RunAsync(db => db.MediaSources.SingleAsync());
-        Assert.True(Monitor.TryStart(Folder, "watch", null));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", null));
         try
         {
             var newPath = Move("mystery.mp3", "RJ123456.mp3");
@@ -563,7 +563,7 @@ public class SourceMoveTests : LibraryFixture
         await SaveAsync(song);
         // 改名后的文件夹自己按新增来源处理，这里让它识别不出结果。
         Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
-        Assert.True(Monitor.TryStart(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = true }));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = true }));
         try
         {
             var newPath = Path.Combine(Folder, "after");
