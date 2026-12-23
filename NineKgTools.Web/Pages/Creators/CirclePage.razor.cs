@@ -23,6 +23,7 @@ public partial class CirclePage : ComponentBase
     private string _description;
     private string _descriptionTranslated;
     private ImageSelection? _avatar;
+    private Circle? _shown; // 页面上次读取或保存时的内容，保存时只写和它不同的
     private List<MediaBase> _associatedMedias = new();
 
     // 关联作品是选好就保存的，不算在内。头像只看有没有换过，不比较图片内容。
@@ -57,6 +58,7 @@ public partial class CirclePage : ComponentBase
         var medias = await CreatorService.RunAsync(service => service.GetCircleMediasAsync(id));
         if (id != _shownId) return; // 读取期间又换成了另一个
         _isLoading = false;
+        _shown = circle;
         if (circle == null)
         {
             return;
@@ -163,7 +165,7 @@ public partial class CirclePage : ComponentBase
 
     private async Task _saveCircle()
     {
-        if (_saveProcessing) return;
+        if (_saveProcessing || _shown is not { } shown) return;
         _saveProcessing = true;
         try
         {
@@ -177,7 +179,8 @@ public partial class CirclePage : ComponentBase
                 DescriptionTranslated = _descriptionTranslated,
                 Avatar = _avatar?.Image
             };
-            await _saved.SaveAsync(GetContent(), () => CreatorService.RunAsync(service => service.FindAndUpdateCircleAsync(circle)));
+            await _saved.SaveAsync(GetContent(), () => CreatorService.RunAsync(service => service.FindAndUpdateCircleAsync(circle, shown)));
+            _shown = circle;
             Snackbar.Add("保存成功", Severity.Success);
             // 保存期间又有改动时（例如先前开始的翻译才返回）留着接着编辑，不能被重新读取的内容盖掉
             if (!_saved.Differs(GetContent())) await GetCircle();

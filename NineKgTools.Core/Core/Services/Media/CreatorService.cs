@@ -73,11 +73,13 @@ public class CreatorService
     // 另一个窗口可能已经把它删除或合并。不能当作保存成功，用户填写的内容还要留着。
     private const string CircleGone = "这个社团已经被删除，没有保存。", CreatorGone = "这个创作者已经被删除或合并，没有保存。";
 
-    public async Task FindAndUpdateCircleAsync(Circle circle)
+    /// <summary>保存社团资料，只写用户改过的内容。</summary>
+    /// <param name="shown">页面打开时的内容。</param>
+    public async Task FindAndUpdateCircleAsync(Circle edited, Circle shown)
     {
-        var dbCircle = await _dbContext.Circles.FindAsync(circle.Id) ?? throw new MediaConflictException(CircleGone);
-        circle.Avatar = await _imageService.ResolveSharedAsync(circle.Avatar);
-        dbCircle.Update(circle);
+        var circle = await _dbContext.Circles.FindAsync(shown.Id) ?? throw new MediaConflictException(CircleGone);
+        if (edited.Avatar != shown.Avatar) edited.Avatar = await _imageService.ResolveSharedAsync(edited.Avatar);
+        circle.Update(edited, shown);
         await SaveChangesAsync();
     }
 
@@ -161,15 +163,13 @@ public class CreatorService
             .FirstOrDefaultAsync(c => c.Id == creatorId);
     }
 
-    /// <summary>
-    /// 查找并更新Creator信息
-    /// </summary>
-    /// <param name="creator">要更新的Creator信息</param>
-    public async Task FindAndUpdateCreatorAsync(Creator creator)
+    /// <summary>保存创作者资料，只写用户改过的内容。</summary>
+    /// <param name="shown">页面打开时的内容。</param>
+    public async Task FindAndUpdateCreatorAsync(Creator edited, Creator shown)
     {
-        var dbCreator = await _dbContext.Creators.FindAsync(creator.Id) ?? throw new MediaConflictException(CreatorGone);
-        creator.Avatar = await _imageService.ResolveSharedAsync(creator.Avatar);
-        dbCreator.Update(creator);
+        var creator = await _dbContext.Creators.FindAsync(shown.Id) ?? throw new MediaConflictException(CreatorGone);
+        if (edited.Avatar != shown.Avatar) edited.Avatar = await _imageService.ResolveSharedAsync(edited.Avatar);
+        creator.Update(edited, shown);
         await SaveChangesAsync();
     }
 

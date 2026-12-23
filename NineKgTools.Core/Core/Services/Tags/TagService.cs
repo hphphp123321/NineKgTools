@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models;
 using NineKgTools.Core.Models.Tags;
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.Services.Media;
@@ -136,21 +137,23 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
         Log.Information("删除标签：{TagName}", tag.Name);
     }
 
-    /// <param name="written">写进数据库后调用。之后还要更新搜索索引，可能要等网络。</param>
-    public async Task UpdateTagAsync(Tag tag, Action? written = null)
+    /// <summary>保存标签，只写用户改过的内容。</summary>
+    /// <param name="shown">页面打开时的内容。</param>
+    /// <param name="written">写进数据库后调用。之后还要更新搜索索引，可能要等网络，见 <see cref="UntilWritten"/>。</param>
+    public async Task UpdateTagAsync(Tag edited, Tag shown, Action? written = null)
     {
-        var dbTag = await context.Tags.FindAsync(tag.Id)
+        var tag = await context.Tags.FindAsync(shown.Id)
             ?? throw new MediaConflictException("这个标签已经被删除，没有保存。");
-        var parent = await context.TopTags.FindAsync(tag.TopTag.Id)
-            ?? throw new MediaConflictException("标签所在的分组已经被删除，没有保存。");
-        dbTag.Name = tag.Name;
-        dbTag.Description = tag.Description;
-        dbTag.TopTag = parent;
+        tag.Name = Edited.Text(tag.Name, shown.Name, edited.Name)!;
+        tag.Description = Edited.Text(tag.Description, shown.Description, edited.Description);
+        if (edited.TopTag.Id != shown.TopTag.Id)
+            tag.TopTag = await context.TopTags.FindAsync(edited.TopTag.Id)
+                ?? throw new MediaConflictException("标签所在的分组已经被删除，没有保存。");
 
         await context.SaveChangesAsync();
         written?.Invoke();
 
-        await vectors.AfterCommitAsync(dbTag.Id);
+        await vectors.AfterCommitAsync(tag.Id);
 
         Log.Information("更新标签：{TagName}", tag.Name);
     }

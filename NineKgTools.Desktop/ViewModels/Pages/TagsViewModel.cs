@@ -254,6 +254,8 @@ public partial class TagsViewModel : PageViewModelBase
             if (tag is null)
             {
                 Log.Warning("OpenDetailByIdAsync: 未找到 Tag id={Id}", tagId);
+                await FailureDialog.ShowAsync("打不开", new MediaConflictException("这个标签已经被删除。"));
+                await LoadTopTagsAsync();
                 return;
             }
 
@@ -484,7 +486,7 @@ public partial class TagsViewModel : PageViewModelBase
         try
         {
             var edited = new Tag { Id = item.Id, Name = result.Name, Description = result.Description, TopTag = result.TopTag };
-            await UntilWritten.RunAsync(written => _tagService.RunAsync(service => service.UpdateTagAsync(edited, written)));
+            await UntilWritten.RunAsync(written => _tagService.RunAsync(service => service.UpdateTagAsync(edited, item.Source, written)));
 
             // 重命名 / 改顶级后都重新拉当前列表（顶级如果改了，当前列表也可能少一项）
             if (SelectedTopTag is not null)

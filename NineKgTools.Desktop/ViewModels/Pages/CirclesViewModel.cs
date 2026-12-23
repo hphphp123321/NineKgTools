@@ -256,6 +256,8 @@ public partial class CirclesViewModel : PageViewModelBase
             if (circle is null)
             {
                 Log.Warning("找不到 Circle: {Id}", id);
+                await FailureDialog.ShowAsync("打不开", new MediaConflictException("这个社团已经被删除。"));
+                await LoadAsync();
                 return;
             }
             SelectedCircle = circle;
@@ -403,7 +405,7 @@ public partial class CirclesViewModel : PageViewModelBase
                 Name = SelectedCircle.Name,
                 AliasNames = EditingAliases.ToList(),
                 Description = string.IsNullOrWhiteSpace(EditingDescription) ? null : EditingDescription.Trim(),
-                DescriptionTranslated = SelectedCircle.DescriptionTranslated, // 这里不能改译文，原样带上，不然会被清空
+                DescriptionTranslated = SelectedCircle.DescriptionTranslated,
             };
 
             // 头像：用户选过新图 → 新 Image；否则保留原值
@@ -420,7 +422,7 @@ public partial class CirclesViewModel : PageViewModelBase
                 updated.Avatar = SelectedCircle.Avatar;
             }
 
-            await _creatorService.RunAsync(service => service.FindAndUpdateCircleAsync(updated));
+            await _creatorService.RunAsync(service => service.FindAndUpdateCircleAsync(updated, SelectedCircle));
             Log.Information("CircleDetail 保存成功：Id={Id}, Name={Name}", updated.Id, updated.Name);
 
             // 重新加载详情拿真实 db 状态——复用 OpenCircleDetailAsync 但需要 CircleItemViewModel

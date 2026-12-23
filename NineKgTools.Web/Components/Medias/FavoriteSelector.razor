@@ -2,8 +2,10 @@
 @using MudBlazor
 @using NineKgTools.Core.Models.Favorites
 @using NineKgTools.Core.Services.Favorites
+@using NineKgTools.Core.Services.Media
 @using Serilog
 @inject ScopedOperation<FavoriteService> FavoriteService
+@inject ISnackbar Snackbar
 
 <div class="favorite-selector">
     <MudPopover Open="@IsOpen" Fixed="true" TransformOrigin="Origin.BottomCenter" AnchorOrigin="Origin.TopCenter" Class="rounded-lg">
@@ -149,19 +151,38 @@
     
     private async Task ToggleFavorite(Favorite favorite, bool isChecked)
     {
-        if (isChecked)
+        var saved = await TryAsync(async () =>
         {
-            await FavoriteService.RunAsync(service => service.AddMediaToFavoriteAsync(favorite.Id, MediaId));
-            _selectedFavoriteIds.Add(favorite.Id);
-        }
-        else
-        {
-            await FavoriteService.RunAsync(service => service.RemoveMediaFromFavoriteAsync(favorite.Id, MediaId));
-            _selectedFavoriteIds.Remove(favorite.Id);
-        }
-        
-        await OnFavoritesChanged.InvokeAsync();
+            if (isChecked)
+            {
+                await FavoriteService.RunAsync(service => service.AddMediaToFavoriteAsync(favorite.Id, MediaId));
+                _selectedFavoriteIds.Add(favorite.Id);
+            }
+            else
+            {
+                await FavoriteService.RunAsync(service => service.RemoveMediaFromFavoriteAsync(favorite.Id, MediaId));
+                _selectedFavoriteIds.Remove(favorite.Id);
+            }
+        });
+        if (saved) await OnFavoritesChanged.InvokeAsync();
+        else await LoadData(); // 收藏夹可能已经在别处删除，列表和勾选都以库里的为准
         StateHasChanged();
+    }
+
+    // 弹层画在页面外面，没有处理的异常会断开整个连接，用户正在编辑的内容就没有了
+    private async Task<bool> TryAsync(Func<Task> save)
+    {
+        try
+        {
+            await save();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (ex is not MediaConflictException) Log.Error(ex, "保存收藏失败 MediaId={MediaId}", MediaId);
+            Snackbar.Add(ex is MediaConflictException ? ex.Message : "没有保存成功，请稍后重试。", Severity.Error);
+            return false;
+        }
     }
     
     private async Task HandleKeyPress(KeyboardEventArgs e)
@@ -177,8 +198,8 @@
         if (string.IsNullOrWhiteSpace(_newFavoriteName))
             return;
             
-        var newFavorite = new Favorite { Name = _newFavoriteName };
-        await FavoriteService.RunAsync(service => service.AddFavoriteAsync(newFavorite));
+        var newFavorite = new Favorite { Name = _newFavoriteName.Trim() };
+        if (!await TryAsync(() => FavoriteService.RunAsync(service => service.AddFavoriteAsync(newFavorite)))) return;
         
         _newFavoriteName = "";
         await LoadData();

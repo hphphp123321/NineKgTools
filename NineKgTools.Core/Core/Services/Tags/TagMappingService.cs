@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services.Media;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Tags;
@@ -27,14 +29,14 @@ public sealed class TagMappingService(MediaDbContext context)
         
         if (existing != null)
         {
-            throw new InvalidOperationException($"源标签名称 '{sourceName}' 已存在映射");
+            throw new MediaConflictException($"“{sourceName}”已经有映射了，没有添加。");
         }
         
         // 检查目标标签是否存在
         var targetTag = await _context.Tags.FindAsync(targetTagId);
         if (targetTag == null)
         {
-            throw new ArgumentException($"目标标签ID {targetTagId} 不存在");
+            throw new MediaConflictException("目标标签已经被删除，没有添加。");
         }
         
         var mapping = new TagMapping
@@ -53,54 +55,26 @@ public sealed class TagMappingService(MediaDbContext context)
         return mapping;
     }
     
-    /// <summary>
-    /// 更新标签映射
-    /// </summary>
-    /// <param name="id">映射ID</param>
-    /// <param name="mapping">更新的映射信息</param>
-    /// <returns>更新后的映射</returns>
-    public async Task<TagMapping?> UpdateMappingAsync(int id, TagMapping mapping)
+    /// <summary>保存标签映射，只写用户改过的内容。</summary>
+    /// <param name="shown">打开编辑框时的内容。</param>
+    public async Task UpdateMappingAsync(TagMapping edited, TagMapping shown)
     {
-        var existing = await _context.TagMappings.FindAsync(id);
-        if (existing == null)
-        {
-            return null;
-        }
-        
-        // 检查新的源名称是否与其他映射冲突
-        if (existing.SourceName != mapping.SourceName)
-        {
-            var duplicate = await _context.TagMappings
-                .AnyAsync(tm => tm.SourceName == mapping.SourceName && tm.Id != id);
-            
-            if (duplicate)
-            {
-                throw new InvalidOperationException($"源标签名称 '{mapping.SourceName}' 已被其他映射使用");
-            }
-        }
-        
-        // 如果目标标签ID变更，检查新的目标标签是否存在
-        if (mapping.TargetTagId.HasValue && mapping.TargetTagId != existing.TargetTagId)
-        {
-            var targetExists = await _context.Tags.AnyAsync(t => t.Id == mapping.TargetTagId);
-            if (!targetExists)
-            {
-                throw new ArgumentException($"目标标签ID {mapping.TargetTagId} 不存在");
-            }
-        }
-        
-        existing.SourceName = mapping.SourceName;
-        existing.TargetTagId = mapping.TargetTagId;
-        existing.Description = mapping.Description;
-        existing.IsActive = mapping.IsActive;
-        existing.Priority = mapping.Priority;
-        existing.UpdatedAt = DateTime.UtcNow;
-        
+        var mapping = await _context.TagMappings.FindAsync(shown.Id) ?? throw new MediaConflictException(Gone);
+        var name = Edited.Text(mapping.SourceName, shown.SourceName, edited.SourceName)!;
+        if (name != mapping.SourceName && await _context.TagMappings.AnyAsync(m => m.SourceName == name && m.Id != mapping.Id))
+            throw new MediaConflictException($"“{name}”已经有别的映射了，没有保存。");
+        var target = Edited.Value(mapping.TargetTagId, shown.TargetTagId, edited.TargetTagId);
+        if (target != mapping.TargetTagId && target != null && !await _context.Tags.AnyAsync(t => t.Id == target))
+            throw new MediaConflictException("目标标签已经被删除，没有保存。");
+
+        mapping.SourceName = name;
+        mapping.TargetTagId = target;
+        mapping.Description = Edited.Text(mapping.Description, shown.Description, edited.Description);
+        mapping.IsActive = Edited.Value(mapping.IsActive, shown.IsActive, edited.IsActive);
+        mapping.Priority = Edited.Value(mapping.Priority, shown.Priority, edited.Priority);
+        mapping.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync();
-        
-        Log.Information("更新标签映射 ID {Id}: {Source}", id, mapping.SourceName);
-        
-        return existing;
+        Log.Information("更新标签映射 ID {Id}: {Source}", mapping.Id, name);
     }
     
     /// <summary>
@@ -199,28 +173,23 @@ public sealed class TagMappingService(MediaDbContext context)
             .ToListAsync();
     }
     
-    /// <summary>
-    /// 切换映射启用状态
-    /// </summary>
-    /// <param name="id">映射ID</param>
-    /// <returns>更新后的映射</returns>
-    public async Task<TagMapping?> ToggleMappingStatusAsync(int id)
+    // 另一个窗口可能已经把它删除。不能当作保存成功。
+    private const string Gone = "这条映射已经被删除，没有保存。";
+
+    /// <summary>启用或停用映射，其余内容不变。写明要的状态，不按现在的状态取反：它可能刚在另一个窗口里改过。</summary>
+    public async Task SetMappingActiveAsync(int id, bool active)
     {
-        var mapping = await _context.TagMappings.FindAsync(id);
-        if (mapping == null)
-        {
-            return null;
-        }
-        
-        mapping.IsActive = !mapping.IsActive;
+        var mapping = await _context.TagMappings.FindAsync(id) ?? throw new MediaConflictException(Gone);
+        mapping.IsActive = active;
         mapping.UpdatedAt = DateTime.UtcNow;
-        
         await _context.SaveChangesAsync();
-        
-        Log.Information("切换标签映射状态 ID {Id}: IsActive = {IsActive}", id, mapping.IsActive);
-        
-        return mapping;
+        Log.Information("标签映射 ID {Id}: IsActive = {IsActive}", id, active);
     }
+
+    /// <summary>清理给出的映射里从来没有用过的。列表打开之后，入库时刚用上的留着。</summary>
+    /// <returns>删除了几条。</returns>
+    public Task<int> RemoveUnusedAsync(IReadOnlyCollection<int> ids) =>
+        _context.TagMappings.Where(m => ids.Contains(m.Id) && m.HitCount == 0).ExecuteDeleteAsync();
     
     /// <summary>
     /// 更新映射优先级

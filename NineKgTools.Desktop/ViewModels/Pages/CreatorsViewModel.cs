@@ -261,6 +261,8 @@ public partial class CreatorsViewModel : PageViewModelBase
             if (creator is null)
             {
                 Log.Warning("找不到 Creator: {Id}", id);
+                await FailureDialog.ShowAsync("打不开", new MediaConflictException("这个创作者已经被删除或合并。"));
+                await LoadAsync();
                 return;
             }
             SelectedCreator = creator;
@@ -432,7 +434,7 @@ public partial class CreatorsViewModel : PageViewModelBase
                 Name = SelectedCreator.Name,
                 AliasNames = EditingAliases.ToList(),
                 Description = string.IsNullOrWhiteSpace(EditingDescription) ? null : EditingDescription.Trim(),
-                DescriptionTranslated = SelectedCreator.DescriptionTranslated, // 这里不能改译文，原样带上，不然会被清空
+                DescriptionTranslated = SelectedCreator.DescriptionTranslated,
                 Types = pickedTypes,
             };
 
@@ -451,7 +453,7 @@ public partial class CreatorsViewModel : PageViewModelBase
                 updated.Avatar = SelectedCreator.Avatar;
             }
 
-            await _creatorService.RunAsync(service => service.FindAndUpdateCreatorAsync(updated));
+            await _creatorService.RunAsync(service => service.FindAndUpdateCreatorAsync(updated, SelectedCreator));
             Log.Information("CreatorDetail 保存成功：Id={Id}, Name={Name}", updated.Id, updated.Name);
 
             // 重新加载详情拿真实 db 状态

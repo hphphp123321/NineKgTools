@@ -50,16 +50,14 @@ public class Circle
         if (string.IsNullOrWhiteSpace(DescriptionTranslated)) DescriptionTranslated = incoming.DescriptionTranslated;
     }
 
-    public void Update(Circle circle)
+    /// <inheritdoc cref="Creator.Update"/>
+    public void Update(Circle edited, Circle shown)
     {
-        Name = circle.Name;
-        AliasNames = circle.AliasNames;
-        Description = circle.Description;
-        DescriptionTranslated = circle.DescriptionTranslated;
-        if (circle.Avatar != null)
-        {
-            Avatar = circle.Avatar;
-        }
+        Name = Edited.Text(Name, shown.Name, edited.Name)!;
+        Avatar = Edited.Value(Avatar, shown.Avatar, edited.Avatar);
+        AliasNames = Edited.Items(AliasNames, shown.AliasNames, edited.AliasNames);
+        Description = Edited.Text(Description, shown.Description, edited.Description);
+        DescriptionTranslated = Edited.Text(DescriptionTranslated, shown.DescriptionTranslated, edited.DescriptionTranslated);
     }
 
     #endregion

@@ -20,6 +20,7 @@ public partial class TagPage : ComponentBase
     [Inject] private NavigationManager Navigation { get; set; } = null!;
 
     private Tag? _tag;
+    private Tag? _shown; // 页面上次读取或保存时的内容，保存时只写和它不同的
     private bool _isLoading = true;
     private bool _saveProcessing = false;
     private readonly SavedContent _saved = new();
@@ -47,7 +48,7 @@ public partial class TagPage : ComponentBase
             // 使用 Task.Run 避免阻塞 UI 线程
             var tag = await Task.Run(() => TagService.Run(service => service.GetTagById(id)));
             if (id != TagId) return; // 读取期间又换成了另一个，由那一次读取来显示
-            _tag = tag;
+            (_tag, _shown) = (tag, tag?.Copy());
 
             if (_tag == null)
             {
@@ -82,7 +83,7 @@ public partial class TagPage : ComponentBase
     /// </summary>
     private async Task SaveTag()
     {
-        if (_tag == null) return;
+        if (_tag == null || _shown is not { } shown) return;
 
         _saveProcessing = true;
 
@@ -96,7 +97,9 @@ public partial class TagPage : ComponentBase
             }
 
             // 更新标签信息
-            await _saved.SaveAsync(GetContent(), () => UntilWritten.RunAsync(written => TagService.RunAsync(service => service.UpdateTagAsync(_tag, written))));
+            var edited = _tag.Copy();
+            await _saved.SaveAsync(GetContent(), () => UntilWritten.RunAsync(written => TagService.RunAsync(service => service.UpdateTagAsync(edited, shown, written))));
+            _shown = edited;
 
             Snackbar.Add("标签保存成功", Severity.Success);
             Log.Information("标签 {TagName} 保存成功", _tag.Name);

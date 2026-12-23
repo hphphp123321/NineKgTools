@@ -23,6 +23,15 @@ public class CreatorMergeTests : LibraryFixture
             .Where(c => c.Name == name).Select(c => c.Id).SingleAsync();
     }
 
+    /// <summary>和详情页一样保存：打开时的内容留一份，改过的另外提交。</summary>
+    private async Task EditAsync(int id, Action<Creator> change)
+    {
+        var shown = (await People.RunAsync(s => s.GetCreatorAsync(id)))!;
+        var edited = new Creator { Name = shown.Name, Types = shown.Types, AliasNames = shown.AliasNames };
+        change(edited);
+        await People.RunAsync(s => s.FindAndUpdateCreatorAsync(edited, shown));
+    }
+
     [Fact]
     public async Task Import_KeepsMaintainedNameAliasesAndDescription()
     {
@@ -30,11 +39,7 @@ public class CreatorMergeTests : LibraryFixture
         first.VoiceActors = [Person("声优甲", CreatorType.VoiceActor)];
         await SaveAsync(first);
         var id = await IdOf("声优甲");
-        await People.RunAsync(s => s.FindAndUpdateCreatorAsync(new Creator
-        {
-            Id = id, Name = "声优甲", Types = [CreatorType.VoiceActor],
-            AliasNames = ["艺名", "旧名"], Description = "手工填写的介绍"
-        }));
+        await EditAsync(id, c => (c.AliasNames, c.Description) = (["艺名", "旧名"], "手工填写的介绍"));
 
         // 站点资料只有名字。第二部作品按别名匹配到同一人，并带来新的职责。
         var second = Audio("B.mp3", "第二部");
@@ -58,10 +63,7 @@ public class CreatorMergeTests : LibraryFixture
         media.VoiceActors = [Person("多面手", CreatorType.VoiceActor, CreatorType.Musician)];
         await SaveAsync(media);
         var id = await IdOf("多面手");
-        await People.RunAsync(s => s.FindAndUpdateCreatorAsync(new Creator
-        {
-            Id = id, Name = "多面手", Types = [CreatorType.VoiceActor]
-        }));
+        await EditAsync(id, c => c.Types = [CreatorType.VoiceActor]);
         Assert.Equal([CreatorType.VoiceActor], (await People.RunAsync(s => s.GetCreatorAsync(id)))!.Types);
     }
 
@@ -82,11 +84,7 @@ public class CreatorMergeTests : LibraryFixture
         await SaveAsync(solo);
         await SaveAsync(book);
         var (target, source) = (await IdOf("本名"), await IdOf("马甲"));
-        await People.RunAsync(s => s.FindAndUpdateCreatorAsync(new Creator
-        {
-            Id = source, Name = "马甲", Types = [CreatorType.VoiceActor, CreatorType.Illustrator, CreatorType.Author],
-            AliasNames = ["别号"], Description = "只有马甲有介绍"
-        }));
+        await EditAsync(source, c => (c.AliasNames, c.Description) = (["别号"], "只有马甲有介绍"));
 
         await People.RunAsync(s => s.MergeCreatorsAsync(source, target));
 

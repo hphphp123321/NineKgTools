@@ -2,6 +2,7 @@
 using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Tags;
+using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
@@ -312,12 +313,9 @@ public partial class TagsPage : ComponentBase
             _loadingTagIds.Add(tag.Id);
             StateHasChanged();
 
-            var mediaTasks = tag.Medias.Select((m, i) => new { Index = i, Task = MediaService.RunAsync(service => service.GetMediaAsync(m.Id)) }).ToList();
-            await Task.WhenAll(mediaTasks.Select(t => t.Task));
-            foreach (var mt in mediaTasks)
-            {
-                tag.Medias[mt.Index] = await mt.Task;
-            }
+            // 页面打开之后，其中的作品可能已经在别处移除
+            var medias = await Task.WhenAll(tag.Medias.Select(m => MediaService.RunAsync(service => service.GetMediaAsync(m.Id))));
+            tag.Medias = medias.OfType<MediaBase>().ToList();
 
             var parameters = new DialogParameters<TagEditor>
             {
@@ -330,7 +328,7 @@ public partial class TagsPage : ComponentBase
             if (result is not { Canceled: false, Data: Tag editedTag })
                 return;
 
-            await UntilWritten.RunAsync(written => TagService.RunAsync(service => service.UpdateTagAsync(editedTag, written)));
+            await UntilWritten.RunAsync(written => TagService.RunAsync(service => service.UpdateTagAsync(editedTag, tag, written)));
             SnackBar.Add("编辑成功", Severity.Success);
             await LoadAllTags(_tagNameFilter);
         }

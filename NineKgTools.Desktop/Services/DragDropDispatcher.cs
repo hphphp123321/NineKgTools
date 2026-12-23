@@ -6,6 +6,7 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Views.Dialogs;
 using Serilog;
 
@@ -119,6 +120,7 @@ public class DragDropDispatcher
         catch (Exception ex)
         {
             Log.Error(ex, "处理拖入文件夹失败：{Path}", path);
+            await FailureDialog.ShowAsync("没有开始识别", ex);
         }
         return true;
     }
@@ -136,6 +138,7 @@ public class DragDropDispatcher
         catch (Exception ex)
         {
             Log.Error(ex, "拖入单文件识别失败：{Path}", path);
+            await FailureDialog.ShowAsync("没有开始识别", ex);
         }
         return true;
     }
@@ -157,6 +160,7 @@ public class DragDropDispatcher
             affectedCount: validPaths.Count);
         if (!confirmed) return true;
 
+        var failures = new List<string>();
         foreach (var p in validPaths)
         {
             try
@@ -177,8 +181,11 @@ public class DragDropDispatcher
             catch (Exception ex)
             {
                 Log.Warning(ex, "批量识别中跳过失败项：{Path}", p);
+                failures.Add($"{Path.GetFileName(p)}：{(ex is MediaConflictException ? ex.Message : "没有提交成功，请稍后重试。")}");
             }
         }
+        if (failures.Count > 0)
+            await FailureDialog.ShowAsync("有的项目没有开始识别", new MediaConflictException(string.Join(Environment.NewLine, failures)));
         return true;
     }
 
