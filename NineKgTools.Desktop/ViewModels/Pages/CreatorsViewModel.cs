@@ -6,6 +6,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
@@ -20,6 +21,7 @@ public partial class CreatorsViewModel : PageViewModelBase
 {
     private readonly ScopedOperation<CreatorService> _creatorService;
     private readonly ImageCacheService _imageCache;
+    private readonly StorageProbe _storage;
 
     public override string Title => "创作者";
 
@@ -125,10 +127,11 @@ public partial class CreatorsViewModel : PageViewModelBase
     public string? DetailDescription => SelectedCreator?.Description;
     public bool HasDescription => !string.IsNullOrWhiteSpace(SelectedCreator?.Description);
 
-    public CreatorsViewModel(ScopedOperation<CreatorService> creatorService, ImageCacheService imageCache)
+    public CreatorsViewModel(ScopedOperation<CreatorService> creatorService, ImageCacheService imageCache, StorageProbe storage)
     {
         _creatorService = creatorService;
         _imageCache = imageCache;
+        _storage = storage;
     }
 
     /// <summary>跨页跳转 pending：configureBeforeEnter 阶段写入；OnEnterAsync 检测到则进入详情。
@@ -374,7 +377,9 @@ public partial class CreatorsViewModel : PageViewModelBase
     [RelayCommand]
     private async Task ChangeAvatarAsync()
     {
-        if (!IsDetailEditMode || SelectedCreator is null) return;
+        if (!IsDetailEditMode || SelectedCreator is not { } editing) return;
+        // 图片在很慢的网络盘上时要等一会儿，用户这时可能已经保存、取消或者打开了另一个。
+        bool IsStillEditing() => IsDetailEditMode && SelectedCreator == editing;
 
         var topLevel = GetTopLevel();
         if (topLevel?.StorageProvider is null) return;
@@ -397,7 +402,8 @@ public partial class CreatorsViewModel : PageViewModelBase
             var path = file?.TryGetLocalPath();
             if (string.IsNullOrEmpty(path)) return;
 
-            var bytes = await File.ReadAllBytesAsync(path);
+            var bytes = await PickedImage.ReadAsync(_storage, path);
+            if (!IsStillEditing()) return;
             _editingAvatarBytes = bytes;
             _editingAvatarExt = Path.GetExtension(path);
 
@@ -409,7 +415,7 @@ public partial class CreatorsViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "ChangeAvatarAsync 失败");
-            DetailSaveError = "头像加载失败，请稍后重试。";
+            if (IsStillEditing()) DetailSaveError = "头像加载失败，请稍后重试。";
         }
     }
 

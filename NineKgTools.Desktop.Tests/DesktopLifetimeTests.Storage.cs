@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Platform.Storage;
+using Avalonia.VisualTree;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -12,8 +13,11 @@ using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Desktop.Services;
+using NineKgTools.Desktop.ViewModels.Dialogs;
 using NineKgTools.Desktop.ViewModels.Pages;
+using NineKgTools.Desktop.Views.Dialogs;
 using NineKgTools.Web.Tests;
 using Xunit;
 
@@ -55,6 +59,125 @@ public partial class DesktopLifetimeTests
                 storage.Recover();
                 await page.OnLeaveAsync();
                 await root.GetRequiredService<MonitorService>().DisposeAsync();
+            }
+        }, services =>
+        {
+            services.RemoveAll<StorageProbe>();
+            services.AddSingleton<StorageProbe>(storage);
+        });
+    }
+
+    [Fact]
+    public Task OpeningAFolderWhoseStorageWasJustLost_SaysSoWithoutFreezing()
+    {
+        var storage = new SilentStorage(patience: 1000);
+        return RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var nas = Directory.CreateDirectory(Path.Combine(folder, "nas")).FullName;
+            root.GetRequiredService<Config>().Source.WatchFolders = [nas];
+            var page = root.GetRequiredService<WatchFoldersViewModel>();
+            await page.OnEnterAsync();
+            try
+            {
+                await WaitUntilAsync(() => page.Folders is [{ DirectoryExists: true }], ct);
+                storage.Folder = nas; // 列表显示的还是断开之前的样子
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                var opening = page.OpenInExplorerCommand.ExecuteAsync(page.Folders[0]);
+                Assert.InRange(clock.Elapsed, TimeSpan.Zero, TimeSpan.FromMilliseconds(500));
+                await opening.WaitAsync(ct);
+                Assert.Equal("没有打开：它所在的存储没有答复，请恢复连接后重试", page.StatusMessage);
+            }
+            finally
+            {
+                storage.Recover();
+                await page.OnLeaveAsync();
+            }
+        }, services =>
+        {
+            services.RemoveAll<StorageProbe>();
+            services.AddSingleton<StorageProbe>(storage);
+        });
+    }
+
+    /// <summary>拖进来的东西里有一个在断开的网络盘上。窗口不能卡住，其余的照常识别，读不到的说明原因。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task DroppingItemsFromASilentStorage_DoesNotFreezeTheWindowOrTheOthers(bool several)
+    {
+        var storage = new SilentStorage(patience: several ? 5000 : 2000);
+        return RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var nas = Directory.CreateDirectory(Path.Combine(folder, "nas")).FullName;
+            var shelf = Directory.CreateDirectory(Path.Combine(folder, "合集")).FullName;
+            var (silent, song) = (Path.Combine(nas, "作品.mp3"), Path.Combine(folder, "歌.mp3"));
+            foreach (var path in new[] { silent, song, Path.Combine(shelf, "01.mp3") }) await File.WriteAllTextAsync(path, "test", ct);
+            var config = root.GetRequiredService<Config>();
+            config.Files.MinimumFileSize = 0;
+            var dispatcher = root.GetRequiredService<DragDropDispatcher>();
+            var submitted = new List<(string Path, DropTaskKind Kind)>();
+            dispatcher.TaskSubmitted += (_, e) => submitted.Add((e.Path, e.Kind));
+            storage.Folder = nas;
+            var window = new Window { Width = 1140, Height = 840 };
+            try
+            {
+                await WithActiveWindowAsync(window, async () =>
+                {
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    var handling = dispatcher.HandleDropAsync(several ? [silent, song, shelf] : [silent]);
+                    Assert.InRange(clock.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(1)); // 放下之后马上回到界面
+                    if (several)
+                    {
+                        var (asking, question) = await WaitForAsync<NineKgConfirmDialog>(window, handling, ct);
+                        Assert.Contains("拖入的 3 个项目", ((NineKgConfirmDialogContext)question.DataContext!).Message);
+                        PressPrimary(asking);
+                        await WaitUntilAsync(() => submitted.Count == 2, ct);
+                        Assert.InRange(clock.Elapsed, TimeSpan.Zero, storage.PatientLimit); // 没有等没有答复的那一个
+                        Assert.False(handling.IsCompleted);
+                        await WaitUntilAsync(() => !asking.IsHitTestVisible || !window.GetVisualDescendants().Contains(asking), ct);
+                    }
+                    var (dialog, view) = await WaitForAsync<NineKgConfirmDialog>(window, handling, ct);
+                    Assert.Equal((several ? "作品.mp3：" : "") + "它所在的存储没有答复，请恢复连接后重试。", ((NineKgConfirmDialogContext)view.DataContext!).Message);
+                    dialog.Hide();
+                    Assert.True(await handling.WaitAsync(ct));
+                });
+                Assert.Equal(several ? [(shelf, DropTaskKind.BatchFolder), (song, DropTaskKind.SingleFile)] : [], submitted.OrderBy(s => s.Kind == DropTaskKind.SingleFile));
+                Assert.DoesNotContain(shelf, config.Source.WatchFolders);
+            }
+            finally { storage.Recover(); }
+        }, services =>
+        {
+            services.RemoveAll<StorageProbe>();
+            services.AddSingleton<StorageProbe>(storage);
+        });
+    }
+
+    [Fact]
+    public Task PendingSizes_AreShownForTheOthersWhileOneStorageIsSilent()
+    {
+        var storage = new SilentStorage();
+        return RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var nas = Directory.CreateDirectory(Path.Combine(folder, "nas")).FullName;
+            var paths = new[] { Path.Combine(nas, "作品.mp3"), Path.Combine(folder, "歌.mp3") };
+            foreach (var path in paths)
+            {
+                await File.WriteAllTextAsync(path, "12345", ct);
+                await root.GetRequiredService<ScopedOperation<SourceService>>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource { FullPath = path, EntryFilePath = path }));
+            }
+            storage.Folder = nas;
+            var page = root.GetRequiredService<PendingMediaViewModel>();
+            try
+            {
+                await page.OnEnterAsync();
+                var rows = page.PendingIdentifyItems.Where(row => paths.Contains(row.FullPath)).ToDictionary(row => row.FullPath);
+                await WaitUntilAsync(() => rows.Values.All(row => row.SizeText != null), ct);
+                Assert.Equal(["", "5 B"], paths.Select(path => rows[path].SizeText));
+            }
+            finally
+            {
+                storage.Recover();
+                await page.OnLeaveAsync();
             }
         }, services =>
         {
@@ -159,6 +282,32 @@ public partial class DesktopLifetimeTests
             await choosing.WaitAsync(ct);
             Assert.Equal((null, null), (await ReadEntryAsync(root, 1, ct), await ReadEntryAsync(root, 2, ct)));
             Assert.Null(page.EntryFilePath);
+        });
+    }
+
+    [Theory]
+    [InlineData("silent")] // 一直没有答复
+    [InlineData("cancelled")] // 等的时候取消了编辑，图片随后才读到
+    [InlineData("slow")] // 过了一会儿读到了
+    public Task PosterOnASilentStorage_IsOnlyAppliedToTheSameEdit(string kind)
+    {
+        var storage = new SilentStorage(patience: 1500);
+        return RunWithEntriesAsync(storage, async (root, window, page, nas, ct) =>
+        {
+            var path = Path.Combine(nas, "封面.png");
+            await File.WriteAllBytesAsync(path, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), ct);
+            Picker.Install(window, path);
+            page.EnterEditCommand.Execute(null);
+            Assert.True(page.IsEditMode);
+            storage.Folder = nas;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var changing = page.ChangePosterCommand.ExecuteAsync(null);
+            Assert.InRange(clock.Elapsed, TimeSpan.Zero, TimeSpan.FromMilliseconds(700)); // 窗口没有跟着等
+            if (kind == "cancelled") await page.CancelEditCommand.ExecuteAsync(null);
+            if (kind != "silent") storage.Recover();
+            await changing.WaitAsync(ct);
+            Assert.Equal(kind == "silent" ? "封面更换失败，请稍后重试。" : null, page.SaveError);
+            Assert.Equal(kind == "slow", page.Cover?.PixelSize == new PixelSize(1, 1)); // 选的是一张 1×1 的图片
         });
     }
 

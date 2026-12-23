@@ -861,17 +861,18 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         }
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            // 系统启动它之前还要访问一次，存储可能恰好在这时断开，窗口不能跟着等
+            await Task.Run(() => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = path,
                 UseShellExecute = true,
                 WorkingDirectory = System.IO.Path.GetDirectoryName(path),
-            });
+            }));
         }
         catch (Exception ex)
         {
             Log.Error(ex, "打开入口文件失败：{Path}", path);
-            ShowEntryProblem("没有打开：系统没能启动它。");
+            if (path == EntryFilePath) ShowEntryProblem("没有打开：系统没能启动它。");
         }
     }
 
@@ -1678,6 +1679,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     private async Task AddPictureAsync()
     {
         if (!IsEditMode || _media is null) return;
+        var editing = _editingPictures;
 
         var topLevel = GetTopLevel();
         if (topLevel?.StorageProvider is null)
@@ -1709,7 +1711,8 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
                 if (string.IsNullOrEmpty(path)) continue;
                 try
                 {
-                    var bytes = await File.ReadAllBytesAsync(path);
+                    var bytes = await PickedImage.ReadAsync(_storage, path);
+                    if (!IsStillEditing(editing)) return;
                     var ext = Path.GetExtension(path);
                     if (string.IsNullOrEmpty(ext)) ext = ".jpg";
                     // Image(byte[], string) ctor 自动算 hash——保存时按内容去重
@@ -1806,10 +1809,17 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         OnPropertyChanged(nameof(ShowEmptyPicturesHint));
     }
 
+    /// <summary>
+    /// 还是开始选图片时的那次编辑。图片在很慢的网络盘上时要等一会儿，用户这时可能已经保存、取消，或者换到另一部作品，读到的不能再放进去。
+    /// </summary>
+    /// <param name="pictures">开始时的 <see cref="_editingPictures"/>，每次编辑各有一份。</param>
+    private bool IsStillEditing(List<Core.Models.Media.Image> pictures) => IsEditMode && _editingPictures == pictures;
+
     [RelayCommand]
     private async Task ChangePosterAsync()
     {
         if (!IsEditMode || _media is null) return;
+        var editing = _editingPictures;
 
         var topLevel = GetTopLevel();
         if (topLevel?.StorageProvider is null)
@@ -1836,7 +1846,8 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             var path = file?.TryGetLocalPath();
             if (string.IsNullOrEmpty(path)) return;
 
-            var bytes = await File.ReadAllBytesAsync(path);
+            var bytes = await PickedImage.ReadAsync(_storage, path);
+            if (!IsStillEditing(editing)) return;
             var ext = Path.GetExtension(path);
             var newName = $"poster_{Guid.NewGuid():N}{ext}";
 
@@ -1851,7 +1862,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         catch (Exception ex)
         {
             Log.Error(ex, "ChangePosterAsync 失败");
-            SaveError = "封面更换失败，请稍后重试。";
+            if (IsStillEditing(editing)) SaveError = "封面更换失败，请稍后重试。";
         }
     }
 

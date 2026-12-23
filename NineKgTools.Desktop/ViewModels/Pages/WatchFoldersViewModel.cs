@@ -238,20 +238,28 @@ public partial class WatchFoldersViewModel : PageViewModelBase
     }
 
     [RelayCommand]
-    private void OpenInExplorer(WatchFolderItemViewModel? item)
+    private async Task OpenInExplorerAsync(WatchFolderItemViewModel? item)
     {
         if (item is null || !item.DirectoryExists) return;
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            // 几秒前看到它还在，存储现在可能已经断开。系统打开之前要访问它，窗口不能跟着等
+            var (answered, exists) = await _storage.ReadAsync(item.Path, () => System.IO.Directory.Exists(item.Path), patient: true);
+            if (!exists)
+            {
+                StatusMessage = answered ? "没有打开：找不到这个文件夹" : $"没有打开：{StorageProbe.NoAnswer}";
+                return;
+            }
+            await Task.Run(() => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = item.Path,
                 UseShellExecute = true,
-            });
+            }));
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "打开资源管理器失败：{Path}", item.Path);
+            StatusMessage = "没有打开：系统没能打开这个文件夹";
         }
     }
 

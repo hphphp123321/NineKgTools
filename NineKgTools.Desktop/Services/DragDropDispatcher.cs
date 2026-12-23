@@ -25,6 +25,7 @@ public class DragDropDispatcher
     private readonly ConfigStore _store;
     private readonly Config _config;
     private readonly ScopedOperation<FilesService> _filesService;
+    private readonly StorageProbe _storage;
 
     /// <summary>
     /// 任何路径成功提交识别任务后 fire（IdentifySingleMedia / IdentifyBatchMedia 返回非空 taskId 即触发）。
@@ -33,11 +34,12 @@ public class DragDropDispatcher
     /// </summary>
     public event EventHandler<DropSubmittedEventArgs>? TaskSubmitted;
 
-    public DragDropDispatcher(ConfigStore store, ScopedOperation<FilesService> filesService)
+    public DragDropDispatcher(ConfigStore store, ScopedOperation<FilesService> filesService, StorageProbe storage)
     {
         _store = store;
         _config = store.Current;
         _filesService = filesService;
+        _storage = storage;
     }
 
     private void RaiseTaskSubmitted(string taskId, string path, DropTaskKind kind)
@@ -71,9 +73,34 @@ public class DragDropDispatcher
         return paths;
     }
 
+    private enum DroppedKind { File, Folder, Missing, Silent }
+
+    /// <summary>看看拖进来的是文件还是文件夹。断开的网络盘可能一直没有答复，所以在后台限时查看，窗口照常可用。</summary>
+    private async Task<DroppedKind> LookAsync(string path)
+    {
+        try
+        {
+            var (answered, kind) = await _storage.ReadAsync(path, () => Directory.Exists(path) ? DroppedKind.Folder
+                : File.Exists(path) ? DroppedKind.File : DroppedKind.Missing, patient: true);
+            return answered ? kind : DroppedKind.Silent;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "拖入的路径无法解析：{Path}", path);
+            return DroppedKind.Missing;
+        }
+    }
+
+    private static string? DescribeObstacle(DroppedKind kind) => kind switch
+    {
+        DroppedKind.Missing => "找不到这个文件或文件夹。",
+        DroppedKind.Silent => StorageProbe.NoAnswer + "。",
+        _ => null
+    };
+
     /// <summary>
     /// 用户放下文件后调用。根据数量 / 类型决定下一步流程。
-    /// 返回值：true 表示已处理（哪怕用户取消），false 表示无任何路径可处理。
+    /// 返回值：true 表示已处理（哪怕用户取消，或者读不到而说明了原因），false 表示无任何路径可处理。
     /// </summary>
     public async Task<bool> HandleDropAsync(IReadOnlyList<string> paths)
     {
@@ -83,16 +110,12 @@ public class DragDropDispatcher
         if (paths.Count == 1)
         {
             var p = paths[0];
-            if (Directory.Exists(p))
-            {
-                return await HandleSingleFolderAsync(p);
-            }
-            if (File.Exists(p))
-            {
-                return await HandleSingleFileAsync(p);
-            }
-            Log.Warning("拖入的路径既不是文件也不是文件夹：{Path}", p);
-            return false;
+            var kind = await LookAsync(p);
+            if (DescribeObstacle(kind) is not { } obstacle)
+                return kind == DroppedKind.Folder ? await HandleSingleFolderAsync(p) : await HandleSingleFileAsync(p);
+            Log.Warning("没有处理拖入的路径：{Path}，{Reason}", p, obstacle);
+            await FailureDialog.ShowAsync("没有开始识别", new MediaConflictException(obstacle));
+            return true;
         }
 
         // 多 item：分类汇总后弹批量确认
@@ -102,7 +125,7 @@ public class DragDropDispatcher
     private async Task<bool> HandleSingleFolderAsync(string path)
     {
         // Phase 3 第 2 轮：弹双卡片对话框（加入监视 / 一次性识别）
-        var action = await DragDropFolderActionDialog.ShowAsync(path);
+        var action = await DragDropFolderActionDialog.ShowAsync(path, _storage);
         if (action is null) return true; // 用户取消
 
         try
@@ -145,27 +168,25 @@ public class DragDropDispatcher
 
     private async Task<bool> HandleMultipleAsync(IReadOnlyList<string> paths)
     {
-        var validPaths = paths.Where(p => File.Exists(p) || Directory.Exists(p)).ToList();
-        if (validPaths.Count == 0)
-        {
-            Log.Warning("拖入的多个项目均无效");
-            return false;
-        }
+        // 每一项各看各的，用户看说明的时候就开始。没有答复的那几项不能拖住其余的
+        var looks = paths.Distinct().Select(async path => (Path: path, Kind: await LookAsync(path))).ToArray();
 
         var confirmed = await NineKgConfirmDialog.ShowAsync(null,
             title: "批量识别",
-            message: $"将识别拖入的 {validPaths.Count} 个项目（混合文件 + 文件夹）。文件夹会按一次性识别处理，不加入监视。",
+            message: $"将识别拖入的 {looks.Length} 个项目（混合文件 + 文件夹）。文件夹会按一次性识别处理，不加入监视。",
             intent: DialogIntent.Affirmative,
             confirmText: "开始识别",
-            affectedCount: validPaths.Count);
+            affectedCount: looks.Length);
         if (!confirmed) return true;
 
         var failures = new List<string>();
-        foreach (var p in validPaths)
+        await foreach (var look in Task.WhenEach(looks))
         {
+            var (p, kind) = await look;
             try
             {
-                if (Directory.Exists(p))
+                if (DescribeObstacle(kind) is { } obstacle) throw new MediaConflictException(obstacle);
+                if (kind == DroppedKind.Folder)
                 {
                     var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(p, startMonitoringAfterCompletion: false));
                     if (!string.IsNullOrEmpty(taskId))
@@ -220,11 +241,6 @@ public class DragDropDispatcher
     /// </summary>
     public async Task<string?> RescanFolderAsync(string folderPath)
     {
-        if (!Directory.Exists(folderPath))
-        {
-            Log.Warning("RescanFolderAsync: 文件夹不存在：{Path}", folderPath);
-            return null;
-        }
         try
         {
             var options = _config.Identification?.ToIdentificationOptions() ?? new IdentificationOptions();

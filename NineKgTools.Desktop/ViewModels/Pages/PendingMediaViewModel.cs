@@ -6,6 +6,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Source;
@@ -25,6 +26,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
     private readonly ManualAddMediaHelper _manualAdd;
     private readonly TaskProgressService _progress;
     private readonly NavigationService _navigation;
+    private readonly StorageProbe _storage;
 
     // 后台还在进行的识别。识别完的作品会离开列表，没识别成的会补上原因，所以跟着刷新。
     private IdentificationActivity _loadedAt;
@@ -132,8 +134,10 @@ public partial class PendingMediaViewModel : PageViewModelBase
         IdentificationFlowService identificationFlow,
         ManualAddMediaHelper manualAdd,
         TaskProgressService progress,
-        NavigationService navigation)
+        NavigationService navigation,
+        StorageProbe storage)
     {
+        _storage = storage;
         _progress = progress;
         _navigation = navigation;
         _batches = batches;
@@ -237,7 +241,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
         }
     }
 
-    // 逐个在后台读取，网络盘没有答复时页面照常可用。同一时间只读一个，列表反复刷新也不会越等越多。
+    // 逐个在后台限时读取，网络盘没有答复时页面照常可用，其余的照样显示。同一时间只读一个，列表反复刷新也不会越等越多。
     private async Task FillSizesAsync()
     {
         if (_readingSizes) return;
@@ -245,7 +249,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
         try
         {
             while (PendingIdentifyItems.FirstOrDefault(row => row.SizeText == null) is { } row)
-                row.SizeText = await Task.Run(() => PendingMediaItemViewModel.ReadSize(row.Source));
+                row.SizeText = (await _storage.ListAsync(row.Source.FullPath, () => PendingMediaItemViewModel.ReadSize(row.Source))).Value ?? "";
         }
         finally
         {

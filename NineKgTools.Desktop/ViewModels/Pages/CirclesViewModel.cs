@@ -6,6 +6,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
@@ -21,6 +22,7 @@ public partial class CirclesViewModel : PageViewModelBase
 {
     private readonly ScopedOperation<CreatorService> _creatorService; // CreatorService 兼任 CircleService 角色
     private readonly ImageCacheService _imageCache;
+    private readonly StorageProbe _storage;
 
     public override string Title => "社团";
 
@@ -116,10 +118,11 @@ public partial class CirclesViewModel : PageViewModelBase
     public string? DetailDescription => SelectedCircle?.Description;
     public bool HasDescription => !string.IsNullOrWhiteSpace(SelectedCircle?.Description);
 
-    public CirclesViewModel(ScopedOperation<CreatorService> creatorService, ImageCacheService imageCache)
+    public CirclesViewModel(ScopedOperation<CreatorService> creatorService, ImageCacheService imageCache, StorageProbe storage)
     {
         _creatorService = creatorService;
         _imageCache = imageCache;
+        _storage = storage;
     }
 
     /// <summary>跨页跳转 pending（同 CreatorsViewModel）——MediaDetailWindow 社团 chip 跳转用。</summary>
@@ -352,7 +355,9 @@ public partial class CirclesViewModel : PageViewModelBase
     [RelayCommand]
     private async Task ChangeAvatarAsync()
     {
-        if (!IsDetailEditMode || SelectedCircle is null) return;
+        if (!IsDetailEditMode || SelectedCircle is not { } editing) return;
+        // 图片在很慢的网络盘上时要等一会儿，用户这时可能已经保存、取消或者打开了另一个。
+        bool IsStillEditing() => IsDetailEditMode && SelectedCircle == editing;
 
         var topLevel = GetTopLevel();
         if (topLevel?.StorageProvider is null) return;
@@ -375,7 +380,8 @@ public partial class CirclesViewModel : PageViewModelBase
             var path = file?.TryGetLocalPath();
             if (string.IsNullOrEmpty(path)) return;
 
-            var bytes = await File.ReadAllBytesAsync(path);
+            var bytes = await PickedImage.ReadAsync(_storage, path);
+            if (!IsStillEditing()) return;
             _editingAvatarBytes = bytes;
             _editingAvatarExt = Path.GetExtension(path);
 
@@ -386,7 +392,7 @@ public partial class CirclesViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "Circle ChangeAvatarAsync 失败");
-            DetailSaveError = "头像加载失败，请稍后重试。";
+            if (IsStillEditing()) DetailSaveError = "头像加载失败，请稍后重试。";
         }
     }
 
