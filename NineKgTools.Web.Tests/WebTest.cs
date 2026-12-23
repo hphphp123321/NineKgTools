@@ -93,8 +93,17 @@ public abstract class WebTest : BunitContext, IAsyncLifetime
     {
         await DisposeAsync();
         using var connection = new SqliteConnection($"Data Source={DatabasePath}");
-        SqliteConnection.ClearPool(connection);
-        _root.Delete(recursive: true);
+        // Windows 上还开着的文件删不掉。测试结束时放开的后台更新，要过一会儿才关上数据库
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                SqliteConnection.ClearPool(connection);
+                _root.Delete(recursive: true);
+                break;
+            }
+            catch (IOException) when (attempt < 50) { await Task.Delay(100); }
+        }
     }
 
     /// <summary>测试可能以 root 运行，改文件权限模拟不出无权访问，所以在读取之前插入一段代码。</summary>
