@@ -195,7 +195,7 @@ edit.Draft.Title = newTitle;
 edit = await media.SaveEditAsync(edit);
 ```
 
-两个操作之间可等待用户输入。保存成功后使用返回的新草稿继续编辑，发生 `MediaConflictException` 时保留原草稿并提示用户。放弃本地编辑后再读取当前版本。相关媒体在 `UpdateRelatedMediasAsync` 中双向保存，传入新增及移除的 ID。
+两个操作之间可等待用户输入。保存成功后使用返回的新草稿继续编辑，发生 `MediaConflictException` 时保留原草稿并提示用户。放弃本地编辑后再读取当前版本。`SaveEditAsync` 和 `ConfirmConversionAsync` 写好之后还要更新搜索索引，可能要等网络。界面用 [UntilWritten](../../NineKgTools.Core/Core/Services/UntilWritten.cs) 包住它们，写好就拿到新草稿，不必等到最后。相关媒体在 `UpdateRelatedMediasAsync` 中双向保存，传入新增及移除的 ID。
 
 移除作品先调用 `BeginRemovalAsync(edit)`，确认框显示返回的 `Title`，用户确认后再调用 `ConfirmRemovalAsync(removal)`。`edit.Draft.Title` 可能还没保存，不要拿它请用户确认。确认期间，标题、收藏、关联作品、创作者或来源有变化，都会抛出 `MediaConflictException`，不移除。这些关系在普通保存时会保留，移除时却会一起删掉，所以要单独核对。
 

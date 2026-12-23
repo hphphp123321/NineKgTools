@@ -1371,7 +1371,7 @@ return new WindowIcon(ms);
 
 `ShutdownMode.OnExplicitShutdown` 下，默认的 `CloseAction.MinimizeToTray` 只隐藏主窗。选择关闭即退出、托盘退出、命令行退出或收到 IPC 退出时，统一交给 [DesktopShutdown](../../NineKgTools.Desktop/Services/DesktopShutdown.cs)。系统发出可取消的退出请求时，已有保存会让应用先取消这次关闭。下载完更新后，应用更新并重启也需等待相同的保存结果。
 
-[DesktopMediaWriter](../../NineKgTools.Desktop/Services/DesktopMediaWriter.cs) 负责跟踪详情编辑、翻译写回、类型转换、手动添加、识别确认和待入库单项或批量批准。等待期间保留所有窗口和 UI 调度线程，拒绝新提交，重复退出请求合并。所有写入及其作用域结束后再执行一次退出。异常或批量部分失败会撤销待执行的退出，让用户查看结果并重试。
+[DesktopMediaWriter](../../NineKgTools.Desktop/Services/DesktopMediaWriter.cs) 负责跟踪详情编辑、翻译写回、类型转换、手动添加、识别确认和待入库单项或批量批准。等待期间所有窗口照常可用，这时开始的保存也一起等，重复退出请求合并。写好之后更新搜索索引可能还要几十秒，所以等所有写入及其作用域结束后，再检查没保存的修改，然后执行一次退出。异常或批量部分失败会撤销待执行的退出，让用户查看结果并重试。
 
 关闭详情窗口、在详情窗口里打开关联作品、返回、切换侧栏和退出应用（包括安装更新后重启），都会丢掉页面上的草稿。它们先等页面的 `Saving` 结束，再看 `UnsavedChanges`，还有没保存的修改就询问。`Saving` 在写进数据库或者没有成功时结束，不等后面的搜索索引更新。结束之前不知道能不能成功，不能先放行，没有保存成功时窗口和草稿都还在。退出时由 [WindowManager.CanExitAsync](../../NineKgTools.Desktop/Services/WindowManager.cs) 检查所有窗口和主窗口打开过的页面。带“保存”按钮的页面重写这两个属性，自己的“返回列表”等按钮先调用 `CanDiscardAsync`。
 
@@ -1408,7 +1408,7 @@ return new WindowIcon(ms);
 
 **实现要点**：
 
-- 配置目录来自 `Config.Source.WatchFolders`，实时状态来自 `MonitorService.GetStatus`。状态包含等待启动、监控中、正在重连并补扫、已停止、路径不存在。恢复期间保留统计，首页仅计入当前处于正常监听的目录。详见[监控恢复](../architecture/task-management-system.md#文件监控中断与恢复)。
+- 配置目录来自 `Config.Source.WatchFolders`，实时状态来自 `MonitorService.GetStatus`。状态包含等待启动、监控中、正在重连并补扫、读不到等它恢复、已停止、读不到。文件夹读不读得到由 `StorageProbe` 在后台限时检查，每一行各自更新，断开的那一个不拖住别的。恢复期间保留统计，首页仅计入当前处于正常监听的目录。详见[监控恢复](../architecture/task-management-system.md#文件监控中断与恢复)。
 - **5s 轮询**：进入页面起 `DispatcherTimer`，离开 `OnLeaveAsync` 停。状态变化（启动 / 暂停 / 断盘）跟手刷新；配置变化（用户在 Settings 加监视）需手动点"刷新"重读
 - **差量更新**：`Refresh()` 保留现有 `WatchFolderItemViewModel` 实例（按 Path 去重），只增减；防止 ItemsControl 全量重渲闪屏
 - **添加流程**：FolderPicker → 加入 `WatchFolders` → `SaveConfig` → `IdentifyBatchMedia(path, startMonitoringAfterCompletion: true)` —— 与 `DragDropDispatcher.AddToWatchAsync` 一致路径
