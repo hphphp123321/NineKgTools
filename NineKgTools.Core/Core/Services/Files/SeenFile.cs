@@ -63,8 +63,13 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     // 删掉了不要的版本、添了别的版本、重新保存过其中几个，大部分都还在。封面和扫描图不在比较的范围里。
     private bool HasMostOf(IReadOnlyList<MainFile> now)
     {
-        var kept = Files.Where(before => now.Any(file => file.Stamp.Matches(before))).Sum(file => file.Size);
-        return kept > 0 && (kept * 2 >= Files.Sum(file => file.Size) || kept * 2 >= now.Sum(file => file.Stamp.Size));
+        // 一对一地找，几个一模一样大的只剩一个时只能算剩一个。时间完全一样的先配好，再找只精确到两秒的
+        var others = now.Select(file => file.Stamp).OrderBy(file => file.Modified).ToList();
+        var gone = Files.Where(before => !others.Remove(before)).OrderBy(file => file.Modified).ToList();
+        gone.RemoveAll(before => others.FindIndex(before.Matches) is >= 0 and var i && others.Remove(others[i]));
+        var all = Files.Sum(file => file.Size);
+        var kept = all - gone.Sum(file => file.Size);
+        return kept > 0 && (kept * 2 >= all || kept * 2 >= now.Sum(file => file.Stamp.Size));
     }
 
     // 在文件夹里改了名、挪了位置，同时还编辑过标签的，从标识认出来。一起拷进来的小文件创建时间可能一模一样，所以文件编号也要一样。

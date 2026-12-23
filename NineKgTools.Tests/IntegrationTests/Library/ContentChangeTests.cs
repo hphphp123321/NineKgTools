@@ -125,6 +125,37 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
     }
 
     [Theory]
+    [InlineData("one of six left", false)]
+    [InlineData("one of six left, times rounded", false)] // 拷过去再拷回来，时间只剩下整秒
+    [InlineData("four of six left", true)]
+    [InlineData("four of six left, times rounded", true)]
+    [InlineData("one format deleted", true)]
+    public async Task TracksThatLookTheSame_AreCountedOneByOne(string change, bool isSame)
+    {
+        // 切成一样长的无损音轨大小都一样，一次拷过来的修改时间也可能一样。只剩一首时，不能说每一首都还在
+        var album = Path.Combine(Folder, "专辑");
+        var isRounded = change.EndsWith("rounded");
+        var time = DateTime.UnixEpoch.AddSeconds(DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeSeconds());
+        foreach (var i in new[] { 1, 2, 3, 4, 5, 6 })
+        {
+            File.SetLastWriteTimeUtc(Write(Path.Combine(album, $"0{i}.wav"), 1000), time.AddMilliseconds(isRounded ? 100 * i : 0));
+            if (change == "one format deleted") File.SetLastWriteTimeUtc(Write(Path.Combine(album, $"0{i}.mp3"), 100), time);
+        }
+        var draft = await StageAsync(album);
+        var gone = change.StartsWith("one of six") ? 5 : change.StartsWith("four of six") ? 2 : 6;
+        for (var i = 1; i <= 6; i++)
+        {
+            var track = Path.Combine(album, $"0{i}.wav");
+            if (i <= gone) File.Delete(track);
+            else File.SetLastWriteTimeUtc(track, time);
+        }
+        if (change != "one format deleted") Write(Path.Combine(album, "新曲.wav"), 10000);
+        var result = await ApproveAsync(draft);
+        if (isSame) Assert.True(result.Success, result.Message);
+        else Assert.Equal("文件夹里的“01.wav”在识别之后不见了，没有入库。请核对还是不是这部作品。", result.Message);
+    }
+
+    [Theory]
     [InlineData("same storage", "在识别之后不见了")] // 删掉了，留下一个空文件夹
     [InlineData("nested storage", "暂时读不到")] // 单独挂载的存储断开了，挂载点是空的
     [InlineData("unknown", "在识别之后不见了")] // 文件系统不提供标识，分不出来
