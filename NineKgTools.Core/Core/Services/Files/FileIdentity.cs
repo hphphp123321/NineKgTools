@@ -50,29 +50,18 @@ internal static class FileIdentity
     }
 
     /// <summary>
-    /// 两次读到的创建时间是不是不同。不比较设备号和文件编号，网络盘重新挂载后都可能变。有一边不知道时看不出来，不算不同。
+    /// 能证明是同一个文件：创建时间一样。设备号和文件编号在网络盘重新挂载后都可能变，单独变了不算。
+    /// Windows 上刚删掉的名字马上再用，新文件会沿用原来的创建时间，所以同一个卷里文件编号不一样的是另一个。
     /// </summary>
-    public static bool WasCreatedAtAnotherTime(string? before, string? now) =>
-        ReadCreated(before) is { } a && ReadCreated(now) is { } b && a.System == b.System && a.Time != b.Time;
+    public static bool IsSame(string? before, string? now) => Split(before) is { } a && Split(now) is { } b && a.System == b.System && a.Created == b.Created &&
+        !(a.System == "win" && a.Device == b.Device && a.Index != b.Index);
 
-    /// <summary>两次读到的创建时间都知道，而且一样。</summary>
-    public static bool WasCreatedAtTheSameTime(string? before, string? now) => ReadCreated(before) is { } a && ReadCreated(now) is { } b && a == b;
+    /// <summary>都知道所在的设备，而且不是同一个。</summary>
+    public static bool IsOnAnotherDevice(string? one, string? other) => Split(one) is { } a && Split(other) is { } b && a.Device != b.Device;
 
-    /// <summary>
-    /// 系统说已入库的文件改了名，现在这个位置上的是不是它。明确是另一个才说不是：创建时间不一样，或者 Windows 上同一个卷里的文件编号不一样
-    /// （刚删掉的名字马上再用，新文件会沿用原来的创建时间）。设备号和文件编号在网络盘重新挂载后都可能变，单独变了不算。
-    /// </summary>
-    /// <param name="before">入库时的标识。旧库没有，只能相信系统的改名通知。</param>
-    public static bool CanBeRenamed(string? before, string? now)
+    private static (string System, string Device, string Index, string Created)? Split(string? key) => key?.Split(':', 4) switch
     {
-        if (before == null || before == now) return true;
-        if (!WasCreatedAtTheSameTime(before, now)) return false;
-        return !(before.Split(':') is ["win", var volume, var index, ..] && now!.Split(':') is [_, var sameVolume, var other, ..] && volume == sameVolume && index != other);
-    }
-
-    private static (string System, string Time)? ReadCreated(string? key) => key?.Split(':') switch
-    {
-        [var system, _, _, .. var created] when created.Length > 0 => (system, string.Join(':', created)),
+        [var system, var device, var index, var created] => (system, device, index, created),
         _ => null
     };
 

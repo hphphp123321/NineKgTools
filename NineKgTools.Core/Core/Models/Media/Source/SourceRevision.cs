@@ -23,5 +23,5 @@ internal sealed record PendingRevision(int Id, long Ticks, string Type, string D
 
 /// <summary>后台任务提交时来源的样子。排队和等着重试期间变过的，旧任务就此结束。</summary>
 /// <param name="SourceId">还没有登记过时为 0。</param>
-/// <param name="Dismissals">用户在这个位置上移除来源、移除作品、丢弃候选，一共有过几次。还没有登记过时没有编号，靠它发现登记之后又被移除。</param>
-internal sealed record SourceBaseline(int SourceId, PendingRevision? Pending, int Dismissals);
+/// <param name="Moment">提交的时刻，见 <see cref="Services.Files.SourceDiscovery.Now"/>。还没有登记过时没有编号，靠它发现登记之后又被移除。</param>
+internal sealed record SourceBaseline(int SourceId, PendingRevision? Pending, long Moment);

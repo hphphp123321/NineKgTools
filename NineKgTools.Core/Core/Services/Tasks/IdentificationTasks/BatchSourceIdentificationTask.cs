@@ -40,6 +40,11 @@ public class BatchSourceIdentificationTask : IParentTask
     /// <summary>例行扫描时为 true：此前没有匹配结果的来源不再联网重查。</summary>
     internal bool SkipKnownUnmatched { get; init; }
 
+    /// <summary>
+    /// 用户要求扫描的时刻，见 <see cref="SourceDiscovery.Now"/>。没有指定时是开始执行的时刻。排队和列出文件夹都可能要等很久，用户这期间移除、丢弃的不能又被扫描加回来。
+    /// </summary>
+    internal long? RequestedAt { get; init; }
+
     public BatchSourceIdentificationTask(
         IServiceScopeFactory serviceScopeFactory,
         string folderPath,
@@ -75,6 +80,8 @@ public class BatchSourceIdentificationTask : IParentTask
         Log.Information("开始为文件夹 {FolderPath} 创建子任务", _folderPath);
 
         using var scope = _serviceScopeFactory.CreateScope();
+        var discovery = scope.ServiceProvider.GetRequiredService<SourceDiscovery>();
+        var requestedAt = RequestedAt ?? discovery.Now;
         var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
         var found = await FindSourcesAsync(filesService, scope.ServiceProvider.GetRequiredService<StorageProbe>(), cancellationToken);
 
@@ -87,9 +94,8 @@ public class BatchSourceIdentificationTask : IParentTask
         }
 
         // 为每个文件创建独立的子任务
-        var discovery = scope.ServiceProvider.GetRequiredService<SourceDiscovery>();
         var childTasks = new List<IExecutableTask>();
-        foreach (var (path, isUnchecked) in found)
+        foreach (var (path, isUnchecked) in found.Where(f => !discovery.IsDismissedSince(f.Path, requestedAt)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var childTask = new SingleSourceIdentificationTask(
@@ -103,7 +109,7 @@ public class BatchSourceIdentificationTask : IParentTask
                 IsDiscovery = true,
                 IsUnchecked = isUnchecked,
                 SkipKnownUnmatched = SkipKnownUnmatched,
-                DismissalsWhenQueued = discovery.CountDismissals(path)
+                RequestedAt = requestedAt
             };
 
             childTasks.Add(childTask);

@@ -86,6 +86,31 @@ public class SourceMoveTests : LibraryFixture
         Assert.Null(await Sources.RunAsync(s => s.MoveAsync(oldPath, newPath, default)));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // 区分大小写的磁盘上，这是两个不同的文件夹
+    public async Task MoveAsync_OnlyTheCaseChanged_FollowsWhenBothNamesAreTheSameFolder(bool sameFolder)
+    {
+        var (path, renamed) = (Path.Combine(Folder, "album"), Path.Combine(Folder, "Album"));
+        var album = Audio("unused.mp3", "Kept", favorite: true);
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(path).FullName, "01.mp3"), "test");
+        album.Source = new MediaSource(path);
+        await SaveAsync(album);
+        if (sameFolder)
+        {
+            // Windows、macOS，还有 Linux 上挂载的 exFAT、SMB：改完大小写，旧名字仍然读得到。区分大小写的磁盘上用链接模拟
+            Directory.Move(path, renamed);
+            if (!Directory.Exists(path)) Directory.CreateSymbolicLink(path, renamed);
+        }
+        else
+        {
+            if (Directory.Exists(renamed)) return; // 这个磁盘不区分大小写
+            await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(renamed).FullName, "01.mp3"), "test");
+        }
+        Assert.Equal(sameFolder ? SourceState.Imported : null, await Sources.RunAsync(s => s.MoveAsync(path, renamed, default)));
+        Assert.Equal(sameFolder ? renamed : path, await Database.RunAsync(db => db.MediaSources.Select(s => s.FullPath).SingleAsync()));
+    }
+
     [Fact]
     public async Task MoveAsync_IgnoresIncompleteNotificationsThatPointAtTheFolderItself()
     {
@@ -116,7 +141,7 @@ public class SourceMoveTests : LibraryFixture
         var key = seen[0].Split(':');
         if (kind == "remounted") (key[1], key[2]) = ("7f", "7f");
         else key[3] = "7f";
-        if (kind == "another") seen[1] += "0";
+        if (kind == "another") seen[3] = "1" + seen[3]; // 大小也不一样
         seen[0] = string.Join(':', key);
         await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, string.Join('|', seen))));
 
@@ -237,12 +262,20 @@ public class SourceMoveTests : LibraryFixture
         }
     }
 
-    [Fact]
-    public async Task OfflineMove_SameWorkFollowsToTheNewPathInsteadOfTitleConflict()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // 期间网络盘重新挂载过，设备号和文件编号都变了
+    public async Task OfflineMove_SameWorkFollowsToTheNewPathInsteadOfTitleConflict(bool remounted)
     {
         Respond("Online", Page, OfficialSite);
         var id = await ImportEditedAsync("A.mp3");
         var oldPath = Path.Combine(Folder, "A.mp3");
+        if (remounted)
+        {
+            var seen = (await Database.RunAsync(db => db.MediaSources.Select(s => s.FileKey).SingleAsync()))!.Split(':', 4);
+            var changed = string.Join(':', seen[0], "7f", "7f", seen[3]);
+            await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, changed)));
+        }
         var newPath = Move("A.mp3", "B.mp3");
 
         var result = await IdentifyAsync(newPath);

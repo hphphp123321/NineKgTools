@@ -50,10 +50,10 @@ public class SingleSourceIdentificationTask : IExecutableTask
     internal bool IsUnchecked { get; init; }
 
     /// <summary>
-    /// 见 <see cref="SourceBaseline.Dismissals"/>。扫描一次派发很多任务，不逐个查库，只在派发时记下这一项（只看内存）。
+    /// 见 <see cref="SourceBaseline.Moment"/>。扫描一次派发很多任务，不逐个查库，只带上开始扫描的时刻。
     /// 轮到之前用户移除或丢弃过的不再识别，否则过几分钟又会回来。
     /// </summary>
-    internal int? DismissalsWhenQueued { get; init; }
+    internal long? RequestedAt { get; init; }
 
     public SingleSourceIdentificationTask(
         IServiceScopeFactory serviceScopeFactory,
@@ -217,7 +217,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
         if (Baseline == null)
         {
             Baseline = await files.ReadBaselineAsync(_filePath, ct);
-            if (DismissalsWhenQueued is { } dismissals) Baseline = Baseline with { Dismissals = dismissals };
+            if (RequestedAt is { } moment) Baseline = Baseline with { Moment = moment };
         }
         // 后台没有用户确认，不能覆盖已入库记录的字段，所以已入库的来源直接保留，不为它查询站点。
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,

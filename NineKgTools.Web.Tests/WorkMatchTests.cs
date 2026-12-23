@@ -61,10 +61,9 @@ public class WorkMatchTests : WebTest
         return Assert.IsType<IdentificationOutcome.Matched>(await Files.RunAsync(s => s.IdentifyAsync(path))).Draft;
     }
 
-    private async Task<IRenderedComponent<UnknownPage>> OpenPendingAsync(Func<MediaDbContext, Task>? change = null)
+    private async Task<IRenderedComponent<UnknownPage>> OpenPendingAsync()
     {
         await Files.RunAsync(async s => await s.SavePendingAsync(await IdentifyAsync("月下旅馆")));
-        await using (var db = await DbAsync()) await (change?.Invoke(db) ?? Task.CompletedTask);
         var page = Render<UnknownPage>();
         page.WaitForElement("#tab-pending");
         await page.InvokeAsync(() => page.Find("#tab-pending").Click());
@@ -165,19 +164,13 @@ public class WorkMatchTests : WebTest
     [Fact]
     public async Task FolderThatWasReplaced_IsImportedOnceTheUserConfirmsItIsStillTheWork()
     {
-        var page = await OpenPendingAsync(async db =>
-        {
-            // 换成另一个同名文件夹，里面的文件也不一样。Windows 让很快重建的文件沿用原来的创建时间，所以改登记的标识
-            var source = await db.MediaSources.SingleAsync(s => !s.InDatabase);
-            var seen = source.FileKey!.Split('|');
-            var identity = seen[0].Split(':');
-            (identity[3], seen[1]) = ("7f", seen[1] + "0");
-            source.FileKey = string.Join('|', [string.Join(':', identity), .. seen[1..]]);
-            await db.SaveChangesAsync();
-        });
+        var page = await OpenPendingAsync();
+        var file = Path.Combine(Folder("月下旅馆"), "正文.txt");
+        File.Delete(file);
+        await File.WriteAllTextAsync(file, "换成了另一个文件");
         await page.ClickAsync("button", "月下旅馆 的更多操作");
         await Popovers.ClickAsync(".mud-menu-item", "直接入库");
-        Dialogs.WaitForAssertion(() => Assert.Contains("文件夹里的“正文.txt”在识别之后换过，没有入库。请核对还是不是这部作品。", Dialogs.Markup));
+        Dialogs.WaitForAssertion(() => Assert.Contains("文件夹里的“正文.txt”和识别时不一样了，没有入库。请核对还是不是这部作品。", Dialogs.Markup));
         Assert.DoesNotContain(Dialogs.FindAll("button"), b => b.TextContent.Trim() == "入库");
         await Dialogs.ClickAsync("button", "还是这部作品，入库"); // 双击的第二下，不算看过说明
         Assert.True(await ReadAsync(db => db.PendingIdentifications.AnyAsync()));

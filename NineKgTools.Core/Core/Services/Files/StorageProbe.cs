@@ -52,15 +52,15 @@ public class StorageProbe
     internal Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct) =>
         ListAsync(path, () => DescribeWithIdentity(path), ct);
 
-    /// <summary>这个位置现在是哪个文件，记下来以后核对，见 <see cref="SeenFile"/>。没有答复、不在了或者没能读全时为空。</summary>
+    /// <summary>这个位置现在是什么，记下来以后核对，见 <see cref="SeenFile"/>。没有答复、不在了或者没能读全时为空。</summary>
     internal async Task<string?> SeeAsync(string path, CancellationToken ct) => (await ListAsync(path, () =>
         Inspect(path) is { State: PathState.Present } file ? SeenFile.Describe(file.Identity, DescribeWithIdentity(path).Content) : null, ct)).Value;
 
     private MediaSource DescribeWithIdentity(string path)
     {
         var source = Describe(path);
-        if (source is { IsFolder: true, Content: { Main: { } main } content })
-            source.Content = content with { Main = main with { Identity = Inspect(Path.Combine(source.FullPath, main.Path)).Identity } };
+        if (source is { IsFolder: true, Content: { MainFiles: [var largest, ..] files } content })
+            source.Content = content with { MainFiles = [largest with { Identity = Inspect(Path.Combine(source.FullPath, largest.Path)).Identity }, .. files.Skip(1)] };
         return source;
     }
 

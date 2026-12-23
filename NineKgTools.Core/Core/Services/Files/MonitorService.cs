@@ -272,12 +272,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         SourceState? moved = null;
         try
         {
-            using var scope = scopes.CreateScope();
-            var services = scope.ServiceProvider;
-            // 与扫描、新增事件共用同一路径的识别窗口，避免移动和识别同时改写新路径的来源记录。
-            moved = await services.GetRequiredService<SourceDiscovery>().RunAsync(newPath,
-                () => services.GetRequiredService<SourceService>().MoveAsync(oldPath, newPath, context.Token),
-                context.Token);
+            moved = await FollowAsync(oldPath, newPath, context, storage.RetryAfter);
         }
         catch (OperationCanceledException) when (context.Token.IsCancellationRequested)
         {
@@ -308,6 +303,41 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
         // 此前没匹配上的来源换了名字，值得按新名字再识别一次。已入库和待确认的保持原样。
         if (moved == SourceState.Unidentified) await OnFileCreatedAsync(newPath, context);
+    }
+
+    /// <summary>
+    /// 让库记录跟随到新路径。系统的改名通知只有一次，存储恰好没有答复的要等它恢复了再核对，否则记录会一直留在旧路径上。
+    /// 改名的文件夹自己读不到时一直等到有结论；只是里面有来源读不到时，其余的先跟过去，再单独去等它们。
+    /// </summary>
+    private async Task<SourceState?> FollowAsync(string oldPath, string newPath, FolderMonitor context, TimeSpan wait)
+    {
+        while (true)
+        {
+            var unread = new ConcurrentBag<string>();
+            SourceState? moved;
+            using (var scope = scopes.CreateScope())
+            {
+                var services = scope.ServiceProvider;
+                // 与扫描、新增事件共用同一路径的识别窗口，避免移动和识别同时改写新路径的来源记录。
+                // 已经开始的要做完，退出程序或者停止监控之后就没有机会了。停止时最多等它 10 秒。
+                moved = await services.GetRequiredService<SourceDiscovery>().RunAsync(newPath,
+                    () => services.GetRequiredService<SourceService>().MoveAsync(oldPath, newPath, CancellationToken.None, unread.Add), context.Token);
+            }
+            if (unread.IsEmpty) return moved;
+            if (wait == storage.RetryAfter) Log.Warning("改名之后有 {Count} 个位置暂时读不到，恢复之后再核对: {OldPath} -> {NewPath}", unread.Count, oldPath, newPath);
+            var next = wait * 2 < storage.MaxRetryAfter ? wait * 2 : storage.MaxRetryAfter;
+            if (!unread.Contains(newPath))
+            {
+                _ = context.TrackAsync(async () =>
+                {
+                    await Task.Delay(wait, context.Token);
+                    await FollowAsync(oldPath, newPath, context, next);
+                });
+                return moved;
+            }
+            await Task.Delay(wait, context.Token);
+            wait = next;
+        }
     }
 
     private async Task OnFileDeletedAsync(string filePath, FolderMonitor context)

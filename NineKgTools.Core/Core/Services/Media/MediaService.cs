@@ -211,7 +211,7 @@ public partial class MediaService
         // 不能占着数据库写锁等它，也不能让整批入库停在这一项。
         var source = media.Source ?? throw new ArgumentException("媒体缺少来源", nameof(media));
         MovedCandidate? movedCandidate = null;
-        string? fileKey = null, entryKey = null;
+        string? identity = null, fileKey = null, entryKey = null;
         // 已入库的作品只补资料，不用文件，存储没接上时也可以更新。
         if (source.Revision?.MediaId == null)
         {
@@ -222,7 +222,7 @@ public partial class MediaService
                 try
                 {
                     var change = SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect);
-                    return (found, change != null && acceptedFile != null && SeenFile.IsUnchanged(acceptedFile, source.FullPath) ? null : change);
+                    return (found, change != null && acceptedFile != null && SeenFile.HasSameContent(acceptedFile, source.FullPath) ? null : change);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -239,14 +239,15 @@ public partial class MediaService
                 throw new MediaConflictException(acceptedFile == null ? $"{replacement}，没有入库。请核对还是不是这部作品。"
                     : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。") { IsFileReplaced = true, FoundFile = found };
             }
-            fileKey = file.Identity;
-            movedCandidate = await FindMovedCandidateAsync(media, isSeparate, fileKey, cancellationToken);
+            identity = file.Identity;
+            fileKey = SeenFile.Follow(acceptedFile ?? source.FileKey, identity); // 入库之后改名、移动时靠它认出来
+            movedCandidate = await FindMovedCandidateAsync(media, isSeparate, identity, cancellationToken);
             if (movedCandidate != null || source.IsFolder)
             {
                 var entry = movedCandidate?.Entry ?? source.EntryFilePath;
                 (var current, entryKey) = await ReadFileAsync(source, () =>
                     (_storage.Inspect(source.FullPath), source.IsFolder ? FileIdentity.Read(entry) : null), cancellationToken);
-                if (current != file || movedCandidate is { Original: { IsFolder: false } original } && source.IsFolder && original.FileKey != entryKey)
+                if (current != file || movedCandidate is { Original: { IsFolder: false } original } && source.IsFolder && SeenFile.ReadIdentity(original.FileKey) != entryKey)
                     throw new MediaConflictException("要入库的文件刚刚变化过，没有入库。请稍后再试。");
             }
         }
@@ -347,10 +348,10 @@ public partial class MediaService
     /// 不再报标题冲突，也不另建重复记录。这里只读数据库并探测文件系统，不做任何修改。
     /// </summary>
     /// <exception cref="MediaConflictException">就是库里那个文件，但原位置读不到，还不能确认是移动。</exception>
-    private async Task<MovedCandidate?> FindMovedCandidateAsync(MediaBase media, Func<int, bool> isSeparate, string? fileKey, CancellationToken ct)
+    private async Task<MovedCandidate?> FindMovedCandidateAsync(MediaBase media, Func<int, bool> isSeparate, string? identity, CancellationToken ct)
     {
         var source = media.Source;
-        if (media.Id != 0 || source == null || fileKey == null)
+        if (media.Id != 0 || source == null || identity == null)
             return null;
 
         // 没有作品页就无从认定是哪一部作品，按原流程入库或提示标题冲突。
@@ -372,9 +373,10 @@ public partial class MediaService
                 var found = SourcePresence.ResolveEntry(old, source);
                 return (found, (old.IsFolder, source.IsFolder) switch
                 {
-                    (false, true) => old.FileKey == FileIdentity.Read(found),
-                    (true, false) => old.EntryFileKey == fileKey,
-                    _ => old.FileKey == fileKey
+                    (false, true) => SeenFile.ReadIdentity(old.FileKey) is { } original && original == FileIdentity.Read(found),
+                    (true, false) => old.EntryFileKey == identity,
+                    // 网络盘重新挂载之后设备号会变。创建时间、大小和修改时间都一样的，也是同一个文件
+                    _ => SeenFile.ReadIdentity(old.FileKey) == identity || FileIdentity.IsSame(SeenFile.ReadIdentity(old.FileKey), identity) && SeenFile.HasSameContent(old.FileKey, source.FullPath)
                 });
             }, ct);
             if (!sameObject) continue;

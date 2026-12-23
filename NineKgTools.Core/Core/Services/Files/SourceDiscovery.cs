@@ -12,12 +12,16 @@ public sealed class SourceDiscovery
 
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _active = new(PathComparer);
 
-    private readonly ConcurrentDictionary<string, int> _dismissals = new(PathComparer);
+    private readonly ConcurrentDictionary<string, long> _dismissals = new(PathComparer);
+    private long _moment;
 
-    /// <summary>用户在这个位置上移除来源、移除作品、丢弃候选，一共有过几次。只记在内存里，排队的任务也只在内存里。</summary>
-    internal int CountDismissals(string path) => _dismissals.GetValueOrDefault(Normalize(path));
+    /// <summary>现在的时刻，接受请求时记下来，之后用 <see cref="IsDismissedSince"/> 比较。只在内存里，排队的任务也只在内存里。</summary>
+    internal long Now => Interlocked.Read(ref _moment);
 
-    internal void RecordDismissal(string path) => _dismissals.AddOrUpdate(Normalize(path), 1, (_, count) => count + 1);
+    /// <summary>在这个时刻之后，用户在这个位置上移除过来源、移除过作品，或者丢弃过候选。</summary>
+    internal bool IsDismissedSince(string path, long moment) => _dismissals.GetValueOrDefault(Normalize(path)) > moment;
+
+    internal void RecordDismissal(string path) => _dismissals[Normalize(path)] = Interlocked.Increment(ref _moment);
 
     internal async Task<T> RunAsync<T>(string path, Func<Task<T>> identifyAndSave, CancellationToken ct)
     {

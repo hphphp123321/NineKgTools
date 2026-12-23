@@ -118,6 +118,8 @@ public sealed class DraftReview
                 Error = found.FailureMessage ?? "没有读到这部作品的资料，请换一个候选。";
                 return;
             }
+            // 用户是看着原来那个文件改选的。读取资料时位置上可能已经换成别的了，入库前仍然要和他看着的那个比较
+            if (Draft.LookedAt is { } file) found.Draft.Remember(file);
             Draft = found.Draft;
             IsRefresh = Draft.OriginalTitle != null;
             Title = Work.Title;

@@ -32,14 +32,16 @@ public class FilesService
 
     private readonly UnifiedTaskService _taskService;
     private readonly StorageProbe _storage;
+    private readonly SourceDiscovery _discovery;
 
     public FilesService(Config config, SourceService sourceService,
         WebsiteService websiteService, MediaService mediaService,
         UnifiedTaskService taskService,
         IServiceScopeFactory serviceScopeFactory,
-        MonitorService monitorService, StorageProbe storage)
+        MonitorService monitorService, StorageProbe storage, SourceDiscovery discovery)
     {
         _storage = storage;
+        _discovery = discovery;
         _taskService = taskService;
         _sourceService = sourceService;
         _websiteService = websiteService;
@@ -65,6 +67,7 @@ public class FilesService
         bool startMonitoringAfterCompletion, bool automatic)
     {
         Log.Information("开始解析文件夹: {DirectoryPath}", directoryPath);
+        var requestedAt = _discovery.Now; // 先记下时刻，再去看磁盘
         if (await FindFolderObstacleAsync(directoryPath) is { } obstacle)
             throw new MediaConflictException($"没有开始扫描：{obstacle}。");
 
@@ -87,7 +90,7 @@ public class FilesService
             TaskPriority.Normal,
             startMonitoringAfterCompletion,
             options  // monitorOptions
-        ) { SkipKnownUnmatched = automatic };
+        ) { SkipKnownUnmatched = automatic, RequestedAt = requestedAt };
 
         // 提交任务到队列。SubmitParentTaskAsync 返回 Hangfire JobId（仅 Hangfire 内部用），
         // 调用方需要的是真正能查 TaskProgressService 的 TaskId——直接用 task.TaskId。
@@ -528,7 +531,7 @@ public class FilesService
             }
 
             // 检查目录是否为空
-            if (!dirInfo.EnumerateFiles("*", SearchOption.AllDirectories).Any())
+            if (!HasFiles(pathOrFileName))
             {
                 Log.Debug("目录 {Path} 为空，跳过处理", pathOrFileName);
                 return false;
@@ -551,6 +554,13 @@ public class FilesService
         return true;
     }
     
+    // 里面有的位置读不到时，不能说是空的，留给识别去分辨。
+    private static bool HasFiles(string folder)
+    {
+        try { return SourceContent.List(folder).Any(); }
+        catch (IOException) { return true; }
+    }
+
     /// <summary>
     /// 简单的通配符匹配
     /// </summary>

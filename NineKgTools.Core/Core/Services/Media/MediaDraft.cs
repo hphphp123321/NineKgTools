@@ -51,6 +51,9 @@ public sealed class MediaDraft
     /// <summary>用户核对过的是哪个文件。没有核对过时为空。</summary>
     internal string? AcceptedFile => IsFileAccepted ? _replacement : null;
 
+    /// <summary>用户现在看着的是哪个文件：说明过换了之后是换上来的那个，否则是识别时的那个。</summary>
+    internal string? LookedAt => _replacement ?? _source.FileKey;
+
     public string? OriginalTitle => _source.Revision?.Title;
     public string? SuggestedTitle { get; private set; }
     public string? RefreshNotice

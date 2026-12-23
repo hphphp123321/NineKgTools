@@ -1,21 +1,22 @@
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Services.Files;
 using Serilog;
 
 namespace NineKgTools.Core.Models.Media.Source;
 
 /// <summary>
 /// 来源在磁盘上的内容。文件夹要列出里面的全部文件，断开的网络盘可能一直没有答复，要通过
-/// <see cref="Services.Files.StorageProbe"/> 限时读取。
+/// <see cref="StorageProbe"/> 限时读取。
 /// </summary>
 /// <param name="Size">全部文件的大小，单位字节。没能读全时为 0，不能把一部分当成全部。</param>
 /// <param name="Files">每种类型的文件各有几个。</param>
 public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, int> Files)
 {
     /// <summary>
-    /// 最能代表这部作品的文件，之后用它分辨是不是换了内容：决定分类的那种文件里最大的一个，封面和扫描图不算。
-    /// 游戏看全部文件里最大的，各个游戏的启动程序可能一模一样。
+    /// 最能代表这部作品的文件，从大到小，之后用它们分辨是不是换了内容：决定分类的那种文件，封面和扫描图不算。游戏看全部文件，各个游戏的启动程序可能一模一样。
+    /// 每种扩展名取最大的几个，这样同一首歌的几种格式都有，删掉其中一种也认得出来。
     /// </summary>
-    internal MainFile? Main { get; init; }
+    internal IReadOnlyList<MainFile> MainFiles { get; init; } = [];
 
     /// <summary>列到一半出错，只看到一部分文件。多半是存储在这时断开了。</summary>
     public bool IsPartial { get; internal init; }
@@ -41,12 +42,12 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
 
     internal static IEnumerable<FileInfo> List(string folder) => new DirectoryInfo(folder).EnumerateFiles("*", Everything);
 
-    public static SourceContent Read(string path, bool isFolder)
+    /// <param name="category">按哪一类挑代表作品的文件，默认按里面有什么决定。</param>
+    public static SourceContent Read(string path, bool isFolder, TopCategory? category = null)
     {
         var files = new Dictionary<TopCategory, int>();
         var size = 0L;
-        MainFile? largest = null;
-        var largestOf = new Dictionary<TopCategory, MainFile>();
+        var found = new List<(TopCategory Kind, MainFile File)>();
         try
         {
             foreach (var entry in isFolder ? List(path) : [new FileInfo(path)])
@@ -55,9 +56,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
                 var (kind, file) = (MediaSourceExtensions.GetMediaTopCategory(entry.Name), Follow(entry));
                 files[kind] = files.GetValueOrDefault(kind) + 1;
                 size += file.Length;
-                if (largestOf.GetValueOrDefault(kind) is { } known && file.Length <= known.Size) continue;
-                var found = largestOf[kind] = new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", file.Length, file.LastWriteTimeUtc);
-                if (largest == null || found.Size > largest.Size) largest = found;
+                found.Add((kind, new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", new(file.Length, file.LastWriteTimeUtc))));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -66,10 +65,18 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
             return new SourceContent(0, files) { IsPartial = true };
         }
         var content = new SourceContent(size, files);
-        return content with { Main = content.Category is TopCategory.Game or TopCategory.Unknown ? largest : largestOf[content.Category] };
+        var chosen = category ?? content.Category;
+        return content with
+        {
+            MainFiles = LargestFirst(found.Where(f => chosen is TopCategory.Game or TopCategory.Unknown || f.Kind == chosen).Select(f => f.File)
+                .GroupBy(f => Path.GetExtension(f.Path), StringComparer.OrdinalIgnoreCase).SelectMany(kind => LargestFirst(kind).Take(10))).Take(30).ToArray()
+        };
     }
+
+    // 一样大的按名字排，每次选出来的才是同样的几个
+    private static IEnumerable<MainFile> LargestFirst(IEnumerable<MainFile> files) => files.OrderByDescending(f => f.Stamp.Size).ThenBy(f => f.Path, StringComparer.Ordinal);
 }
 
 /// <param name="Path">相对来源的路径，来源就是单个文件时为空。</param>
-/// <param name="Identity">见 <see cref="Services.Files.FileIdentity"/>。只有文件夹里的才记，来源自己的另外有。</param>
-internal sealed record MainFile(string Path, long Size, DateTime Modified, string? Identity = null);
+/// <param name="Identity">见 <see cref="FileIdentity"/>。只记文件夹里最大的那个，来源自己的另外有。</param>
+internal sealed record MainFile(string Path, FileStamp Stamp, string? Identity = null);

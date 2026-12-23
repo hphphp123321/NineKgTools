@@ -269,7 +269,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         async Task<MediaDraft> ReloadAsync() => (await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts.Single(d => d.Source.FullPath == path);
 
         var draft = await ReloadAsync(); // 重启之后重新读出来的
-        const string reason = "这个位置的文件在识别之后换过，没有入库。请核对还是不是这部作品。";
+        const string reason = "这个位置的文件和识别时不一样了，没有入库。请核对还是不是这部作品。";
         if (batch)
         {
             var result = await Batch.ApproveAsync([draft, second]);
@@ -292,15 +292,15 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     }
 
     [Theory]
-    [InlineData("linux:1:2:a:b", "linux:1:2:a:c", true)]
-    [InlineData("linux:1:2:a:b", "linux:9:8:a:b", false)] // 重新挂载之后，设备号和文件编号都可能变
-    [InlineData("win:1:2:a", "win:1:3:b", true)]
-    [InlineData("win:1:2:a", "linux:1:2:a:b", false)] // 数据库换了系统，没法比
+    [InlineData("linux:1:2:a:b", "linux:1:2:a:b", true)]
+    [InlineData("linux:1:2:a:b", "linux:1:2:a:c", false)]
+    [InlineData("linux:1:2:a:b", "linux:9:8:a:b", true)] // 重新挂载之后，设备号和文件编号都可能变
+    [InlineData("win:1:2:a", "win:9:8:a", true)]
+    [InlineData("win:1:2:a", "win:1:3:a", false)] // 刚删掉的名字马上再用，新文件沿用原来的创建时间
+    [InlineData("win:1:2:a", "linux:1:2:a", false)] // 数据库换了系统，没法比
     [InlineData(null, "linux:1:2:a:b", false)]
-    [InlineData("linux:1:2:a:b", null, false)]
-    [InlineData("无效", "linux:1:2:a:b", false)]
-    public void CreationTime_IsComparedWithoutTheDeviceAndFileNumber(string? before, string? now, bool different) =>
-        Assert.Equal(different, FileIdentity.WasCreatedAtAnotherTime(before, now));
+    [InlineData("无效", "无效", false)]
+    public void SameFile_IsRecognizedByItsCreationTime(string? before, string? now, bool same) => Assert.Equal(same, FileIdentity.IsSame(before, now));
 
     [Theory]
     [InlineData("remounted")] // 网络盘重新挂载之后，设备号和文件编号都可能变，创建时间不变
@@ -313,7 +313,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         if (kind == "never provided") _storage.Alter = (_, found) => found with { Identity = null };
         var path = Source("作品.mp3").FullPath;
         var draft = await StageAsync(path, "作品", Page);
-        Assert.Equal(kind == "never provided", draft.Source.FileKey == null);
+        Assert.Equal(kind == "never provided", SeenFile.ReadIdentity(draft.Source.FileKey) == null);
         if (kind == "edited") await File.WriteAllTextAsync(path, "改过标签");
         else _storage.Alter = (_, found) => found with { Identity = kind is "remounted" or "copied to a new disk" ? Change(found.Identity!, created: kind != "remounted") : null };
         await Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
@@ -366,7 +366,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     // 识别出来的那张专辑已经不在里面了
     [InlineData("only the cover is left", "文件夹里的“01.mp3”在识别之后不见了，没有入库。请核对还是不是这部作品。")]
     [InlineData("another track", "文件夹里的“01.mp3”在识别之后不见了，没有入库。请核对还是不是这部作品。")]
-    [InlineData("another track with the same name", "文件夹里的“01.mp3”在识别之后换过，没有入库。请核对还是不是这部作品。")]
+    [InlineData("another track with the same name", "文件夹里的“01.mp3”和识别时不一样了，没有入库。请核对还是不是这部作品。")]
     // 还是那张专辑
     [InlineData("cover added", null)]
     [InlineData("tags edited", null)]
@@ -428,22 +428,24 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     }
 
     [Theory]
-    [InlineData(false, "Disc 1")] // 里面单独挂载的存储断开了，挂载点是空的
-    [InlineData(false, "另一块盘/Disc 1")]
-    [InlineData(true, "Disc 1")] // 文件系统不提供标识，例如有的网络盘
-    public async Task FolderWhoseMainFileCannotBeFound_SaysWhetherItIsAnOutage(bool withoutIds, string inside)
+    [InlineData("Disc 1")] // 里面单独挂载的存储断开了，挂载点是空的
+    [InlineData("另一块盘/Disc 1")]
+    public async Task FolderWhoseMainFileIsOnADisconnectedStorage_IsNotCalledReplaced(string inside)
     {
-        if (withoutIds) _storage.Alter = (_, found) => found with { Identity = null };
         var album = Directory.CreateDirectory(Path.Combine(Folder, "专辑")).FullName;
         var disc = Path.Combine(album, inside.Split('/')[0]);
+        _storage.Alter = (at, found) => found.Identity is { } identity && SourcePresence.IsInside(disc, at) // 是另一个设备
+            ? found with { Identity = string.Join(':', identity.Split(':').Select((part, i) => i == 1 ? "7f" : part)) } : found;
         await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(album, inside)).FullName, "01.mp3"), "第一张专辑");
         await File.WriteAllTextAsync(Path.Combine(album, "cover.jpg"), "封面");
         var draft = await StageAsync(album, "专辑", Page);
         Directory.Move(disc, Path.Combine(Folder, "拆下来的"));
-        if (!withoutIds) Directory.CreateDirectory(disc);
-        Assert.StartsWith(withoutIds ? $"文件夹里的“{Path.Combine("Disc 1", "01.mp3")}”在识别之后不见了" : "暂时读不到要入库的文件",
-            Assert.Single((await Batch.ApproveAsync([draft])).Items).Message);
+        Directory.CreateDirectory(disc);
+        Assert.StartsWith("暂时读不到要入库的文件", Assert.Single((await Batch.ApproveAsync([draft])).Items).Message);
         Assert.Empty(await PathsAsync());
+        Directory.Delete(disc);
+        Directory.Move(Path.Combine(Folder, "拆下来的"), disc);
+        Assert.Equal(1, (await Batch.ApproveAsync([draft])).Succeeded);
     }
 
     [Theory]
@@ -568,7 +570,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         // 批量入库不会认定，点多少次都一样
         for (var i = 0; i < 2; i++) Assert.False(Assert.Single((await Batch.ApproveAsync([draft])).Items).Success);
         var review = new DraftReview(draft, Use<FilesService>(), Use<MediaService>(), Use<SourceService>());
-        Assert.Equal(("这个位置的文件在识别之后换过，没有入库。请核对还是不是这部作品。", "还是这部作品，入库"), (review.Error, review.ImportText));
+        Assert.Equal(("这个位置的文件和识别时不一样了，没有入库。请核对还是不是这部作品。", "还是这部作品，入库"), (review.Error, review.ImportText));
         Assert.False(await review.ImportAsync(_ => throw new InvalidOperationException("双击的第二下，还没有看过说明")));
         await Task.Delay(1100);
         Assert.True(await review.ImportAsync(d => Use<FilesService>().RunAsync(s => s.CommitAsync(d))));
@@ -993,7 +995,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         var draft = await StageAsync(Source("新作品.mp3").FullPath, "新作品", Page);
         Assert.Equal(1, (await Batch.ApproveAsync([draft])).Succeeded);
         var source = await Database.RunAsync(db => db.MediaSources.SingleAsync());
-        Assert.Equal((true, (string?)null), (source.InDatabase, source.FileKey));
+        Assert.Equal((true, (string?)null), (source.InDatabase, SeenFile.ReadIdentity(source.FileKey)));
     }
 
     [Fact]
