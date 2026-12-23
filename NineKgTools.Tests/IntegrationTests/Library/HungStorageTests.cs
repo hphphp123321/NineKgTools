@@ -488,20 +488,28 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     [InlineData("changed again, alike", false)]
     [InlineData("disconnected and changed, alike", true)]
     [InlineData("disconnected and changed, alike", false)]
+    [InlineData("changed again, alike the first", true)] // 这一个和最初识别的大小、修改时间都一样，和用户核对的那个不一样
+    [InlineData("changed again, alike the first", false)]
+    [InlineData("disconnected and changed, alike the first", true)]
+    [InlineData("disconnected and changed, alike the first", false)]
+    [InlineData("the first is back, alike", true)] // 看到说明之后把原来的放了回来，不用再核对
+    [InlineData("the first is back, alike", false)]
     public async Task Acceptance_IsOnlyForTheFileTheUserLookedAt(string kind, bool folder)
     {
         var path = folder ? Path.Combine(Nas, "专辑") : Path.Combine(Nas, "作品.mp3");
-        async Task PutAsync(string content)
+        var (away, modified) = (new Dictionary<string, string>(), new Dictionary<string, DateTime>());
+        string At(string content) => folder ? Path.Combine(path, $"{content}.mp3") : path;
+        void TakeAway(string content) => File.Move(At(content), away[content] = Path.Combine(Nas, $"移走的 {Guid.NewGuid():N}.mp3")); // 不删掉，编号才不会马上又给别的文件用
+        async Task PutAsync(string content, string? instead = null)
         {
             if (folder) Directory.CreateDirectory(path);
-            var file = folder ? Path.Combine(path, $"{content}.mp3") : path;
-            foreach (var old in folder ? Directory.GetFiles(path) : [path])
-                if (File.Exists(old)) File.Move(old, Path.Combine(Nas, $"移走的 {Guid.NewGuid():N}.mp3")); // 不删掉，编号才不会马上又给别的文件用
-            await File.WriteAllTextAsync(file, new string('歌', content[0] - 'A' + 1));
+            if (instead != null) TakeAway(instead);
+            await File.WriteAllTextAsync(At(content), new string('歌', content[0] - 'A' + 1));
+            if (!modified.TryAdd(content, File.GetLastWriteTimeUtc(At(content)))) File.SetLastWriteTimeUtc(At(content), modified[content]);
         }
         await PutAsync("A");
         var draft = await StageAsync(path, "作品", Page);
-        await PutAsync("B");
+        await PutAsync("B", instead: "A");
         if (!kind.Contains("alike")) _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Change(identity, created: true) } : found; // 靠标识分不出来
         Assert.False(Assert.Single((await Batch.ApproveAsync([draft])).Items).Success);
         var review = new DraftReview(draft, Use<FilesService>(), Use<MediaService>(), Use<SourceService>());
@@ -518,11 +526,14 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
             Assert.Equal(("还是这部作品，入库", true), (review.ImportText, review.CanImport));
             _storage.Recover();
         }
+        if (kind.StartsWith("the first"))
+        {
+            TakeAway("B");
+            File.Move(away["A"], At("A"));
+        }
         if (kind.Contains("changed"))
         {
-            var modified = File.GetLastWriteTimeUtc(folder ? Path.Combine(path, "B.mp3") : path);
-            await PutAsync(kind.Contains("alike") ? "B" : "C");
-            if (kind.Contains("alike")) File.SetLastWriteTimeUtc(folder ? Path.Combine(path, "B.mp3") : path, modified);
+            await PutAsync(kind.EndsWith("the first") ? "A" : kind.Contains("alike") ? "B" : "C", instead: "B");
             Assert.False(await AcceptAsync());
             Assert.Equal("你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。", review.Error);
             Assert.Empty(await PathsAsync());
@@ -532,6 +543,9 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         }
         Assert.True(await AcceptAsync(), review.Error);
         Assert.Equal([path], await PathsAsync());
+        var saved = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+        Assert.True(SeenFile.HasSameContent(saved.Source!.FileKey, path)); // 记下的就是入库的这一个
+        if (!kind.StartsWith("the first")) Assert.Equal(new FileInfo(folder ? Directory.GetFiles(path).Single() : path).Length, saved.Size);
     }
 
     [Theory]

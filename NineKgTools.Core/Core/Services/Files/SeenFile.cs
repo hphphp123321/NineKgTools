@@ -68,6 +68,11 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         return !FileIdentity.IsAnother(before.Identity, identity, before.Files[0].Modified);
     }
 
+    /// <summary>能证明就是看到的那一个，换掉之后又放了回来：标识一样，内容也没有变。文件系统不提供标识时证明不了。</summary>
+    public static bool IsProven(string? seen, string? identity, string path, Func<string, FoundFile> inspect) =>
+        Parse(seen) is { } before && before.HasLargest(path) && (before.Name.Length == 0 ? FileIdentity.IsSame(before.Identity, identity)
+            : FileIdentity.IsSame(before.MainIdentity, inspect(Path.Combine(path, before.Name)).Identity));
+
     /// <summary>看到的最大的那个文件还在原来的相对位置上，大小和修改时间都没有变。</summary>
     public static bool HasSameContent(string? seen, string path) => Parse(seen) is { } before && before.HasLargest(path);
 
