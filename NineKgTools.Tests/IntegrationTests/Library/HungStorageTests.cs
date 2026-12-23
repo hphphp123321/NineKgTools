@@ -42,12 +42,13 @@ internal sealed class HungStorage : StorageProbe
     /// <summary>强制卸载后重新挂载：新的访问正常，已经卡住的仍然不返回。</summary>
     public void Remount() => _folder = null;
 
-    /// <summary>恢复连接，卡住的访问也都返回。</summary>
+    /// <summary>恢复连接，等卡住的访问都返回。</summary>
     public void Recover()
     {
+        var folder = _folder;
         _folder = null;
         _answer.Set();
-        SpinWait.SpinUntil(() => Waiting == 0, TimeSpan.FromSeconds(10));
+        SpinWait.SpinUntil(() => Waiting == 0 && (folder == null || !IsStuck(folder)), TimeSpan.FromSeconds(10));
     }
 
     protected override void Touch(string path)
