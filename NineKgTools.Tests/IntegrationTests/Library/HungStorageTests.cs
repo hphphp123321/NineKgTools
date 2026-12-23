@@ -303,6 +303,18 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     public void SameFile_IsRecognizedByItsNumberAndCreationTime(string? before, string? now, bool same) => Assert.Equal(same, FileIdentity.IsSame(before, now));
 
     [Theory]
+    [InlineData("linux:1:2:64:0", "linux:1:3:65:0", true)]
+    [InlineData("linux:1:2:64:0", "linux:1:2:65:0", true)] // 编号空出来之后，给了新的文件
+    [InlineData("linux:1:2:64:0", "linux:1:2:3e8:5", false)] // Samba 上播放过，报出来的创建时间变成了修改时间
+    [InlineData("linux:1:2:64:0", "linux:9:2:64:0", false)] // 重新挂载过
+    [InlineData("linux:1:2:64:0", "linux:9:3:64:0", false)] // 网络盘没有固定的编号，重新挂载之后又变了
+    [InlineData("win:1:2:64", "win:1:3:64", true)] // 刚空出来的名字马上再用，新文件沿用原来的创建时间
+    [InlineData("linux:1:2:64:0", null, false)]
+    [InlineData(null, "linux:1:2:64:0", false)]
+    public void ReplacedFileThatLooksTheSame_IsOnlyClaimedWhenItIsCertain(string? before, string? now, bool another) =>
+        Assert.Equal(another, FileIdentity.IsAnother(before, now, DateTime.UnixEpoch.AddSeconds(1000.5)));
+
+    [Theory]
     [InlineData("remounted")] // 网络盘重新挂载之后，设备号和文件编号都可能变，创建时间不变
     [InlineData("copied to a new disk")] // 创建时间也变了，大小和修改时间不变。Samba 上播放过之后也是这样
     [InlineData("edited")] // 大小和修改时间变了，创建时间不变
@@ -456,6 +468,10 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     [InlineData("checked", false)]
     [InlineData("changed again", false)]
     [InlineData("disconnected and changed", false)]
+    [InlineData("changed again, alike", true)] // 名字、大小和修改时间都一样，只有标识不同
+    [InlineData("changed again, alike", false)]
+    [InlineData("disconnected and changed, alike", true)]
+    [InlineData("disconnected and changed, alike", false)]
     public async Task Acceptance_IsOnlyForTheFileTheUserLookedAt(string kind, bool folder)
     {
         var path = folder ? Path.Combine(Nas, "专辑") : Path.Combine(Nas, "作品.mp3");
@@ -463,13 +479,14 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         {
             if (folder) Directory.CreateDirectory(path);
             var file = folder ? Path.Combine(path, $"{content}.mp3") : path;
-            foreach (var old in folder ? Directory.GetFiles(path) : [path]) File.Delete(old);
+            foreach (var old in folder ? Directory.GetFiles(path) : [path])
+                if (File.Exists(old)) File.Move(old, Path.Combine(Nas, $"移走的 {Guid.NewGuid():N}.mp3")); // 不删掉，编号才不会马上又给别的文件用
             await File.WriteAllTextAsync(file, new string('歌', content[0] - 'A' + 1));
         }
         await PutAsync("A");
         var draft = await StageAsync(path, "作品", Page);
         await PutAsync("B");
-        _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Change(identity, created: true) } : found;
+        if (!kind.Contains("alike")) _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Change(identity, created: true) } : found; // 靠标识分不出来
         Assert.False(Assert.Single((await Batch.ApproveAsync([draft])).Items).Success);
         var review = new DraftReview(draft, Use<FilesService>(), Use<MediaService>(), Use<SourceService>());
         var notice = review.Error!;
@@ -487,7 +504,9 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         }
         if (kind.Contains("changed"))
         {
-            await PutAsync("C");
+            var modified = File.GetLastWriteTimeUtc(folder ? Path.Combine(path, "B.mp3") : path);
+            await PutAsync(kind.Contains("alike") ? "B" : "C");
+            if (kind.Contains("alike")) File.SetLastWriteTimeUtc(folder ? Path.Combine(path, "B.mp3") : path, modified);
             Assert.False(await AcceptAsync());
             Assert.Equal("你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。", review.Error);
             Assert.Empty(await PathsAsync());
@@ -497,6 +516,109 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         }
         Assert.True(await AcceptAsync(), review.Error);
         Assert.Equal([path], await PathsAsync());
+    }
+
+    [Theory]
+    [InlineData("album", true)]
+    [InlineData("album", false)]
+    [InlineData("single", true)]
+    [InlineData("single", false)]
+    [InlineData("entry", true)] // 用户选好的入口文件不见了
+    public async Task ReplacedBetweenTheChecks_IsNotImportedAsTheOldWork(string kind, bool batch)
+    {
+        // 第一遍核对之后，还要确认是不是库里的作品移动过来的，可能等很久。这期间换掉的，不能用原来的资料入库
+        var isFolder = kind != "single";
+        var path = Path.Combine(Folder, isFolder ? "专辑" : "作品.mp3");
+        var track = isFolder ? Path.Combine(Directory.CreateDirectory(path).FullName, "01.mp3") : path;
+        var (entry, away) = (Path.Combine(path, "播放.exe"), Path.Combine(Folder, "移走的"));
+        await File.WriteAllTextAsync(track, "第一张专辑");
+        if (kind == "entry") await File.WriteAllTextAsync(entry, "入口");
+        await StageAsync(path, "作品", Page);
+        if (kind == "entry") await Use<SourceService>().RunAsync(async s => await s.SetEntryFileAsync((await s.GetDetailsAsync(1))!, entry));
+        async Task<MediaDraft> ReloadAsync() => (await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts.Single(d => d.Source.FullPath == path);
+        var next = await StageAsync(Source("普通.mp3").FullPath, "另一部", new("https://works.example/item/2"));
+        var (isChecked, isSwapped) = (false, false);
+        _storage.Alter = (at, found) =>
+        {
+            if (at == path && isChecked && !isSwapped)
+            {
+                isSwapped = true;
+                File.Move(kind == "entry" ? entry : track, away);
+                if (kind != "entry") File.WriteAllText(isFolder ? Path.Combine(path, "B.mp3") : path, "完全不同的另一张专辑");
+                return found with { Identity = FileIdentity.Read(path) };
+            }
+            isChecked |= at == track;
+            return found;
+        };
+        var draft = await ReloadAsync();
+        var reason = kind switch
+        {
+            "album" => "文件夹里的“01.mp3”在识别之后不见了，没有入库。请核对还是不是这部作品。",
+            "single" => "这个位置的文件和识别时不一样了，没有入库。请核对还是不是这部作品。",
+            _ => "要入库的文件刚刚变化过，没有入库。请稍后再试。"
+        };
+        if (batch)
+        {
+            var result = await Batch.ApproveAsync([draft, next]);
+            Assert.Equal([(false, reason), (true, "已入库")], result.Items.Select(i => (i.Success, i.Message)));
+        }
+        else Assert.Equal(reason, (await Assert.ThrowsAsync<MediaConflictException>(() => Use<FilesService>().RunAsync(s => s.CommitAsync(draft)))).Message);
+        Assert.True(isSwapped);
+        Assert.Equal(batch ? [next.Source.FullPath] : [], await PathsAsync());
+
+        // 候选还在，放回去就能入库
+        if (kind != "entry") File.Delete(isFolder ? Path.Combine(path, "B.mp3") : path);
+        File.Move(away, kind == "entry" ? entry : track);
+        await Use<FilesService>().RunAsync(async s => await s.CommitAsync(await ReloadAsync()));
+        Assert.Contains(path, await PathsAsync());
+    }
+
+    [Fact]
+    public async Task MovedAlbumReplacedWhileTheOldLocationIsChecked_KeepsItsRecord()
+    {
+        // 库里的专辑移到了新位置。确认原位置的时候，里面的内容换成了另一张，收藏不能跟到那上面去
+        var (original, moved) = (Path.Combine(Nas, "专辑"), Path.Combine(Folder, "专辑"));
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(original).FullName, "01.mp3"), "第一张专辑");
+        var draft = await StageAsync(original, "作品", Page);
+        await Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
+        Directory.Move(original, moved);
+        draft = await StageAsync(moved, "作品", Page);
+        var isSwapped = false;
+        _storage.Failing = at =>
+        {
+            if (at != original || isSwapped) return null;
+            isSwapped = true;
+            File.Move(Path.Combine(moved, "01.mp3"), Path.Combine(Folder, "移走的.mp3"));
+            File.WriteAllText(Path.Combine(moved, "B.mp3"), "完全不同的另一张专辑");
+            return null;
+        };
+        Assert.Equal("文件夹里的“01.mp3”在识别之后不见了，没有入库。请核对还是不是这部作品。", Assert.Single((await Batch.ApproveAsync([draft])).Items).Message);
+        Assert.True(isSwapped);
+        Assert.Equal([original], await PathsAsync());
+        File.Delete(Path.Combine(moved, "B.mp3"));
+        File.Move(Path.Combine(Folder, "移走的.mp3"), Path.Combine(moved, "01.mp3"));
+        Assert.Equal(1, (await Batch.ApproveAsync((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts)).Succeeded);
+        Assert.Equal([moved], await PathsAsync());
+    }
+
+    [Fact]
+    public async Task MovedGameWhoseChosenEntryIsGone_StillFollows()
+    {
+        // 移到新位置、重新识别之后，用户选过的入口文件又没有了。不能每次都说文件刚刚变化过，一直入不了库
+        var (original, moved) = (Path.Combine(Nas, "游戏"), Path.Combine(Folder, "游戏"));
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(original).FullName, "data.mp3"), "音乐");
+        await File.WriteAllTextAsync(Path.Combine(Nas, "别的.mp3"), "原来的存储还在");
+        var draft = await StageAsync(original, "作品", Page);
+        await Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
+        Directory.Move(original, moved);
+        draft = await StageAsync(moved, "作品", Page);
+        var entry = Path.Combine(moved, "start.exe");
+        await File.WriteAllTextAsync(entry, "x");
+        await Use<SourceService>().RunAsync(async s => await s.SetEntryFileAsync((await s.GetDetailsAsync(draft.Source.Id))!, entry));
+        File.Delete(entry);
+        var result = Assert.Single((await Batch.ApproveAsync((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts)).Items);
+        Assert.True(result.Success, result.Message);
+        Assert.Equal([moved], await PathsAsync());
     }
 
     [Fact]

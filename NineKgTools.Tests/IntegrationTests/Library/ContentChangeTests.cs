@@ -237,33 +237,66 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
     [Theory]
     [InlineData(false)] // 用户还不知道文件换过，在候选里改选
     [InlineData(true)] // 说明过换成了 B，用户看着 B 改选，这时又换成了 C
-    public async Task ChoosingAnotherWork_StillComparesWithTheFileTheUserLookedAt(bool noticed)
+    [InlineData(true, true)] // C 的大小和修改时间都和 B 一样
+    public async Task ChoosingAnotherWork_StillComparesWithTheFileTheUserLookedAt(bool noticed, bool alike = false)
     {
         var path = Write(Path.Combine(Folder, "作品.mp3"), 10);
         var review = Review(await StageAsync(path));
         Task<bool> ImportAsync() => review.ImportAsync(d => Use<FilesService>().RunAsync(s => s.CommitAsync(d)));
         Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork("改选的作品", query.ExternalId));
         var size = 10;
-        async Task ReplaceAsync()
+        async Task ReplaceAsync(bool same = false)
         {
-            File.Move(path, path + size);
+            var modified = File.GetLastWriteTimeUtc(path);
+            File.Move(path, path + Guid.NewGuid().ToString("N"));
             await Task.Delay(20);
-            Write(path, size += 10);
+            Write(path, same ? size : size += 10);
+            if (same) File.SetLastWriteTimeUtc(path, modified);
         }
         await ReplaceAsync();
         if (noticed)
         {
             Assert.False(await ImportAsync());
-            await ReplaceAsync();
+            await ReplaceAsync(alike);
         }
         await review.ChooseAsync(new WorkCandidate("Test", "2", "改选的作品", null, 90));
         Assert.Equal(("改选的作品", "入库"), (review.Title, review.ImportText));
         Assert.False(await ImportAsync());
-        Assert.Equal("这个位置的文件和识别时不一样了，没有入库。请核对还是不是这部作品。", review.Error);
+        Assert.Equal(noticed ? "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。" : "这个位置的文件和识别时不一样了，没有入库。请核对还是不是这部作品。", review.Error);
 
         // 看过现在这个之后再选，不用再问一遍
         await review.ChooseAsync(new WorkCandidate("Test", "3", "又改选的作品", null, 80));
         Assert.True(await ImportAsync(), review.Error);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)] // 看过说明之后改选了别的作品
+    public async Task PlayingTheFileToCheckIt_DoesNotVoidTheAcceptance(bool folder, bool choose)
+    {
+        // Samba 没有真正的创建时间，播放一次之后报出来的就变成了修改时间。用户听过、确认是它，不能说内容又变了
+        var path = folder ? Path.Combine(Folder, "专辑") : Path.Combine(Folder, "作品.mp3");
+        var file = Write(folder ? Path.Combine(path, "01.mp3") : path, 10);
+        var isPlayed = false;
+        _storage.Alter = (at, found) => at == file && isPlayed && found.Identity is { } identity ? found with { Identity = CreatedAt(identity, File.GetLastWriteTimeUtc(file)) } : found;
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork("改选的作品", query.ExternalId));
+        var review = Review(await StageAsync(path));
+        Task<bool> ImportAsync() => review.ImportAsync(d => Use<FilesService>().RunAsync(s => s.CommitAsync(d)));
+        File.Move(file, Path.Combine(Folder, "旧版本.mp3"));
+        await Task.Delay(1100); // 创建时间在修改时间之前
+        await using (var better = File.Create(file))
+        {
+            await Task.Delay(1100);
+            better.Write(new byte[100]);
+        }
+        Assert.False(await ImportAsync());
+        Assert.Contains("请核对还是不是这部作品", review.Error);
+        await Task.Delay(1100);
+        isPlayed = true;
+        if (choose) await review.ChooseAsync(new WorkCandidate("Test", "2", "改选的作品", null, 90));
+        Assert.True(await ImportAsync(), review.Error);
+        Assert.Equal([path], await PathsAsync());
     }
 
     [Theory]

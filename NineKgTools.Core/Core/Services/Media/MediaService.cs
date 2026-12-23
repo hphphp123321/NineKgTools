@@ -211,45 +211,19 @@ public partial class MediaService
         // 不能占着数据库写锁等它，也不能让整批入库停在这一项。
         var source = media.Source ?? throw new ArgumentException("媒体缺少来源", nameof(media));
         MovedCandidate? movedCandidate = null;
-        string? identity = null, fileKey = null, entryKey = null;
+        string? fileKey = null, entryKey = null;
         // 已入库的作品只补资料，不用文件，存储没接上时也可以更新。
         if (source.Revision?.MediaId == null)
         {
-            var (file, replacement) = await ReadFileAsync(source, () =>
-            {
-                var found = _storage.Inspect(source.FullPath);
-                if (found.State != PathState.Present || found.IsFolder != source.IsFolder) return (found, null);
-                try
-                {
-                    var change = SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect);
-                    return (found, change != null && acceptedFile != null && SeenFile.HasSameContent(acceptedFile, source.FullPath) ? null : change);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    Log.Warning(ex, "没能核对要入库的内容: {Path}", source.FullPath);
-                    return (found with { State = PathState.Unknown }, null);
-                }
-            }, cancellationToken, list: true);
-            EnsureFound(source, file);
-            if (replacement != null)
-            {
-                // 记下现在是哪个文件，用户看到说明之后核对的就是它。这时又读不到了，等能读到再说。
-                var found = await _storage.SeeAsync(source.FullPath, cancellationToken);
-                if (found == null) EnsureFound(source, file with { State = PathState.Unknown });
-                throw new MediaConflictException(acceptedFile == null ? $"{replacement}，没有入库。请核对还是不是这部作品。"
-                    : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。") { IsFileReplaced = true, FoundFile = found };
-            }
-            identity = file.Identity;
-            fileKey = SeenFile.Follow(acceptedFile ?? source.FileKey, identity); // 入库之后改名、移动时靠它认出来
-            movedCandidate = await FindMovedCandidateAsync(media, isSeparate, identity, cancellationToken);
-            if (movedCandidate != null || source.IsFolder)
-            {
-                var entry = movedCandidate?.Entry ?? source.EntryFilePath;
-                (var current, entryKey) = await ReadFileAsync(source, () =>
-                    (_storage.Inspect(source.FullPath), source.IsFolder ? FileIdentity.Read(entry) : null), cancellationToken);
-                if (current != file || movedCandidate is { Original: { IsFolder: false } original } && source.IsFolder && SeenFile.ReadIdentity(original.FileKey) != entryKey)
-                    throw new MediaConflictException("要入库的文件刚刚变化过，没有入库。请稍后再试。");
-            }
+            var before = await CheckFileAsync(source, source.EntryFilePath, acceptedFile, cancellationToken);
+            movedCandidate = await FindMovedCandidateAsync(media, isSeparate, before.File.Identity, cancellationToken);
+            // 确认是不是移动时可能等了很久，开始写之前从头再核对一遍，这期间换掉的不能用原来的资料入库
+            var now = await CheckFileAsync(source, movedCandidate == null ? source.EntryFilePath : movedCandidate.Entry, acceptedFile, cancellationToken);
+            if (now.File != before.File || now.Entry != (movedCandidate == null ? before.Entry : movedCandidate.EntryFile))
+                throw new MediaConflictException("要入库的文件刚刚变化过，没有入库。请稍后再试。");
+            entryKey = now.Entry?.Identity;
+            // 入库之后改名、移动时靠它认出来。手动填写的没有经过识别，用填写时看到的内容
+            fileKey = SeenFile.Follow(acceptedFile ?? source.FileKey ?? SeenFile.Describe(now.File.Identity, source.Content), now.File.Identity);
         }
         // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
         LibraryConflict? conflict = null;
@@ -318,7 +292,46 @@ public partial class MediaService
     }
 
     /// <param name="Entry">原记录跟随到新路径后使用的入口文件，已在磁盘上核对过；没有可用的为 null。</param>
-    private sealed record MovedCandidate(int MediaId, MediaSource Original, string? Entry);
+    /// <param name="EntryFile">核对时看到的是哪个文件，见 <see cref="ReadEntry"/>。</param>
+    private sealed record MovedCandidate(int MediaId, MediaSource Original, string? Entry, EntryFile? EntryFile);
+
+    /// <summary>文件夹里的入口文件。单个文件的来源就是它自己，不另外记。</summary>
+    private sealed record EntryFile(bool Exists, string? Identity);
+
+    private static EntryFile? ReadEntry(MediaSource source, string? path) =>
+        source.IsFolder && path is { Length: > 0 } ? new(SourcePresence.Exists(path), FileIdentity.Read(path)) : null;
+
+    /// <summary>要入库的还是识别时的那个，或者用户核对过的那个。不是的话说明原因，不入库。</summary>
+    /// <returns>现在看到的来源和入口文件。</returns>
+    private async Task<(FoundFile File, EntryFile? Entry)> CheckFileAsync(MediaSource source, string? entry, string? acceptedFile, CancellationToken ct)
+    {
+        var (file, change, entryFile) = await ReadFileAsync<(FoundFile, string?, EntryFile?)>(source, () =>
+        {
+            var found = _storage.Inspect(source.FullPath);
+            if (found.State != PathState.Present || found.IsFolder != source.IsFolder) return (found, null, null);
+            try
+            {
+                var notice = SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect) is { } replacement
+                    ? $"{replacement}，没有入库。请核对还是不是这部作品。" : null;
+                // 核对之后改选了作品的，记着的就是他核对过的那个
+                if (acceptedFile != null && (notice != null || acceptedFile == source.FileKey))
+                    notice = SeenFile.IsStill(acceptedFile, found.Identity, source.FullPath, _storage.Inspect) ? null
+                        : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。";
+                return (found, notice, ReadEntry(source, entry));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warning(ex, "没能核对要入库的内容: {Path}", source.FullPath);
+                return (found with { State = PathState.Unknown }, null, null);
+            }
+        }, ct, list: true);
+        EnsureFound(source, file);
+        if (change == null) return (file, entryFile);
+        // 记下现在是哪个文件，用户看到说明之后核对的就是它。这时又读不到了，等能读到再说。
+        var seen = await _storage.SeeAsync(source.FullPath, ct);
+        if (seen == null) EnsureFound(source, file with { State = PathState.Unknown });
+        throw new MediaConflictException(change) { IsFileReplaced = true, FoundFile = seen };
+    }
 
     /// <summary>要入库的文件自己也可能在没有答复的存储上，这时不入库。</summary>
     /// <param name="list">可能要列出文件夹里的全部文件。</param>
@@ -368,10 +381,10 @@ public partial class MediaService
             var old = candidate.Source!;
             // 先比较文件，这一步不碰原位置。挂载点即使只剩占位文件也能列举，但同作品的另一份拷贝不具备原文件的身份。
             // 文件和文件夹相互转换时，必须核对实际的入口文件，不能只看同名。
-            var (entry, sameObject) = await ReadFileAsync(source, () =>
+            var (entry, entryFile, sameObject) = await ReadFileAsync(source, () =>
             {
                 var found = SourcePresence.ResolveEntry(old, source);
-                return (found, (old.IsFolder, source.IsFolder) switch
+                return (found, ReadEntry(source, found), (old.IsFolder, source.IsFolder) switch
                 {
                     (false, true) => SeenFile.ReadIdentity(old.FileKey) is { } original && original == FileIdentity.Read(found),
                     (true, false) => old.EntryFileKey == identity,
@@ -389,7 +402,7 @@ public partial class MediaService
             }
             if (location != SourceLocation.Missing) continue;
             if (match != null) return null;
-            match = new MovedCandidate(candidate.Id, old, entry);
+            match = new MovedCandidate(candidate.Id, old, entry, entryFile);
         }
         return match;
     }

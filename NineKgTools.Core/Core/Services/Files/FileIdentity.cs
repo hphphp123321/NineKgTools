@@ -57,6 +57,18 @@ internal static class FileIdentity
     public static bool IsSame(string? before, string? now) => HasSameCreationTime(before, now) && Split(before)?.Index == Split(now)?.Index;
 
     /// <summary>
+    /// 大小和修改时间都没有变时，看标识说得清是另一个文件。编号和创建时间只有一样变了的，不一定是换过：
+    /// 没有真正创建时间的 Samba 拿访问和修改时间里早的那个代替，播放一次就变成了修改时间；没有固定编号的网络盘重新挂载之后，编号会变。
+    /// Windows 上编号变了就是另一个：马上又用刚空出来的名字时，新文件会沿用原来的创建时间。
+    /// </summary>
+    public static bool IsAnother(string? before, string? now, DateTime modified)
+    {
+        if (Split(before) is not { } a || Split(now) is not { } b || a.System != b.System || IsSame(before, now)) return false;
+        if (a.Index != b.Index) return a.Created != b.Created || b.System == "win";
+        return ReadCreated(now) is not { } created || (modified - created).Duration() >= TimeSpan.FromSeconds(1);
+    }
+
+    /// <summary>
     /// 改了名的可能还是它。Windows 上的 FAT 和 exFAT 改名之后文件编号会变，只有创建时间不变。
     /// 别的系统上文件编号不会变，编号不同、创建时间一样的是拷出来的另一份。
     /// </summary>

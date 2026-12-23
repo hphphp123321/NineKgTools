@@ -55,6 +55,19 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         return SourcePresence.IsDisconnected(file, path, FileIdentity.IsOnAnotherDevice(before.Identity, before.MainIdentity), inspect) ? throw new IOException($"识别时看到的文件所在的存储没有接上: {file}") : $"文件夹里的“{before.Name}”在识别之后不见了";
     }
 
+    /// <summary>
+    /// 还是用户核对时看着的那一个。他点头的只是那一个，所以比 <see cref="FindReplacement"/> 严：大小和修改时间都一样，标识却明确不同的，是换上来的另一个。
+    /// </summary>
+    /// <param name="identity">来源现在的标识。</param>
+    public static bool IsStill(string? seen, string? identity, string path, Func<string, FoundFile> inspect)
+    {
+        if (Parse(seen) is not { } before || !before.HasLargest(path)) return false;
+        // 往文件夹里放张封面，Samba 报出来的创建时间就变了，所以里面最大的那个认得出来时只看它
+        if (before is { Name.Length: > 0, MainIdentity.Length: > 0 } && inspect(Path.Combine(path, before.Name)).Identity is { } main)
+            return !FileIdentity.IsAnother(before.MainIdentity, main, before.Files[0].Modified);
+        return !FileIdentity.IsAnother(before.Identity, identity, before.Files[0].Modified);
+    }
+
     /// <summary>看到的最大的那个文件还在原来的相对位置上，大小和修改时间都没有变。</summary>
     public static bool HasSameContent(string? seen, string path) => Parse(seen) is { } before && before.HasLargest(path);
 

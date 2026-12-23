@@ -119,7 +119,7 @@ public sealed class DraftReview
                 return;
             }
             // 用户是看着原来那个文件改选的。读取资料时位置上可能已经换成别的了，入库前仍然要和他看着的那个比较
-            if (Draft.LookedAt is { } file) found.Draft.Remember(file);
+            found.Draft.LookAtFileOf(Draft);
             Draft = found.Draft;
             IsRefresh = Draft.OriginalTitle != null;
             Title = Work.Title;

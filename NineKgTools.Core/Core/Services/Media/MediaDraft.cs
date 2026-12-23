@@ -48,11 +48,11 @@ public sealed class MediaDraft
     /// <summary>用户看过说明，确认现在的文件还是这部作品。只对这一次入库有效，没有成功的话还要核对的仍然是同一个文件。</summary>
     internal bool IsFileAccepted { get; set; }
 
-    /// <summary>用户核对过的是哪个文件。没有核对过时为空。</summary>
-    internal string? AcceptedFile => IsFileAccepted ? _replacement : null;
+    /// <summary>用户核对过的是哪个文件。没有核对过时为空。说明过换掉了，他又看着换上来的那个改选了作品，也算核对过。</summary>
+    internal string? AcceptedFile => IsFileAccepted || ReplacedNotice == null ? _replacement : null;
 
-    /// <summary>用户现在看着的是哪个文件：说明过换了之后是换上来的那个，否则是识别时的那个。</summary>
-    internal string? LookedAt => _replacement ?? _source.FileKey;
+    /// <summary>用户是看着 <paramref name="other"/> 说的那个文件改选了这部作品的。</summary>
+    internal void LookAtFileOf(MediaDraft other) => (_source.FileKey, _replacement) = (other._replacement ?? other._source.FileKey ?? _source.FileKey, other._replacement);
 
     public string? OriginalTitle => _source.Revision?.Title;
     public string? SuggestedTitle { get; private set; }
