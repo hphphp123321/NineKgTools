@@ -1466,6 +1466,12 @@ SourcesPage 是监视文件夹**唯一**编辑入口——Settings 不再有"媒
 
 **启动时携带的命令** 走 `Program.Pending` 静态字段；`App.OnFrameworkInitializationCompleted` 在主窗 `Opened` 后消费，避免在 IpcService 还没起来时就调度。
 
+**单实例的验证范围**：
+- Linux x64：用真实应用验证了从另一个会话转发命令、8 个会话同时启动、强制结束后重新启动，以及两份便携版同时运行。
+- macOS x64 和 arm64：自动化测试覆盖了从另一个会话转发命令、强制结束后释放锁。真实应用只在同一个会话内验证过。
+- Windows x64：自动化测试确认锁和通道的名称、范围不变。真实应用验证了启动、转发和退出，包括安装版和便携版。
+- 尚未验证：在 Linux 桌面环境里双击图标，以及不支持 `flock` 的文件系统。前者只用 `setsid` 模拟，后者只用关闭 .NET 文件锁的办法模拟。
+
 ### Windows Shell 右键集成（ShellIntegrationService）
 
 **注册位置**：`HKEY_CURRENT_USER\Software\Classes\*\shell\NineKgToolsIdentify` 和 `Directory\shell\NineKgToolsIdentify`——HKCU 不需要 UAC 提权。
