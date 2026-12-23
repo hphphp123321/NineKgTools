@@ -22,7 +22,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
     /// <summary>登记并开始监控一个文件夹，等到已经在监听，或者现在还读不到、转为等它恢复时返回。</summary>
     /// <param name="isReady">文件夹现在读得到。读不到时先登记，状态是正在重连，恢复后自动开始监听并补扫。</param>
-    /// <param name="isNew">刚加进监视列表，里面的都还没有看过，见 <see cref="CheckUnseen"/>。</param>
+    /// <param name="isNew">刚加进监视列表，里面的都还没有看过，见 <see cref="CheckScannedAsync"/>。</param>
     /// <returns>已经登记。同一个文件夹不能重复登记。</returns>
     public async Task<bool> StartAsync(string folderPath, string taskId, IdentificationOptions? options, bool isReady = true, bool isNew = false)
     {
@@ -263,9 +263,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         var sources = scope.ServiceProvider.GetRequiredService<SourceService>();
         var (answered, entries) = await storage.ListAsync(context.FolderPath, () => StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(context.FolderPath)).ToArray(), ct);
         if (!answered) throw new IOException("监控目录所在的存储没有答复");
-        // 断开之前就在排队的还会轮到，再交一次的话会多查一遍站点
-        var tasks = scope.ServiceProvider.GetRequiredService<TaskMetadataStore>();
-        var queued = tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Select(task => task.SourcePath).ToHashSet(SourceDiscovery.PathComparer);
+        var queued = await RetryUnseenAsync(context, scope.ServiceProvider);
         queued.UnionWith(renamed.Select(r => r.Path)); // 改名的有了结论之后，自己会接着识别
         foreach (var paths in entries!.Where(path => !queued.Contains(path)).Chunk(256))
         {
@@ -275,6 +273,44 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 if (!known.TryGetValue(path, out var isSettled)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, isExisting: context.HasSeen(path)));
                 else if (!isSettled) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context)); // 登记过的，不用再看像不像作品
         }
+    }
+
+    /// <summary>
+    /// 上次没识别成，这次扫描又看不到的来源，等文件夹恢复之后看得到了再试一次。没有在监视的不管。
+    /// 挂载点里放着别的东西时扫描会正常结束，看不出存储没有接上，它们不记下来就会漏掉。
+    /// </summary>
+    internal void RetryWhenSeen(string folder, IEnumerable<int> unseen)
+    {
+        if (!_activeMonitors.TryGetValue(SourceDiscovery.Normalize(folder), out var context)) return;
+        context.Unseen = [.. unseen];
+        if (context.Unseen.Count == 0) return;
+        // 扫描看过之后、记下来之前可能刚好恢复，马上再看一遍，两边都错过的话就要等到下一次恢复了
+        _ = ScanAsync(folder, async c =>
+        {
+            using var scope = scopes.CreateScope();
+            await RetryUnseenAsync(c, scope.ServiceProvider);
+        });
+    }
+
+    /// <returns>已经在排队的位置，包括刚刚提交的。</returns>
+    private static async Task<HashSet<string>> RetryUnseenAsync(FolderMonitor context, IServiceProvider services)
+    {
+        // 断开之前就在排队的还会轮到，再交一次的话会多查一遍站点
+        var tasks = services.GetRequiredService<TaskMetadataStore>();
+        var queued = tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Select(task => task.SourcePath).ToHashSet(SourceDiscovery.PathComparer);
+        if (context.Unseen is not { Count: > 0 } unseen) return queued;
+        var files = services.GetRequiredService<FilesService>();
+        // 期间已经有了结果，或者被用户移除的，不在上次没识别成的里面了
+        foreach (var source in (await files.FindFailedAsync(context.FolderPath, source => unseen.Contains(source.Id), context.Token)).Seen)
+        {
+            if (queued.Add(source.FullPath))
+            {
+                await files.IdentifyDiscoveredAsync(source.FullPath, context.Options);
+                context.RecordSubmission();
+            }
+            context.MarkRetried(source.Id);
+        }
+        return queued;
     }
 
     /// <summary>
@@ -378,11 +414,16 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
     /// <summary>
     /// 扫描觉得不像作品的文件夹里，还没有看过的也要识别：刚加进监视列表的文件夹里的，断开期间放进来的。没有在监视的不管。
+    /// 存储刚刚接上、监视还没有发现时也不管，这时分不出哪些是后来放进来的，重新监听之后自己会补扫。
     /// </summary>
-    internal void CheckUnseen(string folder, IEnumerable<string> paths)
+    /// <param name="taken">扫描收下的，也算看过了。</param>
+    /// <param name="others">不像作品的文件夹。</param>
+    internal async Task CheckScannedAsync(string folder, IEnumerable<string> taken, IEnumerable<string> others, CancellationToken ct)
     {
-        if (!_activeMonitors.TryGetValue(SourceDiscovery.Normalize(folder), out var context)) return;
-        foreach (var path in paths.Where(path => !context.HasSeen(path))) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context));
+        if (!_activeMonitors.TryGetValue(SourceDiscovery.Normalize(folder), out var context) ||
+            !(await storage.ReadAsync(context.FolderPath, () => context.IsCurrent, ct, patient: true)).Value) return;
+        foreach (var path in taken) context.MarkSeen(path);
+        foreach (var path in others.Where(path => !context.HasSeen(path))) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context));
     }
 
     private async Task OnFileDeletedAsync(string filePath, FolderMonitor context)

@@ -150,6 +150,91 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         Assert.Equal(3, Website.Calls); // 例行扫描不再查已经知道没有匹配的
     }
 
+    [Fact]
+    public async Task LeftoversInTheMountPoint_DoNotHideWhatFailedLastTime()
+    {
+        // 开机时存储没有接上，挂载点里却放着别的文件，扫描正常结束，看不出漏掉了什么。接上之后，上次没识别成的要各再试一次
+        async Task<MediaSource> FailedAsync(string name, string file, string? path = null) => await Use<SourceService>().RunAsync(async s =>
+            await s.AddMediaSourceAsync(new MediaSource(path ?? await AddAsync(name, file)) { SiteFailures = [new SiteFailure("Test", SiteProblem.Timeout)] }));
+        await FailedAsync("上次连不上站点", "01.mp3");
+        await FailedAsync("分成两碟", Path.Combine("Disc 1", "01.mp3"));
+        await AddAsync("按年份整理", Path.Combine("2024", "单独加的.mp3"));
+        await FailedAsync("", "", Path.Combine(Nas, "按年份整理", "2024", "单独加的.mp3"));
+        var removed = await FailedAsync("等的时候移除了", "01.mp3");
+        var queued = await FailedAsync("已经在排队", "01.mp3");
+        await Use<SourceService>().RunAsync(async s => await s.AddMediaSourceAsync(new MediaSource(await AddAsync("没有匹配", "01.mp3"))));
+        var (pending, saved) = (await AddAsync("待确认", "01.mp3"), await AddAsync("已入库", "01.mp3"));
+        await Use<FilesService>().RunAsync(async s => await s.SavePendingAsync((await s.BeginManualAddAsync(pending)).CreateDraft("候选", TopCategory.Audio)));
+        await Use<FilesService>().RunAsync(async s => await s.CommitAsync((await s.BeginManualAddAsync(saved)).CreateDraft("作品", TopCategory.Audio)));
+        await AddAsync("Thumbs", "01.jpg"); // 挂载点里也有一个同名的，不能因此当成同一个文件夹，把整理用的文件夹都当成新放进来的
+        Website.RespondAsync = (query, _) => query.Name == "上次连不上站点" ? throw new HttpRequestException("offline") : Task.FromResult<WorkMetadata?>(AudioWork(query.Name));
+
+        Directory.Move(Nas, Nas + "-detached");
+        await AddAsync("", "残留的单曲.mp3");
+        await AddAsync("Thumbs", "01.jpg");
+        await StartUpAsync();
+        await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
+        Assert.Equal(["识别: Thumbs", "识别: 残留的单曲.mp3"], QueuedNames());
+        foreach (var task in Queued<SingleSourceIdentificationTask>()) await Tasks.ExecuteTaskAsync(task.TaskId, null);
+        await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(removed.Id));
+        await Tasks.SubmitTaskAsync(Identify(queued.FullPath));
+
+        async Task RecoveredAsync()
+        {
+            await UntilAsync(() => Monitor.GetStatus(Nas)!.IsRecovering);
+            await UntilAsync(() => !Monitor.GetStatus(Nas)!.IsRecovering);
+        }
+        Directory.Move(Nas, Nas + "-leftovers"); // 接上存储之后，原来放着的被盖在下面，不会收到删除的通知
+        Directory.Move(Nas + "-detached", Nas);
+        await RecoveredAsync();
+        await UntilAsync(() => QueuedNames().Contains("识别: 别的作品.mp3"));
+        await Task.Delay(9000); // 整理用的文件夹不收，看它要等好几秒
+        Assert.Equal(["识别: 上次连不上站点", "识别: 分成两碟", "识别: 别的作品.mp3", "识别: 单独加的.mp3", "识别: 已经在排队", "识别: 等的时候移除了"], QueuedNames());
+        Assert.Empty(Queued<BatchSourceIdentificationTask>());
+        while (Queued<SingleSourceIdentificationTask>() is [var next, ..]) await Tasks.ExecuteTaskAsync(next.TaskId, null);
+
+        // 站点仍然连不上的，存储再断开、恢复时不用又试一遍
+        Directory.Move(Nas, Nas + "-detached");
+        await AddAsync("", "残留的单曲.mp3");
+        await RecoveredAsync();
+        Directory.Delete(Nas, true);
+        Directory.Move(Nas + "-detached", Nas);
+        await RecoveredAsync();
+        await Task.Delay(1000);
+        Assert.Empty(QueuedNames());
+        await Monitor.StopAsync(Nas);
+    }
+
+    [Fact]
+    public async Task ScanRightAfterTheStorageIsAttached_DoesNotTakeShelvesForNewWorks()
+    {
+        // 启动时监视的是挂载点里残留的东西，排队的扫描轮到时存储刚好接上，监视还没有发现。整理用的文件夹早就在那里，不是新放进来的
+        await AddAsync("按年份整理", Path.Combine("2024", "某张专辑", "01.mp3"));
+        Directory.Move(Nas, Nas + "-detached");
+        await AddAsync("", "残留的单曲.mp3");
+        await StartUpAsync();
+        Directory.Move(Nas, Nas + "-leftovers");
+        Directory.Move(Nas + "-detached", Nas);
+        await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
+        await UntilAsync(() => Monitor.GetStatus(Nas)!.IsRecovering);
+        await UntilAsync(() => !Monitor.GetStatus(Nas)!.IsRecovering);
+        await Task.Delay(9000); // 等写入完成要好几秒
+        Assert.Equal(["识别: 别的作品.mp3"], QueuedNames());
+        await Monitor.StopAsync(Nas);
+    }
+
+    [Fact]
+    public async Task RecoveredBeforeTheScanCouldRememberIt_IsRetriedAtOnce()
+    {
+        // 扫描看的时候还看不到，记下来之前刚好恢复，监视那边已经补扫过了。这时要马上再看一遍，不能等到下一次断开
+        var album = await AddAsync("两碟专辑", Path.Combine("Disc 1", "01.mp3"));
+        var failed = await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(album) { SiteFailures = [new SiteFailure("Test", SiteProblem.Timeout)] }));
+        Assert.True(await Monitor.StartAsync(Nas, "watch", new IdentificationOptions()));
+        Monitor.RetryWhenSeen(Nas, [failed.Id]);
+        await UntilAsync(() => QueuedNames().SequenceEqual(["识别: 两碟专辑"]));
+        await Monitor.StopAsync(Nas);
+    }
+
     [Theory]
     [InlineData("silent", true)] // 一直没有答复
     [InlineData("error", true)] // 马上报错
@@ -424,6 +509,53 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         string[] expected = ["识别: 专辑", .. isNew ? ["识别: 两碟专辑"] : Array.Empty<string>(), .. when == "added" ? ["识别: 正在拷的专辑"] : Array.Empty<string>(),
             .. File.Exists(Path.Combine(Nas, "别的作品.mp3")) ? ["识别: 别的作品.mp3"] : Array.Empty<string>()];
         Assert.Equal(expected.Order(), QueuedNames());
+        await Monitor.StopAsync(Nas);
+    }
+
+    [Theory]
+    [InlineData("linux:1:2:a:b", "linux:9:2:a:b", "甲 乙", "丙", true)] // 标识一样，里面全换过也是它
+    [InlineData(null, null, "甲", "甲 乙 丙", true)] // NFS 不提供标识，断开期间放进来的比原来的多
+    [InlineData(null, null, "", "甲", true)] // 收件文件夹平时是空的
+    [InlineData("linux:1:2:a:b", "linux:1:2:c:d", "甲 乙 丙", "甲 乙 丁 戊 己 庚", true)] // 往 Samba 的文件夹里放东西，创建时间会变
+    [InlineData("linux:1:2:a:b", "linux:1:3:a:b", "甲", "甲 乙 丙", true)] // 网络盘没有固定的编号
+    [InlineData(null, null, "甲 乙", "甲 丙 丁", false)]
+    [InlineData("linux:1:2:a:b", "linux:3:4:c:d", "甲 乙 丙", "甲 乙 丙 丁", true)] // 整个库拷到了新硬盘上
+    [InlineData("linux:1:2:a:b", "linux:3:4:c:d", "甲", "甲 乙 丙", false)] // 上次是没有接上存储的挂载点，里面有一个重名的
+    [InlineData("linux:1:2:a:b", null, "甲", "甲 乙 丙", false)]
+    [InlineData("linux:1:2:a:b", "linux:3:4:c:d", "", "甲", false)] // 挂载点是空的
+    public void ReattachedFolder_IsRecognizedByItsContents(string? before, string? now, string seen, string entries, bool same) =>
+        Assert.Equal(same, FolderMonitor.IsSameFolder(before, seen.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(), now, entries.Split(' ').ToHashSet()));
+
+    [Theory]
+    [InlineData(true)] // 刚加进监视列表，还没有重新启动过。整个文件夹换到了新硬盘上
+    [InlineData(false)] // 不提供标识的网络盘，断开期间放进来的比原来的多
+    public async Task AlbumsAddedWhileTheFolderWasAway_AreTakenWithoutTheSameIdentity(bool newDisk)
+    {
+        // 媒体文件都在下一层的专辑，认不出是新放进来的就不会识别，重新扫描、重新启动也补不回来
+        if (newDisk)
+        {
+            for (var i = 1; i <= 3; i++) await AddAsync($"单碟 {i}", "01.mp3");
+            await AddAsync("原来的两碟专辑", Path.Combine("Disc 1", "01.mp3"));
+            await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas));
+        }
+        else
+        {
+            _storage.Alter = (_, found) => found with { Identity = null };
+            await StartUpAsync();
+        }
+        await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
+        if (newDisk) await UntilAsync(() => QueuedNames().Contains("识别: 原来的两碟专辑"));
+        while (Queued<SingleSourceIdentificationTask>() is [var next, ..]) await Tasks.ExecuteTaskAsync(next.TaskId, null);
+
+        var (away, other) = (Nas + "-away", Directory.CreateDirectory(Nas + "-other").FullName); // 新建的文件夹，标识不同
+        Directory.Move(Nas, away);
+        await UntilAsync(() => Monitor.GetStatus(Nas)!.IsRecovering);
+        foreach (var entry in Directory.GetFileSystemEntries(away)) Directory.Move(entry, Path.Combine(other, Path.GetFileName(entry)));
+        string[] added = newDisk ? ["新的两碟专辑"] : ["新的两碟专辑", "又一张两碟专辑"];
+        foreach (var name in added)
+            await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(other, name, "Disc 1")).FullName, "01.mp3"), "test");
+        Directory.Move(other, Nas);
+        await UntilAsync(() => QueuedNames().SequenceEqual(added.Select(name => $"识别: {name}").Order()));
         await Monitor.StopAsync(Nas);
     }
 

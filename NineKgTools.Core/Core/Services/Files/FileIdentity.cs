@@ -68,6 +68,10 @@ internal static class FileIdentity
         return ReadCreated(now) is not { } created || (modified - created).Duration() >= TimeSpan.FromSeconds(1);
     }
 
+    /// <summary>两次的标识不一样，但是说不清是不是另一个：都没有，或者编号和创建时间里有一样没有变。</summary>
+    public static bool IsUnclear(string? before, string? now) => Split(before) is { } a
+        ? Split(now) is { } b && a.System == b.System && (a.Index == b.Index || a.Created == b.Created) : Split(now) == null;
+
     /// <summary>
     /// 改了名的可能还是它。Windows 上的 FAT 和 exFAT 改名之后文件编号会变，只有创建时间不变。
     /// 别的系统上文件编号不会变，编号不同、创建时间一样的是拷出来的另一份。

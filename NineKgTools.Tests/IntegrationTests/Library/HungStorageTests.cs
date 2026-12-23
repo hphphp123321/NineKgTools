@@ -38,6 +38,9 @@ internal sealed class HungStorage : StorageProbe
 
     internal override FoundFile Inspect(string path) => Alter?.Invoke(path, base.Inspect(path)) ?? base.Inspect(path);
 
+    internal override string? Identify(string folder) =>
+        Alter == null ? base.Identify(folder) : Alter(folder, new FoundFile(PathState.Present, IsFolder: true, base.Identify(folder))).Identity;
+
     /// <summary>改写列出来的内容，模拟列到一半出错。</summary>
     public Func<MediaSource, MediaSource>? AlterListing { get; set; }
 

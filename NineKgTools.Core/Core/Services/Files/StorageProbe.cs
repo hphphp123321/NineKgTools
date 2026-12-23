@@ -125,6 +125,9 @@ public class StorageProbe
         return new FoundFile(state, isFolder, state == PathState.Present ? FileIdentity.Read(path) : null);
     }
 
+    /// <summary>文件夹自己的标识，里面空着也给。测试用它模拟换了一块存储、文件系统不提供标识。</summary>
+    internal virtual string? Identify(string folder) => FileIdentity.Read(folder);
+
     private async Task<bool> ReturnsAsync(Task call, TimeSpan limit, DateTime startedAt, Progress progress, Func<string> current)
     {
         while (limit - Stopwatch.GetElapsedTime(Volatile.Read(ref progress.At)) is var rest && rest > TimeSpan.Zero)

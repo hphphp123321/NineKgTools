@@ -79,8 +79,8 @@ public class BatchSourceIdentificationTask : IParentTask
         var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
         var monitor = scope.ServiceProvider.GetRequiredService<MonitorService>();
         var others = new List<string>();
-        var found = await FindSourcesAsync(filesService, scope.ServiceProvider.GetRequiredService<StorageProbe>(), others, cancellationToken);
-        monitor.CheckUnseen(_folderPath, others);
+        var found = await FindSourcesAsync(filesService, monitor, scope.ServiceProvider.GetRequiredService<StorageProbe>(), others, cancellationToken);
+        await monitor.CheckScannedAsync(_folderPath, found.Where(f => !f.IsUnchecked).Select(f => f.Path), others, cancellationToken);
         var renamed = monitor.FindBeingRenamed();
         found.RemoveAll(f => renamed.Contains(f.Path)); // 有了结论之后自己会接着识别
 
@@ -126,7 +126,7 @@ public class BatchSourceIdentificationTask : IParentTask
     #region 辅助方法
 
     /// <param name="others">收下不像作品的文件夹，见 <see cref="IsWorkFolder"/>。</param>
-    private async Task<List<Found>> FindSourcesAsync(FilesService filesService, StorageProbe storage, List<string> others, CancellationToken cancellationToken)
+    private async Task<List<Found>> FindSourcesAsync(FilesService filesService, MonitorService monitor, StorageProbe storage, List<string> others, CancellationToken cancellationToken)
     {
         // 排队期间网络盘可能断开了
         if (await filesService.FindFolderObstacleAsync(_folderPath, cancellationToken) is { } obstacle)
@@ -159,9 +159,10 @@ public class BatchSourceIdentificationTask : IParentTask
         }
         // 上次没识别成的，扫描的规则不收（例如用户单独加进来的、媒体文件都在下一层的专辑），也一起再试
         var known = found.Select(f => f.Path).ToHashSet(SourceDiscovery.PathComparer);
-        var failed = await filesService.FindFailedAsync(_folderPath, known, cancellationToken);
-        found.AddRange(failed.Select(path => new Found(path)));
-        others.RemoveAll(failed.Contains);
+        var (failed, unseen) = await filesService.FindFailedAsync(_folderPath, source => !known.Contains(source.FullPath), cancellationToken);
+        found.AddRange(failed.Select(source => new Found(source.FullPath)));
+        others.RemoveAll(path => failed.Any(source => source.FullPath == path));
+        if (found.Count > 0) monitor.RetryWhenSeen(_folderPath, unseen.Select(source => source.Id)); // 什么都没有找到的，恢复之后会从头扫描
         return found;
 
         void ScanLater() => filesService.ScanWhenReady(_folderPath, _options, SkipKnownUnmatched);

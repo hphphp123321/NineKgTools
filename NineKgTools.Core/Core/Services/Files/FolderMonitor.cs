@@ -23,6 +23,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private readonly List<Renaming> _renamings = []; // 按收到通知的先后，还没有处理完的
     private HashSet<string>? _seen; // 第一层里看过的。还没有列出来过时为空
     private string? _identity; // 列的时候是哪个文件夹
+    private HashSet<int> _unseen = []; // 上次没识别成，扫描时又看不到的来源
     private WatchRoot _root;
     private int _processedCount, _failedCount;
     private long _lastActivity;
@@ -55,25 +56,62 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     public bool IsIntact => _hasContent && !Status.IsRecovering && _root != default && WatchRoot.Read(FolderPath) == _root;
 
     /// <summary>
+    /// 监听着的还是现在这个文件夹。存储刚刚接上或者断开、还没有发现时为 false，这时看过哪些说的是另一个文件夹。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。
+    /// </summary>
+    public bool IsCurrent
+    {
+        get
+        {
+            try { return !_fault.Task.IsCompleted && WatchRoot.Read(FolderPath) == _root; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
+    }
+
+    /// <summary>
     /// 第一层里的这个文件夹早就看过，不是后来放进来的。分不清的也算看过。
     /// 早就在那里又不像作品的，多半是按年份、社团整理的架子。后来放进来的一般就是一部作品，媒体文件都在下一层的（分成几张碟、几季）也要收。
     /// </summary>
     public bool HasSeen(string path) { lock (_gate) return _seen?.Contains(path) != false; }
 
-    /// <summary>看过了，收下了或者决定不收。</summary>
-    public void MarkSeen(string path) { lock (_gate) _seen?.Add(path); }
+    /// <summary>看过了，收下了或者决定不收。只记第一层的。</summary>
+    public void MarkSeen(string path)
+    {
+        if (!SourceDiscovery.PathComparer.Equals(Path.GetDirectoryName(path), FolderPath)) return;
+        lock (_gate) _seen?.Add(path);
+    }
+
+    /// <summary>扫描时看不到的来源，之后看得到了要再试一次。每次扫描重新记。</summary>
+    public HashSet<int> Unseen
+    {
+        get { lock (_gate) return [.. _unseen]; }
+        set { lock (_gate) _unseen = value; }
+    }
+
+    /// <summary>已经提交了，或者已经有别的任务在处理。</summary>
+    public void MarkRetried(int source) { lock (_gate) _unseen.Remove(source); }
 
     /// <summary>
-    /// 重新监听之后和上次列出来的比较，断开期间放进来的就是没有看过的。换成了另一个文件夹的（例如上次是没有接上存储的空挂载点）分不出来。
+    /// 重新监听之后和上次列出来的比较，断开期间放进来的就是没有看过的。换成了另一个文件夹的（例如上次是没有接上存储的挂载点）分不出来。
     /// </summary>
     private void Compare(Subscription found)
     {
         lock (_gate)
         {
-            if (_seen != null && (FileIdentity.IsSame(_identity, found.Identity) || found.Entries.Overlaps(_seen))) _seen.IntersectWith(found.Entries);
+            if (_seen != null && IsSameFolder(_identity, _seen, found.Identity, found.Entries)) _seen.IntersectWith(found.Entries);
             else _seen = isNew && _seen is not { Count: > 0 } ? [] : found.Entries;
             _identity = found.Identity;
         }
+    }
+
+    /// <summary>
+    /// 标识说不清时（NFS 不提供，往 Samba 的文件夹里放东西会变），上次有的大部分还在就是同一个。个别重名的不算，没有接上存储的挂载点里可能也放着东西。
+    /// 说得清不是同一个的，也可能是把整个库拷到了新硬盘上，现在的大部分还得是上次就有的。
+    /// </summary>
+    internal static bool IsSameFolder(string? before, IReadOnlySet<string> seen, string? now, IReadOnlySet<string> entries)
+    {
+        if (FileIdentity.IsSame(before, now)) return true;
+        var kept = seen.Count(entries.Contains);
+        return (kept * 2 > seen.Count || seen.Count == 0) && (FileIdentity.IsUnclear(before, now) || kept * 2 > entries.Count);
     }
 
     /// <summary>还没有处理完的改名。</summary>
@@ -128,7 +166,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             {
                 watcher.EnableRaisingEvents = true;
                 var entries = StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(FolderPath)).ToHashSet(SourceDiscovery.PathComparer);
-                return new(watcher, root, entries, FileIdentity.Read(FolderPath));
+                return new(watcher, root, entries, storage.Identify(FolderPath));
             }
             catch
             {

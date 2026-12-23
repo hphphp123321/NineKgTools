@@ -704,18 +704,19 @@ public class FilesService
     private async Task<bool> IsThereAsync(string path, CancellationToken ct) =>
         (await _storage.ReadAsync(path, () => SourcePresence.Exists(path), ct, patient: true)).Value;
 
-    /// <summary>扫描一个文件夹时要一起再试的：里面上次没识别成、现在读得到，而扫描自己没有收的来源。</summary>
-    /// <param name="known">扫描已经收了的路径。</param>
-    internal async Task<IReadOnlyList<string>> FindFailedAsync(string folder, IReadOnlySet<string> known, CancellationToken ct)
+    /// <summary>一个监视文件夹里上次没识别成的来源。</summary>
+    /// <param name="filter">只看其中这些。</param>
+    /// <returns>Unseen 是现在看不到的，见 <see cref="MonitorService.RetryWhenSeen"/>。</returns>
+    internal async Task<(IReadOnlyList<MediaSource> Seen, IReadOnlyList<MediaSource> Unseen)> FindFailedAsync(string folder, Func<MediaSource, bool> filter, CancellationToken ct)
     {
         folder = SourceDiscovery.Normalize(folder);
         // 里面还有别的监视文件夹时，由那一个的扫描去管
         var nested = WatchedPaths().Where(other => !SourceDiscovery.PathComparer.Equals(other, folder) && SourcePresence.IsInside(folder, other)).ToArray();
-        var found = new List<string>();
+        var (seen, unseen) = (new List<MediaSource>(), new List<MediaSource>());
         foreach (var source in await _sourceService.GetFailedAsync(ct))
-            if (SourcePresence.IsInside(folder, source.FullPath) && !known.Contains(source.FullPath) &&
-                !nested.Any(other => SourcePresence.IsInside(other, source.FullPath)) && await IsThereAsync(source.FullPath, ct)) found.Add(source.FullPath);
-        return found;
+            if (SourcePresence.IsInside(folder, source.FullPath) && filter(source) && !nested.Any(other => SourcePresence.IsInside(other, source.FullPath)))
+                (await IsThereAsync(source.FullPath, ct) ? seen : unseen).Add(source);
+        return (seen, unseen);
     }
 
     /// <summary>扫描时读不到的文件夹，轮到它时再看一次是不是作品。</summary>
