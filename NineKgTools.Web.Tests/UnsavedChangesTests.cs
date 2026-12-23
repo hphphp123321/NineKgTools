@@ -398,6 +398,11 @@ public class UnsavedChangesTests : WebTest
         await Dialogs.ClickAsync("button", "继续编辑");
         Dialogs.WaitForAssertion(() => Assert.Empty(Dialogs.FindAll(".mud-dialog")));
         Assert.Equal((start, false), (Location, await editor.IsStored()));
+        // 别的页面这时保存，不会把没有写成的带进配置文件。用户可能接着就选了放弃
+        File.SetAttributes(Settings.ConfigPath, FileAttributes.Normal);
+        await Settings.SaveAsync();
+        Assert.False(await editor.IsStored());
+        await BrowserPromptAsync(true);
         (await editor.Hold())(true);
         await editor.Page.ClickAsync("button", editor.Button);
         await BrowserPromptAsync(false);

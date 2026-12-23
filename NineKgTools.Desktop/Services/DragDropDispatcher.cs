@@ -22,8 +22,8 @@ namespace NineKgTools.Desktop.Services;
 /// </summary>
 public class DragDropDispatcher
 {
-    private readonly ConfigStore _store;
     private readonly Config _config;
+    private readonly WatchFolderService _watchFolders;
     private readonly ScopedOperation<FilesService> _filesService;
     private readonly StorageProbe _storage;
 
@@ -34,10 +34,10 @@ public class DragDropDispatcher
     /// </summary>
     public event EventHandler<DropSubmittedEventArgs>? TaskSubmitted;
 
-    public DragDropDispatcher(ConfigStore store, ScopedOperation<FilesService> filesService, StorageProbe storage)
+    public DragDropDispatcher(ConfigStore store, WatchFolderService watchFolders, ScopedOperation<FilesService> filesService, StorageProbe storage)
     {
-        _store = store;
         _config = store.Current;
+        _watchFolders = watchFolders;
         _filesService = filesService;
         _storage = storage;
     }
@@ -218,12 +218,14 @@ public class DragDropDispatcher
 
     private async Task AddToWatchAsync(string path)
     {
-        // 加入 watch_folders + 触发监视任务
-        if (_config.Source is null) _config.Source = new SourceConfig();
-        if (!_config.Source.WatchFolders.Contains(path))
+        try
         {
-            _config.Source.WatchFolders = [.. _config.Source.WatchFolders, path];
-            await _store.SaveAsync();
+            path = await _watchFolders.AddAsync(path);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "保存监视文件夹失败：{Path}", path);
+            throw new MediaConflictException($"没有加入监视：{ConfigStore.NotSaved}。");
         }
         var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path));
         if (!string.IsNullOrEmpty(taskId))

@@ -418,6 +418,34 @@ public sealed class OutageTests : LibraryFixture, IDisposable
     }
 
     [Fact]
+    public async Task WatchFolderAddedBackWhileItIsBeingStopped_IsWatchedAgain()
+    {
+        // 移除之后要等里面收到的改名处理完才停下来。用户这时又加了回来，加入的一方看到原来的还在，不会再开始一次
+        Directory.CreateDirectory(Path.GetDirectoryName(Root.GetRequiredService<ConfigStore>().ConfigPath)!);
+        var watch = Root.GetRequiredService<WatchFolderService>();
+        async Task AddBackAsync()
+        {
+            await watch.AddAsync(Nas);
+            await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas));
+        }
+        await AddBackAsync();
+        var before = Monitor.GetStatus(Nas)!.TaskId;
+        var renamed = Path.Combine(Nas, "改过名.mp3");
+        _storage.Hang(renamed);
+        File.Move(Path.Combine(Nas, "别的作品.mp3"), renamed);
+        await UntilAsync(() => _storage.Waiting > 0);
+        var removing = watch.RemoveAsync(Nas);
+        await UntilAsync(() => !watch.Contains(Nas));
+        await AddBackAsync();
+        Assert.False(removing.IsCompleted);
+        Assert.Equal(before, Monitor.GetStatus(Nas)!.TaskId);
+        await removing.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.NotEqual(before, Monitor.GetStatus(Nas)?.TaskId ?? before);
+        _storage.Recover();
+        await Monitor.StopAsync(Nas);
+    }
+
+    [Fact]
     public async Task EmptyMountPointBeingWatched_StillCountsAsAnOutage()
     {
         // 网络盘卸载之后，监视的是空的挂载点。文件夹一直是同一个，但是里面从来没有过东西，不能说作品找不到了。

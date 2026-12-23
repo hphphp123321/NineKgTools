@@ -5,6 +5,7 @@ using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using Serilog;
 
 namespace NineKgTools.Desktop.ViewModels.Dialogs;
@@ -23,6 +24,7 @@ public partial class FirstRunWizardContext : ObservableObject
     private readonly ConfigStore _store;
     private readonly Config _config;
     private readonly ScopedOperation<FilesService> _filesService;
+    private readonly WatchFolderService _watchFolders;
 
     /// <summary>数据目录路径（Step1 展示 + 打开）。</summary>
     public string DataDirectory { get; }
@@ -30,11 +32,12 @@ public partial class FirstRunWizardContext : ObservableObject
     /// <summary>完成 / 跳过时触发，让 code-behind 关闭 FAContentDialog。</summary>
     public event Action? RequestClose;
 
-    public FirstRunWizardContext(ConfigStore store, ScopedOperation<FilesService> filesService, string dataDir)
+    public FirstRunWizardContext(ConfigStore store, ScopedOperation<FilesService> filesService, WatchFolderService watchFolders, string dataDir)
     {
         _store = store;
         _config = store.Current;
         _filesService = filesService;
+        _watchFolders = watchFolders;
         DataDirectory = dataDir;
 
         foreach (var f in _config.Source?.WatchFolders ?? new List<string>())
@@ -69,6 +72,12 @@ public partial class FirstRunWizardContext : ObservableObject
     public ObservableCollection<string> WatchFolders { get; } = new();
     public bool HasWatchFolders => WatchFolders.Count > 0;
 
+    /// <summary>刚才没有做成的事，显示在底部。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasError))]
+    private string? _error;
+    public bool HasError => Error != null;
+
     // ===== Step3：识别源 =====
     public bool DlsiteEnabled { get; }
     public bool SteamEnabled { get; }
@@ -80,13 +89,13 @@ public partial class FirstRunWizardContext : ObservableObject
     [RelayCommand]
     private void Prev()
     {
-        if (CanGoPrev) CurrentStep--;
+        if (CanGoPrev) (CurrentStep, Error) = (CurrentStep - 1, null);
     }
 
     [RelayCommand]
     private void Next()
     {
-        if (CanGoNext) CurrentStep++;
+        if (CanGoNext) (CurrentStep, Error) = (CurrentStep + 1, null);
     }
 
     [RelayCommand]
@@ -96,32 +105,44 @@ public partial class FirstRunWizardContext : ObservableObject
         catch (Exception ex) { Log.Warning(ex, "首次引导：打开数据目录失败"); }
     }
 
-    /// <summary>「跳过」：不再往后走，直接按完成处理。</summary>
+    /// <summary>「跳过」：不再往后走。填过的令牌写不进去也照样关闭。</summary>
     [RelayCommand]
-    private Task Skip() => FinishInternalAsync();
-
-    /// <summary>「完成」：保存 Bangumi ApiKey（若改动）后关闭。</summary>
-    [RelayCommand]
-    private Task Finish() => FinishInternalAsync();
-
-    private async Task FinishInternalAsync()
+    private async Task Skip()
     {
+        await SaveTokenAsync();
+        RequestClose?.Invoke();
+    }
+
+    /// <summary>「完成」：保存 Bangumi ApiKey（若改动）后关闭。写不进去时留在这里，可以再点一次。</summary>
+    [RelayCommand]
+    private async Task Finish()
+    {
+        if (await SaveTokenAsync()) RequestClose?.Invoke();
+    }
+
+    private async Task<bool> SaveTokenAsync()
+    {
+        Error = null;
+        var key = BangumiApiKey?.Trim() ?? "";
         try
         {
-            var key = BangumiApiKey?.Trim() ?? "";
-            if (_config.Website?.Bangumi is { } b && b.ApiKey != key)
+            await _store.UpdateAsync(config =>
             {
-                b.ApiKey = key;
+                var bangumi = config.Website.Bangumi;
+                var (token, enabled) = (bangumi.ApiKey, bangumi.Enable);
+                if (token == key) return null;
                 // 填了 key 顺手启用 Bangumi（否则填了也不生效，违反用户预期）
-                if (!string.IsNullOrEmpty(key)) b.Enable = true;
-                await _store.SaveAsync();
-            }
+                (bangumi.ApiKey, bangumi.Enable) = (key, enabled || key.Length > 0);
+                return () => (bangumi.ApiKey, bangumi.Enable) = (token, enabled);
+            });
+            return true;
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "首次引导：保存 Bangumi ApiKey 失败");
+            Error = $"没有保存访问令牌：{ConfigStore.NotSaved}，或者点“上一步”之后跳过。";
+            return false;
         }
-        RequestClose?.Invoke();
     }
 
     /// <summary>code-behind 文件夹选择回来后调用：去重 → 写 config + 落盘 → 立即提交批量识别（挂监控）。</summary>
@@ -130,21 +151,28 @@ public partial class FirstRunWizardContext : ObservableObject
         if (string.IsNullOrWhiteSpace(path)) return;
         if (WatchFolders.Contains(path)) return;
 
-        _config.Source ??= new SourceConfig();
-        if (!_config.Source.WatchFolders.Contains(path))
-            _config.Source.WatchFolders = [.. _config.Source.WatchFolders, path];
-
-        WatchFolders.Add(path);
+        Error = null;
+        try
+        {
+            path = await _watchFolders.AddAsync(path);
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "首次引导：保存监视文件夹失败 {Path}", path);
+            Error = $"没有添加：{ConfigStore.NotSaved}。";
+            return;
+        }
+        if (!WatchFolders.Contains(path)) WatchFolders.Add(path);
 
         try
         {
-            await _store.SaveAsync();
             // 与 WatchFoldersViewModel 一致：加入即扫已有 + 挂 FileSystemWatcher
             await _filesService.RunAsync(service => service.IdentifyBatchMedia(path));
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "首次引导：添加监视文件夹失败 {Path}", path);
+            Log.Warning(ex, "首次引导：没能开始扫描 {Path}", path);
+            Error = $"已经加入监视，但{(ex is MediaConflictException ? ex.Message : "没能开始扫描，之后可以在“媒体源”里重新扫描。")}";
         }
     }
 }

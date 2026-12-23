@@ -12,6 +12,9 @@ public sealed class ConfigStore
     private const string TagsFile = "tags.yaml";
     private readonly SemaphoreSlim _writer = new(1, 1);
 
+    /// <summary>写不进配置文件时给用户看的说明，前面接上什么没有做成。</summary>
+    public const string NotSaved = "没能写进配置文件，请检查配置目录能否写入，再试一次";
+
     public string ConfigPath { get; }
     public string TagsPath { get; }
     public Config Current { get; }
@@ -64,16 +67,51 @@ public sealed class ConfigStore
         await _writer.WaitAsync(ct);
         try
         {
-            var yaml = new SerializerBuilder()
-                .WithNamingConvention(UnderscoredNamingConvention.Instance)
-                .Build().Serialize(Current);
-            await WriteAsync(ConfigPath, yaml, overwrite: true, ct);
+            await WriteCurrentAsync(ct);
         }
         finally
         {
             _writer.Release();
         }
         NotifySaved();
+    }
+
+    /// <summary>
+    /// 改一处配置并立即写盘，写不进去时恢复原样再抛出。改动、写盘和恢复都在写锁内，
+    /// 别处同时保存时不会把没存成功的改动带进文件。
+    /// </summary>
+    /// <param name="change">执行改动并返回恢复用的动作。返回 null 表示没有什么要改，不写盘。</param>
+    /// <returns>是否有改动。</returns>
+    public async Task<bool> UpdateAsync(Func<Config, Action?> change, CancellationToken ct = default)
+    {
+        await _writer.WaitAsync(ct);
+        try
+        {
+            if (change(Current) is not { } undo) return false;
+            try
+            {
+                await WriteCurrentAsync(ct);
+            }
+            catch
+            {
+                undo();
+                throw;
+            }
+        }
+        finally
+        {
+            _writer.Release();
+        }
+        NotifySaved();
+        return true;
+    }
+
+    private Task WriteCurrentAsync(CancellationToken ct)
+    {
+        var yaml = new SerializerBuilder()
+            .WithNamingConvention(UnderscoredNamingConvention.Instance)
+            .Build().Serialize(Current);
+        return WriteAsync(ConfigPath, yaml, overwrite: true, ct);
     }
 
     public async Task<string> ResetAsync(CancellationToken ct = default)

@@ -176,17 +176,7 @@ public partial class Settings : ComponentBase
 
         try
         {
-            // 保存所有配置
-            Config.App = _appConfig.Copy();
-            Config.Ai = _aiConfig.Copy();
-            Config.Files = FilesForSave();
-            Config.Log = LogForSave();
-            Config.Tasks = TasksForSave();
-            Config.TagMatching = _tagMatchingConfig.Copy();
-            Config.Search = _searchConfig.Copy();
-            Config.Identification = _identificationConfig.Copy();
-
-            await SavedContent.SaveAsync([.. Tabs.Select(tab => (_saved[tab], GetContent(tab)))], () => SettingsStore.SaveAsync());
+            await WriteAsync(Tabs);
             Snackbar.Add("所有配置保存成功", Severity.Success);
         }
         catch (Exception ex)
@@ -236,38 +226,13 @@ public partial class Settings : ComponentBase
 
         try
         {
-            switch (tabName.ToLower())
+            if (tabName == "ai")
             {
-                case "app":
-                    Config.App = _appConfig.Copy();
-                    break;
-                case "log":
-                    Config.Log = LogForSave();
-                    break;
-                case "ai":
-                    await SaveAiConfigWithSyncCheck();
-                    return; // 已经在方法内处理了保存和提示
-                case "files":
-                    Config.Files = FilesForSave();
-                    break;
-                case "tasks":
-                    // 定时任务配置已移至定时任务页面，这里只保存缓存清理等配置
-                    Config.Tasks = TasksForSave();
-                    break;
-                case "tag_matching":
-                    Config.TagMatching = _tagMatchingConfig.Copy();
-                    break;
-                case "search":
-                    Config.Search = _searchConfig.Copy();
-                    break;
-                case "identification":
-                    Config.Identification = _identificationConfig.Copy();
-                    break;
-                default:
-                    throw new ArgumentException($"未知的配置标签页: {tabName}");
+                await SaveAiConfigWithSyncCheck();
+                return; // 已经在方法内处理了保存和提示
             }
 
-            await _saved[tabName].SaveAsync(GetContent(tabName), () => SettingsStore.SaveAsync());
+            await WriteAsync(tabName);
             Snackbar.Add($"{_getTabDisplayName(tabName)}保存成功", Severity.Success);
         }
         catch (Exception ex)
@@ -278,6 +243,38 @@ public partial class Settings : ComponentBase
         finally
         {
             _tabSaveProcessing = false;
+        }
+    }
+
+    /// <summary>把这几页写进配置文件。写不进去时配置恢复原样，填写的还在页面上：用户放弃之后，别的页面保存时才不会把它们带进去。</summary>
+    private Task WriteAsync(params string[] tabs) => SavedContent.SaveAsync([.. tabs.Select(tab => (_saved[tab], GetContent(tab)))],
+        () => SettingsStore.UpdateAsync(config =>
+        {
+            var undo = tabs.Select(tab => Apply(config, tab)).ToArray();
+            return () => Array.ForEach(undo, action => action());
+        }));
+
+    /// <returns>换回原来的。</returns>
+    private Action Apply(Config config, string tab)
+    {
+        return tab switch
+        {
+            "app" => Swap(config.App, _appConfig.Copy(), value => config.App = value),
+            "log" => Swap(config.Log, LogForSave(), value => config.Log = value),
+            "ai" => Swap(config.Ai, _aiConfig.Copy(), value => config.Ai = value),
+            "files" => Swap(config.Files, FilesForSave(), value => config.Files = value),
+            // 定时任务配置已移至定时任务页面，这里只保存缓存清理等配置
+            "tasks" => Swap(config.Tasks, TasksForSave(), value => config.Tasks = value),
+            "tag_matching" => Swap(config.TagMatching, _tagMatchingConfig.Copy(), value => config.TagMatching = value),
+            "search" => Swap(config.Search, _searchConfig.Copy(), value => config.Search = value),
+            "identification" => Swap(config.Identification, _identificationConfig.Copy(), value => config.Identification = value),
+            _ => throw new ArgumentException($"未知的配置标签页: {tab}")
+        };
+
+        static Action Swap<T>(T before, T now, Action<T> set)
+        {
+            set(now);
+            return () => set(before);
         }
     }
 
@@ -309,12 +306,6 @@ public partial class Settings : ComponentBase
         return tasks;
     }
 
-    private async Task SaveAiConfigAsync()
-    {
-        Config.Ai = _aiConfig.Copy();
-        await _saved["ai"].SaveAsync(GetContent("ai"), () => SettingsStore.SaveAsync());
-    }
-
     /// <summary>
     /// 保存AI配置并检测是否需要触发向量同步
     /// </summary>
@@ -335,7 +326,7 @@ public partial class Settings : ComponentBase
             var newTagVectorEnable = _aiConfig.Vector?.Tag?.Enable ?? false;
 
             // 保存配置
-            await SaveAiConfigAsync();
+            await WriteAsync("ai");
             Snackbar.Add("AI配置保存成功", Severity.Success);
 
             // 检测是否需要触发同步
@@ -661,7 +652,7 @@ public partial class Settings : ComponentBase
         try
         {
             // 仅保存AI配置用于测试，不保存全部配置
-            await SaveAiConfigAsync();
+            await WriteAsync("ai");
 
             await OpenaiService.Init();
             var resp = await OpenaiService.Chat("hello")!;

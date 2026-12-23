@@ -320,13 +320,13 @@
                                 监控文件夹列表
                             </MudText>
                             <MudChip T="string" Color="Color.Default" Size="Size.Small" Class="sources-count-chip">
-                                共 @(WatchFolders.Count) 个
+                                共 @(Watched.Count) 个
                             </MudChip>
                         </MudToolBar>
 
                         <!-- 监控文件夹列表 -->
                         <div class="sources-watch-content">
-                            @if (WatchFolders.Count == 0)
+                            @if (Watched.Count == 0)
                             {
                                 <div class="sources-empty-state">
                                     <MudIcon Icon="@Icons.Material.Filled.CreateNewFolder" Color="Color.Success" Size="Size.Large" />
@@ -349,7 +349,7 @@
                             else
                             {
                                 <MudList T="string" Dense="true" DisablePadding="true" Class="mt-1">
-                                    @foreach (var folder in WatchFolders)
+                                    @foreach (var folder in Watched)
                                     {
                                         <div class="sources-watch-item">
                                             <div class="d-flex align-center">

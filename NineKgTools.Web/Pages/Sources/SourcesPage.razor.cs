@@ -34,7 +34,7 @@ public partial class SourcesPage : ComponentBase
     private Config Config => SettingsStore.Current;
     [Inject] private ISnackbar Snackbar { get; set; }
     [Inject] private ScopedOperation<FilesService> FilesService { get; set; }
-    [Inject] private MonitorService MonitorService { get; set; }
+    [Inject] private WatchFolderService WatchFolders { get; set; } = null!;
     [Inject] private ScopedOperation<MediaService> MediaService { get; set; }
     [Inject] private ScopedOperation<SourceService> SourceService { get; set; }
     [Inject] private IDialogService DialogService { get; set; }
@@ -46,7 +46,7 @@ public partial class SourcesPage : ComponentBase
     [SupplyParameterFromQuery(Name = "add")] private bool AddOnOpen { get; set; }
 
     // 直接看当前的设置，不留副本：别的窗口可能也在增删，用旧的副本保存会把它们改的盖掉
-    private List<string> WatchFolders => Config.Source.WatchFolders;
+    private List<string> Watched => Config.Source.WatchFolders;
 
     // 文件浏览相关
     private DirectoryInfo? _currentPathInfo;
@@ -205,20 +205,16 @@ public partial class SourcesPage : ComponentBase
 
     private async Task _deleteSourceFolder(string folder)
     {
-        // 先移出列表再停止。正在等存储答复、还没有开始的监视看到它不在列表里，就不会再开始
-        Config.Source.WatchFolders = [.. WatchFolders.Where(f => f != folder)];
         try
         {
-            await MonitorService.StopAsync(folder);
+            await WatchFolders.RemoveAsync(folder);
+            Snackbar.Add("删除成功", Severity.Success);
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "停止监控文件夹失败: {Folder}", folder);
+            Log.Error(ex, "移除监控文件夹失败: {Folder}", folder);
+            Snackbar.Add($"没有删除，仍然在监控：{ConfigStore.NotSaved}。", Severity.Error);
         }
-
-        await SettingsStore.SaveAsync();
-
-        Snackbar.Add("删除成功", Severity.Success);
     }
 
     private async Task _addSourceFolder(string folder)
@@ -239,7 +235,16 @@ public partial class SourcesPage : ComponentBase
             return;
         }
 
-        Config.Source.WatchFolders = [.. WatchFolders, folder];
+        try
+        {
+            folder = await WatchFolders.AddAsync(folder);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "保存监控文件夹失败: {Folder}", folder);
+            Snackbar.Add($"没有添加监控：{ConfigStore.NotSaved}。", Severity.Error);
+            return;
+        }
 
         try
         {
@@ -264,15 +269,21 @@ public partial class SourcesPage : ComponentBase
             Log.Error(ex, "批量识别任务提交失败: {Folder}", folder);
             Snackbar.Add($"目录已添加，但批量识别任务提交失败: {ex.Message}", Severity.Warning);
         }
-
-        await SettingsStore.SaveAsync();
     }
 
     private async Task _saveConfig()
     {
         Log.Debug("保存媒体源配置项");
-        await SettingsStore.SaveAsync();
-        Snackbar.Add("保存媒体源成功", Severity.Success);
+        try
+        {
+            await SettingsStore.SaveAsync();
+            Snackbar.Add("保存媒体源成功", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "保存媒体源配置项失败");
+            Snackbar.Add($"没有保存：{ConfigStore.NotSaved}。", Severity.Error);
+        }
     }
 
     // 导航到指定路径

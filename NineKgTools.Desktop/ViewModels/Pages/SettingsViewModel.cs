@@ -6,6 +6,7 @@ using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
 using Serilog;
@@ -178,8 +179,9 @@ public partial class SettingsViewModel : PageViewModelBase
     private readonly ShellIntegrationService _shellIntegration;
     private readonly AutoStartService _autoStart;
     private readonly UpdateService _updateService;
+    private readonly WatchFolderService _watchFolders;
 
-    public SettingsViewModel(ConfigStore store, ImageCacheService imageCache, DesktopPreferences preferences,
+    public SettingsViewModel(ConfigStore store, WatchFolderService watchFolders, ImageCacheService imageCache, DesktopPreferences preferences,
         ShellIntegrationService shellIntegration, AutoStartService autoStart, UpdateService updateService, DesktopShutdown shutdown)
     {
         _delayedSave = new DelayedSave(shutdown, SaveConfigAsync);
@@ -190,6 +192,7 @@ public partial class SettingsViewModel : PageViewModelBase
         _shellIntegration = shellIntegration;
         _autoStart = autoStart;
         _updateService = updateService;
+        _watchFolders = watchFolders;
 
         IgnoredFilesEditor = new StringListEditorViewModel(
             placeholder: "如 Thumbs.db（精确文件名，回车添加）",
@@ -894,6 +897,7 @@ public partial class SettingsViewModel : PageViewModelBase
         {
             var backupPath = await _store.ResetAsync();
             LoadFromConfig();
+            await _watchFolders.ApplyAsync();
             SaveStatusText = $"已重置 · 旧配置备份至 {Path.GetFileName(backupPath)}";
             Log.Information("Settings 触发重置默认，旧配置备份至 {Path}", backupPath);
         }

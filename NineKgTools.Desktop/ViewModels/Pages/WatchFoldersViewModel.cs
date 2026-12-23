@@ -25,10 +25,10 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 /// </summary>
 public partial class WatchFoldersViewModel : PageViewModelBase
 {
-    private readonly ConfigStore _store;
     private readonly Config _config;
     private readonly ScopedOperation<FilesService> _filesService;
     private readonly MonitorService _monitorService;
+    private readonly WatchFolderService _watchFolders;
     private readonly NavigationService _navigation;
     private readonly StorageProbe _storage;
     private DispatcherTimer? _refreshTimer;
@@ -48,12 +48,12 @@ public partial class WatchFoldersViewModel : PageViewModelBase
     private string? _statusMessage;
 
     public WatchFoldersViewModel(ConfigStore store, ScopedOperation<FilesService> filesService,
-        MonitorService monitorService, NavigationService navigation, StorageProbe storage)
+        MonitorService monitorService, WatchFolderService watchFolders, NavigationService navigation, StorageProbe storage)
     {
-        _store = store;
         _config = store.Current;
         _filesService = filesService;
         _monitorService = monitorService;
+        _watchFolders = watchFolders;
         _navigation = navigation;
         _storage = storage;
     }
@@ -157,9 +157,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
 
     private async Task AddPathInternalAsync(string path)
     {
-        if (_config.Source is null) _config.Source = new SourceConfig();
-
-        if (_config.Source.WatchFolders.Contains(path))
+        if (_watchFolders.Contains(path))
         {
             StatusMessage = "该路径已在监视列表中";
             return;
@@ -167,8 +165,17 @@ public partial class WatchFoldersViewModel : PageViewModelBase
 
         try
         {
-            _config.Source.WatchFolders = [.. _config.Source.WatchFolders, path]; // 后台可能正在读，不能改原来的列表
-            await _store.SaveAsync();
+            path = await _watchFolders.AddAsync(path);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "保存监视文件夹失败：{Path}", path);
+            StatusMessage = $"没有加入监视：{ConfigStore.NotSaved}";
+            return;
+        }
+
+        try
+        {
             Folders.Add(new WatchFolderItemViewModel(path));
             ShowEmpty = false;
 
@@ -178,8 +185,8 @@ public partial class WatchFoldersViewModel : PageViewModelBase
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "添加监视文件夹失败：{Path}", path);
-            StatusMessage = ex is MediaConflictException ? $"已加入监视，但{ex.Message}" : "添加失败，请稍后重试";
+            Log.Error(ex, "加入监视之后没能开始扫描：{Path}", path);
+            StatusMessage = $"已加入监视，但{(ex is MediaConflictException ? ex.Message : "没能开始扫描，请稍后点“重新扫描”")}";
         }
         RefreshStatesOnly();
     }
@@ -199,10 +206,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
 
         try
         {
-            // 先移出列表再停止。正在等存储答复、还没有开始的监视看到它不在列表里，就不会再开始
-            if (_config.Source is { } source) source.WatchFolders = [.. source.WatchFolders.Where(p => p != item.Path)];
-            await _monitorService.StopAsync(item.Path);
-            if (_config.Source is not null) await _store.SaveAsync();
+            await _watchFolders.RemoveAsync(item.Path);
             Folders.Remove(item);
             ShowEmpty = Folders.Count == 0;
             StatusMessage = "已移除";
@@ -210,7 +214,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "移除监视失败：{Path}", item.Path);
-            StatusMessage = "移除失败，请稍后重试";
+            StatusMessage = $"没有移除，仍然在监视：{ConfigStore.NotSaved}";
         }
     }
 

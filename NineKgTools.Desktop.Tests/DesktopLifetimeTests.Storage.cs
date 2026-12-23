@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using Microsoft.EntityFrameworkCore;
@@ -15,6 +16,7 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
+using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Dialogs;
 using NineKgTools.Desktop.ViewModels.Pages;
@@ -229,6 +231,115 @@ public partial class DesktopLifetimeTests
             services.AddSingleton<StorageProbe>(storage);
         });
     }
+
+    /// <summary>配置文件写不进去时，页面、实际的监视和配置文件都保持原样，修好之后原样再来一次就行。</summary>
+    [Fact]
+    public Task WatchFolderChangeThatCannotBeWritten_ChangesNothing() =>
+        RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var (store, monitors, tasks) = (root.GetRequiredService<ConfigStore>(), root.GetRequiredService<MonitorService>(), root.GetRequiredService<TaskMetadataStore>());
+            Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
+            var (first, second) = (Directory.CreateDirectory(Path.Combine(folder, "第一个")).FullName, Directory.CreateDirectory(Path.Combine(folder, "第二个")).FullName);
+            var page = root.GetRequiredService<WatchFoldersViewModel>();
+            var window = new Window { Width = 1140, Height = 840 };
+            void Check(params string[] expected)
+            {
+                Assert.Equal(expected, page.Folders.Select(f => f.Path));
+                Assert.Equal(expected, store.Current.Source.WatchFolders);
+                Assert.Equal(expected.Order(), monitors.GetStatuses().Select(s => s.FolderPath).Order());
+                Assert.Equal(expected, new[] { first, second }.Where(File.ReadAllText(store.ConfigPath).Contains));
+            }
+            async Task AddAsync(string path)
+            {
+                Picker.Install(window, path);
+                await page.AddFolderCommand.ExecuteAsync(null).WaitAsync(ct);
+            }
+            async Task RemoveAsync(string path)
+            {
+                var removing = page.RemoveCommand.ExecuteAsync(page.Folders.Single(f => f.Path == path));
+                var (asking, _) = await WaitForAsync<NineKgConfirmDialog>(window, removing, ct);
+                PressPrimary(asking);
+                await removing.WaitAsync(ct);
+                await WaitUntilAsync(() => !window.GetVisualDescendants().Contains(asking), ct);
+            }
+            await page.OnEnterAsync();
+            try
+            {
+                await WithActiveWindowAsync(window, async () =>
+                {
+                    await AddAsync(first);
+                    Check(first);
+
+                    File.SetAttributes(store.ConfigPath, FileAttributes.ReadOnly);
+                    await AddAsync(second);
+                    Assert.Equal("没有加入监视：没能写进配置文件，请检查配置目录能否写入，再试一次", page.StatusMessage);
+                    Check(first);
+                    await RemoveAsync(first);
+                    Assert.Equal("没有移除，仍然在监视：没能写进配置文件，请检查配置目录能否写入，再试一次", page.StatusMessage);
+                    Check(first);
+                    // 拖进来加入监视的也一样
+                    var dropping = root.GetRequiredService<DragDropDispatcher>().HandleDropAsync([second]);
+                    var (choosing, choice) = await WaitForAsync<DragDropFolderActionDialog>(window, dropping, ct);
+                    choice.GetVisualDescendants().OfType<Button>().First(b => b.Classes.Contains("action-card")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    await WaitUntilAsync(() => !window.GetVisualDescendants().Contains(choosing), ct);
+                    var (telling, notice) = await WaitForAsync<NineKgConfirmDialog>(window, dropping, ct);
+                    Assert.Equal("没有加入监视：没能写进配置文件，请检查配置目录能否写入，再试一次。", ((NineKgConfirmDialogContext)notice.DataContext!).Message);
+                    telling.Hide();
+                    await dropping.WaitAsync(ct);
+                    Check(first);
+                    // 没有移除成的仍然收得到新放进去的
+                    await File.WriteAllTextAsync(Path.Combine(first, "新放进去的.mp3"), "test", ct);
+                    using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                        while (!tasks.GetActiveTaskIds().Any(id => tasks.Find(id)!.Task.TaskName == "识别: 新放进去的.mp3")) await Task.Delay(50, stop.Token);
+
+                    // 修好之后，别的设置保存时不会带上刚才没有做成的
+                    File.SetAttributes(store.ConfigPath, FileAttributes.Normal);
+                    await store.SaveAsync(ct);
+                    Check(first);
+                    await AddAsync(second);
+                    Check(first, second);
+                    await RemoveAsync(first);
+                    Check(second);
+                });
+            }
+            finally
+            {
+                await page.OnLeaveAsync();
+                await monitors.DisposeAsync();
+            }
+        });
+
+    /// <summary>首次引导里没能保存的要留在这里说明，不能关掉之后就没有了。</summary>
+    [Fact]
+    public Task FirstRunChoicesThatCannotBeWritten_AreExplained() =>
+        RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var (store, monitors) = (root.GetRequiredService<ConfigStore>(), root.GetRequiredService<MonitorService>());
+            Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
+            await store.SaveAsync(ct);
+            var media = Directory.CreateDirectory(Path.Combine(folder, "作品")).FullName;
+            var wizard = new FirstRunWizardContext(store, root.GetRequiredService<ScopedOperation<FilesService>>(), root.GetRequiredService<WatchFolderService>(), folder);
+            var closed = 0;
+            wizard.RequestClose += () => closed++;
+            wizard.BangumiApiKey = "虚构的令牌";
+            File.SetAttributes(store.ConfigPath, FileAttributes.ReadOnly);
+            await wizard.TryAddWatchFolderAsync(media);
+            Assert.StartsWith("没有添加：没能写进配置文件", wizard.Error);
+            Assert.Equal((0, 0, 0), (wizard.WatchFolders.Count, store.Current.Source.WatchFolders.Count, monitors.GetStatuses().Count));
+            await wizard.FinishCommand.ExecuteAsync(null);
+            Assert.StartsWith("没有保存访问令牌：没能写进配置文件", wizard.Error);
+            Assert.Equal((0, "", false), (closed, store.Current.Website.Bangumi.ApiKey ?? "", store.Current.Website.Bangumi.Enable));
+
+            File.SetAttributes(store.ConfigPath, FileAttributes.Normal);
+            await wizard.TryAddWatchFolderAsync(media);
+            Assert.Equal([media], wizard.WatchFolders);
+            Assert.Single(monitors.GetStatuses());
+            await wizard.FinishCommand.ExecuteAsync(null);
+            Assert.Equal((1, null), (closed, wizard.Error));
+            var saved = await File.ReadAllTextAsync(store.ConfigPath, ct);
+            Assert.All(new[] { media, "虚构的令牌" }, text => Assert.Contains(text, saved));
+            await monitors.DisposeAsync();
+        });
 
     [Fact]
     public Task PendingSizes_AreShownForTheOthersWhileOneStorageIsSilent()

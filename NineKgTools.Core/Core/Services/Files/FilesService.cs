@@ -11,7 +11,6 @@ using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
-using NineKgTools.Core.Services.Tasks.MonitorTasks;
 using NineKgTools.Core.Services.Websites;
 using Hangfire;
 using Serilog;
@@ -24,6 +23,7 @@ namespace NineKgTools.Core.Services.Files;
 public class FilesService
 {
     private readonly Config _config;
+    private readonly WatchFolderService _watchFolders;
     private readonly MonitorService _monitorService;
     private readonly SourceService _sourceService;
     private readonly WebsiteService _websiteService;
@@ -38,7 +38,7 @@ public class FilesService
         WebsiteService websiteService, MediaService mediaService,
         UnifiedTaskService taskService,
         IServiceScopeFactory serviceScopeFactory,
-        MonitorService monitorService, StorageProbe storage, SourceDiscovery discovery)
+        WatchFolderService watchFolders, MonitorService monitorService, StorageProbe storage, SourceDiscovery discovery)
     {
         _storage = storage;
         _discovery = discovery;
@@ -48,6 +48,7 @@ public class FilesService
         _mediaService = mediaService;
         _config = config;
         _serviceScopeFactory = serviceScopeFactory;
+        _watchFolders = watchFolders;
         _monitorService = monitorService;
     }
 
@@ -69,8 +70,8 @@ public class FilesService
         Log.Information("开始解析文件夹: {DirectoryPath}", directoryPath);
         var requestedAt = _discovery.Now; // 先记下时刻，再去看磁盘
         // 先开始监视再扫描，扫描期间放进去的文件不会漏掉。两边碰到同一个文件时只识别一次
-        startMonitoring &= IsWatched(directoryPath);
-        if (startMonitoring) await StartMonitoringAsync(directoryPath, options, isNew: !automatic);
+        startMonitoring &= _watchFolders.Contains(directoryPath);
+        if (startMonitoring) await _watchFolders.StartAsync(directoryPath, options, isNew: !automatic);
         if (await FindFolderObstacleAsync(directoryPath) is { } obstacle)
         {
             if (!startMonitoring) throw new MediaConflictException($"没有开始扫描：{obstacle}。");
@@ -97,21 +98,6 @@ public class FilesService
         Log.Information("文件夹处理任务已提交: {Path}, TaskId: {TaskId}, JobId: {JobId}", directoryPath, task.TaskId, jobId);
 
         return task.TaskId;
-    }
-
-    /// <summary>开始监视列表里的一个文件夹，等到已经在监听时返回。现在读不到的也登记，恢复后自动开始并补扫。</summary>
-    private async Task StartMonitoringAsync(string folder, IdentificationOptions? options, bool isNew)
-    {
-        if (_monitorService.GetStatus(folder) is not null) return;
-        try
-        {
-            await _taskService.ExecuteTaskImmediatelyAsync(new FolderMonitorTask(_serviceScopeFactory, folder,
-                options ?? _config.Identification.ToIdentificationOptions()) { IsWanted = () => IsWatched(folder), IsNew = isNew });
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "开始监视文件夹失败: {Folder}", folder);
-        }
     }
 
     /// <summary>
@@ -665,7 +651,7 @@ public class FilesService
     /// <param name="afterRecovery">扫描进行过，只是什么都没有找到。文件夹断开再恢复之后才补。</param>
     internal void ScanWhenReady(string folder, IdentificationOptions? options, bool automatic, bool afterRecovery = false)
     {
-        if (!IsWatched(folder)) return; // 单次扫描的，或者用户已经移除的，没有谁会去补
+        if (!_watchFolders.Contains(folder)) return; // 单次扫描的，或者用户已经移除的，没有谁会去补
         _monitorService.ScanWhenReady(folder, files => files.IdentifyBatchMediaAsync(folder, options, 0, startMonitoring: false, automatic), afterRecovery);
     }
 
@@ -697,9 +683,7 @@ public class FilesService
         }
     }
 
-    private string[] WatchedPaths() => _config.Source.WatchFolders.Where(folder => !string.IsNullOrWhiteSpace(folder)).Select(SourceDiscovery.Normalize).ToArray();
-
-    private bool IsWatched(string folder) => WatchedPaths().Contains(SourceDiscovery.Normalize(folder), SourceDiscovery.PathComparer);
+    private string[] WatchedPaths() => _watchFolders.Paths.Select(SourceDiscovery.Normalize).ToArray();
 
     private async Task<bool> IsThereAsync(string path, CancellationToken ct) =>
         (await _storage.ReadAsync(path, () => SourcePresence.Exists(path), ct, patient: true)).Value;

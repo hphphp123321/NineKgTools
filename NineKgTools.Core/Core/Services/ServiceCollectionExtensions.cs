@@ -44,6 +44,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ScheduledTaskCatalog>();
         services.AddSingleton<SourceDiscovery>();
         services.AddSingleton<MonitorService>();  // 添加文件夹监控服务
+        services.AddSingleton<WatchFolderService>();
         services.AddScoped<HttpService>();
         
         // 添加缓存服务
