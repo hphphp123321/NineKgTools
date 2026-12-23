@@ -11,8 +11,11 @@ namespace NineKgTools.Core.Models.Media.Source;
 /// <param name="Files">每种类型的文件各有几个。</param>
 public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, int> Files)
 {
-    /// <summary>最大的那个文件，路径相对来源，来源就是单个文件时为空。之后用它分辨是不是换了内容。</summary>
-    internal (string Path, long Size, DateTime Modified)? Largest { get; private init; }
+    /// <summary>
+    /// 最能代表这部作品的文件，之后用它分辨是不是换了内容：决定分类的那种文件里最大的一个，封面和扫描图不算。
+    /// 游戏看全部文件里最大的，各个游戏的启动程序可能一模一样。
+    /// </summary>
+    internal MainFile? Main { get; init; }
 
     /// <summary>列到一半出错，只看到一部分文件。多半是存储在这时断开了。</summary>
     public bool IsPartial { get; internal init; }
@@ -36,21 +39,25 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         catch (IOException) { return file; }
     }
 
+    internal static IEnumerable<FileInfo> List(string folder) => new DirectoryInfo(folder).EnumerateFiles("*", Everything);
+
     public static SourceContent Read(string path, bool isFolder)
     {
         var files = new Dictionary<TopCategory, int>();
         var size = 0L;
-        (string, long Size, DateTime)? largest = null;
+        MainFile? largest = null;
+        var largestOf = new Dictionary<TopCategory, MainFile>();
         try
         {
-            foreach (var entry in isFolder ? new DirectoryInfo(path).EnumerateFiles("*", Everything) : [new FileInfo(path)])
+            foreach (var entry in isFolder ? List(path) : [new FileInfo(path)])
             {
                 if (!entry.Exists) continue;
                 var (kind, file) = (MediaSourceExtensions.GetMediaTopCategory(entry.Name), Follow(entry));
                 files[kind] = files.GetValueOrDefault(kind) + 1;
                 size += file.Length;
-                if (largest is not { } known || file.Length > known.Size)
-                    largest = (isFolder ? Path.GetRelativePath(path, entry.FullName) : "", file.Length, file.LastWriteTimeUtc);
+                if (largestOf.GetValueOrDefault(kind) is { } known && file.Length <= known.Size) continue;
+                var found = largestOf[kind] = new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", file.Length, file.LastWriteTimeUtc);
+                if (largest == null || found.Size > largest.Size) largest = found;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -58,6 +65,11 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
             Log.Warning(ex, "没能读全来源的内容：{Path}", path);
             return new SourceContent(0, files) { IsPartial = true };
         }
-        return new SourceContent(size, files) { Largest = largest };
+        var content = new SourceContent(size, files);
+        return content with { Main = content.Category is TopCategory.Game or TopCategory.Unknown ? largest : largestOf[content.Category] };
     }
 }
+
+/// <param name="Path">相对来源的路径，来源就是单个文件时为空。</param>
+/// <param name="Identity">见 <see cref="Services.Files.FileIdentity"/>。只有文件夹里的才记，来源自己的另外有。</param>
+internal sealed record MainFile(string Path, long Size, DateTime Modified, string? Identity = null);

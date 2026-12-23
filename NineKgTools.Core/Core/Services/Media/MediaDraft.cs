@@ -40,10 +40,16 @@ public sealed class MediaDraft
 
     /// <summary>文件在识别之后换过，因此没有入库时的说明。用户核对之后可以认定还是这部作品。</summary>
     internal string? ReplacedNotice { get; private set; }
-    internal void ReportReplaced(string notice) => ReplacedNotice = notice;
+    private string? _replacement;
 
-    /// <summary>用户看过说明，确认现在的文件还是这部作品。</summary>
-    internal void AcceptFile() => (ReplacedNotice, _source.FileKey) = (null, null);
+    /// <param name="found">说明时这个位置上是哪个文件，见 <see cref="Files.SeenFile"/>。</param>
+    internal void ReportReplaced(string notice, string? found) => (ReplacedNotice, _replacement) = (notice, found);
+
+    /// <summary>用户看过说明，确认现在的文件还是这部作品。只对这一次入库有效，没有成功的话还要核对的仍然是同一个文件。</summary>
+    internal bool IsFileAccepted { get; set; }
+
+    /// <summary>用户核对过的是哪个文件。没有核对过时为空。</summary>
+    internal string? AcceptedFile => IsFileAccepted ? _replacement : null;
 
     public string? OriginalTitle => _source.Revision?.Title;
     public string? SuggestedTitle { get; private set; }
@@ -90,6 +96,7 @@ public sealed class MediaDraft
 
     internal void Accept(MediaSource source, int mediaId = 0)
     {
+        (ReplacedNotice, _replacement) = (null, null);
         _source = source.Copy();
         Preview.Source = source.Copy();
         Preview.Id = mediaId;

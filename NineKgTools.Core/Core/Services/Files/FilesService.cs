@@ -380,7 +380,7 @@ public class FilesService
         string? movedFrom;
         try
         {
-            (saved, movedFrom) = await writer.ImportAsync(draft.PrepareImport(), draft.Origin, draft.IsSeparateFrom, cancellationToken);
+            (saved, movedFrom) = await writer.ImportAsync(draft.PrepareImport(), draft.Origin, draft.IsSeparateFrom, draft.AcceptedFile, cancellationToken);
         }
         catch (MediaConflictException ex) when (ex.Existing is { } existing)
         {
@@ -389,7 +389,7 @@ public class FilesService
         }
         catch (MediaConflictException ex) when (ex.IsFileReplaced)
         {
-            draft.ReportReplaced(ex.Message);
+            draft.ReportReplaced(ex.Message, ex.FoundFile);
             throw;
         }
         if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
@@ -402,9 +402,7 @@ public class FilesService
     {
         cancellationToken.ThrowIfCancellationRequested();
         // 没有经过识别的（例如手动填写的），以现在的文件为准。
-        if (draft.Source is { FileKey: null } unseen)
-            draft.Remember((await _storage.ListAsync(unseen.FullPath, () => _storage.Inspect(unseen.FullPath) is { State: PathState.Present } file
-                ? SeenFile.Describe(file.Identity, SourceContent.Read(unseen.FullPath, file.IsFolder)) : null, cancellationToken)).Value);
+        if (draft.Source is { FileKey: null } unseen) draft.Remember(await _storage.SeeAsync(unseen.FullPath, cancellationToken));
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var pending = scope.ServiceProvider.GetRequiredService<PendingIdentificationService>();
         var saved = await pending.SaveCandidateAsync(draft, cancellationToken);

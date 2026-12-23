@@ -153,7 +153,7 @@ public sealed class DraftReview
         try
         {
             Work.Title = Title.Trim();
-            if (Draft.ReplacedNotice != null) Draft.AcceptFile();
+            Draft.IsFileAccepted = Draft.ReplacedNotice != null;
             await commit(Draft);
             return true;
         }
@@ -167,10 +167,13 @@ public sealed class DraftReview
             // 同名作品的情况单独展示，这里不重复一遍。
             Error = Conflict != null ? "没有入库：库里已有同名作品，请看下面的说明。"
                 : ex is MediaConflictException ? ex.Message : "没有入库成功，请稍后重试。";
+            // 因为别的原因没有成功，文件换过这件事还在，按钮上写的仍然是“还是这部作品”
+            if (Draft.ReplacedNotice is { } notice && notice != ex.Message) Error += notice;
             return false;
         }
         finally
         {
+            Draft.IsFileAccepted = false;
             IsSaving = false;
             Changed?.Invoke();
         }

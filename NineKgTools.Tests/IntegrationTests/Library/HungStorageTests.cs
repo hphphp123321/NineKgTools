@@ -358,6 +358,155 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         Assert.Equal([album], await PathsAsync());
     }
 
+    [Theory]
+    // 识别出来的那张专辑已经不在里面了
+    [InlineData("only the cover is left", "文件夹里的“01.mp3”在识别之后不见了，没有入库。请核对还是不是这部作品。")]
+    [InlineData("another track", "文件夹里的“01.mp3”在识别之后不见了，没有入库。请核对还是不是这部作品。")]
+    [InlineData("another track with the same name", "文件夹里的“01.mp3”在识别之后换过，没有入库。请核对还是不是这部作品。")]
+    // 还是那张专辑
+    [InlineData("cover added", null)]
+    [InlineData("tags edited", null)]
+    [InlineData("renamed", null)]
+    [InlineData("renamed and tags edited", null)]
+    [InlineData("moved into a subfolder", null)]
+    [InlineData("gone and back", null)]
+    public async Task FolderWithOtherContent_IsNotImportedAsTheOldWork(string change, string? reason)
+    {
+        // 文件夹自己一直没有动过，只是里面的内容变了。封面比音轨还大，不能拿它当作代表。
+        var album = Directory.CreateDirectory(Path.Combine(Folder, "专辑")).FullName;
+        var (track, cover, away) = (Path.Combine(album, "01.mp3"), Path.Combine(album, "cover.jpg"), Path.Combine(Folder, "移走的.mp3"));
+        await File.WriteAllTextAsync(track, "第一张专辑");
+        await File.WriteAllTextAsync(cover, new string('封', 100));
+        var next = Source("普通.mp3").FullPath;
+        var drafts = new[] { await StageAsync(album, "专辑", Page), await StageAsync(next, "另一部", new("https://works.example/item/2")) };
+        switch (change)
+        {
+            case "only the cover is left": File.Move(track, away); break;
+            case "another track":
+                File.Move(track, away);
+                await File.WriteAllTextAsync(Path.Combine(album, "B.mp3"), "完全不同的另一张专辑");
+                break;
+            case "another track with the same name":
+                File.Move(track, away);
+                await File.WriteAllTextAsync(track, "完全不同的另一张专辑");
+                _storage.Alter = (at, found) => at == track ? found with { Identity = Change(found.Identity!, created: true) } : found;
+                break;
+            case "cover added": await File.WriteAllTextAsync(Path.Combine(album, "back.jpg"), new string('底', 500)); break;
+            case "tags edited": await File.AppendAllTextAsync(track, "，补上了标签"); break;
+            case "renamed": File.Move(track, Path.Combine(album, "01 第一首.mp3")); break;
+            case "renamed and tags edited":
+                File.Move(track, Path.Combine(album, "01 第一首.mp3"));
+                await File.AppendAllTextAsync(Path.Combine(album, "01 第一首.mp3"), "，补上了标签");
+                break;
+            case "moved into a subfolder": File.Move(track, Path.Combine(Directory.CreateDirectory(Path.Combine(album, "Disc 1")).FullName, "01.mp3")); break;
+            case "gone and back":
+                File.Move(track, away);
+                File.Move(away, track);
+                break;
+        }
+
+        var result = await Batch.ApproveAsync(drafts);
+        Assert.Equal([reason == null, true], result.Items.Select(i => i.Success)); // 后面的照常入库
+        if (reason != null) Assert.Equal(reason, result.Items[0].Message);
+        Assert.Equal(reason == null ? [album, next] : [next], await PathsAsync());
+        Assert.Equal(reason == null ? [] : ["专辑"], (await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts.Select(d => d.Preview.Title));
+        if (reason == null) return;
+
+        // 把原来的放回去就能入库
+        File.Delete(track);
+        File.Move(away, track);
+        _storage.Alter = null;
+        Assert.Equal(1, (await Batch.ApproveAsync((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts)).Succeeded);
+    }
+
+    [Theory]
+    [InlineData(false)] // 里面单独挂载的存储断开了，挂载点是空的
+    [InlineData(true)] // 文件系统不提供标识，例如有的网络盘
+    public async Task FolderWhoseMainFileCannotBeFound_SaysWhetherItIsAnOutage(bool withoutIds)
+    {
+        if (withoutIds) _storage.Alter = (_, found) => found with { Identity = null };
+        var album = Directory.CreateDirectory(Path.Combine(Folder, "专辑")).FullName;
+        var disc = Directory.CreateDirectory(Path.Combine(album, "Disc 1")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(disc, "01.mp3"), "第一张专辑");
+        await File.WriteAllTextAsync(Path.Combine(album, "cover.jpg"), "封面");
+        var draft = await StageAsync(album, "专辑", Page);
+        Directory.Move(disc, Path.Combine(Folder, "拆下来的"));
+        if (!withoutIds) Directory.CreateDirectory(disc);
+        Assert.StartsWith(withoutIds ? $"文件夹里的“{Path.Combine("Disc 1", "01.mp3")}”在识别之后不见了" : "暂时读不到要入库的文件",
+            Assert.Single((await Batch.ApproveAsync([draft])).Items).Message);
+        Assert.Empty(await PathsAsync());
+    }
+
+    [Theory]
+    [InlineData("checked", true)] // 没有再变过
+    [InlineData("changed again", true)] // 说明显示出来之后、用户点下去之前又换了一个
+    [InlineData("disconnected", true)] // 点下去时存储断开，恢复之后还是那个文件
+    [InlineData("disconnected and changed", true)] // 断开期间又换了一个
+    [InlineData("checked", false)]
+    [InlineData("changed again", false)]
+    [InlineData("disconnected and changed", false)]
+    public async Task Acceptance_IsOnlyForTheFileTheUserLookedAt(string kind, bool folder)
+    {
+        var path = folder ? Path.Combine(Nas, "专辑") : Path.Combine(Nas, "作品.mp3");
+        async Task PutAsync(string content)
+        {
+            if (folder) Directory.CreateDirectory(path);
+            var file = folder ? Path.Combine(path, $"{content}.mp3") : path;
+            foreach (var old in folder ? Directory.GetFiles(path) : [path]) File.Delete(old);
+            await File.WriteAllTextAsync(file, new string('歌', content[0] - 'A' + 1));
+        }
+        await PutAsync("A");
+        var draft = await StageAsync(path, "作品", Page);
+        await PutAsync("B");
+        _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Change(identity, created: true) } : found;
+        Assert.False(Assert.Single((await Batch.ApproveAsync([draft])).Items).Success);
+        var review = new DraftReview(draft, Use<FilesService>(), Use<MediaService>(), Use<SourceService>());
+        var notice = review.Error!;
+        Assert.Contains("请核对还是不是这部作品", notice);
+        Task<bool> AcceptAsync() => review.ImportAsync(d => Use<FilesService>().RunAsync(s => s.CommitAsync(d))).WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.Delay(1100);
+
+        if (kind.StartsWith("disconnected"))
+        {
+            _storage.Hang(Nas);
+            Assert.False(await AcceptAsync());
+            Assert.Equal("这个作品所在的存储没有答复，没有入库。请恢复连接后重试。" + notice, review.Error); // 要核对的事还在
+            Assert.Equal(("还是这部作品，入库", true), (review.ImportText, review.CanImport));
+            _storage.Recover();
+        }
+        if (kind.Contains("changed"))
+        {
+            await PutAsync("C");
+            Assert.False(await AcceptAsync());
+            Assert.Equal("你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。", review.Error);
+            Assert.Empty(await PathsAsync());
+            Assert.Single((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts); // 候选还在
+            Assert.False(await AcceptAsync()); // 说明刚换掉，紧接着的一下不算看过
+            await Task.Delay(1100);
+        }
+        Assert.True(await AcceptAsync(), review.Error);
+        Assert.Equal([path], await PathsAsync());
+    }
+
+    [Fact]
+    public async Task UnidentifiedFileReplacedAndScannedAgain_FollowsTheRename()
+    {
+        // 没有识别成的来源换了一个文件，又识别过一次。记着的应该是新的那个，改名时才不会当成换过。
+        var path = Path.Combine(Nas, "作品.mp3");
+        await File.WriteAllTextAsync(path, "第一个");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        Task IdentifyAsync() => Tasks.ExecuteTaskImmediatelyAsync(new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), path, new IdentificationOptions()));
+        await IdentifyAsync();
+        File.Delete(path);
+        await File.WriteAllTextAsync(path, "换成了第二个文件");
+        _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Change(identity, created: true) } : found;
+        await IdentifyAsync();
+        var renamed = Path.Combine(Nas, "改过名.mp3");
+        File.Move(path, renamed);
+        Assert.Equal(SourceState.Unidentified, await Use<SourceService>().RunAsync(s => s.MoveAsync(path, renamed, default)));
+        Assert.Equal(renamed, await Database.RunAsync(db => db.MediaSources.Select(s => s.FullPath).SingleAsync()));
+    }
+
     [Fact]
     public async Task ReplacedFile_CanBeAcceptedAfterReadingTheNotice()
     {
@@ -733,10 +882,10 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         var track = Path.Combine(folder, "01.mp3");
         await File.WriteAllTextAsync(track, "test");
         var draft = await StageAsync(folder, "专辑", Page);
-        File.Delete(track);
+        File.Move(track, Path.Combine(Folder, "01.mp3"));
         Assert.Contains("暂时读不到要入库的文件", Assert.Single((await Batch.ApproveAsync([draft])).Items).Message);
         Assert.Empty(await PathsAsync());
-        await File.WriteAllTextAsync(track, "test");
+        File.Move(Path.Combine(Folder, "01.mp3"), track);
         Assert.Equal(1, (await Batch.ApproveAsync([draft])).Succeeded);
     }
 

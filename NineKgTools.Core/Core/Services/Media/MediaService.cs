@@ -194,15 +194,16 @@ public partial class MediaService
     /// <param name="media"></param>
     /// <returns></returns>
     public async Task<MediaBase?> AddOrUpdateMediaAsync(MediaBase media) =>
-        (await ImportAsync(media, ImportOrigin.Unknown, _ => false, CancellationToken.None)).Media;
+        (await ImportAsync(media, ImportOrigin.Unknown, _ => false, null, CancellationToken.None)).Media;
 
     /// <param name="Media">写入后的媒体。</param>
     /// <param name="MovedFrom">不为空时没有新建记录：库里已有的同一作品从这个旧路径跟随到了新路径。</param>
     internal sealed record ImportResult(MediaBase Media, string? MovedFrom);
 
     /// <param name="isSeparate">用户是不是明确要和库里的这一部分开，另存一份。</param>
+    /// <param name="acceptedFile">文件在识别之后换过，用户核对过现在的这个还是这部作品。只认他核对的那个，之后又变了就要重新核对。</param>
     internal async Task<ImportResult> ImportAsync(MediaBase media, ImportOrigin origin, Func<int, bool> isSeparate,
-        CancellationToken cancellationToken)
+        string? acceptedFile, CancellationToken cancellationToken)
     {
         MediaBase saved;
         string? movedFrom = null;
@@ -214,14 +215,30 @@ public partial class MediaService
         // 已入库的作品只补资料，不用文件，存储没接上时也可以更新。
         if (source.Revision?.MediaId == null)
         {
-            var (file, isReplaced) = await ReadFileAsync(source, () =>
+            var (file, replacement) = await ReadFileAsync(source, () =>
             {
                 var found = _storage.Inspect(source.FullPath);
-                return (found, SeenFile.IsReplaced(source.FileKey, found.Identity, source.FullPath));
-            }, cancellationToken);
+                if (found.State != PathState.Present || found.IsFolder != source.IsFolder) return (found, null);
+                try
+                {
+                    var change = SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect);
+                    return (found, change != null && acceptedFile != null && SeenFile.IsUnchanged(acceptedFile, source.FullPath) ? null : change);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log.Warning(ex, "没能核对要入库的内容: {Path}", source.FullPath);
+                    return (found with { State = PathState.Unknown }, null);
+                }
+            }, cancellationToken, list: true);
             EnsureFound(source, file);
-            if (isReplaced)
-                throw new MediaConflictException($"这个位置的{Kind(file.IsFolder)}在识别之后换过，没有入库。请核对还是不是这部作品。") { IsFileReplaced = true };
+            if (replacement != null)
+            {
+                // 记下现在是哪个文件，用户看到说明之后核对的就是它。这时又读不到了，等能读到再说。
+                var found = await _storage.SeeAsync(source.FullPath, cancellationToken);
+                if (found == null) EnsureFound(source, file with { State = PathState.Unknown });
+                throw new MediaConflictException(acceptedFile == null ? $"{replacement}，没有入库。请核对还是不是这部作品。"
+                    : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。") { IsFileReplaced = true, FoundFile = found };
+            }
             fileKey = file.Identity;
             movedCandidate = await FindMovedCandidateAsync(media, isSeparate, fileKey, cancellationToken);
             if (movedCandidate != null || source.IsFolder)
@@ -303,9 +320,10 @@ public partial class MediaService
     private sealed record MovedCandidate(int MediaId, MediaSource Original, string? Entry);
 
     /// <summary>要入库的文件自己也可能在没有答复的存储上，这时不入库。</summary>
-    private async Task<T> ReadFileAsync<T>(MediaSource source, Func<T> read, CancellationToken ct)
+    /// <param name="list">可能要列出文件夹里的全部文件。</param>
+    private async Task<T> ReadFileAsync<T>(MediaSource source, Func<T> read, CancellationToken ct, bool list = false)
     {
-        var (answered, value) = await _storage.ReadAsync(source.FullPath, read, ct, patient: true);
+        var (answered, value) = list ? await _storage.ListAsync(source.FullPath, read, ct) : await _storage.ReadAsync(source.FullPath, read, ct, patient: true);
         return answered ? value! : throw new MediaConflictException("这个作品所在的存储没有答复，没有入库。请恢复连接后重试。");
     }
 

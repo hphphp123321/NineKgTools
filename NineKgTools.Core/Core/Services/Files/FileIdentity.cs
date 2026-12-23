@@ -55,6 +55,9 @@ internal static class FileIdentity
     public static bool WasCreatedAtAnotherTime(string? before, string? now) =>
         ReadCreated(before) is { } a && ReadCreated(now) is { } b && a.System == b.System && a.Time != b.Time;
 
+    /// <summary>两次读到的创建时间都知道，而且一样。</summary>
+    public static bool WasCreatedAtTheSameTime(string? before, string? now) => ReadCreated(before) is { } a && ReadCreated(now) is { } b && a == b;
+
     private static (string System, string Time)? ReadCreated(string? key) => key?.Split(':') switch
     {
         [var system, _, _, .. var created] when created.Length > 0 => (system, string.Join(':', created)),
