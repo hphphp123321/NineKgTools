@@ -128,8 +128,7 @@ public class SourceService
             var renamedAt = look.GetTime(Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(place)!));
             var isSamePlace = onlyCase && (SourceDiscovery.PathComparer.Equals(oldPath, place) || key != null && key == FileIdentity.Read(oldPath));
             if (!isSamePlace && !IsVacated(oldPath, seen, renamedAt)) return null;
-            // Windows 上的 FAT 和 exFAT 改名之后文件编号可能会变，创建时间不变
-            var wasThere = IsBefore(FileIdentity.ReadCreated(key), renamedAt) || FileIdentity.HasSameCreationTime(SeenFile.ReadIdentity(seen?.FileKey), key);
+            var wasThere = IsBefore(FileIdentity.ReadCreated(key), renamedAt) || FileIdentity.CanBeRenamed(SeenFile.ReadIdentity(seen?.FileKey), key);
             return new
             {
                 IsFolder = Directory.Exists(place), Key = key, RenamedAt = renamedAt, IsSame = seen == null ? look.IsCertain : IsRenamed(seen, key, place, look.IsCertain, wasThere)
@@ -221,8 +220,7 @@ public class SourceService
     /// <summary>
     /// 新位置上的是不是记录原来指着的那一个。
     /// 系统说改了名，之后又没有别的东西放到这个名字上，改名时已经在那里的就是它，不管识别之后重新保存过没有、换过更好的版本没有。
-    /// 分不清是不是改名之后才换上的，要认得出来才算：就是那个文件，或者内容没有变（整个库搬到新硬盘之后，标识全变了）。
-    /// 已入库的只有内容一样还不够，刚拷出来的另一份不能接管原来的记录。
+    /// 分不清是不是改名之后才换上的，要就是那个文件才算。还没入库的，内容没有变也算，已入库的不行：刚拷出来的另一份不能接管原来的记录。
     /// </summary>
     /// <param name="isCertain">那里的就是改名的那一个，或者在它里面。</param>
     /// <param name="wasThere">改名的时候已经在那里了。</param>
@@ -231,7 +229,7 @@ public class SourceService
         // 没有标识可以比较的相信系统的通知
         if (SeenFile.ReadIdentity(source.FileKey) is not { } before || identity == null) return isCertain || SeenFile.HasSameContent(source.FileKey, path);
         if (FileIdentity.IsSame(before, identity)) return true;
-        return isCertain && (wasThere || SeenFile.HasSameContent(source.FileKey, path) && (!source.IsImported || FileIdentity.HasSameCreationTime(before, identity)));
+        return isCertain && (wasThere || !source.IsImported && SeenFile.HasSameContent(source.FileKey, path));
     }
 
     private IQueryable<MediaSource> Inside(string folder)

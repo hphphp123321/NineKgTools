@@ -56,6 +56,12 @@ internal static class FileIdentity
     /// </summary>
     public static bool IsSame(string? before, string? now) => HasSameCreationTime(before, now) && Split(before)?.Index == Split(now)?.Index;
 
+    /// <summary>
+    /// 改了名的可能还是它。Windows 上的 FAT 和 exFAT 改名之后文件编号会变，只有创建时间不变。
+    /// 别的系统上文件编号不会变，编号不同、创建时间一样的是拷出来的另一份。
+    /// </summary>
+    public static bool CanBeRenamed(string? before, string? now) => HasSameCreationTime(before, now) && Split(now)?.System == "win";
+
     public static bool HasSameCreationTime(string? before, string? now) =>
         Split(before) is { } a && Split(now) is { } b && (a.System, a.Created) == (b.System, b.Created);
 

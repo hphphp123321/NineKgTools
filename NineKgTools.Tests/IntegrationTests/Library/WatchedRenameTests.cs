@@ -73,6 +73,16 @@ public sealed class WatchedRenameTests : LibraryFixture, IDisposable
     private void PretendTheyAreOld() =>
         _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Shift(identity, TimeSpan.FromHours(-1)) } : found;
 
+    /// <summary>一个接一个地改名。macOS 把挨得很近的几次合并成一条通知，要隔开。</summary>
+    private async Task RenameAsync(params (string From, string To)[] names)
+    {
+        foreach (var (from, to) in names)
+        {
+            Directory.Move(At(from), At(to));
+            if (OperatingSystem.IsMacOS()) await Task.Delay(1000);
+        }
+    }
+
     private static string Shift(string identity, TimeSpan by, string? index = null)
     {
         var parts = identity.Split(':');
@@ -117,7 +127,7 @@ public sealed class WatchedRenameTests : LibraryFixture, IDisposable
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         if (outage) _storage.Hang(Folder);
         // A 改了两次，D 用了它中间的名字。E 和 F 互换了名字
-        foreach (var (from, to) in new[] { ("A", "B"), ("B", "C"), ("D", "B"), ("E", "临时"), ("F", "E"), ("临时", "F") }) Directory.Move(At(from), At(to));
+        await RenameAsync(("A", "B"), ("B", "C"), ("D", "B"), ("E", "临时"), ("F", "E"), ("临时", "F"));
         if (outage)
         {
             await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
@@ -224,10 +234,10 @@ public sealed class WatchedRenameTests : LibraryFixture, IDisposable
         var looking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _storage.Failing = path =>
         {
-            if (Path.GetDirectoryName(path) == Folder && looking.TrySetResult()) Thread.Sleep(800);
+            if (Path.GetDirectoryName(path) == Folder && looking.TrySetResult()) Thread.Sleep(OperatingSystem.IsMacOS() ? 5000 : 800);
             return null;
         };
-        foreach (var (from, to) in new[] { ("E", "临时"), ("F", "E"), ("临时", "F") }) Directory.Move(At(from), At(to));
+        await RenameAsync(("E", "临时"), ("F", "E"), ("临时", "F"));
         await looking.Task.WaitAsync(TimeSpan.FromSeconds(20));
         await Task.Delay(300);
         await Monitor.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(20));
@@ -238,11 +248,14 @@ public sealed class WatchedRenameTests : LibraryFixture, IDisposable
     [InlineData("replaced", true)] // 换过更好的版本，后来才改名
     [InlineData("fat", true)] // Windows 上的 FAT、exFAT：名字变长时文件编号就变了，改名也不更新上一级的修改时间
     [InlineData("fat", false)]
+    [InlineData("copy", true)] // macOS 拷文件时保留创建时间，那是另一份，不能接管原来的记录
     public async Task RenamedFile_IsRecognised(string kind, bool imported)
     {
         var (path, renamed) = (Write(At("作品.mp3"), "content"), At("一个长得多的新名字.mp3"));
         var index = "a";
         if (kind == "fat") _storage.Alter = (_, found) => found.Identity == null ? found : found with { Identity = $"win:1:{index}:1d9000000000000" };
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (kind == "copy") _storage.Alter = (_, found) => found.Identity == null ? found : found with { Identity = $"mac:1:{index}:{now:x}:0" };
         await (imported ? ImportAsync(path, "作品") : StageAsync(path, "作品"));
         File.Move(path, renamed);
         if (kind == "replaced")
@@ -250,12 +263,9 @@ public sealed class WatchedRenameTests : LibraryFixture, IDisposable
             File.WriteAllText(renamed, "a better version");
             _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Shift(identity, TimeSpan.FromHours(-1), index: "7f") } : found;
         }
-        if (kind == "fat")
-        {
-            index = "b";
-            Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow.AddYears(-1));
-        }
+        index = "b";
+        if (kind == "fat") Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow.AddYears(-1));
         await Use<SourceService>().RunAsync(s => s.MoveAsync(path, renamed, default));
-        Assert.Equal(["一个长得多的新名字.mp3 = 作品"], await RowsAsync());
+        Assert.Equal([(kind == "copy" ? "作品.mp3" : "一个长得多的新名字.mp3") + " = 作品"], await RowsAsync());
     }
 }
