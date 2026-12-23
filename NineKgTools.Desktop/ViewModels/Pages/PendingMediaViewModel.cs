@@ -32,6 +32,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
     private IdentificationActivity _loadedAt;
     private DateTime _lastLoad;
     private int _loadId;
+    private bool _reload; // 正在读取时又要求刷新
     private bool _readingSizes;
     private DispatcherTimer? _activityTimer;
     private readonly HashSet<int> _retrying = [];
@@ -192,7 +193,13 @@ public partial class PendingMediaViewModel : PageViewModelBase
     /// <param name="quiet">后台识别有进展时的更新：页面保持可用，也保留用户已经勾选的行。</param>
     private async Task LoadAsync(bool quiet)
     {
-        if (IsLoading) return;
+        if (IsLoading)
+        {
+            // 正在读取的可能还是处理之前的内容，读完再来一次
+            _reload |= !quiet;
+            return;
+        }
+        _reload = false;
         var id = ++_loadId;
         IsLoading = !quiet;
 
@@ -239,6 +246,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
         {
             if (!quiet) IsLoading = false;
         }
+        if (_reload) await LoadAsync(quiet: false);
     }
 
     // 逐个在后台限时读取，网络盘没有答复时页面照常可用，其余的照样显示。同一时间只读一个，列表反复刷新也不会越等越多。

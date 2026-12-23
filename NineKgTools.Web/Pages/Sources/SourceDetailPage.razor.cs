@@ -106,12 +106,12 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
     /// </summary>
     private async Task HandleChangeCategoryAsync(TopCategory newCategory)
     {
-        if (_source == null) return;
+        if (_source is not { } source) return; // 等保存的时候可能已经换到另一个来源
 
         try
         {
-            await SourceService.RunAsync(service => service.SetCategoryAsync(_source, newCategory));
-            _source.PossibleTopCategory = newCategory;
+            await SourceService.RunAsync(service => service.SetCategoryAsync(source, newCategory));
+            source.PossibleTopCategory = newCategory;
 
             Snackbar.Add("类型已更新", Severity.Success);
         }
@@ -127,13 +127,13 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
     /// </summary>
     private async Task HandleSelectEntryFileAsync(string filePath)
     {
-        if (_source == null) return;
+        if (_source is not { } source) return;
 
         try
         {
-            await SourceService.RunAsync(service => service.SetEntryFileAsync(_source, filePath));
-            _source.EntryFilePath = filePath;
-            _selectedEntryFile = filePath;
+            await SourceService.RunAsync(service => service.SetEntryFileAsync(source, filePath));
+            source.EntryFilePath = filePath;
+            if (_source == source) _selectedEntryFile = filePath;
             Snackbar.Add("入口文件已保存", Severity.Success);
         }
         catch (Exception ex)
@@ -148,7 +148,7 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
     /// </summary>
     private async Task HandleOpenEntryFileAsync()
     {
-        if (string.IsNullOrEmpty(_source?.EntryFilePath))
+        if (_source is not { EntryFilePath: { Length: > 0 } entry } source)
         {
             Snackbar.Add("请先选择入口文件", Severity.Warning);
             return;
@@ -163,9 +163,9 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
         _isOpening = true;
         try
         {
-            var result = _source.PossibleTopCategory == TopCategory.Game
-                ? await FileExplorerService.RunExecutableAsync(_source.EntryFilePath)
-                : await FileExplorerService.OpenFileWithDefaultAppAsync(_source.EntryFilePath);
+            var result = source.PossibleTopCategory == TopCategory.Game
+                ? await FileExplorerService.RunExecutableAsync(entry)
+                : await FileExplorerService.OpenFileWithDefaultAppAsync(entry);
 
             if (!result.Success)
             {
@@ -174,7 +174,7 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "打开入口文件失败: {Path}", _source.EntryFilePath);
+            Log.Error(ex, "打开入口文件失败: {Path}", entry);
             Snackbar.Add($"打开失败: {ex.Message}", Severity.Error);
         }
         finally { _isOpening = false; }

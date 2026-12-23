@@ -143,4 +143,24 @@ public class UnknownPageTests : WebTest
         await update;
         Assert.Equal(3, page.FindAll(".pending-reason").Count);
     }
+
+    [Fact]
+    public async Task ConfirmedBatch_IsNotDroppedWhileTheListIsRefreshing()
+    {
+        await FailAsync(4, new SiteFailure("Steam", SiteProblem.Unreachable));
+        var page = Render<UnknownPage>();
+        page.WaitForAssertion(() => Assert.Equal(4, page.FindAll("tbody input[type=checkbox]").Count));
+        await page.InvokeAsync(() => page.Find("thead input[type=checkbox]").Change(true));
+        await page.InvokeAsync(() => page.FindAll(".batch-btn").First(b => b.TextContent.Contains("重新识别")).Click());
+        Dialogs.WaitForAssertion(() => Assert.Contains("确认批量识别", Dialogs.Markup));
+
+        // 询问期间另一行刚处理完，列表正在刷新
+        _inbox.Armed = true;
+        var refreshing = page.ClickAsync("button", "刷新列表");
+        await _inbox.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var confirming = Dialogs.ClickAsync("button", "加入队列");
+        page.WaitForAssertion(() => Assert.Equal(4, Jobs.Submitted.Count));
+        _inbox.Release.SetResult();
+        await Task.WhenAll(refreshing, confirming);
+    }
 }

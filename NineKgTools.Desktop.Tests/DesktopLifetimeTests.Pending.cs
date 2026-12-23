@@ -20,8 +20,10 @@ namespace NineKgTools.Desktop.Tests;
 
 public partial class DesktopLifetimeTests
 {
-    [Fact]
-    public Task PendingPage_OvertakenUpdateDoesNotBringBackHandledRows()
+    [Theory]
+    [InlineData(true)] // 后台识别有进展时的更新
+    [InlineData(false)] // 用户刚处理完另一项，列表正在刷新
+    public Task PendingPage_OvertakenUpdateDoesNotBringBackHandledRows(bool quiet)
     {
         var inbox = new PauseInbox();
         return RunDesktopAsync(async (root, _, ct) =>
@@ -34,14 +36,14 @@ public partial class DesktopLifetimeTests
                 progress.CreateProgressReporter("work", "识别", taskType: TaskType.SingleSourceIdentification);
                 await progress.FinishAsync(TaskResult.CreateSuccess("work", "识别", taskType: TaskType.SingleSourceIdentification));
                 inbox.Armed = true;
-                var update = page.FollowActivityAsync();
+                var update = quiet ? page.FollowActivityAsync() : page.RefreshCommand.ExecuteAsync(null);
                 await inbox.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
 
-                // 后台更新已经读出旧的来源，用户这时处理掉一项，列表先刷新了一次。
+                // 已经读出旧的来源，用户这时处理掉一项，列表又刷新一次。
                 var removed = page.PendingIdentifyItems[0].SourceId;
                 await root.GetRequiredService<ScopedOperation<SourceService>>().RunAsync(s => s.RemoveUnidentifiedAsync(removed));
                 await page.RefreshCommand.ExecuteAsync(null);
-                Assert.Equal(3, page.PendingIdentifyCount);
+                if (quiet) Assert.Equal(3, page.PendingIdentifyCount);
                 inbox.Release.SetResult();
                 await update;
                 Assert.Equal(3, page.PendingIdentifyCount);

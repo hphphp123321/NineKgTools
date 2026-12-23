@@ -114,6 +114,34 @@ public sealed class SilentStorageTests : WebTest
     }
 
     [Fact]
+    public async Task EntryChosenForOneSource_IsNotUsedForTheNextOne()
+    {
+        var (nas, local) = (Folder("nas"), Folder("本机"));
+        var (first, second) = (Path.Combine(nas, "1.exe"), Path.Combine(local, "2.exe"));
+        await File.WriteAllTextAsync(first, "test");
+        await File.WriteAllTextAsync(second, "test");
+        await using (var db = await DbAsync())
+        {
+            foreach (var (id, folder, entry) in new[] { (1, nas, null), (2, local, second) })
+                await db.MediaSources.Where(s => s.Id == id).ExecuteUpdateAsync(set => set
+                    .SetProperty(s => s.FullPath, folder).SetProperty(s => s.IsFolder, true)
+                    .SetProperty(s => s.PossibleTopCategory, TopCategory.Game).SetProperty(s => s.EntryFilePath, entry));
+        }
+        var page = Render<SourceDetailPage>(p => p.Add(x => x.Id, 1));
+        page.WaitForAssertion(() => Assert.Contains(page.FindAll(".mud-treeview-item-content"), i => i.TextContent.Contains("1.exe")));
+        _storage.Folder = nas; // 保存入口要等存储答复，等的时候打开了另一个来源
+        await page.InvokeAsync(() => page.FindAll(".mud-treeview-item-content").First(i => i.TextContent.Contains("1.exe")).Click());
+        page.Render(p => p.Add(x => x.Id, 2));
+        page.WaitForAssertion(() => Assert.Contains(local, page.Markup));
+        page.WaitForAssertion(() => AssertToast("入口文件已保存"));
+        await page.InvokeAsync(() => page.FindAll("button").Single(b => b.TextContent.Trim() == "启动").Click());
+        page.WaitForAssertion(() => Assert.Equal([second], _launcher.Opened));
+        await using (var db = await DbAsync())
+            Assert.Equal([first, second], await db.MediaSources.Where(s => s.Id <= 2).OrderBy(s => s.Id).Select(s => s.EntryFilePath!).ToArrayAsync());
+        _storage.Recover();
+    }
+
+    [Fact]
     public async Task IdentifyingAgainFromTheHistory_ExplainsTheSilentStorage()
     {
         var nas = Folder("nas");

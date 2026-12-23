@@ -378,7 +378,7 @@ public partial class UnknownPage : ComponentBase, IDisposable
 
     private async Task RunBatchAsync(Func<Task<PendingBatchResult>> execute)
     {
-        if (_isBatchProcessing || _isLoading) return;
+        if (_isBatchProcessing) return; // 列表正在刷新时照常进行：选中的是用户看过的版本，之后变过的会逐项说明
         _isBatchProcessing = true;
         _lastBatch = null;
         StateHasChanged();

@@ -13,11 +13,13 @@ internal sealed class SilentStorage : StorageProbe
     /// <summary>没有答复的文件夹，为空时全部正常。</summary>
     public string? Folder { get; set; }
 
-    /// <summary>卡住的访问都返回，测试结束前调用。</summary>
+    /// <summary>恢复连接，等卡住的访问都返回。测试结束前也要调用。</summary>
     public void Recover()
     {
+        var folder = Folder;
         Folder = null;
         _answer.Set();
+        if (folder != null) SpinWait.SpinUntil(() => !IsStuck(folder), TimeSpan.FromSeconds(10));
     }
 
     protected override void Touch(string path)
