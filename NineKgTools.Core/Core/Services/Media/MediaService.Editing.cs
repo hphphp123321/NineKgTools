@@ -44,7 +44,12 @@ public sealed class MediaEdit
         (draft, saved.Id, saved._original, saved._content, saved._originalFavorites);
 
     /// <summary>接着编辑同一份草稿，以刚保存的版本为准比较和核对。用于保存期间草稿又有改动的时候，那些改动不能被保存的结果盖掉。</summary>
-    public MediaEdit ContinueFrom(MediaEdit saved) => new(Draft, saved);
+    public MediaEdit ContinueFrom(MediaEdit saved)
+    {
+        // 没有在草稿里改过收藏时跟上最新的。另一个窗口可能刚改过，留着旧的，下次保存会把它改回去。
+        if (!FavoritesChanged) Draft.Favorites = [.. saved.Draft.Favorites];
+        return new MediaEdit(Draft, saved);
+    }
 
     internal bool Matches(EntityEntry<MediaBase> current) =>
         Draft.Id == Id && Draft.GetType() == current.Entity.GetType() && _original == Snapshot(current)

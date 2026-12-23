@@ -164,6 +164,39 @@ public sealed class MediaPageTests : WebTest
         _page.WaitForAssertion(() => Assert.True(CanRemove)); // 已经退出编辑
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateInput_DoesNotUndoFavoritesChangedInAnotherWindow(bool added)
+    {
+        var favorites = Services.GetRequiredService<ScopedOperation<FavoriteService>>();
+        await favorites.RunAsync(s => s.RemoveMediaFromFavoriteAsync(1, Id));
+        if (!added) await favorites.RunAsync(s => s.AddMediaToFavoriteAsync(1, Id));
+        async Task<bool> IsFavoriteAsync() =>
+            (await Services.GetRequiredService<ScopedOperation<MediaService>>().LoadEditAsync(Id))!.Draft.Favorites.Any(f => f.Id == 1);
+        await ClickAsync("编辑");
+        await ClickAsync("取消"); // 重新读取
+        _page.WaitForAssertion(() => Assert.True(CanRemove));
+
+        await ClickAsync("编辑");
+        await RenameAsync("第一次的标题");
+        await favorites.RunAsync(s => added ? s.AddMediaToFavoriteAsync(1, Id) : s.RemoveMediaFromFavoriteAsync(1, Id));
+        _commit.Armed = true;
+        await ClickAsync("保存");
+        await _commit.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await RenameAsync("第二次的标题");
+        _commit.Release.SetResult();
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message.Contains("再保存一次")));
+        _commit.Armed = false;
+        Assert.Equal(added, await IsFavoriteAsync());
+
+        await ClickAsync("保存");
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "保存成功"));
+        _before[Id] = "第二次的标题";
+        Assert.Equal(_before, await TitlesAsync());
+        Assert.Equal(added, await IsFavoriteAsync());
+    }
+
     [Fact]
     public async Task InputQueuedBehindABlockingSave_IsKept()
     {

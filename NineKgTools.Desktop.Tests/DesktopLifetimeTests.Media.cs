@@ -385,6 +385,57 @@ public partial class DesktopLifetimeTests
             ServiceLifetime.Singleton));
     }
 
+    [Theory]
+    [InlineData(true, false)] // 另一个窗口加入了收藏
+    [InlineData(false, false)] // 另一个窗口取消了收藏
+    [InlineData(false, true)] // 在这个窗口里取消了收藏
+    public Task LateChanges_KeepTheLatestFavorites(bool added, bool here)
+    {
+        var pause = new PauseCommit();
+        return RunDesktopAsync(async (root, _, ct) =>
+        {
+            var media = root.GetRequiredService<ScopedOperation<MediaService>>();
+            var favorites = root.GetRequiredService<ScopedOperation<FavoriteService>>();
+            await favorites.RunAsync(s => s.RemoveMediaFromFavoriteAsync(1, 1));
+            if (!added) await favorites.RunAsync(s => s.AddMediaToFavoriteAsync(1, 1));
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                await WaitUntilAsync(() => page.MediaTitle.Length > 0 && !page.IsLoading, ct);
+                var others = page.FavoritePills.Count - (added ? 0 : 1);
+                page.EnterEditCommand.Execute(null);
+                page.MediaTitle = "第一次的标题";
+                if (here) page.ShowEditedFavorites([.. (await media.LoadEditAsync(1))!.Draft.Favorites.Where(f => f.Id != 1)]); // 选择框的结果
+                else await favorites.RunAsync(s => added ? s.AddMediaToFavoriteAsync(1, 1) : s.RemoveMediaFromFavoriteAsync(1, 1));
+
+                pause.Armed = true;
+                var save = page.SaveCommand.ExecuteAsync(null);
+                await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                page.EditingSummaryTranslated = "迟到的译文";
+                pause.Release.TrySetResult();
+                await save.WaitAsync(ct);
+                pause.Armed = false;
+                Assert.Contains("再保存一次", page.SaveError);
+                Assert.Equal(others + (added ? 1 : 0), page.FavoritePills.Count);
+
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.Null(page.SaveError);
+                var stored = (await media.LoadEditAsync(1))!.Draft;
+                Assert.Equal(("第一次的标题", "迟到的译文", added), (stored.Title, stored.SummaryTranslated, stored.Favorites.Any(f => f.Id == 1)));
+                Assert.Equal(others + (added ? 1 : 0), stored.Favorites.Count);
+            }
+            finally
+            {
+                pause.Release.TrySetResult();
+                pause.Armed = false;
+                root.GetRequiredService<WindowManager>().CloseAll();
+            }
+        }, services => services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(pause),
+            ServiceLifetime.Singleton));
+    }
+
     [Fact]
     public Task CloseDetailWhileCommitting_ReopensTheCompletedWrite()
     {

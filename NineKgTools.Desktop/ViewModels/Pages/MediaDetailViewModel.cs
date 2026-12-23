@@ -1386,6 +1386,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             if (edit.Content != sent)
             {
                 _edit = edit.ContinueFrom(saved);
+                ShowEditedFavorites(_edit.Draft.Favorites);
                 SaveError = MediaEdit.ChangedWhileSaving;
                 return;
             }
@@ -1524,9 +1525,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             if (IsEditMode)
             {
                 // 编辑模式：只改 draft，等 SaveAsync 一起 commit
-                _editingFavorites = result;
-                FavoritePills = new ObservableCollection<FavoritePillViewModel>(
-                    result.Select(f => new FavoritePillViewModel(f.Name)));
+                ShowEditedFavorites(result);
             }
             else
             {
@@ -1552,6 +1551,12 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             Log.Error(ex, "EditFavoritesAsync 失败");
             SaveError = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
         }
+    }
+
+    internal void ShowEditedFavorites(List<Favorite> favorites)
+    {
+        _editingFavorites = [.. favorites];
+        FavoritePills = new ObservableCollection<FavoritePillViewModel>(favorites.Select(f => new FavoritePillViewModel(f.Name)));
     }
 
     /// <summary>AI 翻译简介——返回中文。结果填到 EditingSummaryTranslated，Save 时写入 db。</summary>
