@@ -207,13 +207,14 @@ public sealed class SingleInstanceTests : IDisposable
         copy.ReceivedNothingElse();
     }
 
-    // 用硬链接复制的数据目录有自己的锁，数据库却还是同一个文件，不能让它打开。
+    // 用硬链接复制的数据目录有自己的锁，数据库却还是同一个文件，不能让它使用。
     [Theory]
     [InlineData("default")]
     [InlineData("custom path")]
+    [InlineData("through a link")] // 先换成链接的目标，再回到上一级
     [InlineData("relative uri")] // SQLite 也接受 file: 形式，指向的还是磁盘文件
     [InlineData("escaped uri")]
-    public async Task HardLinkedDatabase_IsRefusedBeforeItIsOpened(string kind)
+    public async Task HardLinkedDatabase_IsRefusedBeforeItIsUsed(string kind)
     {
         if (OperatingSystem.IsWindows()) return;
         var copyHome = Path.Combine(_home, "copy");
@@ -223,6 +224,7 @@ public sealed class SingleInstanceTests : IDisposable
         var (setting, linked) = kind switch
         {
             "custom path" => (elsewhere, elsewhere),
+            "through a link" => ("link/../媒体.db", elsewhere),
             "relative uri" => ("file:Database/database.db", Path.Combine(copyDir, "Database", "database.db")),
             "escaped uri" => ($"file://localhost{_home}/else%20where/%E5%AA%92%E4%BD%93.db?cache=private#x", elsewhere),
             _ => ("Database/database.db", Path.Combine(copyDir, "Database", "database.db"))
@@ -231,6 +233,8 @@ public sealed class SingleInstanceTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(linked)!);
         File.Copy(Path.Combine(AppContext.BaseDirectory, "seed", "demo.db"), original);
         Assert.Equal(0, await RunAsync("ln", original, linked));
+        Directory.CreateDirectory(copyDir);
+        File.CreateSymbolicLink(Path.Combine(copyDir, "link"), Directory.CreateDirectory(Path.Combine(_home, "else where", "dir")).FullName);
         var store = await ConfigStore.OpenAsync(Path.Combine(copyDir, "Config"));
         store.Current.Database.Path = setting;
         // 没有启用向量功能，写错的连接串不能影响启动。
@@ -243,7 +247,7 @@ public sealed class SingleInstanceTests : IDisposable
         Assert.Equal(1, await RunDesktopThroughAsync(fromCopy, "--identify", "/x"));
         Assert.Equal(1, await RunDesktopThroughAsync(fromCopy, "--quit"));
 
-        // 原因写进日志，从图标启动也能查到。数据库没有被打开过，也就没有第二套 WAL。
+        // 原因写进日志，从图标启动也能查到。没有执行过任何语句，也就没有第二套 WAL。
         Assert.Contains("还有其他硬链接", ReadLogs(copyDir));
         Assert.DoesNotContain("媒体库迁移检查", ReadLogs(copyDir));
         Assert.Equal([Path.GetFileName(linked)], Directory.EnumerateFiles(Path.GetDirectoryName(linked)!).Select(Path.GetFileName));
@@ -260,6 +264,27 @@ public sealed class SingleInstanceTests : IDisposable
             Assert.Equal(content, await File.ReadAllBytesAsync(original));
         }
         running.ReceivedNothingElse();
+    }
+
+    // 向量库有其他硬链接时只停用向量功能。只在 Linux 上验证，原因同上。
+    [Fact]
+    public async Task HardLinkedVectors_AreSkippedForOneReasonAndTheAppStillStarts()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var vectors = Path.Combine(DataDir, "Database", "vectors.db");
+        Directory.CreateDirectory(Path.GetDirectoryName(vectors)!);
+        await File.WriteAllTextAsync(vectors, "");
+        Assert.Equal(0, await RunAsync("ln", vectors, Path.Combine(_home, "copy.db")));
+        var store = await ConfigStore.OpenAsync(Path.Combine(DataDir, "Config"));
+        store.Current.Ai.UseAi = store.Current.Ai.Vector.Enable = true;
+        await store.SaveAsync();
+
+        await RunDesktopAsync();
+        var log = ReadLogs(DataDir);
+        Assert.Contains("媒体库迁移检查完成", log);
+        Assert.Single(log.Split('\n'), line => line.Contains("不使用向量功能"));
+        Assert.DoesNotContain("向量同步失败", log); // 新库里有几百个标签，不能逐个失败
+        Assert.Equal(0, new FileInfo(vectors).Length);
     }
 
     private static string ReadLogs(string dataDir) =>
