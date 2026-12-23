@@ -40,7 +40,7 @@ internal static class Program
         SingleInstance? instance = null;
         try
         {
-            // 单实例守门：如果已有进程在跑 → 把命令转发给它，自己退出。
+            // 单实例守门：如果已有进程在跑 → 把命令转发给它，自己退出。无法确认独占时抛出异常，以 1 退出。
             // 必须早于其他读写数据目录的代码，后来的进程不能碰配置和数据库。
             instance = SingleInstance.TryAcquire(DataDirectory);
             if (instance is null) return ForwardToRunningInstance(pendingCommand, startHidden);
@@ -48,8 +48,6 @@ internal static class Program
             StartHidden = startHidden;
 
             BootstrapAsync().GetAwaiter().GetResult();
-            if (!instance.IsEnforced)
-                Log.Warning("数据目录所在的文件系统不支持文件锁，无法阻止重复启动：{DataDir}", DataDirectory);
 
             // 启动所有 IHostedService（关键：Hangfire.NetCore 的 BackgroundJobServer 是 IHostedService，
             // ASP.NET 下由 WebApplication.Run 自动 Start，Avalonia 没有 IHost runner 必须手动驱动，

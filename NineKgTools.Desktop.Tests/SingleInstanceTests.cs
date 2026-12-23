@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using NineKgTools.Desktop.Services;
 using Xunit;
 
@@ -24,7 +25,6 @@ public sealed class SingleInstanceTests : IDisposable
         using (var first = SingleInstance.TryAcquire(DataDir))
         {
             Assert.NotNull(first);
-            Assert.True(first.IsEnforced);
             Assert.Null(SingleInstance.TryAcquire(DataDir));
 
             // 锁认的是目录本身，换一条路径也绕不开。
@@ -38,7 +38,7 @@ public sealed class SingleInstanceTests : IDisposable
         }
 
         // 锁文件留在原处，不影响下次启动。
-        Assert.True(File.Exists(Path.Combine(DataDir, SingleInstance.LockFileName)));
+        Assert.True(File.Exists(SingleInstance.LockFile(DataDir)));
         using var next = SingleInstance.TryAcquire(DataDir);
         Assert.NotNull(next);
     }
@@ -64,7 +64,7 @@ public sealed class SingleInstanceTests : IDisposable
         Assert.ThrowsAny<IOException>(() => SingleInstance.TryAcquire(Path.Combine(file, "data")));
 
         // 锁文件的位置被目录占用，也不能当成已有实例。
-        Directory.CreateDirectory(Path.Combine(DataDir, SingleInstance.LockFileName));
+        Directory.CreateDirectory(SingleInstance.LockFile(DataDir));
         Assert.Throws<UnauthorizedAccessException>(() => SingleInstance.TryAcquire(DataDir));
     }
 
@@ -75,7 +75,7 @@ public sealed class SingleInstanceTests : IDisposable
         Directory.CreateDirectory(DataDir);
         using var holder = StartInNewSession("perl", "-MFcntl=:flock", "-e",
             "$| = 1; open(my $f, '+>>', $ARGV[0]) or die $!; flock($f, LOCK_EX | LOCK_NB) or die $!; print qq(held\n); sleep 120",
-            Path.Combine(DataDir, SingleInstance.LockFileName));
+            SingleInstance.LockFile(DataDir));
         try
         {
             Assert.Equal("held", await holder.StandardOutput.ReadLineAsync());
@@ -96,12 +96,7 @@ public sealed class SingleInstanceTests : IDisposable
         if (OperatingSystem.IsWindows()) return;
         using var instance = SingleInstance.TryAcquire(DataDir);
         var received = new ConcurrentQueue<string>();
-        using var server = new IpcService(IpcService.ChannelFor(Environment.UserName, DataDir), cmd =>
-        {
-            received.Enqueue($"{cmd.Cmd}:{cmd.Path}");
-            return Task.CompletedTask;
-        });
-        server.StartServer();
+        using var server = Listen(received);
 
         // --autostart 遇到已有实例时不发命令。放在最前面，误发的命令会让后面对不上。
         Assert.Equal(0, await RunDesktopAsync("--autostart"));
@@ -124,6 +119,44 @@ public sealed class SingleInstanceTests : IDisposable
     }
 
     [Fact]
+    public async Task LaterLaunch_WithDotnetFileLocksDisabledStillFindsTheInstance()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var instance = SingleInstance.TryAcquire(DataDir);
+        var received = new ConcurrentQueue<string>();
+        using var server = Listen(received);
+
+        // 这个开关让 FileShare.None 不再加锁。后来的进程仍要认出已有实例，不能自己启动。
+        Assert.Equal(0, await RunDesktopThroughAsync(["env", "DOTNET_SYSTEM_IO_DISABLEFILELOCKING=1"], "--quit"));
+        await IpcServiceTests.UntilAsync(() => received.Count == 1);
+        // 已有实例的通道没有被接管，之后的命令照常送达。
+        Assert.Equal(0, await RunDesktopAsync("--show-main"));
+        await IpcServiceTests.UntilAsync(() => received.Count == 2);
+        Assert.Equal(["quit:", "show-main:"], received);
+        AssertDataDirectoryUntouched();
+    }
+
+    [Fact]
+    public async Task Launches_ThatCannotConfirmTheLockExitWithCode1AndChangeNothing()
+    {
+        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64) return;
+        // 首次启动
+        Assert.Equal(1, await RunDesktopThroughAsync(WithoutFlock));
+        AssertDataDirectoryUntouched();
+
+        // 已有实例在运行。它的通道没有被接管，之后的命令照常送达。
+        using var instance = SingleInstance.TryAcquire(DataDir);
+        Assert.NotNull(instance);
+        var received = new ConcurrentQueue<string>();
+        using var server = Listen(received);
+        Assert.Equal(1, await RunDesktopThroughAsync(WithoutFlock, "--quit"));
+        Assert.Equal(0, await RunDesktopAsync("--show-main"));
+        await IpcServiceTests.UntilAsync(() => !received.IsEmpty);
+        Assert.Equal(["show-main:"], received);
+        AssertDataDirectoryUntouched();
+    }
+
+    [Fact]
     public async Task LaterLaunch_ExitsWithCode2WhenItsCommandIsNotDelivered()
     {
         if (OperatingSystem.IsWindows()) return;
@@ -136,15 +169,48 @@ public sealed class SingleInstanceTests : IDisposable
         AssertDataDirectoryUntouched();
     }
 
+    // 让 flock 一律返回“不支持”，和不支持文件锁的文件系统一样。
+    // 用 seccomp 过滤系统调用，只影响由它启动的进程。编号是 Linux x64 的。
+    private static readonly string[] WithoutFlock = ["perl", "-e", """
+        my $filter = pack('(SCCL)4',
+            0x20, 0, 0, 0,             # 取系统调用编号
+            0x15, 0, 1, 73,            # 不是 flock 就跳过下一条
+            0x06, 0, 0, 0x50000 | 95,  # 返回 ENOTSUP
+            0x06, 0, 0, 0x7fff0000);   # 其余放行
+        syscall(157, 38, 1, 0, 0, 0) == 0 or die $!;                   # PR_SET_NO_NEW_PRIVS
+        syscall(157, 22, 2, pack('Sx6P', 4, $filter)) == 0 or die $!;  # PR_SET_SECCOMP
+        exec @ARGV or die $!;
+        """];
+
+    // 代替已有实例接收命令，不需要拉起窗口。
+    private IpcService Listen(ConcurrentQueue<string> received)
+    {
+        var server = new IpcService(IpcService.ChannelFor(Environment.UserName, DataDir), cmd =>
+        {
+            received.Enqueue($"{cmd.Cmd}:{cmd.Path}");
+            return Task.CompletedTask;
+        });
+        server.StartServer();
+        return server;
+    }
+
     // 没有建库，也没有写配置和日志。
     private void AssertDataDirectoryUntouched() =>
         Assert.Equal([SingleInstance.LockFileName],
             Directory.EnumerateFileSystemEntries(DataDir).Select(Path.GetFileName));
 
-    private async Task<int> RunDesktopAsync(params string[] args)
+    private Task<int> RunDesktopAsync(params string[] args) => RunDesktopThroughAsync([], args);
+
+    // 由 launcher 命令启动桌面端，用来改变它的运行环境。
+    private Task<int> RunDesktopThroughAsync(string[] launcher, params string[] args)
     {
         var dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet";
-        using var process = StartInNewSession([dotnet, typeof(IpcService).Assembly.Location, .. args]);
+        return RunAsync([.. launcher, dotnet, typeof(IpcService).Assembly.Location, .. args]);
+    }
+
+    private async Task<int> RunAsync(params string[] command)
+    {
+        using var process = StartInNewSession(command);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         try { await process.WaitForExitAsync(timeout.Token); }
         catch (OperationCanceledException)
