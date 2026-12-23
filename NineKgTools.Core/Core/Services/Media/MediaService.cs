@@ -216,7 +216,7 @@ public partial class MediaService
         if (source.Revision?.MediaId == null)
         {
             var before = await CheckFileAsync(source, source.EntryFilePath, acceptedFile, cancellationToken);
-            movedCandidate = await FindMovedCandidateAsync(media, isSeparate, before.File.Identity, cancellationToken);
+            movedCandidate = await FindMovedCandidateAsync(media, isSeparate, before.File.Identity, acceptedFile != null, cancellationToken);
             // 确认是不是移动时可能等了很久，开始写之前从头再核对一遍，这期间换掉的不能用原来的资料入库
             var now = await CheckFileAsync(source, movedCandidate == null ? source.EntryFilePath : movedCandidate.Entry, acceptedFile, cancellationToken);
             if (now.File != before.File || now.Entry != (movedCandidate == null ? before.Entry : movedCandidate.EntryFile))
@@ -245,6 +245,7 @@ public partial class MediaService
                     movedFrom = old.FullPath;
                     old.FileKey = fileKey;
                     old.EntryFileKey = entryKey;
+                    if (acceptedFile != null && media.Size > 0) moved.Size = media.Size;
                     await _sourceService.RelinkAsync(old, current, source, candidate.Entry, cancellationToken);
                     saved = moved;
                 }
@@ -328,11 +329,16 @@ public partial class MediaService
             }
         }, ct, list: true);
         EnsureFound(source, file);
-        if (change == null) return (file, entryFile, seen);
-        // 记下现在是哪个文件，用户看到说明之后核对的就是它。这时又读不到了，等能读到再说。
-        var replaced = await _storage.SeeAsync(source.FullPath, ct);
-        if (replaced == null) EnsureFound(source, file with { State = PathState.Unknown });
-        throw new MediaConflictException(change) { IsFileReplaced = true, FoundFile = replaced };
+        if (change != null) await ReportReplacedAsync(source, file, change, ct);
+        return (file, entryFile, seen);
+    }
+
+    /// <summary>不入库，请用户核对。记下现在是哪个文件，他看到说明之后核对的就是它。这时又读不到了，等能读到再说。</summary>
+    private async Task ReportReplacedAsync(MediaSource source, FoundFile file, string notice, CancellationToken ct)
+    {
+        var seen = await _storage.SeeAsync(source.FullPath, ct);
+        if (seen == null) EnsureFound(source, file with { State = PathState.Unknown });
+        throw new MediaConflictException(notice) { IsFileReplaced = true, FoundFile = seen };
     }
 
     /// <summary>要入库的文件自己也可能在没有答复的存储上，这时不入库。</summary>
@@ -362,8 +368,9 @@ public partial class MediaService
     /// 原路径缺失且文件系统身份匹配时，稍后在写事务里让它跟随到新路径，
     /// 不再报标题冲突，也不另建重复记录。这里只读数据库并探测文件系统，不做任何修改。
     /// </summary>
-    /// <exception cref="MediaConflictException">就是库里那个文件，但原位置读不到，还不能确认是移动。</exception>
-    private async Task<MovedCandidate?> FindMovedCandidateAsync(MediaBase media, Func<int, bool> isSeparate, string? identity, CancellationToken ct)
+    /// <param name="isAccepted">用户看着现在的内容确认过还是这部作品。</param>
+    /// <exception cref="MediaConflictException">就是库里那个文件，但原位置读不到，还不能确认是移动。或者文件夹是那一个，里面的内容换过了。</exception>
+    private async Task<MovedCandidate?> FindMovedCandidateAsync(MediaBase media, Func<int, bool> isSeparate, string? identity, bool isAccepted, CancellationToken ct)
     {
         var source = media.Source;
         if (media.Id != 0 || source == null || identity == null)
@@ -403,6 +410,18 @@ public partial class MediaService
                 throw new MediaConflictException(existing.DescribeSameFile(media.Title)) { Existing = existing };
             }
             if (location != SourceLocation.Missing) continue;
+            // 文件夹还是那一个，里面的可能都换过了。收藏不能不说一声就跟到新的内容上
+            if (old.IsFolder && source.IsFolder && !isAccepted)
+            {
+                var (file, change) = await ReadFileAsync<(FoundFile, string?)>(source, () =>
+                {
+                    var found = _storage.Inspect(source.FullPath);
+                    try { return (found, SeenFile.FindReplacement(old.FileKey, found.Identity, source.FullPath, _storage.Inspect, "入库")); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (found with { State = PathState.Unknown }, null); }
+                }, ct, list: true);
+                EnsureFound(source, file);
+                if (change != null) await ReportReplacedAsync(source, file, $"库里的“{candidate.Title}”移到了这里，但是{change}，没有入库。请核对还是不是这部作品，是的话原来的记录会跟过来。", ct);
+            }
             if (match != null) return null;
             match = new MovedCandidate(candidate.Id, old, entry, entryFile);
         }

@@ -36,13 +36,14 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>识别之后，这个位置上的内容怎么变了。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     /// <param name="seen">识别时的记录。没有记录时看不出来，不算换过。</param>
     /// <param name="identity">来源现在的标识。</param>
+    /// <param name="moment">是什么时候记下的，写在说明里。</param>
     /// <returns>换过时说明换了什么，没有换过时为空。</returns>
     /// <exception cref="IOException">里面的内容现在读不到，看不出来。</exception>
-    public static string? FindReplacement(string? seen, string? identity, string path, Func<string, FoundFile> inspect)
+    public static string? FindReplacement(string? seen, string? identity, string path, Func<string, FoundFile> inspect, string moment = "识别")
     {
         if (Parse(seen) is not { } before) return null;
         if (before.Name.Length == 0)
-            return FileIdentity.IsSame(before.Identity, identity) || before.HasLargest(path) ? null : "这个位置的文件和识别时不一样了";
+            return FileIdentity.IsSame(before.Identity, identity) || before.HasLargest(path) ? null : $"这个位置的文件和{moment}时不一样了";
 
         var file = Path.Combine(path, before.Name);
         var found = inspect(file);
@@ -51,8 +52,8 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         var now = SourceContent.Read(path, isFolder: true, before.Category);
         if (found.State == PathState.Unknown || now.IsPartial) throw new IOException($"读不到识别时看到的文件: {file}");
         if (before.HasMostOf(now.MainFiles) || before.HasRenamedLargest(path, now.MainFiles, inspect)) return null;
-        if (found.State == PathState.Present) return $"文件夹里的“{before.Name}”和识别时不一样了";
-        return SourcePresence.IsDisconnected(file, path, FileIdentity.IsOnAnotherDevice(before.Identity, before.MainIdentity), inspect) ? throw new IOException($"识别时看到的文件所在的存储没有接上: {file}") : $"文件夹里的“{before.Name}”在识别之后不见了";
+        if (found.State == PathState.Present) return $"文件夹里的“{before.Name}”和{moment}时不一样了";
+        return SourcePresence.IsDisconnected(file, path, FileIdentity.IsOnAnotherDevice(before.Identity, before.MainIdentity), inspect) ? throw new IOException($"识别时看到的文件所在的存储没有接上: {file}") : $"文件夹里的“{before.Name}”在{moment}之后不见了";
     }
 
     /// <summary>

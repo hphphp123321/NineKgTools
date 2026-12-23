@@ -166,8 +166,8 @@ public sealed class DraftReview
             if (ex is MediaConflictException { IsFileReplaced: true }) _noticedAt = Stopwatch.GetTimestamp();
             if (ex is not MediaConflictException) Log.Error(ex, "入库失败: {Path}", Draft.Source.FullPath);
             if (ex is MediaConflictException { Existing: not null }) await CheckTitleAsync(ct);
-            // 同名作品的情况单独展示，这里不重复一遍。
-            Error = Conflict != null ? "没有入库：库里已有同名作品，请看下面的说明。"
+            // 同名作品的情况单独展示，这里不重复一遍。文件换过了的要先说，按钮上问的就是它
+            Error = Conflict != null && ex is not MediaConflictException { IsFileReplaced: true } ? "没有入库：库里已有同名作品，请看下面的说明。"
                 : ex is MediaConflictException ? ex.Message : "没有入库成功，请稍后重试。";
             // 因为别的原因没有成功，文件换过这件事还在，按钮上写的仍然是“还是这部作品”
             if (Draft.ReplacedNotice is { } notice && notice != ex.Message) Error += notice;

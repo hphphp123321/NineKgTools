@@ -103,9 +103,16 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         var files = new ConcurrentDictionary<int, FoundFile>();
         await Parallel.ForEachAsync(moves, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (move, token) =>
         {
-            if ((await storage.ReadAsync(move.Value, () => storage.Inspect(move.Value), token, patient: true)).Value is { State: PathState.Present } file &&
-                file.IsFolder == move.Key.IsFolder && FileIdentity.GetKey(file.Identity) == move.Key.Key) files[move.Key.Id] = file;
+            try
+            {
+                if ((await storage.ListAsync(move.Value, () => Check(move.Key, move.Value), token)).Value is { } file) files[move.Key.Id] = file;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对来源: {Path}", move.Value); }
         });
+
+        // 文件夹还是那一个，里面的却都换过了的，说不清还是不是这部作品，留在原处，由用户核对
+        FoundFile? Check(Registered source, string place) => storage.Inspect(place) is { State: PathState.Present } file && file.IsFolder == source.IsFolder &&
+            FileIdentity.GetKey(file.Identity) == source.Key && (!file.IsFolder || SeenFile.FindReplacement(source.FileKey, file.Identity, place, storage.Inspect) == null) ? file : null;
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var ids = files.Keys.ToArray();

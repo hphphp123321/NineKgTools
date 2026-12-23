@@ -75,6 +75,8 @@ public sealed class UnnoticedRenameTests() : RenameFixture(patience: IsMac ? 3 :
     [Theory]
     [InlineData("chain", "B = 作品 A", "C = 作品 B")] // A 用了 B 的名字，B 换成了没有登记过的名字
     [InlineData("renamed", "B = 作品 B", "C = 作品 A")]
+    [InlineData("renamed, cover added", "B = 作品 B", "C = 作品 A")]
+    [InlineData("renamed, replaced inside", "A = 作品 A", "B = 作品 B")] // 文件夹还是那一个，里面的全换了，说不清还是不是这部作品
     [InlineData("new album under the old name", "B = 作品 B", "C = 作品 A")] // 旧的一张改了名，原来的名字给了新的一张
     [InlineData("moved away", "A = 作品 A", "B = 作品 B")] // A 的内容拿走了，B 换成了 A 的名字：没有地方可去，都留在原处
     [InlineData("no identities", "A = 作品 A", "B = 作品 B")] // 文件系统不提供标识，认不准
@@ -91,6 +93,12 @@ public sealed class UnnoticedRenameTests() : RenameFixture(patience: IsMac ? 3 :
         else if (kind == "no identities") Move((At("A"), At("临时")), (At("B"), At("A")), (At("临时"), At("B")));
         else Move((At("A"), At("C")));
         if (kind.StartsWith("new")) Write(At("A", "01.mp3"), "新的一张");
+        if (kind.EndsWith("cover added")) Write(At("C", "cover.jpg"), "封面");
+        if (kind.EndsWith("replaced inside"))
+        {
+            File.Move(At("C", "01.mp3"), At("拿走的.mp3"));
+            Write(At("C", "另一首.mp3"), "完全不同的另一张专辑");
+        }
         await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default));
         Assert.Equal(expected, await RowsAsync());
 
