@@ -158,7 +158,11 @@ public partial class DesktopLifetimeTests
             };
             Assert.Equal(when == "given up", await shutdown.ExitAsync(() => exits++).WaitAsync(ct));
             Assert.Equal((when == "given up" ? 1 : 0, when == "at exit" ? 0 : 1), (exits, asked));
-            if (when == "given up") return;
+            if (when == "given up")
+            {
+                if (kind != "preferences") File.SetAttributes(file, FileAttributes.Normal); // Windows 上只读的删不掉
+                return;
+            }
             await WaitUntilAsync(() => autoSave.Problem != null, ct);
 
             // 修好之后直接退出，先写好再走
