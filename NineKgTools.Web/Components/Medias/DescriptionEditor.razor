@@ -1,7 +1,7 @@
 
 
 <div class="description-editor-container">
-    @if (string.IsNullOrEmpty(Description))
+    @if (string.IsNullOrEmpty(Description) && !_isEditing)
     {
         <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined">
             <div class="d-flex align-center justify-space-between">

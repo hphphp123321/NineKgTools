@@ -21,6 +21,14 @@ public partial class InfoEditor : ComponentBase
     private string _tempKey = string.Empty;
     private string _tempValue = string.Empty;
 
+    // 取消编辑、保存之后或者换成了另一部作品，填了一半的内容不再有用。留着的话下次保存会写进去。
+    protected override void OnParametersSet()
+    {
+        if (IsEditable) return;
+        CancelEdit();
+        CancelAddNew();
+    }
+
     /// <summary>有填了一半、还没点确认的内容。</summary>
     public bool HasInput => (_isAddingNew && (_newKey.Length > 0 || _newValue.Length > 0)) ||
         (_editingKey is { } key && (_tempKey != key || _tempValue != InfoDictionary.GetValueOrDefault(key)));

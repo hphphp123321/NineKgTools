@@ -7,9 +7,11 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Auth;
 using NineKgTools.Components.Common;
+using NineKgTools.Components.Search;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Auth;
+using NineKgTools.Core.Models.Search;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Media;
@@ -116,6 +118,18 @@ public class UnsavedChangesTests : WebTest
     }
 
     [Fact]
+    public async Task SearchResult_OpensTheWorkFromAPageThatAsksBeforeLeaving()
+    {
+        var page = Render<MediaPage>(p => p.Add(x => x.Id, 1));
+        page.WaitForElement(".media-title");
+        await using var db = await Services.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync();
+        var other = await db.Medias.Include(m => m.Category).SingleAsync(m => m.Id == 3);
+        var results = Render<SearchResultPreview>(p => p.Add(x => x.SearchResult, new GlobalSearchResult { MediaResults = [new() { Entity = other }] }));
+        await results.InvokeAsync(() => results.Find(".media-result-card").Click());
+        await EventuallyAsync(() => Location == "/media/3");
+        Assert.DoesNotContain(Navigation.History, entry => entry.Options.ForceLoad); // 不能接着刷新整个页面，那样会留在原处
+    }
+    [Fact]
     public async Task HalfFilledInfo_CountsAsUnsavedAndIsSavedTogether()
     {
         var page = await EditMediaAsync();
@@ -133,6 +147,47 @@ public class UnsavedChangesTests : WebTest
         page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "保存成功"));
         Assert.Equal("双声道", (await Services.GetRequiredService<ScopedOperation<MediaService>>().LoadEditAsync(1))!.Draft.Infos["音轨"]);
         await LeavesQuietlyAsync("/second");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancelledInfo_IsNotWrittenByTheNextSave(bool existing)
+    {
+        var media = Services.GetRequiredService<ScopedOperation<MediaService>>();
+        var edit = (await media.LoadEditAsync(1))!;
+        edit.Draft.Infos = new() { ["音轨"] = "双声道" };
+        await media.SaveEditAsync(edit);
+        var page = await EditMediaAsync();
+        await page.ClickAsync("button", existing ? "编辑 音轨" : "添加信息");
+        if (!existing) await FillAsync(page, "键", "备注");
+        await FillAsync(page, "值", "写错了的内容");
+        await page.ClickAsync("button", "取消");
+        page.WaitForAssertion(() => Assert.Contains(page.FindAll("button"), b => b.TextContent.Trim() == "编辑"));
+        Assert.DoesNotContain("写错了的内容", page.Markup);
+
+        await page.ClickAsync("button", "编辑");
+        await FillAsync(page, "标题", "只改了标题");
+        await page.ClickAsync("button", "保存");
+        page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "保存成功"));
+        var saved = (await media.LoadEditAsync(1))!.Draft;
+        Assert.Equal("只改了标题", saved.Title);
+        Assert.Equal(new Dictionary<string, string> { ["音轨"] = "双声道" }, saved.Infos);
+    }
+
+    [Fact]
+    public async Task EmptyDescription_CanBeAdded()
+    {
+        var media = Services.GetRequiredService<ScopedOperation<MediaService>>();
+        var edit = (await media.LoadEditAsync(1))!;
+        (edit.Draft.Description, edit.Draft.DescriptionTranslated) = ("", "");
+        await media.SaveEditAsync(edit);
+        var page = await EditMediaAsync();
+        await page.ClickAsync("button", "添加描述");
+        await FillAsync(page, "描述内容 (HTML)", "新写的描述");
+        await page.ClickAsync("button", "保存");
+        page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "保存成功"));
+        Assert.Equal("新写的描述", (await media.LoadEditAsync(1))!.Draft.Description);
     }
 
     [Fact]
