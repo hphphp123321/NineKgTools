@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Pages;
 using NineKgTools.Desktop.Views.Dialogs;
@@ -82,6 +83,24 @@ public partial class MediaDetailWindow : Window
     {
         // 切回 UI 线程关窗（VM 的 Save/Delete 走 RelayCommand 已经在 UI 线程，但 InvokeAsync 兜底）
         Avalonia.Threading.Dispatcher.UIThread.Post(CloseNow);
+    }
+
+    /// <summary>
+    /// ←/→ 翻图。等焦点所在的控件用完再轮到这里，编辑时左右键才能移动光标。写成窗口的 KeyBindings 不行，它排在控件前面。
+    /// </summary>
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled || e.KeyModifiers != KeyModifiers.None || e.Source is TextBox || this.HasOpenDialog()) return;
+        var turn = e.Key switch
+        {
+            Key.Left => _subscribedVm?.PrevPictureCommand,
+            Key.Right => _subscribedVm?.NextPictureCommand,
+            _ => null
+        };
+        if (turn?.CanExecute(null) != true) return;
+        turn.Execute(null);
+        e.Handled = true;
     }
 
     private bool _discard;

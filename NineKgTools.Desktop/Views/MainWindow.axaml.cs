@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels;
 using NineKgTools.Desktop.ViewModels.Pages;
+using NineKgTools.Desktop.Views.Dialogs;
 using Serilog;
 
 namespace NineKgTools.Desktop.Views;
@@ -91,6 +92,8 @@ public partial class MainWindow : Window
 
     private void OnGlobalKeyDown(object? sender, KeyEventArgs e)
     {
+        if (this.HasOpenDialog()) return;
+
         // Backspace 后退（与浏览器一致）：仅在非输入控件聚焦时触发；
         // TextBox 内删字按 Backspace 是合法操作，不抢占。
         if (e.KeyModifiers == KeyModifiers.None && e.Key == Key.Back)

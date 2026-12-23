@@ -26,10 +26,11 @@ public partial class PendingMediaPreviewDialog : UserControl
     /// <summary>入库在对话框打开时进行，没有成功时留在原处说明原因。</summary>
     public static async Task<ReviewAnswer> ReviewAsync(Visual? owner, DraftReviewViewModel review, Func<MediaDraft, Task> commit)
     {
+        var view = new PendingMediaPreviewDialog { DataContext = review };
         var dialog = new FAContentDialog
         {
             Title = review.IsRefresh ? "更新媒体资料" : "核对识别结果",
-            Content = new PendingMediaPreviewDialog { DataContext = review },
+            Content = view,
             SecondaryButtonText = review.IsRefresh ? "换成这部作品" : "",
             DefaultButton = FAContentDialogButton.Primary
         };
@@ -46,6 +47,7 @@ public partial class PendingMediaPreviewDialog : UserControl
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             var deferral = args.GetDeferral();
+            var typing = view.ImportTitle.IsFocused; // 在标题里按的回车。入库期间输入框不能用，焦点会离开
             try
             {
                 // 主按钮禁用时按回车仍然会走到这里，能不能入库由 ImportAsync 再核对一次。
@@ -56,6 +58,7 @@ public partial class PendingMediaPreviewDialog : UserControl
             {
                 deferral.Complete();
             }
+            if (!imported && typing) view.ImportTitle.Focus(); // 没有入库多半是要改标题，接着就能输入
         };
 
         Refresh();

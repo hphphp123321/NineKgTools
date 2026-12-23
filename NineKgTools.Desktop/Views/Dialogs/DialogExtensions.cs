@@ -11,6 +11,10 @@ namespace NineKgTools.Desktop.Views.Dialogs;
 
 internal static class DialogExtensions
 {
+    /// <summary>窗口里是否开着对话框。对话框没有处理的按键会继续传到窗口，这时窗口自己的快捷键不能起作用，否则动的是背后的页面。</summary>
+    public static bool HasOpenDialog(this Window window) =>
+        OverlayLayer.GetOverlayLayer(window)?.GetVisualDescendants().OfType<FAContentDialog>().Any() == true;
+
     /// <summary>
     /// 在发起操作的窗口里显示对话框，没有给出时用当前窗口。
     /// FluentAvalonia 不会在宿主窗口关闭时自动结束等待，窗口关闭或页面离开时按取消处理。
