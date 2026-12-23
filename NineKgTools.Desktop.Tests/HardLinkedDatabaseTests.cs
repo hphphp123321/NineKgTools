@@ -21,11 +21,17 @@ public sealed class HardLinkedDatabaseTests : IDisposable
 
     public HardLinkedDatabaseTests() => _config = new Config
     {
-        App = new() { Proxy = new() }, Database = new() { Path = Library }, Log = new(),
+        App = new() { Proxy = new() },
+        Database = new() { Path = Library },
+        Log = new(),
         Cache = new() { Path = Path.Combine(_root, "cache") },
         Ai = new() { OpenAi = new(), Vector = new() { Db = new() { ConnectionString = $"Data Source={Vectors}" } } },
-        Source = new() { WatchFolders = [] }, Files = new(), Tasks = new(), TagMatching = new(),
-        Search = new(), Identification = new(),
+        Source = new() { WatchFolders = [] },
+        Files = new(),
+        Tasks = new(),
+        TagMatching = new(),
+        Search = new(),
+        Identification = new(),
         Website = new() { Priority = new(), DLsite = new(), Bangumi = new() }
     };
 
@@ -65,7 +71,9 @@ public sealed class HardLinkedDatabaseTests : IDisposable
         if (OperatingSystem.IsWindows()) return;
         var options = new SqliteConnectionStringBuilder
         {
-            DataSource = source.Replace("{0}", _root), Mode = mode, Pooling = false
+            DataSource = source.Replace("{0}", _root),
+            Mode = mode,
+            Pooling = false
         };
         using var connection = new SqliteConnection(options.ToString());
         connection.Open();
