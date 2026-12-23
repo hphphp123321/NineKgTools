@@ -243,7 +243,9 @@ public class SourceService
         return added.Id;
     }
 
-    internal Task<bool> ExistsAsync(int id, CancellationToken ct) => _dbContext.MediaSources.AnyAsync(s => s.Id == id, ct);
+    /// <returns>路径上登记的来源编号，没有登记时为 0。</returns>
+    internal Task<int> FindIdAsync(string path, CancellationToken ct) =>
+        _dbContext.MediaSources.Where(s => s.FullPath == path).Select(s => s.Id).SingleOrDefaultAsync(ct);
 
     /// <summary>因为站点没能答复而留在待识别列表里的来源。</summary>
     internal Task<List<MediaSource>> GetFailedAsync(CancellationToken ct) =>

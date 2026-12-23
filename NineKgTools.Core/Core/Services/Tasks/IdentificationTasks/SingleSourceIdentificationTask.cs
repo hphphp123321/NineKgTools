@@ -40,8 +40,9 @@ public class SingleSourceIdentificationTask : IExecutableTask
     internal bool SkipKnownUnmatched { get; init; }
     internal int? ExpectedUnidentifiedId { get; init; }
 
-    // 上一次尝试留在待识别列表里的来源。等待重试期间用户可能把它移除，那时不能再加回来。
-    private int _rememberedId;
+    // 这个路径上登记的来源，还没有登记过时为 0。之后用户可能把它移除，同一路径也可能登记成了新的来源，
+    // 重试时两种都不能再碰：前一种会把移除的来源加回来，后一种归登记它的操作处理。
+    private int? _sourceId;
 
     public SingleSourceIdentificationTask(
         IServiceScopeFactory serviceScopeFactory,
@@ -215,17 +216,20 @@ public class SingleSourceIdentificationTask : IExecutableTask
 
     private async Task<IdentificationOutcome> IdentifyAndSaveAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)
     {
-        if (_rememberedId != 0 && !await files.IsRegisteredAsync(_rememberedId, ct))
-            return new IdentificationOutcome.Unavailable("来源已在等待重试时移除，不再识别。");
-
+        _sourceId ??= await files.FindSourceIdAsync(_filePath, ct);
         // 后台没有用户确认，不能覆盖已入库记录的字段，所以已入库的来源直接保留，不为它查询站点。
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
-            preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched);
+            preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched,
+            expectedSourceId: _sourceId is > 0 ? _sourceId : null);
         ct.ThrowIfCancellationRequested();
         if (outcome is not IdentificationOutcome.Matched match)
         {
-            if (_options?.Strategy != IdentificationStrategy.Manual)
-                _rememberedId = await files.RememberUnidentifiedAsync(outcome, ct);
+            if (_options?.Strategy == IdentificationStrategy.Manual) return outcome;
+            var remembered = await files.RememberUnidentifiedAsync(outcome, ct);
+            if (remembered != 0) _sourceId = remembered;
+            // 没有更新到原来的来源：查询期间它被移除，或者已经由别的操作处理。站点有没有答复都不必再试了。
+            else if (outcome is IdentificationOutcome.NoMatch { SourceId: not 0 } or IdentificationOutcome.SitesFailed { SourceId: not 0 })
+                return new IdentificationOutcome.Unavailable(FilesService.SourceGone);
             return outcome;
         }
 

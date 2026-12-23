@@ -161,6 +161,90 @@ public class SiteFailureTests : LibraryFixture
         Assert.False(await Database.RunAsync(db => db.MediaSources.AnyAsync()));
     }
 
+    private Task<string> QueueAsync(string path) => Use<FilesService>().RunAsync(s =>
+        s.IdentifyDiscoveredAsync(path, new IdentificationOptions { AutoAddToDatabase = true }));
+
+    private void Reconnect() => _dlsite.Answer = () => AudioWork("Album", "1") with { Website = "DLsite" };
+
+    private async Task AssertNothingWasAddedAsync() => await Database.RunAsync(async db =>
+    {
+        Assert.False(await db.MediaSources.AnyAsync());
+        Assert.False(await db.PendingIdentifications.AnyAsync());
+        Assert.False(await db.Medias.AnyAsync());
+        return true;
+    });
+
+    [Fact]
+    public async Task FirstFailure_IsRetriedAndImportedOnceTheSiteAnswers()
+    {
+        Disconnect();
+        var path = Source("again.mp3").FullPath;
+        var id = await QueueAsync(path);
+        await Tasks.ExecuteTaskAsync(id, null);
+        Assert.Equal((1, 1), (Metadata.GetRetryCount(id), (await OnlySourceAsync()).Id));
+
+        Reconnect();
+        await Tasks.ExecuteTaskAsync(id, null);
+        Assert.Empty(Metadata.GetActiveTaskIds());
+        Assert.True((await OnlySourceAsync()).InDatabase);
+        Assert.Equal(2, _dlsite.Calls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RemovedWhileTheSiteWasAnswering_IsNeitherRetriedNorAddedBack(bool found)
+    {
+        // 上次没识别成的来源又被扫描到。请求发出去之后，用户把它从列表移除，文件留在磁盘上。
+        Disconnect();
+        var path = Source("removed.mp3").FullPath;
+        await RunAsync(path);
+        var calls = _dlsite.Calls;
+        var id = await QueueAsync(path);
+        _dlsite.Answer = () =>
+        {
+            Use<SourceService>().RunAsync(async s => await s.RemoveUnidentifiedAsync((await OnlySourceAsync()).Id)).GetAwaiter().GetResult();
+            return found ? AudioWork("Album", "1") with { Website = "DLsite" } : Offline();
+        };
+        await Tasks.ExecuteTaskAsync(id, null);
+        Assert.Empty(Metadata.GetActiveTaskIds());
+        await AssertNothingWasAddedAsync();
+
+        // 站点恢复之后，旧任务也不会再动它。
+        Reconnect();
+        await Tasks.ExecuteTaskAsync(id, null);
+        Assert.Equal(calls + 1, _dlsite.Calls);
+        await AssertNothingWasAddedAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RemovedAfterAFailedSave_IsNotImportedByTheRetry(bool registeredAgain)
+    {
+        // 找到了作品，保存时出错，任务等着重试。这期间用户移除了来源，重试不能当成新文件再入库。
+        Disconnect();
+        var path = Source("unsaved.mp3").FullPath;
+        await RunAsync(path);
+        var calls = _dlsite.Calls;
+        Reconnect();
+        await Database.RunAsync(db => db.Database.ExecuteSqlRawAsync(
+            "CREATE TRIGGER busy BEFORE INSERT ON Medias BEGIN SELECT RAISE(ABORT, 'busy'); END"));
+        var id = await QueueAsync(path);
+        await Tasks.ExecuteTaskAsync(id, null);
+        Assert.Equal(1, Metadata.GetRetryCount(id));
+        await Database.RunAsync(db => db.Database.ExecuteSqlRawAsync("DROP TRIGGER busy"));
+        await Use<SourceService>().RunAsync(async s => await s.RemoveUnidentifiedAsync((await OnlySourceAsync()).Id));
+        // 同一个路径后来又登记成新的来源时，也不归旧任务管。
+        if (registeredAgain) await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(path)));
+
+        await Tasks.ExecuteTaskAsync(id, null);
+        Assert.Empty(Metadata.GetActiveTaskIds());
+        Assert.Equal(calls + 1, _dlsite.Calls);
+        if (!registeredAgain) await AssertNothingWasAddedAsync();
+        else Assert.Equal(SourceState.Unidentified, (await OnlySourceAsync()).Classify(false, false));
+    }
+
     [Theory]
     [InlineData("removed")]
     [InlineData("imported")]

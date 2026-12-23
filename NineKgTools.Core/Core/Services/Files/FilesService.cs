@@ -160,10 +160,11 @@ public class FilesService
 
     /// <param name="keepImported">后台任务没有用户确认，不会改写已入库的记录，因此也不为它查询站点。</param>
     /// <param name="skipKnownUnmatched">例行扫描遇到此前没有匹配结果的来源时不再联网重查。</param>
+    /// <param name="expectedSourceId">重试时原来处理的那条来源。它已被移除，或者同一路径登记成了另一条时不再识别。</param>
     internal async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options,
         IProgressReporter? reporter, CancellationToken cancellationToken, int? expectedUnidentifiedId,
         MediaSource? expectedSource = null, bool preservePending = false, bool keepImported = false,
-        bool skipKnownUnmatched = false)
+        bool skipKnownUnmatched = false, int? expectedSourceId = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path) || options?.Strategy != IdentificationStrategy.Manual && !IsValidMediaSource(path))
@@ -186,6 +187,8 @@ public class FilesService
             source.Identified != expectedSource.Identified || source.InDatabase != expectedSource.InDatabase ||
             expectedSource.Revision != null && source.Revision != expectedSource.Revision))
             return new IdentificationOutcome.Unavailable("来源或待入库结果已变更，请刷新后重试。");
+
+        if (expectedSourceId is int known && source.Id != known) return new IdentificationOutcome.Unavailable(SourceGone);
 
         // 仅从待识别列表排队的任务有这个前置条件。读取后到写入前的变化由同一快照保护。
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
@@ -231,7 +234,9 @@ public class FilesService
         _ => Task.FromResult(0)
     };
 
-    internal Task<bool> IsRegisteredAsync(int sourceId, CancellationToken ct) => _sourceService.ExistsAsync(sourceId, ct);
+    internal const string SourceGone = "来源在识别期间已移除或已处理，不再识别。";
+
+    internal Task<int> FindSourceIdAsync(string path, CancellationToken ct) => _sourceService.FindIdAsync(Path.GetFullPath(path), ct);
 
     public async Task<IdentificationPreview> IdentifyForPreviewAsync(string path, IdentificationOptions? options,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default,
