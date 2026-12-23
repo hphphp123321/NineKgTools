@@ -117,14 +117,24 @@ public class FilesService
         return await SubmitSingleAsync(source.FullPath, null, source.Id);
     }
 
-    internal Task<string> IdentifyDiscoveredAsync(string path, IdentificationOptions? options) =>
-        SubmitSingleAsync(path, options, null, isDiscovery: true);
-
-    private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId,
-        bool isDiscovery = false)
+    /// <summary>监控发现的。</summary>
+    /// <param name="since">什么时候开始处理的，见 <see cref="SourceDiscovery.Now"/>。等文件写完、看磁盘都可能要很久，用户这期间移除、丢弃的不能又被加回来。</param>
+    /// <param name="failed">上次没有识别成、现在要再试的那一条。它已经不在了，或者同一个位置重新登记过的，不再处理。</param>
+    /// <returns>任务编号，不用处理时为空。</returns>
+    internal async Task<string?> IdentifyDiscoveredAsync(string path, IdentificationOptions? options, long since, MediaSource? failed = null)
     {
+        if (_discovery.IsDismissedSince(path, since) || failed != null && !await _sourceService.IsUnidentifiedAsync(failed, CancellationToken.None)) return null;
+        return await SubmitSingleAsync(path, options, failed?.Id, since);
+    }
+
+    /// <param name="discoveredAt">监控发现的才有，见 <see cref="IdentifyDiscoveredAsync"/>。</param>
+    private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId,
+        long? discoveredAt = null)
+    {
+        var isDiscovery = discoveredAt != null;
         // 先记下来源现在的样子，再去看磁盘。休眠的硬盘可能十几秒才有答复，用户这时改选或丢弃的也算在提交之后，不能再动它。
         var baseline = await ReadBaselineAsync(path, CancellationToken.None);
+        if (discoveredAt is { } since) baseline = baseline with { Moment = since };
         // 监控已经检查过一遍。存储恰好在这时没有答复的话，也要留给任务去重试，否则这个新文件就漏掉了。
         if (!isDiscovery && (await LookAsync(path, filter: true, mustExist: true)).Obstacle is { } obstacle)
             throw new MediaConflictException($"没有加入队列：{obstacle}。");
@@ -272,8 +282,8 @@ public class FilesService
 
         if (baseline != null && _sourceService.IsGone(baseline, source)) return new IdentificationOutcome.Unavailable(SourceGone);
 
-        // 仅从待识别列表排队的任务有这个前置条件。读取后到写入前的变化由同一快照保护。
-        if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
+        // 只识别待识别列表里那一条的任务有这个前置条件。读取后到写入前的变化由同一快照保护。后台自己重试的，已经有了结果就照常保留，不算失败。
+        if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified && !preservePending))
             return new IdentificationOutcome.Unavailable("排队期间来源已移除或已处理，请刷新后核对。");
 
         // 目录选项可能继承自动入库或强制刷新。只有显式操作才能替换或消费待确认版本。

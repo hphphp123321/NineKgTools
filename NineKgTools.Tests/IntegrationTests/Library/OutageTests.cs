@@ -236,6 +236,107 @@ public sealed class OutageTests : LibraryFixture, IDisposable
     }
 
     [Theory]
+    [InlineData("removed")]
+    [InlineData("removed and added back")] // 同一个位置又登记了一条，归登记它的操作处理
+    [InlineData("imported")] // 用户自己手动加进库里了
+    public async Task FailedSourceDealtWithWhileItIsLookedFor_IsNotIdentifiedAgain(string what)
+    {
+        // 恢复之后要把上次没识别成的再试一次。已经查出了是哪一条，正在看磁盘的时候，用户处理了它
+        var album = await AddAsync("两碟专辑", Path.Combine("Disc 1", "01.mp3"));
+        Task<MediaSource> AddFailedAsync() => Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(album) { SiteFailures = [new SiteFailure("Test", SiteProblem.Timeout)] }));
+        var failed = await AddFailedAsync();
+        Assert.True(await Monitor.StartAsync(Nas, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Nas, again: false, default); // 开始监视时的核对已经做完
+        var pause = new Pause(_storage, album);
+        Monitor.RetryWhenSeen(Nas, [failed.Id]);
+        await pause.Reached;
+        if (what == "imported") await Use<FilesService>().RunAsync(async s => await s.CommitAsync((await s.BeginManualAddAsync(album)).CreateDraft("作品", TopCategory.Audio)));
+        else await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(failed.Id));
+        if (what == "removed and added back") await AddFailedAsync();
+        var before = (await SourcesAsync()).Select(s => (s.Id, s.InDatabase, s.SiteFailures?.Count)).ToArray();
+        pause.Continue();
+        await Monitor.AlignAsync(Nas, again: false, default); // 排在它后面，等它做完
+        Assert.Empty(QueuedNames());
+        Assert.Equal(before, (await SourcesAsync()).Select(s => (s.Id, s.InDatabase, s.SiteFailures?.Count)));
+        await Monitor.StopAsync(Nas);
+    }
+
+    [Fact]
+    public async Task FailedSourceIdentifiedWhileItsRetryIsQueued_IsNotReportedAsAFailure()
+    {
+        var album = await AddAsync("两碟专辑", Path.Combine("Disc 1", "01.mp3"));
+        var failed = await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(album) { SiteFailures = [new SiteFailure("Test", SiteProblem.Timeout)] }));
+        Assert.True(await Monitor.StartAsync(Nas, "watch", new IdentificationOptions()));
+        Monitor.RetryWhenSeen(Nas, [failed.Id]);
+        await UntilAsync(() => QueuedNames().SequenceEqual(["识别: 两碟专辑"]));
+        await Use<FilesService>().RunAsync(async s => await s.SavePendingAsync((await s.BeginManualAddAsync(album)).CreateDraft("自己填的", TopCategory.Audio)));
+        var id = Assert.Single(Queued<SingleSourceIdentificationTask>()).TaskId;
+        await Tasks.ExecuteTaskAsync(id, null);
+        Assert.Equal((0, "已保留待确认结果: 自己填的"), (Website.Calls, Tasks.GetExecutionHistory().Single(h => h.TaskId == id).Message));
+        await Monitor.StopAsync(Nas);
+    }
+
+    [Theory]
+    [InlineData("reconcile")] // 存储恢复之后的补扫
+    [InlineData("scan")] // 刚加进监视列表。里面只有子文件夹，扫描的规则不收，但是监视没有见过它，会当成新放进来的
+    public async Task SourceRemovedDuringAScan_IsNotAddedBackByIt(string how)
+    {
+        // 扫描看磁盘的时候，用户移除了一条没有识别成的来源
+        var album = await AddAsync("移除的专辑", how == "scan" ? Path.Combine("Disc 1", "01.mp3") : "01.mp3");
+        var failed = await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(album)));
+        Assert.True(await Monitor.StartAsync(Nas, "watch", new IdentificationOptions(), isNew: how == "scan"));
+        await Monitor.AlignAsync(Nas, again: false, default); // 开始监视时的核对已经做完
+        var pause = new Pause(_storage, how == "scan" ? album : Nas);
+        var scan = how == "scan" ? Tasks.ExecuteParentTaskAsync(await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas, new IdentificationOptions(), startMonitoring: false)), null) : Monitor.ReconcileAsync(Nas);
+        await pause.Reached;
+        await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(failed.Id));
+        pause.Continue();
+        await scan;
+        await UntilAsync(() => QueuedNames().Contains("识别: 别的作品.mp3"));
+        await Task.Delay(9000); // 等写入完成要好几秒
+        Assert.Equal(["识别: 别的作品.mp3"], QueuedNames());
+        await Monitor.StopAsync(Nas);
+    }
+
+    [Fact]
+    public async Task NewFileStillBeingCopiedWhenTheOldRecordIsRemoved_IsIdentifiedOnceItIsComplete()
+    {
+        // 大文件要拷好几分钟。旧版已经删掉，用户趁新版还在拷，把旧版的记录移除了。移除的是原来那个文件，新的拷完了还是要识别
+        var path = Path.Combine(Nas, "作品.mp3");
+        await File.WriteAllTextAsync(path, "旧版");
+        var old = await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(path)));
+        Assert.True(await Monitor.StartAsync(Nas, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Nas, again: false, default);
+        File.Delete(path);
+        await using (var copying = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite))
+            for (var i = 0; i < 6; i++)
+            {
+                await copying.WriteAsync(new byte[1000]);
+                await copying.FlushAsync();
+                await Task.Delay(500);
+                if (i == 3) await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(old.Id));
+            }
+        await UntilAsync(() => QueuedNames().SequenceEqual(["识别: 作品.mp3"]));
+        await Monitor.StopAsync(Nas);
+    }
+
+    /// <summary>第一次访问一个位置时停下，等着继续。</summary>
+    private sealed class Pause
+    {
+        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _continue = new();
+
+        public Pause(HungStorage storage, string path) => storage.Failing = at =>
+        {
+            if (at == path && _reached.TrySetResult()) _continue.Wait();
+            return null;
+        };
+
+        public Task Reached => _reached.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        public void Continue() => _continue.Set();
+    }
+
+    [Theory]
     [InlineData("silent", true)] // 一直没有答复
     [InlineData("error", true)] // 马上报错
     [InlineData("silent", false)] // 里面只有子文件夹，不是作品
@@ -347,7 +448,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
     {
         var path = Path.Combine(Nas, "别的作品.mp3");
         Assert.True(await Monitor.StartAsync(Nas, "watch", null));
-        await Use<FilesService>().RunAsync(s => s.IdentifyDiscoveredAsync(path, null));
+        await Use<FilesService>().RunAsync(s => s.IdentifyDiscoveredAsync(path, null, Root.GetRequiredService<SourceDiscovery>().Now));
         if (moved) File.Move(path, Path.Combine(Folder, "整理好的.mp3"));
         else
         {

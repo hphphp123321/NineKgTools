@@ -150,7 +150,7 @@ public class SiteFailureTests : LibraryFixture
     {
         Disconnect();
         var path = Source("removed.mp3").FullPath;
-        await Use<FilesService>().RunAsync(s => s.IdentifyDiscoveredAsync(path, new IdentificationOptions()));
+        await Use<FilesService>().RunAsync(s => s.IdentifyDiscoveredAsync(path, new IdentificationOptions(), Root.GetRequiredService<SourceDiscovery>().Now));
         var id = Assert.Single(Metadata.GetActiveTaskIds());
         await Tasks.ExecuteTaskAsync(id, null);
         Assert.Equal(1, Metadata.GetRetryCount(id));
@@ -162,8 +162,8 @@ public class SiteFailureTests : LibraryFixture
         Assert.False(await Database.RunAsync(db => db.MediaSources.AnyAsync()));
     }
 
-    private Task<string> QueueAsync(string path) => Use<FilesService>().RunAsync(s =>
-        s.IdentifyDiscoveredAsync(path, new IdentificationOptions { AutoAddToDatabase = true }));
+    private async Task<string> QueueAsync(string path) => (await Use<FilesService>().RunAsync(s =>
+        s.IdentifyDiscoveredAsync(path, new IdentificationOptions { AutoAddToDatabase = true }, Root.GetRequiredService<SourceDiscovery>().Now)))!;
 
     private void Reconnect() => _dlsite.Answer = () => AudioWork("Album", "1") with { Website = "DLsite" };
 

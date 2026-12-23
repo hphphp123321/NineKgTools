@@ -12,7 +12,7 @@ using Serilog;
 namespace NineKgTools.Core.Services.Files;
 
 /// <summary>按规范化路径注册监控，停止时等待该次注册的监听、补扫和文件回调全部结束。</summary>
-public sealed class MonitorService(TaskProgressService progress, IServiceScopeFactory scopes, StorageProbe storage) : IDisposable, IAsyncDisposable
+public sealed class MonitorService(TaskProgressService progress, IServiceScopeFactory scopes, StorageProbe storage, SourceDiscovery discovery) : IDisposable, IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, FolderMonitor> _activeMonitors = new(SourceDiscovery.PathComparer);
     private readonly object _lifecycle = new();
@@ -130,8 +130,12 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// <summary>
     /// 文件创建事件处理
     /// </summary>
+    /// <param name="since">
+    /// 扫描和核对改名找到的，从开始看磁盘之前算起，见 <see cref="FilesService.IdentifyDiscoveredAsync"/>。刚放进来的不用给：
+    /// 大文件要拷好几分钟，用户这时移除的是原来那个文件的记录，新的拷完了还是要识别。
+    /// </param>
     /// <param name="isExisting">早就在那里，不是刚放进来的，见 <see cref="FolderMonitor.HasSeen"/>。和扫描用同样的规则：没有直接放着媒体文件的文件夹（例如按年份整理的架子）不是作品。</param>
-    private async Task OnFileCreatedAsync(string filePath, FolderMonitor context, bool isExisting = false)
+    private async Task OnFileCreatedAsync(string filePath, FolderMonitor context, long? since = null, bool isExisting = false)
     {
         if (FilesService.IsReserved(filePath)) return;
         try
@@ -164,11 +168,16 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
             // 提交识别任务
             context.Token.ThrowIfCancellationRequested();
-            var taskId = await filesService.IdentifyDiscoveredAsync(filePath, context.Options);
+            var taskId = await filesService.IdentifyDiscoveredAsync(filePath, context.Options, since ?? discovery.Now);
+            context.MarkSeen(filePath);
+            if (taskId == null)
+            {
+                Log.Information("用户刚刚移除了这个来源，不再识别: {FilePath}", filePath);
+                return;
+            }
 
             // 更新统计（线程安全）
             context.RecordSubmission();
-            context.MarkSeen(filePath);
 
             // 更新任务进度
             var reporter = progress.CreateProgressReporter(context.TaskId, context.TaskId, taskType: TaskType.FolderMonitor);
@@ -257,6 +266,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
     private async Task ReconcileCoreAsync(FolderMonitor context, bool recovered)
     {
+        var since = discovery.Now;
         // 存储恢复了，先让等着的改名有结论。新的名字先被当成没见过的作品登记的话，原来的记录就跟不过去了
         var renamings = context.Renamings;
         var renamed = renamings.Where(r => r.IsOpen).ToArray();
@@ -276,8 +286,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             ct.ThrowIfCancellationRequested();
             var known = await sources.FindSettledAsync(paths, ct);
             foreach (var path in paths)
-                if (!known.TryGetValue(path, out var isSettled)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, isExisting: context.HasSeen(path)));
-                else if (!isSettled) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context)); // 登记过的，不用再看像不像作品
+                if (!known.TryGetValue(path, out var isSettled)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, since, isExisting: context.HasSeen(path)));
+                else if (!isSettled) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, since)); // 登记过的，不用再看像不像作品
         }
     }
 
@@ -296,9 +306,10 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
     private async Task AlignCoreAsync(FolderMonitor context)
     {
+        var since = discovery.Now;
         var (moved, renamed) = await FollowUnnoticedAsync(context.FolderPath, context, context.Token);
         context.EndHold(hasMoved: moved > 0);
-        foreach (var path in renamed) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context));
+        foreach (var path in renamed) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, since));
     }
 
     private async Task<(int Moved, IReadOnlyList<string> Renamed)> FollowUnnoticedAsync(string folder, FolderMonitor? context, CancellationToken ct)
@@ -337,21 +348,18 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     }
 
     /// <returns>已经在排队的位置，包括刚刚提交的。</returns>
-    private static async Task<HashSet<string>> RetryUnseenAsync(FolderMonitor context, IServiceProvider services)
+    private async Task<HashSet<string>> RetryUnseenAsync(FolderMonitor context, IServiceProvider services)
     {
         // 断开之前就在排队的还会轮到，再交一次的话会多查一遍站点
         var tasks = services.GetRequiredService<TaskMetadataStore>();
         var queued = tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Select(task => task.SourcePath).ToHashSet(SourceDiscovery.PathComparer);
         if (context.Unseen is not { Count: > 0 } unseen) return queued;
         var files = services.GetRequiredService<FilesService>();
-        // 期间已经有了结果，或者被用户移除的，不在上次没识别成的里面了
+        var since = discovery.Now;
+        // 期间已经有了结果，或者被用户移除的，不在上次没识别成的里面了。看磁盘又要一会儿，提交之前再确认一次
         foreach (var source in (await files.FindFailedAsync(context.FolderPath, source => unseen.Contains(source.Id), context.Token)).Seen)
         {
-            if (queued.Add(source.FullPath))
-            {
-                await files.IdentifyDiscoveredAsync(source.FullPath, context.Options);
-                context.RecordSubmission();
-            }
+            if (queued.Add(source.FullPath) && await files.IdentifyDiscoveredAsync(source.FullPath, context.Options, since, source) != null) context.RecordSubmission();
             context.MarkRetried(source.Id);
         }
         return queued;
@@ -366,6 +374,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     {
         // 先让出系统监听器的回调线程。SQLite 的异步调用实际是同步执行的，写锁被占用时会等上很久，
         // 回调线程被堵住期间系统的事件缓冲区会溢出，后面的改名就收不到了。
+        var since = discovery.Now;
         await Task.Yield();
         renaming.IsStarted = true;
         if (await LookAsync(renaming, context, CancellationToken.None)) context.Forget(renaming);
@@ -392,7 +401,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         }
 
         // 此前没匹配上的来源换了名字，值得按新名字再识别一次。已入库和待确认的保持原样。
-        if (moved == SourceState.Unidentified) await OnFileCreatedAsync(newPath, context);
+        if (moved == SourceState.Unidentified) await OnFileCreatedAsync(newPath, context, since);
     }
 
     /// <summary>核对一次，让库记录跟随到新路径。</summary>
@@ -473,12 +482,13 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// </summary>
     /// <param name="taken">扫描收下的，也算看过了。</param>
     /// <param name="others">不像作品的文件夹。</param>
-    internal async Task CheckScannedAsync(string folder, IEnumerable<string> taken, IEnumerable<string> others, CancellationToken ct)
+    /// <param name="since">扫描是什么时候开始的。</param>
+    internal async Task CheckScannedAsync(string folder, IEnumerable<string> taken, IEnumerable<string> others, long since, CancellationToken ct)
     {
         if (!_activeMonitors.TryGetValue(SourceDiscovery.Normalize(folder), out var context) ||
             !(await storage.ReadAsync(context.FolderPath, () => context.IsCurrent, ct, patient: true)).Value) return;
         foreach (var path in taken) context.MarkSeen(path);
-        foreach (var path in others.Where(path => !context.HasSeen(path))) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context));
+        foreach (var path in others.Where(path => !context.HasSeen(path))) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, since));
     }
 
     private async Task OnFileDeletedAsync(string filePath, FolderMonitor context)
