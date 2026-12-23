@@ -143,7 +143,8 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
         Log.Information("删除标签：{TagName}", tag.Name);
     }
 
-    public async Task UpdateTagAsync(Tag tag)
+    /// <param name="written">写进数据库后调用。之后还要更新搜索索引，可能要等网络。</param>
+    public async Task UpdateTagAsync(Tag tag, Action? written = null)
     {
         var dbTag = await context.Tags.FindAsync(tag.Id);
         if (dbTag == null)
@@ -159,6 +160,7 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
         dbTag.TopTag = parent;
 
         await context.SaveChangesAsync();
+        written?.Invoke();
 
         await vectors.AfterCommitAsync(dbTag.Id);
 

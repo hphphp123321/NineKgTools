@@ -1,5 +1,7 @@
+using Avalonia.Controls;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Desktop.ViewModels.Pages;
+using NineKgTools.Desktop.Views.Dialogs;
 using NineKgTools.Desktop.Views.Windows;
 using Serilog;
 
@@ -55,8 +57,23 @@ public sealed class WindowManager
         }
     }
 
-    /// <summary>有没保存的修改的窗口。</summary>
-    internal MediaDetailWindow[] Unsaved => _openWindows.Values.Where(w => w.UnsavedChanges != null).ToArray();
+    /// <summary>
+    /// 退出前等正在进行的保存写完，再问一次没保存的修改。包括主窗口里打开过的页面。
+    /// 询问框要显示在看得见的窗口里，主窗可能正收在托盘。
+    /// </summary>
+    internal async Task<bool> CanExitAsync(Window main)
+    {
+        await Task.WhenAll(_openWindows.Values.Select(w => w.Saving).OfType<Task>());
+        var pages = await NavigationService.FindUnsavedAsync(_services.GetRequiredService<NavigationService>().Pages);
+        var windows = _openWindows.Values.Where(w => w.UnsavedChanges != null).ToArray();
+        var titles = windows.Select(w => w.UnsavedChanges!).Concat(pages).Distinct().ToArray();
+        if (titles.Length == 0) return true;
+        var owner = windows.FirstOrDefault() ?? main;
+        owner.Show();
+        if (owner.WindowState == Avalonia.Controls.WindowState.Minimized) owner.WindowState = Avalonia.Controls.WindowState.Normal;
+        owner.Activate();
+        return await UnsavedChangesDialog.ConfirmAsync(owner, titles);
+    }
 
     /// <summary>主窗关闭时调用，清理所有子窗</summary>
     public void CloseAll()

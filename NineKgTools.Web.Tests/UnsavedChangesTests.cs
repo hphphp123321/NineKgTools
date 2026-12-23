@@ -1,3 +1,4 @@
+using System.Reflection;
 using Bunit;
 using Bunit.TestDoubles;
 using Microsoft.AspNetCore.Components;
@@ -5,10 +6,12 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Auth;
+using NineKgTools.Components.Common;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Auth;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Pages.Creators;
 using NineKgTools.Pages.Medias;
@@ -26,11 +29,12 @@ public class UnsavedChangesTests : WebTest
     private string Location => Uri.UnescapeDataString(new Uri(Navigation.Uri).AbsolutePath);
 
     private readonly PauseSave _save = new();
+    private readonly PauseIndex _index = new();
 
     protected override void ConfigureServices(IServiceCollection services)
     {
         services.AddScoped<AuthService>().AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>();
-        services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(_save));
+        services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(_save, _index));
     }
 
     private Task GoAsync(string target) => Dialogs.InvokeAsync(() => Navigation.NavigateTo(target));
@@ -204,6 +208,197 @@ public class UnsavedChangesTests : WebTest
         var sites = Render<WebsitePage>();
         await CheckAsync(sites, "站点配置", () => sites.InvokeAsync(() => sites.FindAll(".website-card input[type=checkbox]").First().Change(true)),
             () => sites.ClickAsync("button", "保存网站配置"));
+    }
+
+    /// <summary>一个改好内容、可以保存的页面，以及内容有没有写进数据库或配置文件。</summary>
+    private sealed record Editor(IRenderedComponent<IComponent> Page, string Button, Func<Task> Change, Func<Task<bool>> IsStored)
+    {
+        /// <summary>从点保存之前开始停住写入，返回结束它的方法，参数是有没有成功。</summary>
+        public required Func<Task<Action<bool>>> Hold { get; init; }
+    }
+
+    private async Task<Editor> OpenAsync(string kind)
+    {
+        const string text = "新的内容";
+        Task<Action<bool>> HoldDatabaseAsync()
+        {
+            _save.Arm();
+            return Task.FromResult<Action<bool>>(succeeds =>
+            {
+                if (succeeds) _save.Release.SetResult();
+                else _save.Release.SetException(new IOException("disk full"));
+            });
+        }
+        Task<MediaDbContext> DbAsync() => Services.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync();
+        Editor InDatabase<T>(IRenderedComponent<T> page, string button, Action<IRenderedComponent<T>> change, Func<MediaDbContext, IQueryable<string?>> read)
+            where T : IComponent => new((IRenderedComponent<IComponent>)page, button, () => page.InvokeAsync(() => change(page)), async () =>
+            {
+                await using var db = await DbAsync();
+                return await read(db).SingleAsync() == text;
+            })
+            { Hold = HoldDatabaseAsync };
+
+        // 占住配置的写入。没有成功用只读的配置文件模拟。
+        async Task<Action<bool>> HoldConfigAsync()
+        {
+            var writer = (SemaphoreSlim)typeof(ConfigStore).GetField("_writer", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Settings)!;
+            await writer.WaitAsync();
+            return succeeds =>
+            {
+                File.SetAttributes(Settings.ConfigPath, succeeds ? FileAttributes.Normal : FileAttributes.ReadOnly);
+                writer.Release();
+            };
+        }
+        Editor InConfig<T>(IRenderedComponent<T> page, string button, Func<Task> change, Func<Config, bool> isChanged) where T : IComponent =>
+            new((IRenderedComponent<IComponent>)page, button, change,
+                async () => isChanged((await ConfigStore.OpenAsync(Path.GetDirectoryName(Settings.ConfigPath)!)).Current))
+            { Hold = HoldConfigAsync };
+
+        await using (var db = await DbAsync())
+        {
+            var (person, group, label) = (await db.Creators.FirstAsync(), await db.Circles.FirstAsync(), await db.Tags.FirstAsync());
+            (person.Description, person.DescriptionTranslated, group.Description, group.DescriptionTranslated) = ("原来的内容", "", "原来的内容", "");
+            await db.SaveChangesAsync();
+            Settings.Current.Tasks.ScheduledTasks = [new() { Type = "Demo", Name = "演示任务", CronExpression = "0 3 * * *", Enabled = true }];
+            var website = Settings.Current.Website;
+            website.DLsite.Enable = website.Bangumi.Enable = website.Steam.Enable = false;
+            await Settings.SaveAsync();
+            switch (kind)
+            {
+                case "作品":
+                    return InDatabase(await EditMediaAsync(), "保存", page => page.Find($"#{page.FindAll("label").Single(l => l.TextContent.Trim() == "标题").GetAttribute("for")}").Change(text),
+                        saved => saved.Medias.Where(m => m.Id == 1).Select(m => m.Title));
+                case "人物":
+                    var people = Render<CreatorPage>(p => p.Add(x => x.Id, person.Id));
+                    people.WaitForElement(".creator-description-card textarea");
+                    return InDatabase(people, "保存修改", page => page.Find(".creator-description-card textarea").Input(text),
+                        saved => saved.Creators.Where(c => c.Id == person.Id).Select(c => c.Description));
+                case "社团":
+                    var circles = Render<CirclePage>(p => p.Add(x => x.Id, group.Id));
+                    circles.WaitForElement(".circle-description-card textarea");
+                    return InDatabase(circles, "保存修改", page => page.Find(".circle-description-card textarea").Input(text),
+                        saved => saved.Circles.Where(c => c.Id == group.Id).Select(c => c.Description));
+                case "标签":
+                    var tags = Render<TagPage>(p => p.Add(x => x.TagId, label.Id));
+                    tags.WaitForElement("label");
+                    return InDatabase(tags, "保存修改",
+                        page => page.Find($"#{page.FindAll("label").Single(l => l.TextContent.Trim() == "标签描述").GetAttribute("for")}").Input(text),
+                        saved => saved.Tags.Where(t => t.Id == label.Id).Select(t => t.Description));
+                case "站点管理":
+                    var sites = Render<WebsitePage>();
+                    return InConfig(sites, "保存网站配置", () => sites.InvokeAsync(() => sites.FindAll(".website-card input[type=checkbox]").First().Change(true)),
+                        config => config.Website is { DLsite.Enable: true } or { Bangumi.Enable: true } or { Steam.Enable: true });
+                case "定时任务":
+                    var tasks = Render<ScheduledTasksPage>();
+                    return InConfig(tasks, "保存配置", () => FillAsync(tasks, "Cron 表达式", "0 5 * * *"),
+                        config => config.Tasks.ScheduledTasks.Single().CronExpression == "0 5 * * *");
+                default:
+                    var settings = Render<SettingsPage>();
+                    return InConfig(settings, kind, () => FillAsync(settings, "代理服务器地址", "http://127.0.0.1:7890"),
+                        config => config.App.Proxy.ProxyAddr == "http://127.0.0.1:7890");
+            }
+        }
+    }
+
+    public static TheoryData<string, bool> SlowSaves()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (var kind in new[] { "作品", "人物", "社团", "标签", "站点管理", "定时任务", "保存应用设置", "保存全部" })
+        {
+            data.Add(kind, true);
+            data.Add(kind, false);
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(SlowSaves))]
+    public async Task LeavingBeforeTheSaveIsDone_WaitsForTheResult(string kind, bool succeeds)
+    {
+        var editor = await OpenAsync(kind);
+        var start = Location;
+        await editor.Change();
+        var finish = await editor.Hold();
+        await editor.Page.ClickAsync("button", editor.Button);
+
+        // 还没写完：刷新和关闭标签页要问，点了别的页面先等着。
+        await BrowserPromptAsync(true);
+        await GoAsync("/elsewhere");
+        await Task.Delay(100);
+        Assert.Equal((start, false), (Location, await editor.IsStored()));
+        Assert.Empty(Dialogs.FindAll(".mud-dialog"));
+        finish(succeeds);
+        if (succeeds)
+        {
+            await EventuallyAsync(() => Location == "/elsewhere");
+            Assert.Empty(Dialogs.FindAll(".mud-dialog"));
+            Assert.True(await editor.IsStored());
+            return;
+        }
+
+        // 没有保存成功：留在原处，内容还在，可以再保存。
+        Assert.Contains("刚才没有保存成功", Dialogs.WaitForElement(".nk-dialog-content").TextContent);
+        await Dialogs.ClickAsync("button", "继续编辑");
+        Dialogs.WaitForAssertion(() => Assert.Empty(Dialogs.FindAll(".mud-dialog")));
+        Assert.Equal((start, false), (Location, await editor.IsStored()));
+        (await editor.Hold())(true);
+        await editor.Page.ClickAsync("button", editor.Button);
+        await BrowserPromptAsync(false);
+        Assert.True(await editor.IsStored());
+        await LeavesQuietlyAsync("/elsewhere");
+    }
+
+    [Fact]
+    public async Task SlowSave_SaysThatItIsWaiting()
+    {
+        var editor = await OpenAsync("作品");
+        await editor.Change();
+        var finish = await editor.Hold();
+        await editor.Page.ClickAsync("button", editor.Button);
+        await GoAsync("/elsewhere");
+        await EventuallyAsync(() => Toasts.ShownSnackbars.Any(s => s.Message == "正在保存，请稍等。"));
+        finish(true);
+        await EventuallyAsync(() => Location == "/elsewhere");
+    }
+
+    /// <summary>开着向量搜索时，写进数据库之后还要等 AI 服务。内容已经保存好了，离开不必等它。</summary>
+    [Theory]
+    [InlineData("作品")]
+    [InlineData("标签")]
+    public async Task LeavingWhileTheSearchIndexIsUpdated_DoesNotWait(string kind)
+    {
+        var editor = await OpenAsync(kind);
+        var ai = Settings.Current.Ai;
+        ai.UseAi = ai.Vector.Enable = ai.Vector.Media.Enable = ai.Vector.Tag.Enable = true;
+        await editor.Change();
+        _index.Armed = true;
+        await editor.Page.ClickAsync("button", editor.Button);
+        await _index.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(await editor.IsStored());
+        await LeavesQuietlyAsync();
+        _index.Release.SetException(new HttpRequestException("offline"));
+    }
+
+    [Fact]
+    public async Task SavedContent_TracksSeveralPartsAndOverlappingSaves()
+    {
+        SavedContent first = new(), second = new();
+        first.Remember("甲");
+        second.Remember("乙");
+        TaskCompletionSource one = new(), both = new();
+        var single = first.SaveAsync("甲1", () => one.Task);
+        var all = SavedContent.SaveAsync([(first, "甲2"), (second, "乙2")], _ => both.Task);
+        var saving = first.Saving;
+        Assert.Same(saving, second.Saving);
+        one.SetResult();
+        await single;
+        Assert.Same(saving, first.Saving); // 先开始的那次写完了，后一次还没有
+
+        both.SetException(new IOException("disk full"));
+        await Assert.ThrowsAsync<IOException>(() => all);
+        Assert.False(await saving!);
+        Assert.Equal((null, null), (first.Saving, second.Saving));
+        Assert.Equal((false, false), (first.Differs("甲1"), second.Differs("乙"))); // 回到各自上次写成功的内容
     }
 
     [Theory]

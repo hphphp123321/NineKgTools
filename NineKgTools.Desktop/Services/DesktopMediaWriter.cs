@@ -11,8 +11,8 @@ public sealed class DesktopMediaWriter(DesktopShutdown shutdown, ScopedOperation
     public Task<int> CommitAsync(MediaDraft draft) =>
         shutdown.SaveAsync(() => files.RunAsync(service => service.CommitAsync(draft)));
 
-    public Task<MediaEdit> SaveEditAsync(MediaEdit edit) =>
-        shutdown.SaveAsync(() => media.SaveEditAsync(edit));
+    public Task<MediaEdit> SaveEditAsync(MediaEdit edit, Action? written = null) =>
+        shutdown.SaveAsync(() => media.SaveEditAsync(edit, written));
 
     public Task<MediaEdit> ConfirmConversionAsync(MediaConversionPreview preview) =>
         shutdown.SaveAsync(() => media.ConfirmConversionAsync(preview));

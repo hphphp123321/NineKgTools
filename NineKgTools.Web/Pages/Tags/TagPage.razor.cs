@@ -92,7 +92,7 @@ public partial class TagPage : ComponentBase
             }
 
             // 更新标签信息
-            await _saved.SaveAsync(GetContent(), () => TagService.RunAsync(service => service.UpdateTagAsync(_tag)));
+            await _saved.SaveAsync(GetContent(), written => TagService.RunAsync(service => service.UpdateTagAsync(_tag, written)));
 
             Snackbar.Add("标签保存成功", Severity.Success);
             Log.Information("标签 {TagName} 保存成功", _tag.Name);

@@ -1,7 +1,7 @@
 @page "/tasks/scheduled"
 <PageTitle>定时任务配置</PageTitle>
 
-<UnsavedChangesGuard @ref="_guard" Unsaved="@(() => _taskConfigs != null && _saved.Differs(_taskConfigs) ? "定时任务配置" : null)"/>
+<UnsavedChangesGuard @ref="_guard" Unsaved="@(() => _taskConfigs != null && _saved.Differs(_taskConfigs) ? "定时任务配置" : null)" Saving="@(() => _saved.Saving)"/>
 <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4" data-unsaved-guard="">
     <MudStack Spacing="4">
         <!-- 页面标题卡片 -->

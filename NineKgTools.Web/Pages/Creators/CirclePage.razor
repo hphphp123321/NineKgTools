@@ -45,7 +45,7 @@ else if (string.IsNullOrEmpty(_name))
 }
 else
 {
-    <UnsavedChangesGuard Unsaved="@(() => _saved.Differs(GetContent()) ? "社团资料" : null)"/>
+    <UnsavedChangesGuard Unsaved="@(() => _saved.Differs(GetContent()) ? "社团资料" : null)" Saving="@(() => _saved.Saving)"/>
     <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4 fade-in">
         <!-- 页面标题 -->
         <MudGrid>

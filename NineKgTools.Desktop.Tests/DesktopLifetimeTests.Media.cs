@@ -287,7 +287,8 @@ public partial class DesktopLifetimeTests
         public override async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
             TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
         {
-            if (!Armed) return result;
+            // 只停作品的保存。封面在后台重建缓存时也会写库，停住它会占着数据库锁，保存反而走不到这里。
+            if (!Armed || !eventData.Context!.ChangeTracker.Entries<MediaBase>().Any()) return result;
             Entered.TrySetResult();
             await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
             return result;
@@ -457,12 +458,14 @@ public partial class DesktopLifetimeTests
                 await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
                 window.Close();
                 Assert.False(save.IsCompleted);
+                Assert.True(window.IsVisible); // 写完之前还不知道结果，先不关
                 await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
                 Assert.Equal(previous, await db.Medias.Where(m => m.Id == 1).Select(m => m.Title).SingleAsync(ct));
             }
             finally { pause.Release.TrySetResult(); }
             await save.WaitAsync(ct);
             Assert.Null(page.SaveError);
+            await WaitUntilAsync(() => !window.IsVisible, ct);
             var reopened = manager.OpenMediaDetail(1);
             try
             {

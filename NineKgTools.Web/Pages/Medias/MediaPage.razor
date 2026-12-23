@@ -81,7 +81,7 @@ else if (_media == null)
 }
 else
 {
-    <UnsavedChangesGuard Unsaved="@(() => HasUnsavedChanges ? "作品资料" : null)"/>
+    <UnsavedChangesGuard Unsaved="@(() => HasUnsavedChanges ? "作品资料" : null)" Saving="@(() => _saving is { Task.IsCompleted: false } saving ? saving.Task : null)"/>
     <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4 fade-in" data-unsaved-guard="@(_isEditMode ? "" : null)">
         <!-- 页面标题（吸顶） -->
         <div class="media-header-sticky">

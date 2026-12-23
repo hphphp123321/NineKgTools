@@ -15,6 +15,12 @@ public abstract partial class PageViewModelBase : ObservableObject
     /// <summary>改过还没有保存的内容叫什么，没有时为 null。会丢掉它的操作要先问一句。</summary>
     public virtual string? UnsavedChanges => null;
 
+    /// <summary>
+    /// 正在进行的保存，写进数据库或者没有成功时结束，没有时为 null。它不抛出异常。
+    /// 结束之前还不知道能不能成功，草稿也只在这个页面上，会丢掉页面的操作要先等它，再看 <see cref="UnsavedChanges"/>。
+    /// </summary>
+    public virtual Task? Saving => null;
+
     /// <summary>导航进入时调用。默认空实现，子类按需 override。</summary>
     public virtual Task OnEnterAsync() => Task.CompletedTask;
 

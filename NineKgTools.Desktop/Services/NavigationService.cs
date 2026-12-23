@@ -23,13 +23,21 @@ public sealed class NavigationService(IServiceProvider services) : IAsyncDisposa
     internal Func<IReadOnlyList<string>, Task<bool>> ConfirmDiscard { get; set; } =
         titles => UnsavedChangesDialog.ConfirmAsync(null, titles);
 
-    /// <summary>当前页和历史里还没保存的内容。</summary>
-    internal string[] Unsaved => FindUnsaved([.. _history, CurrentPage]);
+    /// <summary>历史里的页面和当前页，它们的草稿都还在。</summary>
+    internal PageViewModelBase[] Pages => [.. _history, .. CurrentPage == null ? [] : new[] { CurrentPage }];
 
-    private static string[] FindUnsaved(IEnumerable<PageViewModelBase?> pages) =>
-        pages.Select(page => page?.UnsavedChanges).OfType<string>().ToArray();
+    /// <summary>等正在进行的保存写完，返回还没有保存的内容。没有保存成功的也在里面。</summary>
+    internal static async Task<string[]> FindUnsavedAsync(IReadOnlyCollection<PageViewModelBase> pages)
+    {
+        await Task.WhenAll(pages.Select(page => page.Saving).OfType<Task>());
+        return pages.Select(page => page.UnsavedChanges).OfType<string>().ToArray();
+    }
 
-    private async Task<bool> CanDiscardAsync(IReadOnlyList<string> unsaved) => unsaved.Count == 0 || await ConfirmDiscard(unsaved);
+    private async Task<bool> CanDiscardAsync(params PageViewModelBase[] pages)
+    {
+        var unsaved = await FindUnsavedAsync(pages);
+        return unsaved.Length == 0 || await ConfirmDiscard(unsaved);
+    }
 
     public Task NavigateToAsync<TViewModel>() where TViewModel : PageViewModelBase =>
         NavigateToAsync(typeof(TViewModel));
@@ -52,7 +60,7 @@ public sealed class NavigationService(IServiceProvider services) : IAsyncDisposa
         try
         {
             // 普通跳转把当前页连同草稿留在历史里，只有清空历史时才会丢。
-            if (asRoot && !await CanDiscardAsync(Unsaved)) return false;
+            if (asRoot && !await CanDiscardAsync(Pages)) return false;
             var page = (PageViewModelBase)services.GetRequiredService(type);
             configure?.Invoke(page);
             await LeaveCurrentAsync();
@@ -72,7 +80,7 @@ public sealed class NavigationService(IServiceProvider services) : IAsyncDisposa
         await _transition.WaitAsync();
         try
         {
-            if (!CanGoBack || !await CanDiscardAsync(FindUnsaved([CurrentPage]))) return;
+            if (!CanGoBack || CurrentPage != null && !await CanDiscardAsync(CurrentPage)) return;
             await LeaveCurrentAsync();
             await ActivateAsync(_history.Pop(), resume: true);
         }
@@ -101,13 +109,6 @@ public sealed class NavigationService(IServiceProvider services) : IAsyncDisposa
         if (CurrentPage == null) return;
         try { await CurrentPage.OnLeaveAsync(); }
         catch (Exception ex) { Log.Error(ex, "离开页面失败：{Type}", CurrentPage.GetType()); }
-    }
-
-    public void ClearHistory()
-    {
-        if (!CanGoBack) return;
-        _history.Clear();
-        CanGoBackChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async ValueTask DisposeAsync()

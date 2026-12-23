@@ -45,6 +45,31 @@ internal sealed class PauseSave : SaveChangesInterceptor
     }
 }
 
+/// <summary>停在写进数据库之后、更新搜索索引之前。开着向量搜索时，这一步实际要等网络。</summary>
+internal sealed class PauseIndex : DbCommandInterceptor, ISaveChangesInterceptor
+{
+    private bool _written;
+    public bool Armed { get; set; }
+    public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+    {
+        _written = Armed;
+        return new(result);
+    }
+
+    public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+        CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+    {
+        if (!_written) return result;
+        (_written, Armed) = (false, false);
+        Entered.TrySetResult();
+        await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+        return result;
+    }
+}
+
 /// <summary>把待处理列表的一次读取停在半路：来源已经读出来，还没有交给页面。</summary>
 internal sealed class PauseInbox : DbCommandInterceptor
 {

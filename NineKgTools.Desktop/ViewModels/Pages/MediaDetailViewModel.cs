@@ -945,9 +945,8 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         }
     }
 
-    /// <summary>独立窗口里要换成另一部作品、但还有没保存的修改时询问，返回是否放弃。由所在的窗口设置。</summary>
-    internal Func<IReadOnlyList<string>, Task<bool>> ConfirmDiscard { get; set; } =
-        titles => UnsavedChangesDialog.ConfirmAsync(null, titles);
+    /// <summary>独立窗口里要换成另一部作品之前，等保存写完，还有没保存的修改时询问。由所在的窗口设置。</summary>
+    internal Func<Task<bool>> CanLeave { get; set; } = () => Task.FromResult(true);
 
     /// <summary>点关联媒体卡片整体触发——按 <see cref="Mode"/> 分支：
     /// - EmbeddedPage：NavigationService 主窗内导航替换（历史栈支持 ← 返回）
@@ -963,7 +962,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             {
                 // 独立窗内点关联：同窗替换显示新 media（保持独立环境，不污染主窗导航栈）。
                 // 换过去之后这一部的草稿就没有了，和关闭窗口一样先问。
-                if (UnsavedChanges is { } title && !await ConfirmDiscard([title])) return;
+                if (!await CanLeave()) return;
                 await LoadAsync(item.Id);
             }
             else
@@ -1308,14 +1307,20 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         media.Pictures = _editingPictures.ToList();
     }
 
-    /// <summary>编辑后还没有保存时是作品标题。正在保存时不算，退出流程会等它写完。</summary>
+    private TaskCompletionSource? _saving;
+    private string? _sent; // 正在保存的内容
+
+    public override Task? Saving => _saving is { Task.IsCompleted: false } saving ? saving.Task : null;
+
+    /// <summary>编辑后还没有保存时是作品标题。写进数据库之前草稿还在使用，也不知道结果，要先等 <see cref="Saving"/>。</summary>
     public override string? UnsavedChanges
     {
         get
         {
-            if (!IsEditMode || IsSaving || _edit is not { } edit) return null;
+            if (!IsEditMode || Saving != null || _edit is not { } edit) return null;
             WriteDraft(edit.Draft);
-            return edit.HasChanges || edit.FavoritesChanged ? edit.Draft.Title : null;
+            var changed = _sent == null ? edit.HasChanges || edit.FavoritesChanged : edit.Content != _sent;
+            return changed ? edit.Draft.Title : null;
         }
     }
 
@@ -1372,18 +1377,19 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         if (_edit is not { } edit || _media is null || !IsEditMode || IsSaving) return;
         IsSaving = true;
         SaveError = null;
+        var saving = _saving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         try
         {
             WriteDraft(edit.Draft);
-            var sent = edit.Content;
-            var saved = await _writer.SaveEditAsync(edit);
+            _sent = edit.Content;
+            var saved = await _writer.SaveEditAsync(edit, () => saving.TrySetResult());
             Log.Information("MediaDetail 保存成功：mediaId={Id}, title={Title}", saved.Draft.Id, saved.Draft.Title);
             if (_media?.Id != saved.Draft.Id) return; // 等保存时这个窗口已经换成另一部作品
 
             // 保存期间表单是锁住的，但先前开始的翻译可能这时才写进来。
             WriteDraft(edit.Draft);
-            if (edit.Content != sent)
+            if (edit.Content != _sent)
             {
                 _edit = edit.ContinueFrom(saved);
                 ShowEditedFavorites(_edit.Draft.Favorites);
@@ -1404,7 +1410,9 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         }
         finally
         {
+            _sent = null;
             IsSaving = false;
+            saving.TrySetResult();
         }
     }
 

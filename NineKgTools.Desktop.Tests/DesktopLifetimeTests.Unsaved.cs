@@ -1,10 +1,13 @@
+using System.Data.Common;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Pages;
@@ -56,7 +59,7 @@ public partial class DesktopLifetimeTests
                 var original = page.MediaTitle;
                 page.EnterEditCommand.Execute(null);
                 page.MediaTitle = "改过的标题";
-                Assert.Equal(window, Assert.Single(manager.Unsaved));
+                Assert.Equal("改过的标题", window.UnsavedChanges);
 
                 foreach (var leave in new[] { false, true })
                 {
@@ -168,7 +171,237 @@ public partial class DesktopLifetimeTests
             answer = true;
             Assert.True(await navigation.NavigateAsRootAsync(typeof(FavoritesViewModel)));
             Assert.Equal(4, asked.Count);
-            Assert.Empty(navigation.Unsaved);
+            Assert.Empty(await NavigationService.FindUnsavedAsync(navigation.Pages));
             Assert.False(navigation.CanGoBack);
+        });
+
+    /// <summary>停在写入数据库的半路上，再按给出的结果结束。</summary>
+    private Task RunWhileSavingAsync(Func<ServiceProvider, PauseCommit, CancellationToken, Task> exercise)
+    {
+        var pause = new PauseCommit();
+        return RunDesktopAsync(async (root, _, ct) =>
+        {
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            try { await exercise(root, pause, ct); }
+            finally
+            {
+                pause.Release.TrySetResult();
+                pause.Armed = false;
+                root.GetRequiredService<WindowManager>().CloseAll();
+            }
+        }, services => services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(pause), ServiceLifetime.Singleton));
+    }
+
+    private static async Task<Task> StartSavingAsync(MediaDetailViewModel page, PauseCommit pause, CancellationToken ct)
+    {
+        await WaitUntilAsync(() => page.MediaTitle.Length > 0 && !page.IsLoading, ct);
+        page.EnterEditCommand.Execute(null);
+        page.MediaTitle = "改过的标题";
+        pause.Armed = true;
+        var save = page.SaveCommand.ExecuteAsync(null);
+        await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        return save;
+    }
+
+    private static void Finish(PauseCommit pause, bool succeeds)
+    {
+        if (succeeds) pause.Release.TrySetResult();
+        else pause.Release.TrySetException(new IOException("disk full"));
+        pause.Armed = false;
+    }
+
+    private static async Task<string> TitleAsync(ServiceProvider root) =>
+        (await root.GetRequiredService<ScopedOperation<MediaService>>().LoadEditAsync(1))!.Draft.Title;
+
+    /// <summary>等询问框出来，选择继续编辑，然后确认草稿还在，而且能再保存一次。</summary>
+    private static async Task KeepEditingAsync(ServiceProvider root, Window window, MediaDetailViewModel page, CancellationToken ct)
+    {
+        var asking = window.GetVisualDescendants().OfType<FluentAvalonia.UI.Controls.FAContentDialog>();
+        await WaitUntilAsync(() => asking.Any(d => d.IsHitTestVisible), ct);
+        PressEnter(window);
+        await WaitUntilAsync(() => !asking.Any(), ct);
+        Assert.True(window.IsVisible);
+        await SaveAgainAsync(root, page);
+    }
+
+    private static async Task SaveAgainAsync(ServiceProvider root, MediaDetailViewModel page)
+    {
+        Assert.Equal(("改过的标题", true), (page.MediaTitle, page.IsEditMode));
+        Assert.Contains("保存失败", page.SaveError);
+        await page.SaveCommand.ExecuteAsync(null);
+        Assert.Equal((false, null), (page.IsEditMode, page.SaveError));
+        Assert.Equal("改过的标题", await TitleAsync(root));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ClosingADetailWindowWhileSaving_WaitsForTheResult(bool succeeds) =>
+        RunWhileSavingAsync(async (root, pause, ct) =>
+        {
+            var original = await TitleAsync(root);
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+            var save = await StartSavingAsync(page, pause, ct);
+            window.Close();
+            window.Close(); // 等的时候又点了一次
+            await Task.Delay(50, ct);
+            Assert.True(window.IsVisible);
+            Assert.Empty(window.GetVisualDescendants().OfType<FluentAvalonia.UI.Controls.FAContentDialog>());
+            Assert.Equal(original, await TitleAsync(root));
+
+            Finish(pause, succeeds);
+            await save.WaitAsync(ct);
+            if (!succeeds)
+            {
+                await KeepEditingAsync(root, window, page, ct);
+                window.Close();
+            }
+            await WaitUntilAsync(() => !window.IsVisible, ct);
+            Assert.Equal("改过的标题", await TitleAsync(root));
+        });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task LeavingAPageWhileSaving_WaitsForTheResult(bool succeeds) =>
+        RunWhileSavingAsync(async (root, pause, ct) =>
+        {
+            var navigation = root.GetRequiredService<NavigationService>();
+            var asked = new List<string>();
+            navigation.ConfirmDiscard = titles =>
+            {
+                asked.AddRange(titles);
+                return Task.FromResult(false);
+            };
+            await navigation.NavigateAsRootAsync(typeof(FavoritesViewModel));
+            await navigation.NavigateToAsync<MediaDetailViewModel>(vm => vm.RequestOpenDetail(1));
+            var page = Assert.IsType<MediaDetailViewModel>(navigation.CurrentPage);
+            var save = await StartSavingAsync(page, pause, ct);
+            var back = navigation.NavigateBackAsync();
+            var root2 = navigation.NavigateAsRootAsync(typeof(SourcesViewModel)); // 等的时候又点了侧栏
+            await Task.Delay(50, ct);
+            Assert.Equal((false, false), (back.IsCompleted, root2.IsCompleted));
+            Assert.Same(page, navigation.CurrentPage);
+            Assert.Empty(asked);
+
+            Finish(pause, succeeds);
+            await save.WaitAsync(ct);
+            await back.WaitAsync(ct);
+            Assert.Equal(succeeds, await root2.WaitAsync(ct));
+            if (succeeds)
+            {
+                Assert.IsType<SourcesViewModel>(navigation.CurrentPage);
+                Assert.Empty(asked);
+                Assert.Equal("改过的标题", await TitleAsync(root));
+                return;
+            }
+            Assert.Equal(["改过的标题", "改过的标题"], asked);
+            Assert.Same(page, navigation.CurrentPage);
+            await SaveAgainAsync(root, page);
+        });
+
+    /// <summary>停在写进数据库之后、更新搜索索引之前。开着向量搜索时，这一步实际要等网络。</summary>
+    private sealed class PauseIndex : DbCommandInterceptor, ISaveChangesInterceptor
+    {
+        private bool _written;
+        public bool Armed { get; set; }
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            _written = Armed && eventData.Context!.ChangeTracker.Entries<MediaBase>().Any();
+            return new(result);
+        }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (!_written || !eventData.Context!.ChangeTracker.Entries<MediaBase>().Any()) return result;
+            (_written, Armed) = (false, false);
+            Entered.TrySetResult();
+            await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+            return result;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ClosingWhileTheSearchIndexIsUpdated_OnlyWaitsForLateChanges(bool late)
+    {
+        var index = new PauseIndex();
+        return RunDesktopAsync(async (root, _, ct) =>
+        {
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var ai = root.GetRequiredService<Config>().Ai;
+            ai.UseAi = ai.Vector.Enable = ai.Vector.Media.Enable = true;
+            var manager = root.GetRequiredService<WindowManager>();
+            try
+            {
+                var window = manager.OpenMediaDetail(1);
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                await WaitUntilAsync(() => page.MediaTitle.Length > 0 && !page.IsLoading, ct);
+                page.EnterEditCommand.Execute(null);
+                page.MediaTitle = "改过的标题";
+                index.Armed = true;
+                var save = page.SaveCommand.ExecuteAsync(null);
+                await index.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                Assert.Equal("改过的标题", await TitleAsync(root));
+                if (late) page.EditingSummaryTranslated = "迟到的译文";
+
+                window.Close();
+                Assert.Equal(late, window.IsVisible); // 已经写进数据库，不必等索引。之后到的内容还没有保存，要问
+                index.Release.TrySetException(new HttpRequestException("offline"));
+                await save.WaitAsync(ct);
+                if (!late) return;
+                var asking = window.GetVisualDescendants().OfType<FluentAvalonia.UI.Controls.FAContentDialog>();
+                await WaitUntilAsync(() => asking.Any(d => d.IsHitTestVisible), ct);
+                PressEnter(window);
+                await WaitUntilAsync(() => !asking.Any(), ct);
+                Assert.Contains("再保存一次", page.SaveError);
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.Equal("迟到的译文", (await root.GetRequiredService<ScopedOperation<MediaService>>().LoadEditAsync(1))!.Draft.SummaryTranslated);
+            }
+            finally
+            {
+                index.Release.TrySetResult();
+                manager.CloseAll();
+            }
+        }, services => services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(index), ServiceLifetime.Singleton));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public Task ExitingWhileSaving_WaitsForTheResult(bool inWindow, bool succeeds) =>
+        RunWhileSavingAsync(async (root, pause, ct) =>
+        {
+            var manager = root.GetRequiredService<WindowManager>();
+            var navigation = root.GetRequiredService<NavigationService>();
+            var main = new Window { Width = 1140, Height = 780 };
+            main.Show();
+            try
+            {
+                Window window = main;
+                if (inWindow) window = manager.OpenMediaDetail(1);
+                else await navigation.NavigateToAsync<MediaDetailViewModel>(vm => vm.RequestOpenDetail(1));
+                var page = Assert.IsType<MediaDetailViewModel>(inWindow ? window.DataContext : navigation.CurrentPage);
+                Assert.True(await manager.CanExitAsync(main));
+
+                var save = await StartSavingAsync(page, pause, ct);
+                var exit = manager.CanExitAsync(main);
+                await Task.Delay(50, ct);
+                Assert.False(exit.IsCompleted);
+                Finish(pause, succeeds);
+                await save.WaitAsync(ct);
+                if (!succeeds) await KeepEditingAsync(root, window, page, ct);
+                Assert.Equal(succeeds, await exit.WaitAsync(ct));
+                Assert.Equal("改过的标题", await TitleAsync(root));
+            }
+            finally { main.Close(); }
         });
 }

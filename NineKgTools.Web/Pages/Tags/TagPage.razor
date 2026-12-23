@@ -53,7 +53,7 @@ else if (_tag == null)
 }
 else
 {
-    <UnsavedChangesGuard Unsaved="@(() => _saved.Differs(GetContent()) ? "标签信息" : null)"/>
+    <UnsavedChangesGuard Unsaved="@(() => _saved.Differs(GetContent()) ? "标签信息" : null)" Saving="@(() => _saved.Saving)"/>
     <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4">
         <MudGrid>
             <!-- 页面标题 -->

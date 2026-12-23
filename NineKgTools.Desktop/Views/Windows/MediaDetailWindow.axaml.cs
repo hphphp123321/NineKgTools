@@ -51,7 +51,7 @@ public partial class MediaDetailWindow : Window
             vm.PropertyChanged += OnVmPropertyChanged;
             // 标记为独立窗模式——让 UserControl 内的图钉等元素可见
             vm.Mode = MediaDetailMode.IndependentWindow;
-            vm.ConfirmDiscard = ConfirmDiscardAsync;
+            vm.CanLeave = CanLeaveAsync;
             // 初始同步：Window 当前 Topmost → VM
             vm.IsTopmost = Topmost;
             _subscribedVm = vm;
@@ -88,6 +88,7 @@ public partial class MediaDetailWindow : Window
     private bool _asking;
 
     internal string? UnsavedChanges => _subscribedVm?.UnsavedChanges;
+    internal Task? Saving => _subscribedVm?.Saving;
 
     /// <summary>直接关闭，不询问没保存的修改。</summary>
     internal void CloseNow()
@@ -99,12 +100,12 @@ public partial class MediaDetailWindow : Window
     protected override async void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);
-        // 退出程序时由退出流程统一询问，见 App。
-        if (e.Cancel || _discard || e.CloseReason != WindowCloseReason.WindowClosing || UnsavedChanges is not { } title) return;
+        // 退出程序时由退出流程统一询问，见 WindowManager.CanExitAsync。
+        if (e.Cancel || _discard || e.CloseReason != WindowCloseReason.WindowClosing || (Saving == null && UnsavedChanges == null)) return;
         e.Cancel = true;
         try
         {
-            if (await ConfirmDiscardAsync([title])) CloseNow();
+            if (await CanLeaveAsync()) CloseNow();
         }
         catch (System.Exception ex)
         {
@@ -112,12 +113,19 @@ public partial class MediaDetailWindow : Window
         }
     }
 
-    /// <summary>关闭窗口、换成另一部作品都会丢掉草稿，由同一处询问。正在问的时候又点了别的，以正在问的这次为准。</summary>
-    private async Task<bool> ConfirmDiscardAsync(IReadOnlyList<string> titles)
+    /// <summary>
+    /// 关闭窗口、换成另一部作品都会丢掉草稿，由同一处判断。正在保存时先等它写完，没有保存成功时内容还在，照样询问。
+    /// 正在等或者正在问的时候又点了别的，以正在进行的这次为准。
+    /// </summary>
+    private async Task<bool> CanLeaveAsync()
     {
         if (_asking) return false;
         _asking = true;
-        try { return await UnsavedChangesDialog.ConfirmAsync(this, titles); }
+        try
+        {
+            if (Saving is { } saving) await saving;
+            return UnsavedChanges is not { } title || await UnsavedChangesDialog.ConfirmAsync(this, [title]);
+        }
         finally { _asking = false; }
     }
 

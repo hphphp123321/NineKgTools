@@ -85,11 +85,12 @@ public partial class MediaPage : ComponentBase
     private InfoEditor? _infoEditor;
     private FavoriteSelector? _favoriteSelector;
 
-    private string? _saving; // 正在保存的内容
+    private TaskCompletionSource<bool>? _saving; // 正在进行的保存，写进数据库或者没有成功时结束
+    private string? _sent; // 正在保存的内容
 
-    // 正在保存的内容离开也不会丢，没保存成功会另外提示。只有保存期间又改过的才算。
+    // 保存期间只有又改过的才算，正在写入的那部分由离开前的询问等结果，见 UnsavedChangesGuard。
     private bool HasUnsavedChanges => _isEditMode && _edit != null &&
-        (_infoEditor?.HasInput == true || (_saving == null ? _edit.HasChanges : _edit.Content != _saving));
+        (_infoEditor?.HasInput == true || (_sent == null ? _edit.HasChanges : _edit.Content != _sent));
 
     // 标签颜色映射字典 - 根据标签类别分配不同颜色
     private readonly Dictionary<string, Color> _tagColorMap = new()
@@ -199,6 +200,14 @@ public partial class MediaPage : ComponentBase
     private async Task SaveMedia()
     {
         if (_edit is not { } edit || _saveProcessing) return;
+        var saving = _saving = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try { saving.TrySetResult(await SaveAsync(edit, () => saving.TrySetResult(true))); }
+        finally { saving.TrySetResult(false); }
+    }
+
+    /// <returns>是否保存成功。没有成功时原因已经显示在页面上。</returns>
+    private async Task<bool> SaveAsync(MediaEdit edit, Action written)
+    {
         _saveProcessing = true;
         _saveError = null;
 
@@ -206,25 +215,26 @@ public partial class MediaPage : ComponentBase
         {
             await Task.Yield(); // 先把表单锁住再保存。数据库操作可能同步完成，不让出就来不及显示
             // 扩展信息里填了一半、还没点确认的内容一起保存。填得不对时留在编辑状态，不能悄悄丢掉。
-            if (_infoEditor != null && !await _infoEditor.CommitAsync()) return;
+            if (_infoEditor != null && !await _infoEditor.CommitAsync()) return false;
 
             edit.Draft.Title = edit.Draft.Title?.Trim() ?? "";
-            _saving = edit.Content;
-            var saved = await MediaService.SaveEditAsync(edit);
+            _sent = edit.Content;
+            var saved = await MediaService.SaveEditAsync(edit, written);
             if (Id == edit.Draft.Id && HasUnsavedChanges)
             {
                 // 表单锁住之前输入的、先前开始的翻译才返回的内容，不能被保存的结果盖掉。
                 _edit = edit.ContinueFrom(saved);
                 Snackbar.Add(MediaEdit.ChangedWhileSaving, Severity.Warning);
-                return;
+                return true;
             }
             Snackbar.Add("保存成功", Severity.Success);
-            if (Id != edit.Draft.Id) return; // 等保存时已经打开了另一部作品，不要把它换回来
+            if (Id != edit.Draft.Id) return true; // 等保存时已经打开了另一部作品，不要把它换回来
 
             _edit = saved;
             _previews.Clear();
             _isEditMode = false;
             _descriptionEditor?.ExitEditMode();
+            return true;
         }
         catch (Exception ex)
         {
@@ -232,10 +242,11 @@ public partial class MediaPage : ComponentBase
             var reason = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
             if (Id == edit.Draft.Id) _saveError = reason;
             else Snackbar.Add($"“{edit.Draft.Title}”没有保存。{reason}", Severity.Error);
+            return false;
         }
         finally
         {
-            _saving = null;
+            _sent = null;
             _saveProcessing = false;
         }
     }

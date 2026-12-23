@@ -120,7 +120,7 @@ public partial class App : Application
 
             var shutdown = Program.Services.GetRequiredService<DesktopShutdown>();
             shutdown.Attach(desktop);
-            shutdown.ConfirmExit = () => ConfirmExitAsync(window);
+            shutdown.ConfirmExit = () => Program.Services.GetRequiredService<WindowManager>().CanExitAsync(window);
             window.Closing += (_, e) =>
             {
                 if (e.CloseReason == WindowCloseReason.ApplicationShutdown || e.Cancel) return;
@@ -150,20 +150,6 @@ public partial class App : Application
         }
 
         base.OnFrameworkInitializationCompleted();
-    }
-
-    /// <summary>退出前问一次没保存的修改。询问框要显示在看得见的窗口里，主窗可能正收在托盘。</summary>
-    private static Task<bool> ConfirmExitAsync(Window main)
-    {
-        var details = Program.Services.GetRequiredService<WindowManager>().Unsaved;
-        var titles = details.Select(w => w.UnsavedChanges!)
-            .Concat(Program.Services.GetRequiredService<NavigationService>().Unsaved).Distinct().ToArray();
-        if (titles.Length == 0) return Task.FromResult(true);
-        var owner = details.FirstOrDefault() ?? main;
-        owner.Show();
-        if (owner.WindowState == Avalonia.Controls.WindowState.Minimized) owner.WindowState = Avalonia.Controls.WindowState.Normal;
-        owner.Activate();
-        return UnsavedChangesDialog.ConfirmAsync(owner, titles);
     }
 
     private static void ApplyPersistedTheme(string? themeName)
