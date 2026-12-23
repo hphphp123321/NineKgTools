@@ -30,6 +30,9 @@ public sealed record WorkMatch(string Site, string? Id, WorkMatchKind Kind, doub
     /// <summary>名称一致，但站点上另有一部作品的名称同样对得上，不能确定是哪一部。</summary>
     public bool HasNamesake { get; init; }
 
+    /// <summary>搜索结果里的名称一致，作品页上却是别的名称，例如列表还没有更新。</summary>
+    public bool IsListedDifferently { get; init; }
+
     /// <summary>可以不经用户确认直接入库。</summary>
     [JsonIgnore]
     public bool IsCertain => Kind != WorkMatchKind.SimilarTitle;
@@ -38,7 +41,8 @@ public sealed record WorkMatch(string Site, string? Id, WorkMatchKind Kind, doub
 
     /// <summary>要用户确认的原因。</summary>
     [JsonIgnore]
-    public string UncertainReason => HasNamesake ? "名称一致，但站点上不止一部叫这个名字"
+    public string UncertainReason => IsListedDifferently ? $"搜索结果里的名称一致，作品页上写的却是“{Title}”"
+        : HasNamesake ? "名称一致，但站点上不止一部叫这个名字"
         : Doubt == null ? "名称不完全一致" : $"名称一致，但不能确定“{Doubt}”是不是另一个版本";
 
     /// <summary>站点和匹配依据，供用户核对。</summary>
@@ -46,7 +50,7 @@ public sealed record WorkMatch(string Site, string? Id, WorkMatchKind Kind, doub
     {
         WorkMatchKind.ById => $"{Site} · 按编号{(string.IsNullOrEmpty(Id) ? "" : $" {Id} ")}找到",
         WorkMatchKind.SameTitle => $"{Site} · 名称一致",
-        _ when Doubt != null || HasNamesake => $"{Site} · {UncertainReason}",
+        _ when Doubt != null || HasNamesake || IsListedDifferently => $"{Site} · {UncertainReason}",
         _ => $"{Site} · 匹配度 {Score * 100:0}% · {UncertainReason}"
     };
 }

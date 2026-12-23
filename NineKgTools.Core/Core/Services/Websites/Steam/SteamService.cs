@@ -8,6 +8,7 @@ using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.Interfaces;
+using NineKgTools.Core.Services.Websites.Search;
 using NineKgTools.Core.Services.Websites.Steam.Models;
 
 namespace NineKgTools.Core.Services.Websites.Steam;
@@ -70,8 +71,15 @@ public partial class SteamService(Config config, HttpService http, TagService ta
             match = await RankedCandidate.MatchAsync(Site.Name, candidates[0], candidates, async other =>
                 await FetchAppDetailsAsync(int.Parse(other.Item.Id, CultureInfo.InvariantCulture), locale, cancellationToken) != null);
 
-        return new WebsiteResult(await CreateGameAsync(data, locale, progressReporter, cancellationToken), match);
+        var work = await CreateGameAsync(data, locale, progressReporter, cancellationToken);
+        // 搜索列表多半给出英文名，作品页给出的是设置里那种语言的名字。对不上时再看一眼英文名，两个都留着，都能搜到。
+        if (match.Kind == WorkMatchKind.SameTitle && locale.Language != English && !TitleMatch.IsNamed(query.Name, TopCategory.Game, work) &&
+            await FetchAppDetailsAsync(appId, locale with { Language = English }, cancellationToken) is { } english && english.Name != data.Name)
+            work = work with { AliasTitles = [english.Name!.Trim()] };
+        return new WebsiteResult(work, match);
     }
+
+    private const string English = "english";
 
     private async Task<SteamAppData?> FetchAppDetailsAsync(int appId, WebsiteLocale locale, CancellationToken ct)
     {

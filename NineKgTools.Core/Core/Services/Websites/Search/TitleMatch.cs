@@ -32,6 +32,13 @@ internal static partial class TitleMatch
             Separator().Split(text).Prepend(text).Select(Normalize).Where(part => part.Length > 0);
     }
 
+    /// <summary>作品页给出的名字里，有没有和文件名一致的。</summary>
+    internal static bool IsNamed(string name, TopCategory category, WorkMetadata work)
+    {
+        var file = FromFileName(name, category);
+        return work.AliasTitles.Prepend(work.Title).Any(title => file.IsSame(Normalize(title)));
+    }
+
     /// <summary>从文件名（不含扩展名）取出作品名，并整理成可以直接比较的写法。</summary>
     internal static FileTitle FromFileName(string name, TopCategory category)
     {

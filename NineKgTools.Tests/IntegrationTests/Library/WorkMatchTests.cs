@@ -82,7 +82,7 @@ public class WorkMatchTests : LibraryFixture
     public async Task AutomaticImport_OnlyTakesWorksItIsSureAbout(WorkMatchKind kind, bool imported)
     {
         _shop.Kind = kind;
-        var result = await RunAsync(Source("月下旅馆.mp3").FullPath);
+        var result = await RunAsync(Source(kind == WorkMatchKind.SameTitle ? "月下旅馆 II.mp3" : "月下旅馆.mp3").FullPath);
         Assert.True(result.Success, result.ErrorMessage);
         Assert.Equal(imported ? "Imported" : "Pending", result.ResultData!["outcome"]);
         Assert.Equal(imported, await Database.RunAsync(db => db.Medias.AnyAsync()));

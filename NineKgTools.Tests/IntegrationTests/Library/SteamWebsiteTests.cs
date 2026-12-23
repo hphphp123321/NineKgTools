@@ -84,6 +84,22 @@ public sealed class SteamWebsiteTests : LibraryFixture
         Assert.Single(_responses.Requests, r => r.AbsolutePath == "/api/appdetails");
     }
 
+    /// <summary>搜索列表给出英文名，作品页给出的是设置里那种语言的名字。</summary>
+    [Theory]
+    [InlineData("Orbit", "Orbit", WorkMatchKind.SameTitle, new string[0], 1)]
+    [InlineData("轨道", "Orbit", WorkMatchKind.SameTitle, new[] { "Orbit" }, 2)]
+    [InlineData("轨道 重制版", "Orbit Remastered", WorkMatchKind.SimilarTitle, new[] { "Orbit Remastered" }, 2)] // 列表还是旧的名字
+    public async Task LocalizedName_IsCheckedAgainstTheEnglishOne(string localized, string english, WorkMatchKind kind, string[] aliases, int lookups)
+    {
+        _responses.Reply = (url, _) => Task.FromResult(url.Host == "steamcommunity.com" ? Search
+            : Game.Replace("\"name\":\"Orbit\"", $"\"name\":\"{(url.Query.Contains("l=english") ? english : localized)}\""));
+        var found = Assert.IsType<IdentificationOutcome.Matched>(await Identify("Orbit.exe", new() { PreferredWebsite = "Steam" }));
+        Assert.Equal((localized, kind), (found.Metadata.Title, found.Draft.Match!.Kind));
+        Assert.Equal(aliases, found.Metadata.AliasTitles);
+        Assert.Equal(lookups, _responses.Requests.Count(r => r.AbsolutePath == "/api/appdetails"));
+        if (kind == WorkMatchKind.SimilarTitle) Assert.Contains("作品页上写的却是“轨道 重制版”", found.Draft.Match.Describe());
+    }
+
     [Theory]
     [InlineData("game", WorkMatchKind.SimilarTitle)] // 两个开发商各有一部同名的游戏
     [InlineData("music", WorkMatchKind.SameTitle)] // 同名的原声带不会和游戏混淆

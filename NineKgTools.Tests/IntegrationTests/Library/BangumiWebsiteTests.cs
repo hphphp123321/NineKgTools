@@ -288,6 +288,30 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         Assert.Contains(reason, pending.Describe());
     }
 
+    /// <summary>搜索列表可能还没有更新，读到作品页才知道真正的名字。</summary>
+    [Theory]
+    [InlineData("雲の列車 第二季", "云端列车 第二季", "", false)]
+    [InlineData("雲の列車", "云端列车", "", true)]
+    [InlineData("雲の列車", "", "云端列车", true)] // 只有别名对得上
+    [InlineData("云端列车", "天空列车", "", true)] // 只有另一种语言的名字对得上
+    [InlineData("雲の列車 第二季", "云端列车 第二季", "", true, "60")] // 用户指定了编号，不看名称
+    public async Task NameOnTheWorkPage_DecidesWhetherTheListedNameWasRight(string original, string chinese, string alias, bool certain, string? id = null)
+    {
+        _json["/v0/subjects/60"] = JsonSerializer.Serialize(new { id = 60, type = 2, name = original, name_cn = chinese, infobox = new[] { new { key = "别名", value = alias } } });
+        _search = """{"results":1,"list":[{"id":60,"type":2,"name":"雲の列車","name_cn":"云端列车"}]}""";
+        var (result, links, pending) = await ImportAsync("云端列车 - 01.mp4", new IdentificationOptions
+        {
+            AutoAddToDatabase = true,
+            PreferredWebsite = id == null ? null : "Bangumi",
+            WebsiteSpecificId = id
+        });
+        Assert.Equal(certain ? ["https://bgm.tv/subject/60"] : [], links);
+        if (certain) return;
+        Assert.Contains("搜索结果里的名称一致，作品页上写的却是“雲の列車 第二季”", result.Message);
+        Assert.Equal((false, true, "60"), (pending!.IsCertain, pending.IsListedDifferently, pending.Id));
+        Assert.Contains("作品页上写的却是“雲の列車 第二季”", pending.Describe());
+    }
+
     [Fact]
     public async Task PreferringChinese_FallsBackToTheOriginalNameWhenThereIsNone()
     {

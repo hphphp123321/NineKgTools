@@ -138,9 +138,14 @@ public sealed class WebsiteService
             work = result?.Work;
             // 用户给出的编号总是可靠的，不由站点决定。
             match = id != null || result == null ? WorkMatch.ById(site.Name, id) : result.Match;
-            if (result != null && match.Kind == WorkMatchKind.SameTitle &&
-                TitleMatch.FindUnexplained(query.Name, query.Category, result.Work) is { } doubt)
-                match = match with { Kind = WorkMatchKind.SimilarTitle, Doubt = doubt };
+            // 站点按搜索列表判断名称是否一致，读到作品页之后再核对一遍。还有说不通的地方就请用户确认。
+            if (result != null && match.Kind == WorkMatchKind.SameTitle)
+            {
+                if (!TitleMatch.IsNamed(query.Name, query.Category, result.Work))
+                    match = match with { Kind = WorkMatchKind.SimilarTitle, IsListedDifferently = true };
+                else if (TitleMatch.FindUnexplained(query.Name, query.Category, result.Work) is { } doubt)
+                    match = match with { Kind = WorkMatchKind.SimilarTitle, Doubt = doubt };
+            }
             if (work != null)
             {
                 var actual = site.NormalizeId(work.ExternalId);
