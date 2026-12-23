@@ -144,16 +144,19 @@ public class BatchSourceIdentificationTask : IParentTask
 
     #region 辅助方法
 
-    private Task<List<string>> GetFilesToIdentifyAsync(CancellationToken cancellationToken)
+    private async Task<List<string>> GetFilesToIdentifyAsync(CancellationToken cancellationToken)
     {
-        return Task.Run(() =>
+        using var scope = _serviceScopeFactory.CreateScope();
+        var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
+        // 排队期间网络盘可能断开了，扫描没有时限，先确认它有答复。
+        if (await filesService.FindFolderObstacleAsync(_folderPath, cancellationToken) is { } obstacle)
+            throw new IOException($"没有扫描：{obstacle}。");
+        return await Task.Run(() =>
         {
-            using var scope = _serviceScopeFactory.CreateScope();
-            var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
             var files = new List<string>();
             ScanDirectoryWithDepth(_folderPath, 0, filesService, files, cancellationToken);
             return files;
-        }, cancellationToken);
+        }, cancellationToken).WaitAsync(cancellationToken); // 扫描中途存储断开时，取消任务就不再等
     }
 
     // 未能枚举的目录必须报告失败，不能当作一次成功的空扫描。
@@ -175,13 +178,8 @@ public class BatchSourceIdentificationTask : IParentTask
         }
     }
 
-    public bool ValidateParameters()
-    {
-        if (string.IsNullOrEmpty(_folderPath))
-            return false;
-
-        return Directory.Exists(_folderPath);
-    }
+    // 只看参数，能不能读由提交前和扫描前的限时检查负责。
+    public bool ValidateParameters() => !string.IsNullOrEmpty(_folderPath);
 
     /// <summary>
     /// 检查文件夹是否可能是媒体源

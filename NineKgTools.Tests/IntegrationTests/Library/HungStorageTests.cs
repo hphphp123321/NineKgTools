@@ -11,6 +11,7 @@ using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
@@ -32,7 +33,11 @@ internal sealed class HungStorage : StorageProbe
 
     internal override FoundFile Inspect(string path) => Alter?.Invoke(path, base.Inspect(path)) ?? base.Inspect(path);
 
-    public void Hang(string folder) => _folder = folder;
+    public void Hang(string folder)
+    {
+        _answer.Reset();
+        _folder = folder;
+    }
 
     /// <summary>强制卸载后重新挂载：新的访问正常，已经卡住的仍然不返回。</summary>
     public void Remount() => _folder = null;
@@ -319,14 +324,79 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         _storage.Hang(Nas);
         var result = await Batch.QueueAsync(items).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal([false, true], result.Items.Select(i => i.Success));
-        Assert.Contains("存储没有答复，没有加入队列", result.Items[0].Message);
+        Assert.Equal("没有加入队列：它所在的存储没有答复，请恢复连接后重试。", result.Items[0].Message);
         Assert.Contains("普通.mp3", Assert.Single(Queued()));
 
-        // 启动时的自动重试也不会停在这里。监视文件夹本身的检查不在这个测试里。
-        Root.GetRequiredService<Config>().Source.WatchFolders.Clear();
+        // 启动时排在前面的监视文件夹没有答复，跳过它，后面的和失败的来源照常处理。
+        var other = Directory.CreateDirectory(Path.Combine(Folder, "另一个监视文件夹")).FullName;
+        Root.GetRequiredService<Config>().Source.WatchFolders = [Nas, other];
         await Use<FilesService>().RunAsync(s => s.StartProcessConfiguredFolders()).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Equal(2, Queued().Length);
         Assert.All(Queued(), name => Assert.Contains("普通.mp3", name));
+        var store = Root.GetRequiredService<TaskMetadataStore>();
+        Assert.Equal(["另一个监视文件夹"], store.GetActiveTaskIds().Select(id => store.Find(id)!.Task).OfType<BatchSourceIdentificationTask>()
+            .Select(task => task.TaskName.Split(": ")[1]));
+    }
+
+    [Fact]
+    public async Task Queueing_ChecksTheDiskOnceAndExecutionChecksItAgain()
+    {
+        // 第一次检查刚通过，存储就断开了。提交时不能再去访问磁盘，执行时再限时检查。
+        var path = Path.Combine(Nas, "新作品.mp3");
+        await File.WriteAllTextAsync(path, "test");
+        var checks = 0;
+        _storage.Alter = (at, found) =>
+        {
+            if (at == path && ++checks == 1) { File.Delete(path); _storage.Hang(Nas); }
+            return found;
+        };
+        var tasks = Root.GetRequiredService<UnifiedTaskService>();
+        var id = await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(path)).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(1, checks);
+
+        await tasks.ExecuteTaskAsync(id, null).WaitAsync(TimeSpan.FromSeconds(30));
+        string Shown(string task) => Root.GetRequiredService<TaskProgressService>().GetProgress(task)!.ErrorMessage ?? "";
+        Assert.Contains("没有识别：它所在的存储没有答复", Shown(id));
+        _storage.Recover();
+        Assert.Contains("没有加入队列：找不到这个文件或文件夹。",
+            (await Assert.ThrowsAsync<MediaConflictException>(() => Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(path)))).Message);
+        Assert.Equal(0, Website.Calls);
+        Assert.False(await Database.RunAsync(db => db.MediaSources.AnyAsync()));
+
+        // 整个文件夹没有答复时，扫描同样不能一直占着后台。
+        _storage.Hang(Nas);
+        var scan = new BatchSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), Nas);
+        await tasks.SubmitParentTaskAsync(scan);
+        await tasks.ExecuteParentTaskAsync(scan.TaskId, null).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Contains("没有扫描：它所在的存储没有答复", Shown(scan.TaskId));
+    }
+
+    [Fact]
+    public async Task Startup_RetriesAFolderThatWasRegisteredAsAFile()
+    {
+        // 媒体都在下一层的专辑，识别时站点和存储一起断开，登记成了文件。扫描不会收它，启动时要自己再试。
+        var album = Directory.CreateDirectory(Path.Combine(Nas, "专辑")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(album, "Disc 1")).FullName, "01.mp3"), "test");
+        Website.RespondAsync = (_, _) =>
+        {
+            Directory.Move(Nas, Nas + "-detached");
+            throw new HttpRequestException("offline");
+        };
+        await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(new SingleSourceIdentificationTask(
+            Root.GetRequiredService<IServiceScopeFactory>(), album, new IdentificationOptions()));
+        Directory.Move(Nas + "-detached", Nas);
+        var registered = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        Assert.Equal((album, false, 1), (registered.FullPath, registered.IsFolder, registered.SiteFailures!.Count));
+
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork(query.Name));
+        await Use<FilesService>().RunAsync(s => s.StartProcessConfiguredFolders());
+        var store = Root.GetRequiredService<TaskMetadataStore>();
+        var queued = Assert.Single(store.GetActiveTaskIds().Select(id => store.Find(id)!.Task).OfType<SingleSourceIdentificationTask>());
+        Assert.Equal("识别: 专辑", queued.TaskName);
+        await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(queued.TaskId, null);
+        var saved = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        Assert.Equal((registered.Id, true, true), (saved.Id, saved.IsFolder, saved.Identified));
+        Assert.Null(saved.SiteFailures);
     }
 
     [Fact]

@@ -171,6 +171,10 @@ public partial class SourcesPage : ComponentBase
             Snackbar.Add($"已将 {fileName} 加入识别队列，任务ID: {taskId}", Severity.Success);
             Log.Information("媒体识别任务已提交: {Path}, TaskId: {TaskId}", path, taskId);
         }
+        catch (MediaConflictException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
+        }
         catch (Exception ex)
         {
             Log.Error(ex, "提交识别任务失败: {Path}", path);
@@ -226,6 +230,10 @@ public partial class SourcesPage : ComponentBase
                     return Task.CompletedTask;
                 };
             });
+        }
+        catch (MediaConflictException ex)
+        {
+            Snackbar.Add($"目录已添加，但{ex.Message}", Severity.Warning);
         }
         catch (Exception ex)
         {

@@ -66,7 +66,6 @@ public class SingleSourceIdentificationTask : IExecutableTask
         var diagnostics = new IdentificationDiagnostics
         {
             SourcePath = _filePath,
-            PossibleTopCategory = TryGetPossibleTopCategory(),
             StartTime = startTime,
             Reporter = progressReporter, // Search 类等深处代码可通过 IdentificationDiagnosticsContext.DebugAsync 写日志
         };
@@ -171,23 +170,6 @@ public class SingleSourceIdentificationTask : IExecutableTask
     }
 
     /// <summary>
-    /// 用 MediaSourceFactory 解析一次文件名以拿到 PossibleTopCategory（仅用于诊断展示）。
-    /// 失败时退化为 "Unknown"，不影响真实识别流程。
-    /// </summary>
-    private string TryGetPossibleTopCategory()
-    {
-        try
-        {
-            var src = MediaSourceFactory.Create(_filePath);
-            return src.PossibleTopCategory.ToString();
-        }
-        catch
-        {
-            return "Unknown";
-        }
-    }
-
-    /// <summary>
     /// 把诊断对象通过 TaskProgressService 挂到 TaskProgress 上，让运行中查询任务详情时能拿到实时累积的诊断。
     /// </summary>
     private void AttachDiagnosticsToProgress(IdentificationDiagnostics diagnostics)
@@ -220,7 +202,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
         // 后台没有用户确认，不能覆盖已入库记录的字段，所以已入库的来源直接保留，不为它查询站点。
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
             preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched,
-            expectedSourceId: _sourceId is > 0 ? _sourceId : null);
+            expectedSourceId: _sourceId is > 0 ? _sourceId : null, mustExist: _options?.Strategy != IdentificationStrategy.Manual);
         ct.ThrowIfCancellationRequested();
         if (outcome is not IdentificationOutcome.Matched match)
         {
@@ -259,22 +241,8 @@ public class SingleSourceIdentificationTask : IExecutableTask
         return match;
     }
 
-    public bool ValidateParameters()
-    {
-        if (string.IsNullOrEmpty(_filePath))
-            return false;
-
-        // 手动模式可以识别被自动筛选排除的路径，但必须给出所选站点自己的 ID。
-        if (_options?.Strategy == IdentificationStrategy.Manual)
-            return _options.Validate().IsValid;
-
-        // 检查文件/目录是否存在
-        if (!File.Exists(_filePath) && !Directory.Exists(_filePath))
-            return false;
-
-        // 使用统一的文件筛选逻辑（自动识别模式）
-        using var scope = _serviceScopeFactory.CreateScope();
-        var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
-        return filesService.IsValidMediaSource(_filePath);
-    }
+    // 只看参数。文件在不在、会不会被过滤要访问磁盘，断开的网络盘可能一直没有答复，由提交前和执行时的限时检查负责。
+    // 手动模式可以识别被自动筛选排除的路径，但必须给出所选站点自己的 ID。
+    public bool ValidateParameters() => !string.IsNullOrEmpty(_filePath) &&
+        (_options?.Strategy != IdentificationStrategy.Manual || _options.Validate().IsValid);
 }

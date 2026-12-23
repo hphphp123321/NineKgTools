@@ -73,7 +73,13 @@ public class FolderMonitorTask : IBackgroundTask
             // 通知开始
             await progressReporter.StartAsync("正在启动文件夹监控");
 
-            // 启动监控（非阻塞）
+            // 启动监控要访问文件夹，而且没有时限。先确认它有答复，不能让其他文件夹的监控跟着等。
+            if (await scope.ServiceProvider.GetRequiredService<FilesService>().FindFolderObstacleAsync(_folderPath, cancellationToken) is { } obstacle)
+            {
+                Log.Warning("没有启动文件夹监控: {FolderPath}，{Reason}", _folderPath, obstacle);
+                await progressReporter.FailAsync($"没有开始监控：{obstacle}。");
+                return TaskResult.CreateFailure(TaskId, TaskName, $"没有开始监控：{obstacle}。");
+            }
             var success = monitorService.TryStart(_folderPath, TaskId, _options);
 
             if (success)
@@ -112,13 +118,8 @@ public class FolderMonitorTask : IBackgroundTask
         }
     }
 
-    public bool ValidateParameters()
-    {
-        if (string.IsNullOrEmpty(_folderPath))
-            return false;
-
-        return Directory.Exists(_folderPath);
-    }
+    // 只看参数，能不能读由执行时的限时检查负责。
+    public bool ValidateParameters() => !string.IsNullOrEmpty(_folderPath);
 
     /// <summary>
     /// 获取后台任务的统计信息

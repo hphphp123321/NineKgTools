@@ -9,6 +9,7 @@ using NineKgTools.Core.Services.Images;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
+using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 using NineKgTools.Core.Services.Tasks.MonitorTasks;
 using NineKgTools.Core.Services.Websites;
@@ -64,6 +65,8 @@ public class FilesService
         bool startMonitoringAfterCompletion, bool automatic)
     {
         Log.Information("开始解析文件夹: {DirectoryPath}", directoryPath);
+        if (await FindFolderObstacleAsync(directoryPath) is { } obstacle)
+            throw new MediaConflictException($"没有开始扫描：{obstacle}。");
 
         if (maxDepth != 0) Log.Warning("当前仅扫描第一层目录，忽略 maxDepth={MaxDepth}", maxDepth);
 
@@ -120,13 +123,8 @@ public class FilesService
     private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId,
         bool isDiscovery = false)
     {
-        // 断开的网络盘可能一直没有答复，不能卡住界面，也不能让后面的项目轮不到。
-        var (answered, valid) = await _storage.ReadAsync(path, () => IsValidMediaSource(path), patient: true);
-        if (!answered) throw new MediaConflictException("这个作品所在的存储没有答复，没有加入队列。请恢复连接后重试。");
-        if (!valid)
-        {
-            throw new ArgumentException($"路径 '{path}' 不是有效的媒体源", nameof(path));
-        }
+        if (await LookAsync(path, filter: true, mustExist: true) is { } obstacle)
+            throw new MediaConflictException($"没有加入队列：{obstacle}。");
 
         Log.Information("提交单个媒体识别任务: {Path}", path);
 
@@ -152,13 +150,43 @@ public class FilesService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         cancellationToken.ThrowIfCancellationRequested();
-        var found = MediaSourceFactory.Create(path);
-        var (source, _) = await _sourceService.ReadForIdentificationAsync(found, cancellationToken);
+        if (await LookAsync(path, filter: false, mustExist: false, cancellationToken) is { } obstacle)
+            throw new MediaConflictException($"不能手动添加：{obstacle}。");
+        var (answered, found) = await _storage.DescribeAsync(path, cancellationToken);
+        if (!answered) throw new MediaConflictException($"不能手动添加：{NoAnswer}。");
+        var (source, _) = await _sourceService.ReadForIdentificationAsync(found!, cancellationToken);
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
             throw new MediaConflictException("来源已移除或已处理，请刷新后核对。");
-        CorrectType(source, found);
+        CorrectType(source, found!);
         return new ManualAddTarget(source);
     }
+
+    /// <summary>
+    /// 看一眼要识别的位置，返回不能识别的原因，可以时为空。断开的网络盘可能一直没有答复，所以有时限：
+    /// 不能卡住界面，也不能让后面的项目轮不到。
+    /// </summary>
+    /// <param name="filter">按设置里的过滤规则检查。</param>
+    /// <param name="mustExist">要不要读得到文件。用户更新已入库作品的资料时，存储没接上也可以继续。</param>
+    private async Task<string?> LookAsync(string path, bool filter, bool mustExist, CancellationToken ct = default)
+    {
+        var (answered, obstacle) = await _storage.ReadAsync(path, () =>
+        {
+            var file = _storage.Inspect(path);
+            return mustExist && file.State == PathState.Missing ? "找不到这个文件或文件夹"
+                : mustExist && file.State == PathState.Unknown ? "这个位置暂时读不到，或者里面是空的"
+                : filter && !IsValidMediaSource(path) ? "文件名不合法或已被过滤" : null;
+        }, ct, patient: true);
+        return answered ? obstacle : NoAnswer;
+    }
+
+    /// <returns>不能扫描这个文件夹的原因，可以时为空。</returns>
+    internal async Task<string?> FindFolderObstacleAsync(string folder, CancellationToken ct = default)
+    {
+        var (answered, exists) = await _storage.ReadAsync(folder, () => Directory.Exists(folder), ct, patient: true);
+        return !answered ? NoAnswer : exists ? null : "找不到这个文件夹";
+    }
+
+    private const string NoAnswer = "它所在的存储没有答复，请恢复连接后重试";
 
     /// <summary>只识别，不写媒体库。后台和交互预览共用同一次站点查询。</summary>
     public Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options = null,
@@ -168,26 +196,31 @@ public class FilesService
     /// <param name="keepImported">后台任务没有用户确认，不会改写已入库的记录，因此也不为它查询站点。</param>
     /// <param name="skipKnownUnmatched">例行扫描遇到此前没有匹配结果的来源时不再联网重查。</param>
     /// <param name="expectedSourceId">重试时原来处理的那条来源。它已被移除，或者同一路径登记成了另一条时不再识别。</param>
+    /// <param name="mustExist">见 <see cref="LookAsync"/>。</param>
     internal async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options,
         IProgressReporter? reporter, CancellationToken cancellationToken, int? expectedUnidentifiedId,
         MediaSource? expectedSource = null, bool preservePending = false, bool keepImported = false,
-        bool skipKnownUnmatched = false, int? expectedSourceId = null)
+        bool skipKnownUnmatched = false, int? expectedSourceId = null, bool mustExist = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(path) || options?.Strategy != IdentificationStrategy.Manual && !IsValidMediaSource(path))
-            return new IdentificationOutcome.Unavailable("文件名不合法或已被过滤。");
+        if (string.IsNullOrWhiteSpace(path)) return new IdentificationOutcome.Unavailable("文件名不合法或已被过滤。");
+        if (await LookAsync(path, options?.Strategy != IdentificationStrategy.Manual, mustExist, cancellationToken) is { } obstacle)
+            return new IdentificationOutcome.Unavailable($"没有识别：{obstacle}。");
+
+        var (answered, found) = await _storage.DescribeAsync(path, cancellationToken);
+        if (!answered) return new IdentificationOutcome.Unavailable($"没有识别：{NoAnswer}。");
 
         MediaSource source;
         MediaBase? pending;
-        var found = MediaSourceFactory.Create(path);
         try
         {
-            (source, pending) = await _sourceService.ReadForIdentificationAsync(found, cancellationToken);
+            (source, pending) = await _sourceService.ReadForIdentificationAsync(found!, cancellationToken);
         }
         catch (MediaConflictException ex)
         {
             return new IdentificationOutcome.Unavailable(ex.Message);
         }
+        if (IdentificationDiagnosticsContext.Current is { } diagnostics) diagnostics.PossibleTopCategory = source.PossibleTopCategory.ToString();
 
         if (source.Revision?.IsConsistent(source) != true)
             return new IdentificationOutcome.Unavailable("来源和正式记录状态不一致，请核对。");
@@ -215,7 +248,7 @@ public class FilesService
         if (skipKnownUnmatched && !refresh && source is { Id: > 0, MediaBase: null, SiteFailures: null } && pending == null)
             return new IdentificationOutcome.KnownUnmatched(source.FullPath, source.Id);
 
-        CorrectType(source, found);
+        CorrectType(source, found!);
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
         var outcome = await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
         return pending == null && source.MediaBase == null ? outcome : outcome with { HadResult = true };
@@ -524,9 +557,10 @@ public class FilesService
             if (string.IsNullOrWhiteSpace(folder))
                 continue;
 
-            if (!Directory.Exists(folder))
+            // 断开的网络盘可能一直没有答复，不能让后面的文件夹和失败的来源轮不到。
+            if (await FindFolderObstacleAsync(folder) is { } obstacle)
             {
-                Log.Warning("监视文件夹不存在，跳过: {Folder}", folder);
+                Log.Warning("跳过监视文件夹: {Folder}，{Reason}", folder, obstacle);
                 continue;
             }
 
@@ -581,8 +615,9 @@ public class FilesService
                 var inFirstLevel = scanned.Contains(Path.GetDirectoryName(source.FullPath) ?? "");
                 try
                 {
+                    // 登记时存储可能没有接上，记下的类型不准，按磁盘上现在的样子判断扫描收不收它。
                     var (answered, retry) = await _storage.ReadAsync(source.FullPath, () => SourcePresence.Exists(source.FullPath) &&
-                        !(inFirstLevel && (!source.IsFolder || BatchSourceIdentificationTask.IsWorkFolder(source.FullPath))), patient: true);
+                        !(inFirstLevel && (!Directory.Exists(source.FullPath) || BatchSourceIdentificationTask.IsWorkFolder(source.FullPath))), patient: true);
                     if (answered && retry) await QueueUnidentifiedAsync(source, CancellationToken.None);
                 }
                 catch (Exception ex)

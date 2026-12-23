@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using NineKgTools.Core.Models.Media.Source;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Files;
@@ -18,6 +19,9 @@ public class StorageProbe
 
     /// <summary>要入库或加入队列时等多久。休眠的硬盘转起来常常要十秒左右，太早放弃会让整批作品都失败。</summary>
     internal TimeSpan PatientLimit { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>要列出文件夹里全部文件时等多久。文件很多时本来就慢，这里只是不让它一直等下去。</summary>
+    internal TimeSpan ListLimit { get; init; } = TimeSpan.FromMinutes(2);
     internal TimeSpan RetryAfter { get; init; } = TimeSpan.FromSeconds(30);
 
     /// <param name="Call">没有返回的调用。它返回就说明存储恢复了。</param>
@@ -31,11 +35,17 @@ public class StorageProbe
     /// <param name="ct">取消后立刻不再等待。</param>
     /// <param name="patient">结果决定要不要写入时多等一会儿，见 <see cref="PatientLimit"/>。</param>
     /// <returns>存储没有答复时 Answered 为 false。</returns>
-    public async Task<(bool Answered, T? Value)> ReadAsync<T>(string path, Func<T> read, CancellationToken ct = default, bool patient = false)
+    public Task<(bool Answered, T? Value)> ReadAsync<T>(string path, Func<T> read, CancellationToken ct = default, bool patient = false) =>
+        ReadAsync(path, read, patient ? PatientLimit : Limit, ct);
+
+    /// <summary>按磁盘上现在的样子描述这个来源。文件夹的分类要看里面的全部文件。</summary>
+    internal Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct) =>
+        ReadAsync(path, () => MediaSourceFactory.Create(path), ListLimit, ct);
+
+    private async Task<(bool Answered, T? Value)> ReadAsync<T>(string path, Func<T> read, TimeSpan limit, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         path = Path.GetFullPath(path);
-        var limit = patient ? PatientLimit : Limit;
         foreach (var (_, stuck) in FindStuck(path))
         {
             var rest = stuck.StartedAt + limit - DateTime.UtcNow;
