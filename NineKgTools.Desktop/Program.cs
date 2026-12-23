@@ -20,15 +20,15 @@ internal static class Program
     public static IServiceProvider Services { get; private set; } = null!;
 
     /// <summary>
-    /// 单实例 Mutex 名（每用户独立）。
+    /// 本进程的数据目录。启动后会切换工作目录，所以一开始就取绝对路径。
     /// </summary>
-    private static string SingleInstanceMutexName => $@"Local\NineKgTools.Desktop.{Environment.UserName}";
+    internal static string DataDirectory { get; } = Path.GetFullPath(GetPlatformDataDirectory());
 
     [STAThread]
     public static int Main(string[] args)
     {
         // Velopack 必须在最前：安装/卸载/更新阶段它会拦截 --veloapp-* hook 参数、执行后直接退出进程，
-        // 绝不能晚于单实例 Mutex / IPC / Avalonia（否则 hook 期会误触发我们的启动逻辑）。
+        // 绝不能晚于单实例锁 / IPC / Avalonia（否则 hook 期会误触发我们的启动逻辑）。
         // 普通运行下它快速返回，无副作用。
         Velopack.VelopackApp.Build().Run();
 
@@ -37,33 +37,19 @@ internal static class Program
         // --autostart：开机自启拉起，要求静默隐藏到托盘启动（不弹主窗）。不是 IPC 转发命令，是本进程启动模式。
         var startHidden = args.Contains("--autostart", StringComparer.OrdinalIgnoreCase);
 
-        // 单实例守门：如果已有进程在跑 → 把命令转发给它，自己退出
-        var mutex = new Mutex(initiallyOwned: true, name: SingleInstanceMutexName, out var isNewInstance);
-        if (!isNewInstance)
-        {
-            mutex.Dispose();
-            if (pendingCommand is not null)
-            {
-                // 现有进程可能还在启动，通道稍后才出现，所以多等一会儿。
-                // 仍然失败时用退出码告诉调用方命令没有送达（WinExe 没有控制台回显）。
-                var ok = IpcService.TrySendAsync(pendingCommand, IpcService.ForwardTimeout).GetAwaiter().GetResult();
-                Console.WriteLine(ok ? "已转发命令到现有进程" : "转发命令失败（连接超时）");
-                if (!ok) return 2;
-            }
-            else if (!startHidden)
-            {
-                // 双击启动 / 无命令——让现有进程把主窗显示出来。
-                // 但 --autostart 自启场景下若已有实例（如手动开过）则静默退出，不打扰已运行的窗口。
-                _ = IpcService.TrySendAsync(new IpcCommand { Cmd = "show-main" }, IpcService.ForwardTimeout).GetAwaiter().GetResult();
-            }
-            return 0;
-        }
-
-        StartHidden = startHidden;
-
+        SingleInstance? instance = null;
         try
         {
+            // 单实例守门：如果已有进程在跑 → 把命令转发给它，自己退出。
+            // 必须早于其他读写数据目录的代码，后来的进程不能碰配置和数据库。
+            instance = SingleInstance.TryAcquire(DataDirectory);
+            if (instance is null) return ForwardToRunningInstance(pendingCommand, startHidden);
+
+            StartHidden = startHidden;
+
             BootstrapAsync().GetAwaiter().GetResult();
+            if (!instance.IsEnforced)
+                Log.Warning("数据目录所在的文件系统不支持文件锁，无法阻止重复启动：{DataDir}", DataDirectory);
 
             // 启动所有 IHostedService（关键：Hangfire.NetCore 的 BackgroundJobServer 是 IHostedService，
             // ASP.NET 下由 WebApplication.Run 自动 Start，Avalonia 没有 IHost runner 必须手动驱动，
@@ -99,10 +85,31 @@ internal static class Program
             }
             finally
             {
-                mutex.ReleaseMutex();
-                mutex.Dispose();
+                instance?.Dispose();
             }
         }
+    }
+
+    /// <summary>
+    /// 把命令交给已有实例，返回本进程的退出码。命令没有送达时返回 2。
+    /// </summary>
+    private static int ForwardToRunningInstance(IpcCommand? command, bool startHidden)
+    {
+        if (command is not null)
+        {
+            // 现有进程可能还在启动，通道稍后才出现，所以多等一会儿。
+            // 仍然失败时用退出码告诉调用方命令没有送达（WinExe 没有控制台回显）。
+            var ok = IpcService.TrySendAsync(command, IpcService.ForwardTimeout).GetAwaiter().GetResult();
+            Console.WriteLine(ok ? "已转发命令到现有进程" : "转发命令失败（连接超时）");
+            if (!ok) return 2;
+        }
+        else if (!startHidden)
+        {
+            // 双击启动 / 无命令——让现有进程把主窗显示出来。
+            // 但 --autostart 自启场景下若已有实例（如手动开过）则静默退出，不打扰已运行的窗口。
+            _ = IpcService.TrySendAsync(new IpcCommand { Cmd = "show-main" }, IpcService.ForwardTimeout).GetAwaiter().GetResult();
+        }
+        return 0;
     }
 
     /// <summary>
@@ -197,7 +204,7 @@ internal static class Program
 
     private static async Task BootstrapAsync()
     {
-        var dataDir = GetPlatformDataDirectory();
+        var dataDir = DataDirectory;
         Directory.CreateDirectory(dataDir);
         Environment.CurrentDirectory = dataDir;
         var store = await ConfigStore.OpenAsync("Config");
