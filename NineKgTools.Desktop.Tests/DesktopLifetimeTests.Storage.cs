@@ -598,6 +598,35 @@ public partial class DesktopLifetimeTests
         });
     }
 
+    /// <summary>两个文件夹互换过名字，又没能对过来。不能把另一部作品当成这一部打开。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // 另一部的启动程序不叫这个名字。不能只说找不到，请用户重新选择，那样会把它的程序记成这一部的入口
+    public Task EntryThatNowBelongsToAnotherWork_IsExplainedInsteadOfOpened(bool hasSameEntry)
+    {
+        return RunWithEntriesAsync(new SilentStorage(patience: 1500), async (root, window, page, nas, ct) =>
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(nas, "月下旅馆")).FullName;
+            var (entry, started) = (Path.Combine(folder, OperatingSystem.IsWindows() ? "game.cmd" : "game.sh"), Path.Combine(nas, "started"));
+            await File.WriteAllTextAsync(entry, OperatingSystem.IsWindows() ? $"@echo x>\"{started}\"" : $"#!/bin/sh\necho x > '{started}'\n", ct);
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(entry, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Picker.Install(window, entry);
+            await page.SetEntryFileCommand.ExecuteAsync(null);
+            var other = Directory.CreateDirectory(Path.Combine(nas, "别处")).FullName;
+            await using (var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct))
+            {
+                await db.MediaSources.Where(s => s.MediaBase!.Id == 1).ExecuteUpdateAsync(set => set.SetProperty(s => s.FullPath, folder).SetProperty(s => s.IsFolder, true).SetProperty(s => s.FileKey, FileIdentity.Read(other)), ct);
+                await db.MediaSources.Where(s => s.MediaBase!.Id == 2).ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, FileIdentity.Read(folder)), ct);
+                var title = await db.Medias.Where(m => m.Id == 2).Select(m => m.Title).SingleAsync(ct);
+                if (!hasSameEntry) File.Move(entry, Path.Combine(folder, "start" + Path.GetExtension(entry)));
+                await page.OpenEntryFileCommand.ExecuteAsync(null).WaitAsync(ct);
+                Assert.StartsWith($"没有打开：这个位置上现在是“{title}”的文件", page.SaveError);
+            }
+            await Task.Delay(500, ct);
+            Assert.False(File.Exists(started));
+        });
+    }
+
     [Fact]
     public Task ReasonForNotOpeningTheEntry_IsGoneOnceItIsSolved()
     {

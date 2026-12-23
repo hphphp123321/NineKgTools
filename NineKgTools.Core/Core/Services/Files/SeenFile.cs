@@ -71,18 +71,46 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>看到的最大的那个文件还在原来的相对位置上，大小和修改时间都没有变。</summary>
     public static bool HasSameContent(string? seen, string path) => Parse(seen) is { } before && before.HasLargest(path);
 
+    /// <summary>现在放在这里的，是其中哪一条来源看到的那些。同一类的只列一遍磁盘，来源再多也一样。</summary>
+    /// <param name="read">取出来源上的记录。</param>
+    /// <returns>都不是时为空。</returns>
+    public static T? FindOwner<T>(IEnumerable<T> sources, Func<T, string?> read, string path, bool isFolder) where T : class
+    {
+        var lists = new Dictionary<TopCategory, IReadOnlyList<MainFile>>();
+        foreach (var source in sources)
+        {
+            if (Parse(read(source)) is not { } before) continue;
+            if (!lists.TryGetValue(before.Category, out var now)) lists[before.Category] = now = SourceContent.Read(path, isFolder, before.Category).MainFiles;
+            if (before.IsSameAs(now)) return source;
+        }
+        return null;
+    }
+
+    // 最大的那个还在原来的相对位置上，一多半也都一样。两个游戏常常带着一模一样的运行库，只看最大的那个会认错
+    private bool IsSameAs(IReadOnlyList<MainFile> now)
+    {
+        if (now.FirstOrDefault(file => SourceDiscovery.PathComparer.Equals(file.Path, Name)) is not { } largest || !largest.Stamp.Matches(Files[0])) return false;
+        var kept = GetKept(now) * 2;
+        return kept >= Files.Sum(file => file.Size) && kept >= now.Sum(file => file.Stamp.Size);
+    }
+
     private bool HasLargest(string path) => FileStamp.Read(Path.Combine(path, Name)) is { } now && now.Matches(Files[0]);
 
     // 删掉了不要的版本、添了别的版本、重新保存过其中几个，大部分都还在。封面和扫描图不在比较的范围里。
     private bool HasMostOf(IReadOnlyList<MainFile> now)
     {
+        var kept = GetKept(now);
+        return kept > 0 && (kept * 2 >= Files.Sum(file => file.Size) || kept * 2 >= now.Sum(file => file.Stamp.Size));
+    }
+
+    /// <summary>看到的那些文件，现在还在的一共多大。</summary>
+    private long GetKept(IReadOnlyList<MainFile> now)
+    {
         // 一对一地找，几个一模一样大的只剩一个时只能算剩一个。时间完全一样的先配好，再找只精确到两秒的
         var others = now.Select(file => file.Stamp).OrderBy(file => file.Modified).ToList();
         var gone = Files.Where(before => !others.Remove(before)).OrderBy(file => file.Modified).ToList();
         gone.RemoveAll(before => others.FindIndex(before.Matches) is >= 0 and var i && others.Remove(others[i]));
-        var all = Files.Sum(file => file.Size);
-        var kept = all - gone.Sum(file => file.Size);
-        return kept > 0 && (kept * 2 >= all || kept * 2 >= now.Sum(file => file.Stamp.Size));
+        return Files.Sum(file => file.Size) - gone.Sum(file => file.Size);
     }
 
     // 在文件夹里改了名、挪了位置，同时还编辑过标签的，从标识认出来。一起拷进来的小文件创建时间可能一模一样，所以文件编号也要一样。

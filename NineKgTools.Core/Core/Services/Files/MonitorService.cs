@@ -41,7 +41,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 path => OnFileCreatedAsync(path, context),
                 path => OnFileDeletedAsync(path, context),
                 renaming => OnFileRenamedAsync(renaming, context),
-                () => ReconcileCoreAsync(context, recovered: true), isReady);
+                () => AlignCoreAsync(context), () => ReconcileCoreAsync(context, recovered: true), isReady);
 
             Log.Information(context.Status.IsRecovering ? "文件夹恢复后开始监控: {FolderPath}, TaskId: {TaskId}" : "文件夹监控已启动: {FolderPath}, TaskId: {TaskId}", folderPath, taskId);
             return true;
@@ -225,8 +225,13 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         if (!afterRecovery && GetStatus(folderPath) is { IsRecovering: false }) _ = ScanMissedAsync(folderPath); // 正在等它恢复的，恢复之后自己会补
     }
 
-    /// <summary>有没能进行的扫描时补上，没有时什么都不做。</summary>
-    internal Task ScanMissedAsync(string folderPath) => ScanAsync(folderPath, context => ScanMissedCoreAsync(context, recovered: false));
+    /// <summary>有没能进行的扫描时补上，没有时什么都不做，也不等正在进行的核对。</summary>
+    internal Task ScanMissedAsync(string folderPath)
+    {
+        lock (_lifecycle)
+            if (!_missed.ContainsKey(SourceDiscovery.Normalize(folderPath))) return Task.CompletedTask;
+        return ScanAsync(folderPath, context => ScanMissedCoreAsync(context, recovered: false));
+    }
 
     /// <param name="recovered">文件夹刚刚恢复。</param>
     private async Task<bool> ScanMissedCoreAsync(FolderMonitor context, bool recovered)
@@ -256,7 +261,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         var renamings = context.Renamings;
         var renamed = renamings.Where(r => r.IsOpen).ToArray();
         foreach (var started in renamings.Where(r => r.IsStarted).GroupBy(r => r.IsOpen).OrderByDescending(group => group.Key))
-            await Task.WhenAll(started.Select(r => LookAsync(r, context, context.Token)));
+            await Task.WhenAll(started.Select(r => LookAsync(r, context, context.Token, isHeld: recovered)));
+        if (recovered) await AlignCoreAsync(context);
         if (await ScanMissedCoreAsync(context, recovered)) return; // 扫描会收下现有的全部内容，不用再逐个补交
         var ct = context.Token;
         using var scope = scopes.CreateScope();
@@ -272,6 +278,44 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             foreach (var path in paths)
                 if (!known.TryGetValue(path, out var isSettled)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, isExisting: context.HasSeen(path)));
                 else if (!isSettled) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context)); // 登记过的，不用再看像不像作品
+        }
+    }
+
+    /// <summary>
+    /// 没有在监听的时候换过名字的，先把记录对到现在的位置上，不然扫描会把新的名字当成没见过的作品。
+    /// </summary>
+    /// <param name="again">
+    /// 正在监听的，开始时已经对过一遍，之后的改名都有通知，只要等它对完。但是系统只通知第一层的，用户自己让它扫描时再对一遍。
+    /// 现在没有在监听的（存储刚刚接上还没有发现，或者系统的监听数量用完了）没有通知，总是要对。
+    /// </param>
+    internal async Task AlignAsync(string folder, bool again, CancellationToken ct)
+    {
+        if (!_activeMonitors.TryGetValue(SourceDiscovery.Normalize(folder), out var context)) await FollowUnnoticedAsync(folder, null, ct);
+        else await context.TrackAsync(() => context.HoldAsync(() => again || context.Status.IsRecovering ? AlignCoreAsync(context) : Task.CompletedTask, context.Token)).WaitAsync(ct);
+    }
+
+    private async Task AlignCoreAsync(FolderMonitor context)
+    {
+        var (moved, renamed) = await FollowUnnoticedAsync(context.FolderPath, context, context.Token);
+        context.EndHold(hasMoved: moved > 0);
+        foreach (var path in renamed) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context));
+    }
+
+    private async Task<(int Moved, IReadOnlyList<string> Renamed)> FollowUnnoticedAsync(string folder, FolderMonitor? context, CancellationToken ct)
+    {
+        folder = SourceDiscovery.Normalize(folder);
+        // 改名还没有处理完的由它们自己去跟，里面单独监视着的文件夹由那一个去对
+        var elsewhere = (context?.Renamings ?? []).Where(r => !r.IsFinished).SelectMany(r => new[] { r.OldPath, r.NewPath, r.Path })
+            .Concat(_activeMonitors.Keys.Where(other => !SourceDiscovery.PathComparer.Equals(other, folder) && SourcePresence.IsInside(folder, other))).ToHashSet(SourceDiscovery.PathComparer);
+        try
+        {
+            using var scope = scopes.CreateScope();
+            return await scope.ServiceProvider.GetRequiredService<UnnoticedRenames>().FollowAsync(folder, path => elsewhere.Any(other => SourcePresence.IsInside(other, path)), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log.Warning(ex, "没能核对登记过的来源是不是换过名字: {Path}", folder);
+            return (0, []);
         }
     }
 
@@ -353,10 +397,22 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
     /// <summary>核对一次，让库记录跟随到新路径。</summary>
     /// <param name="ct">刚收到通知的不能取消，退出程序或者停止监控之后就没有机会了。停止时最多等它 10 秒。</param>
+    /// <param name="isHeld">已经占满了改记录的名额，见 <see cref="FolderMonitor.HoldAsync"/>。</param>
     /// <returns>都有了结论，不用再看。暂时有读不到的为 false，见 <see cref="LookAgainAsync"/>。</returns>
-    private async Task<bool> LookAsync(Renaming renaming, FolderMonitor context, CancellationToken ct)
+    private async Task<bool> LookAsync(Renaming renaming, FolderMonitor context, CancellationToken ct, bool isHeld = false)
     {
-        await renaming.Turn.WaitAsync(ct);
+        if (!isHeld) await context.EnterMoveAsync(ct);
+        try
+        {
+            await renaming.Turn.WaitAsync(ct);
+            try { return await LookCoreAsync(renaming, context, ct); }
+            finally { renaming.Turn.Release(); }
+        }
+        finally { if (!isHeld) context.LeaveMove(); }
+    }
+
+    private async Task<bool> LookCoreAsync(Renaming renaming, FolderMonitor context, CancellationToken ct)
+    {
         try
         {
             if (renaming.IsFinished) return true;
@@ -386,7 +442,6 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             renaming.Conclude(null);
             return renaming.IsFinished;
         }
-        finally { renaming.Turn.Release(); }
     }
 
     /// <summary>系统的改名通知只有一次，存储恰好没有答复的要等它恢复了再核对，否则记录会一直留在旧路径上。</summary>

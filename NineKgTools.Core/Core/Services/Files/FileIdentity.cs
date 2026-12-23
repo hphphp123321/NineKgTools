@@ -53,8 +53,21 @@ internal static class FileIdentity
     /// <summary>
     /// 能证明是同一个文件：文件编号和创建时间都一样。设备号在网络盘重新挂载后会变，不比较。
     /// 只有创建时间一样还不够：访达、robocopy 和 rsync -N 拷出来的另一份会保留它，Windows 上刚空出来的名字马上再用时新文件会沿用它，Samba 还可能拿修改时间代替。
+    /// NTFS 上反过来，创建时间变了也还是它，见 <see cref="GetKey"/>。
     /// </summary>
-    public static bool IsSame(string? before, string? now) => HasSameCreationTime(before, now) && Split(before)?.Index == Split(now)?.Index;
+    public static bool IsSame(string? before, string? now) =>
+        HasSameCreationTime(before, now) && Split(before)?.Index == Split(now)?.Index || GetKey(before) is { } key && key == GetKey(now);
+
+    /// <summary>
+    /// 用来查找，两个一样就是 <see cref="IsSame"/>。设备号在网络盘重新挂载后会变，不在里面。
+    /// NTFS 的文件编号带着第几次使用，在一个卷上不会重复，只看卷和编号：互换两个文件的名字时，它们会沿用那个名字原来的创建时间。
+    /// </summary>
+    public static string? GetKey(string? identity) => Split(identity) is not { } file ? null
+        : HasSequence(file.System, file.Index) ? $"{file.System}:{file.Device}:{file.Index}" : $"{file.System}:{file.Index}:{file.Created}";
+
+    // FAT、exFAT 的编号是目录项的位置，Samba 的是 inode，都没有这一段。系统给不出编号时全是 1。编号的高低两半是连在一起读的，次数在低半边的高 16 位
+    private static bool HasSequence(string system, string index) => system == "win" &&
+        ulong.TryParse(index, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var number) && number != ulong.MaxValue && (number >> 16 & 0xffff) != 0;
 
     /// <summary>
     /// 大小和修改时间都没有变时，看标识说得清是另一个文件。编号和创建时间只有一样变了的，不一定是换过：

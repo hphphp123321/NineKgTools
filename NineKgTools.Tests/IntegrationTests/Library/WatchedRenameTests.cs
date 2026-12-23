@@ -1,7 +1,5 @@
-using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
@@ -15,84 +13,8 @@ using NineKgTools.Core.Services.Tasks;
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>监视文件夹里改名。系统的通知只有一次，处理却可能晚一点，这期间又有别的变化时，记录要跟到对的文件上，跟不准的留在原处。</summary>
-public sealed class WatchedRenameTests : LibraryFixture, IDisposable
+public sealed class WatchedRenameTests() : RenameFixture(patience: IsMac ? 3 : 1)
 {
-    private static readonly bool IsMac = OperatingSystem.IsMacOS(); // 通知来得慢，挨得很近的几次改名还会合并成一条
-
-    // 再看一次的间隔设得很长，测试里能跟过去就说明不是碰巧等到的
-    private readonly HungStorage _storage = new() { Limit = TimeSpan.FromSeconds(1), PatientLimit = TimeSpan.FromSeconds(IsMac ? 3 : 1), RetryAfter = TimeSpan.FromMinutes(5) };
-
-    private ScopedOperation<T> Use<T>() where T : notnull => Root.GetRequiredService<ScopedOperation<T>>();
-    private MonitorService Monitor => Root.GetRequiredService<MonitorService>();
-
-    protected override void ConfigureServices(IServiceCollection services, Config config)
-    {
-        services.RemoveAll<StorageProbe>();
-        services.AddSingleton<StorageProbe>(_storage);
-        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
-    }
-
-    public void Dispose() => _storage.Recover();
-
-    private string At(params string[] parts) => Path.Combine([Folder, .. parts]);
-
-    private static string Write(string path, string content)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path, content);
-        return path;
-    }
-
-    private async Task ImportAsync(string path, string title) =>
-        await Use<FilesService>().RunAsync(async s => await s.CommitAsync((await s.BeginManualAddAsync(path)).CreateDraft(title, TopCategory.Audio)));
-
-    private async Task StageAsync(string path, string title) =>
-        await Use<FilesService>().RunAsync(async s => await s.SavePendingAsync((await s.BeginManualAddAsync(path)).CreateDraft(title, TopCategory.Audio)));
-
-    /// <summary>登记的位置和标题，待入库的候选也算。</summary>
-    private Task<string[]> RowsAsync() => Use<MediaDbContext>().RunAsync(async db =>
-    {
-        var pending = (await db.PendingIdentifications.AsNoTracking().ToListAsync()).ToDictionary(p => p.MediaSourceId, p => JsonDocument.Parse(p.MediaBaseJson).RootElement.GetProperty("Title").GetString());
-        return (await db.MediaSources.AsNoTracking().Include(s => s.MediaBase).ToListAsync())
-            .Select(s => $"{Path.GetRelativePath(Folder, s.FullPath).Replace('\\', '/')} = {s.MediaBase?.Title ?? pending.GetValueOrDefault(s.Id)}").Order().ToArray();
-    });
-
-    private static async Task UntilAsync(Func<Task<bool>> condition, int seconds = 30)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
-        while (!await condition()) await Task.Delay(50, timeout.Token);
-    }
-
-    private Task UntilAsync(Func<bool> condition) => UntilAsync(() => Task.FromResult(condition()));
-
-    private async Task UntilRowsAsync(params string[] rows)
-    {
-        try { await UntilAsync(async () => (await RowsAsync()).SequenceEqual(rows.Order())); }
-        catch (OperationCanceledException) { Assert.Equal(rows.Order(), await RowsAsync()); }
-    }
-
-    /// <summary>测试里的文件都是刚建好的，当作一小时以前就有了。刚建好的和改名之后才换上的分不清。</summary>
-    private void PretendTheyAreOld() =>
-        _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Shift(identity, TimeSpan.FromHours(-1)) } : found;
-
-    /// <summary>一个接一个地改名。macOS 上等通知到了再改下一个，已经处理完的看不到，等一秒。</summary>
-    private async Task RenameAsync(params (string From, string To)[] names)
-    {
-        foreach (var (from, to) in names)
-        {
-            Directory.Move(At(from), At(to));
-            for (var i = 0; IsMac && i < 20 && !Monitor.FindBeingRenamed().Contains(At(to)); i++) await Task.Delay(50);
-        }
-    }
-
-    private static string Shift(string identity, TimeSpan by, string? index = null)
-    {
-        var parts = identity.Split(':');
-        parts[2] = index ?? parts[2];
-        parts[3] = (Convert.ToInt64(parts[3], 16) + (parts[0] == "win" ? by.Ticks : (long)by.TotalSeconds)).ToString("x");
-        return string.Join(':', parts);
-    }
-
     [Theory]
     [InlineData(true)] // 手动添加的作品，没有作品页，补扫时认不出来
     [InlineData(false)] // 用户自己改选过的候选

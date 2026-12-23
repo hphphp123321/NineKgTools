@@ -93,7 +93,7 @@ public class FolderMonitorTask : IBackgroundTask
                 // 启动期间的扫描可能因为存储断开没能进行。还在等它恢复的，恢复之后自己会补
                 var status = monitorService.GetStatus(_folderPath);
                 var isWatching = status is { IsRecovering: false };
-                if (isWatching) await monitorService.ScanMissedAsync(_folderPath);
+                if (isWatching) _ = monitorService.ScanMissedAsync(_folderPath); // 要先把登记过的来源核对一遍，启动不用等它
 
                 // 标记任务为运行中
                 IsRunning = true;

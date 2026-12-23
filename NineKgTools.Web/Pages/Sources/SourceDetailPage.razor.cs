@@ -32,6 +32,7 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
     // 磁盘上的内容，读完之前为空。断开的网络盘可能一直没有答复，页面先显示库里的资料
     private SourceContent? _content;
     private bool _isSilent;
+    private string? _occupant; // 这个位置上现在是另一部作品的文件
     private readonly CancellationTokenSource _leaving = new();
 
     private int RelevantFiles => _source is not { IsFolder: true } ? 1 : _content?.Files.GetValueOrDefault(_source.PossibleTopCategory) ?? 0;
@@ -90,12 +91,16 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
 
     private async Task ReadContentAsync(MediaSource source)
     {
-        (_content, _isSilent) = (null, false);
+        (_content, _isSilent, _occupant) = (null, false, null);
         try
         {
             var (answered, content) = await Storage.ListAsync(source.FullPath, () => SourceContent.Read(source.FullPath, source.IsFolder), _leaving.Token);
             if (_source != source) return; // 已经换到另一个来源
             (_content, _isSilent) = answered && !content!.IsPartial ? (content, false) : (null, true); // 只读到一部分的数量和大小都不对
+            StateHasChanged();
+            var occupant = await SourceService.RunAsync(service => service.FindOccupantAsync(source.Id, _leaving.Token));
+            if (occupant == null || _source != source) return;
+            _occupant = occupant;
             StateHasChanged();
         }
         catch (OperationCanceledException) { }
@@ -163,6 +168,11 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
         _isOpening = true;
         try
         {
+            if (await SourceService.RunAsync(service => service.FindOccupantAsync(source.Id)) is { } occupant)
+            {
+                Snackbar.Add($"没有打开：{Core.Services.Source.SourceService.DescribeOccupant(occupant)}。", Severity.Error);
+                return;
+            }
             var result = source.PossibleTopCategory == TopCategory.Game
                 ? await FileExplorerService.RunExecutableAsync(entry)
                 : await FileExplorerService.OpenFileWithDefaultAppAsync(entry);

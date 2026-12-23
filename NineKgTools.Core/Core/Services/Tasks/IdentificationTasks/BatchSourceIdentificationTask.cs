@@ -78,6 +78,7 @@ public class BatchSourceIdentificationTask : IParentTask
         var requestedAt = RequestedAt ?? discovery.Now;
         var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
         var monitor = scope.ServiceProvider.GetRequiredService<MonitorService>();
+        await monitor.AlignAsync(_folderPath, again: !SkipKnownUnmatched, cancellationToken);
         var others = new List<string>();
         var found = await FindSourcesAsync(filesService, monitor, scope.ServiceProvider.GetRequiredService<StorageProbe>(), others, cancellationToken);
         await monitor.CheckScannedAsync(_folderPath, found.Where(f => !f.IsUnchecked).Select(f => f.Path), others, cancellationToken);

@@ -16,6 +16,7 @@ using NineKgTools.Core.Services.AI;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.HostFiles;
 using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Utils;
 using Serilog;
@@ -37,6 +38,7 @@ public partial class MediaPage : ComponentBase
     [CascadingParameter] public bool IsDarkMode { get; set; }
 
     [Inject] private ScopedOperation<MediaService> MediaService { get; set; }
+    [Inject] private ScopedOperation<SourceService> SourceService { get; set; } = null!;
     [Inject] private IDialogService DialogService { get; set; }
     [Inject] private ISnackbar Snackbar { get; set; }
     [Inject] private OpenaiService OpenaiService { get; set; }
@@ -449,9 +451,15 @@ public partial class MediaPage : ComponentBase
         _isOpening = true;
         try
         {
-            var result = _media.Category.TopCategory == TopCategory.Game
-                ? await FileExplorerService.RunExecutableAsync(_media.Source.EntryFilePath)
-                : await FileExplorerService.OpenFileWithDefaultAppAsync(_media.Source.EntryFilePath);
+            var (source, isGame) = (_media.Source, _media.Category.TopCategory == TopCategory.Game);
+            if (await SourceService.RunAsync(service => service.FindOccupantAsync(source.Id)) is { } occupant)
+            {
+                Snackbar.Add($"没有打开：{Core.Services.Source.SourceService.DescribeOccupant(occupant)}。", Severity.Error);
+                return;
+            }
+            var result = isGame
+                ? await FileExplorerService.RunExecutableAsync(source.EntryFilePath)
+                : await FileExplorerService.OpenFileWithDefaultAppAsync(source.EntryFilePath);
 
             if (!result.Success)
             {

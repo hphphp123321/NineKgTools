@@ -3,6 +3,7 @@ using System.Reflection;
 using Bunit;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
+using AngleSharp.Dom;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -11,10 +12,12 @@ using MudBlazor;
 using NineKgTools.Components.FileExplorer;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.HostFiles;
+using NineKgTools.Pages.Medias;
 using NineKgTools.Pages.Sources;
 using NineKgTools.Pages.Tasks;
 
@@ -96,7 +99,7 @@ public sealed class SilentStorageTests : WebTest
 
         // 点“启动”，等的时候不能再点，等够了说明原因。恢复之后不会自己启动
         _storage.Folder = nas;
-        AngleSharp.Dom.IElement Start() => page.FindAll("button").Single(b => b.TextContent.Trim() == "启动");
+        IElement Start() => page.FindAll("button").Single(b => b.TextContent.Trim() == "启动");
         await page.InvokeAsync(() => Start().Click());
         Assert.True(Start().HasAttribute("disabled"));
         page.WaitForAssertion(() => AssertToast("没有打开：它所在的存储没有答复，请恢复连接后重试。"));
@@ -111,6 +114,40 @@ public sealed class SilentStorageTests : WebTest
         Assert.Empty(_launcher.Opened);
         await page.InvokeAsync(() => Start().Click());
         page.WaitForAssertion(() => Assert.Equal([second], _launcher.Opened));
+    }
+
+    /// <summary>两个文件夹互换过名字，又没能对过来（例如不提供标识的网络盘，或者原来的那个已经拿走了）。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EntryThatNowBelongsToAnotherWork_IsExplainedInsteadOfOpened(bool onTheWorkPage)
+    {
+        var (mine, taken) = (Folder("月下旅馆"), Folder("别处"));
+        var entry = Path.Combine(mine, "1.exe");
+        await File.WriteAllTextAsync(entry, "test");
+        await using var db = await DbAsync();
+        var works = await db.Medias.OrderBy(m => m.Id).Take(2).ToListAsync();
+        MediaSource Of(string path, string file) => new() { FullPath = path, IsFolder = true, Identified = true, InDatabase = true, PossibleTopCategory = TopCategory.Game, FileKey = FileIdentity.Read(file) };
+        (works[0].Source, works[1].Source) = (Of(mine, file: taken), Of(taken, file: mine));
+        works[0].Source!.EntryFilePath = entry;
+        await db.SaveChangesAsync();
+        var reason = $"这个位置上现在是“{works[1].Title}”的文件，可能是存储断开或者程序没有运行的时候换过名字。请核对之后把名字改回来，或者把已经不在了的那一部从库中移除，再重新扫描。";
+        if (onTheWorkPage)
+        {
+            var page = Render<MediaPage>(p => p.Add(x => x.Id, works[0].Id));
+            IElement? Open() => page.FindAll("button").SingleOrDefault(b => b.TextContent.Trim() is "启动游戏" or "打开文件");
+            page.WaitForAssertion(() => Assert.NotNull(Open()));
+            await page.InvokeAsync(() => Open()!.Click());
+            page.WaitForAssertion(() => AssertToast("没有打开：" + reason));
+        }
+        else
+        {
+            var page = Render<SourceDetailPage>(p => p.Add(x => x.Id, works[0].Source!.Id));
+            page.WaitForAssertion(() => Assert.Contains(reason, page.FindAll(".mud-alert-message").Select(a => a.TextContent.Trim())));
+            await page.InvokeAsync(() => page.FindAll("button").Single(b => b.TextContent.Trim() == "启动").Click());
+            page.WaitForAssertion(() => AssertToast("没有打开：" + reason));
+        }
+        Assert.Empty(_launcher.Opened);
     }
 
     [Fact]

@@ -185,8 +185,9 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
     }
 
     // 换掉标识里的一部分
+    // NTFS 上创建时间变了也认得出来，所以连编号一起变
     private static string Change(string identity, bool device = false, bool created = false) =>
-        string.Join(':', identity.Split(':').Select((part, i) => device && i == 1 || created && i == 3 ? "7f" : part));
+        string.Join(':', identity.Split(':').Select((part, i) => device && i == 1 || created && (i == 3 || i == 2 && identity.StartsWith("win")) ? "7f" : part));
 
     [Theory]
     [InlineData(false)]

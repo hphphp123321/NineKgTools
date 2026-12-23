@@ -300,11 +300,23 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     [InlineData("linux:1:2:a:b", "linux:9:2:a:b", true)] // 重新挂载之后，设备号会变
     [InlineData("win:1:2:a", "win:9:2:a", true)]
     [InlineData("win:1:2:a", "win:1:3:a", false)] // 刚删掉的名字马上再用，新文件沿用原来的创建时间
+    [InlineData("win:1:2:a", "win:1:2:b", false)] // FAT 的编号是目录项的位置，会给别的文件用
+    [InlineData("win:1:1a2b00050000:a", "win:1:1a2b00050000:b", true)] // NTFS 的编号带着第几次使用（这里是 5）。互换名字时，创建时间是那个名字原来的
+    [InlineData("win:1:1a2b00050000:a", "win:1:1a2b00060000:a", false)]
+    [InlineData("win:1:1a2b00050000:a", "win:2:1a2b00050000:b", false)] // 另一个卷上也有一样的编号，例如根目录
+    [InlineData("win:1:ffffffffffffffff:a", "win:1:ffffffffffffffff:b", false)] // 系统给不出编号
     [InlineData("mac:1:2:a:b", "mac:1:3:a:b", false)] // 访达拷出来的另一份也沿用原来的创建时间
     [InlineData("win:1:2:a", "linux:1:2:a", false)] // 数据库换了系统，没法比
     [InlineData(null, "linux:1:2:a:b", false)]
     [InlineData("无效", "无效", false)]
     public void SameFile_IsRecognizedByItsNumberAndCreationTime(string? before, string? now, bool same) => Assert.Equal(same, FileIdentity.IsSame(before, now));
+
+    [Theory]
+    [InlineData("linux:1:2:a:b", "linux:9:2:a:b", true)]
+    [InlineData("win:1:1a2b00050000:a", "win:1:1a2b00050000:b", true)]
+    [InlineData("win:1:2:a", "win:1:2:b", false)]
+    [InlineData("linux:1:2:a:b", "linux:1:3:a:b", false)]
+    public void Key_IsTheSameForTheSameFile(string before, string now, bool same) => Assert.Equal(same, FileIdentity.GetKey(before) == FileIdentity.GetKey(now));
 
     [Theory]
     [InlineData("linux:1:2:64:0", "linux:1:3:65:0", true)]

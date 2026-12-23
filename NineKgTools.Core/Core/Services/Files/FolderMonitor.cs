@@ -16,6 +16,9 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     public FileStabilityChecker StabilityChecker { get; } = new(storage);
     private readonly DateTime _startTime = DateTime.UtcNow;
     private readonly SemaphoreSlim _scan = new(1, 1);
+    private const int Movers = 8;
+    private readonly SemaphoreSlim _moves = new(Movers, Movers); // 改记录的路径时占一个名额，把记录整个对一遍时占满
+    private bool _isHeld; // 占满了，由占着 _scan 的一方管
     private volatile TaskCompletionSource<Exception> _fault = NewSignal();
     private volatile bool _recovering = true; // 第一次开始监听之前也算
     private volatile bool _hasContent; // 监听以来里面有过东西
@@ -122,10 +125,12 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private static TaskCompletionSource<Exception> NewSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <param name="align">第一次开始监听时，把登记过的来源对到现在的位置上。</param>
+    /// <param name="reconcile">重新监听之后的补扫，里面也要先对一遍。</param>
     /// <param name="isReady">文件夹现在读得到。读不到时先登记，等它恢复后再监听和补扫。</param>
     /// <returns>已经在监听，或者现在还不能监听、转为等它恢复时完成。</returns>
     public async Task StartAsync(Func<string, Task> created, Func<string, Task> deleted, Func<Renaming, Task> renamed,
-        Func<Task> reconcile, bool isReady)
+        Func<Task> align, Func<Task> reconcile, bool isReady)
     {
         // 每次订阅独占一个信号。旧监听器迟到的事件不能影响新监听器。
         Subscription Subscribe(TaskCompletionSource<Exception> fault)
@@ -176,7 +181,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         }
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await Task.WhenAny(started.Task, TrackAsync(() => Task.Run(() => WatchAsync(Subscribe, reconcile, isReady, started))));
+        await Task.WhenAny(started.Task, TrackAsync(() => Task.Run(() => WatchAsync(Subscribe, align, reconcile, isReady, started))));
     }
 
     /// <summary>把一条通知告诉还没有处理完的改名，在系统投递通知的线程上按先后调用。</summary>
@@ -271,15 +276,21 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private async Task<bool> AnswersAsync(Func<bool> read, CancellationToken ct) =>
         (await storage.ReadAsync(FolderPath, read, ct, patient: true)).Value;
 
-    private async Task WatchAsync(Func<TaskCompletionSource<Exception>, Subscription> subscribe, Func<Task> reconcile, bool isReady, TaskCompletionSource started)
+    private async Task WatchAsync(Func<TaskCompletionSource<Exception>, Subscription> subscribe, Func<Task> align, Func<Task> reconcile, bool isReady, TaskCompletionSource started)
     {
         var ct = Token;
         var retrySeconds = 1;
         FileSystemWatcher? watcher = null;
         try
         {
-            // 开始监控时另外安排了扫描，第一次就能监听时不用补扫。
-            if (isReady && (watcher = await TrySubscribeAsync(subscribe, ct)) != null) _recovering = false;
+            // 开始监控时另外安排了扫描，第一次就能监听时不用补扫。从订阅之前占到对完为止，这中间收到的改名才不会和它同时改记录。
+            if (isReady) await HoldAsync(async () =>
+            {
+                if ((watcher = await TrySubscribeAsync(subscribe, ct)) == null) return;
+                _recovering = false;
+                started.TrySetResult();
+                await ScanCoreAsync(align);
+            }, ct);
             started.TrySetResult();
             while (true)
             {
@@ -315,11 +326,13 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 {
                     await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct);
                     retrySeconds = Math.Min(30, retrySeconds * 2);
-                    watcher = await TrySubscribeAsync(subscribe, ct);
+                    // 先订阅再补扫，两条路径共用稳定性检测器，避免漏掉枚举期间的新文件。
+                    await HoldAsync(async () =>
+                    {
+                        if ((watcher = await TrySubscribeAsync(subscribe, ct)) != null) await ScanCoreAsync(reconcile);
+                    }, ct);
                 }
 
-                // 先订阅再补扫，两条路径共用稳定性检测器，避免漏掉枚举期间的新文件。
-                await ScanAsync(reconcile);
                 if (!_fault.Task.IsCompleted)
                 {
                     _recovering = false;
@@ -333,6 +346,45 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     public async Task ScanAsync(Func<Task> reconcile)
     {
         await _scan.WaitAsync(Token);
+        try { await ScanCoreAsync(reconcile); }
+        finally { _scan.Release(); }
+    }
+
+    /// <summary>占满改记录的名额再执行，等正在改的都改完。</summary>
+    public async Task HoldAsync(Func<Task> action, CancellationToken ct)
+    {
+        await _scan.WaitAsync(ct);
+        var held = 0;
+        try
+        {
+            for (; held < Movers; held++) await _moves.WaitAsync(ct);
+            _isHeld = true;
+            await action();
+        }
+        finally
+        {
+            if (_isHeld) EndHold(hasMoved: false);
+            else if (held > 0 && held < Movers) _moves.Release(held);
+            _scan.Release();
+        }
+    }
+
+    /// <summary>记录已经对到了现在的位置上，后面的不用占着。</summary>
+    /// <param name="hasMoved">改过记录。期间收到通知的改名，磁盘上的结果已经对过了，之后只认标识和内容，不然会改到别的上面。</param>
+    public void EndHold(bool hasMoved)
+    {
+        if (!_isHeld) return;
+        if (hasMoved) foreach (var renaming in Renamings) renaming.Miss();
+        _isHeld = false;
+        _moves.Release(Movers);
+    }
+
+    public Task EnterMoveAsync(CancellationToken ct) => _moves.WaitAsync(ct);
+
+    public void LeaveMove() => _moves.Release();
+
+    private async Task ScanCoreAsync(Func<Task> reconcile)
+    {
         try
         {
             if (!_fault.Task.IsCompleted) await reconcile();
@@ -343,7 +395,6 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             // 目录枚举或来源核对失败后仍需补扫，不能把半次枚举当成成功。
             _fault.TrySetResult(ex);
         }
-        finally { _scan.Release(); }
     }
 
     private readonly object _gate = new();
