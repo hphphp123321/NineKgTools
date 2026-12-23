@@ -41,10 +41,16 @@ public class SingleSourceIdentificationTask : IExecutableTask
     internal int? ExpectedUnidentifiedId { get; init; }
 
     /// <summary>
-    /// 这个路径上的来源在提交时的版本。没有指定时，以第一次执行时读到的为准。之后用户可能把它移除、改选了别的结果，
+    /// 这个路径上的来源在提交时的样子。没有指定时，以第一次执行时读到的为准。之后用户可能把它移除、改选了别的结果，
     /// 同一路径也可能登记成了新的来源，排队的和重试的都不能再碰：移除的会被加回来，改选的会被盖掉，重新登记的归登记它的操作处理。
     /// </summary>
-    internal SourceRevision? Baseline { get; set; }
+    internal SourceBaseline? Baseline { get; set; }
+
+    /// <summary>
+    /// 见 <see cref="SourceBaseline.Dismissals"/>。扫描一次派发很多任务，不逐个查库，只在派发时记下这一项（只看内存）。
+    /// 轮到之前用户移除或丢弃过的不再识别，否则过几分钟又会回来。
+    /// </summary>
+    internal int? DismissalsWhenQueued { get; init; }
 
     public SingleSourceIdentificationTask(
         IServiceScopeFactory serviceScopeFactory,
@@ -200,12 +206,19 @@ public class SingleSourceIdentificationTask : IExecutableTask
 
     private async Task<IdentificationOutcome> IdentifyAndSaveAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)
     {
-        Baseline ??= await files.ReadRevisionAsync(_filePath, ct);
+        if (Baseline == null)
+        {
+            Baseline = await files.ReadBaselineAsync(_filePath, ct);
+            if (DismissalsWhenQueued is { } dismissals) Baseline = Baseline with { Dismissals = dismissals };
+        }
         // 后台没有用户确认，不能覆盖已入库记录的字段，所以已入库的来源直接保留，不为它查询站点。
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
             preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched,
             baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual);
         ct.ThrowIfCancellationRequested();
+        // 查询期间另一个任务登记了它，用户又移除了。库里已经看不出来，不能再加回来。
+        if (outcome is not IdentificationOutcome.Unavailable && files.IsDismissed(Baseline, _filePath))
+            return new IdentificationOutcome.Unavailable(FilesService.SourceGone);
         if (outcome is not IdentificationOutcome.Matched match)
         {
             if (_options?.Strategy == IdentificationStrategy.Manual) return outcome;

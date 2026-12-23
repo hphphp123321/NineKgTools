@@ -3,13 +3,14 @@ using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Media;
 
 /// <summary>单个来源只保留一份待确认结果。读取版本必须和批准、丢弃时的版本一致。</summary>
-public partial class PendingIdentificationService(MediaDbContext db)
+public partial class PendingIdentificationService(MediaDbContext db, SourceDiscovery discovery)
 {
     internal async Task<MediaSource> SaveCandidateAsync(MediaDraft draft, CancellationToken ct)
     {
@@ -119,6 +120,7 @@ public partial class PendingIdentificationService(MediaDbContext db)
         ReadDraft(entry);
         await RemoveAsync([source.Id], ct);
         await transaction.CommitAsync(ct);
+        discovery.RecordDismissal(source.FullPath); // 排队的旧任务不会再把它找回来
     }
 
     private async Task RemoveAsync(int[] ids, CancellationToken ct)

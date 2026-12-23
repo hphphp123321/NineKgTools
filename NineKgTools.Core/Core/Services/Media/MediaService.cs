@@ -515,13 +515,15 @@ public partial class MediaService
     /// <param name="confirmed">用户确认移除的内容。不为空时，数据库里的记录必须和它一致。</param>
     internal async Task RemoveMediaAsync(int id, MediaRemoval? confirmed)
     {
+        string? path;
         await using (var transaction = await _dbContext.Database.BeginTransactionAsync())
         {
             try
             {
                 if (confirmed != null) await CheckRemovalAsync(confirmed);
-                var media = await _dbContext.Medias.SingleOrDefaultAsync(m => m.Id == id);
+                var media = await _dbContext.Medias.Include(m => m.Source).SingleOrDefaultAsync(m => m.Id == id);
                 if (media == null) return;
+                path = media.Source?.FullPath;
 
                 // 旧库中的附图可能同时被海报或头像引用。先解除归属，避免级联删除图片。
                 if (media.Pictures.Count > 0)
@@ -542,6 +544,7 @@ public partial class MediaService
                 throw;
             }
         }
+        if (path != null) _sourceService.RecordDismissal(path);
         await _index.AfterDeleteAsync(id);
     }
 

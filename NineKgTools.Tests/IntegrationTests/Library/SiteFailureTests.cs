@@ -246,6 +246,72 @@ public class SiteFailureTests : LibraryFixture
         else Assert.Equal(SourceState.Unidentified, (await OnlySourceAsync()).Classify(false, false));
     }
 
+    [Theory]
+    [InlineData(false)] // 没有匹配到，从待识别列表里移除
+    [InlineData(true)] // 已经入库，把作品移除
+    public async Task RemovedWhileAnotherTaskWasQueued_IsNotAddedBackByIt(bool imported)
+    {
+        // 新文件刚放进去，监视和用户各提交了一个任务。这时它还没有登记过，两个任务记下的都是“没有来源”。
+        var path = Source("新作品.mp3").FullPath;
+        var (first, second) = (await QueueAsync(path), await QueueAsync(path));
+        if (imported) Reconnect();
+        await Tasks.ExecuteTaskAsync(first, null);
+        if (imported) await Use<MediaService>().RunAsync(async s => await s.RemoveMediaAsync((await Database.RunAsync(db => db.Medias.SingleAsync())).Id));
+        else await Use<SourceService>().RunAsync(async s => await s.RemoveUnidentifiedAsync((await OnlySourceAsync()).Id));
+
+        Reconnect();
+        await Tasks.ExecuteTaskAsync(second, null);
+        Assert.Empty(Metadata.GetActiveTaskIds());
+        await AssertNothingWasAddedAsync();
+
+        // 移除之后重新提交的照常识别
+        await Tasks.ExecuteTaskAsync(await QueueAsync(path), null);
+        Assert.True((await OnlySourceAsync()).InDatabase);
+    }
+
+    [Theory]
+    [InlineData("imported")] // 已经入库，把作品移除
+    [InlineData("unidentified")] // 从待识别列表里移除
+    [InlineData("pending")] // 丢弃待入库的候选
+    public async Task DismissedWhileTheScanWasQueued_IsNotBroughtBackByIt(string kind)
+    {
+        // 重新扫描时排着很多任务，还没轮到的那一个，用户先处理掉了。过几分钟它不能又回来。
+        var path = Source("作品.mp3").FullPath;
+        if (kind != "unidentified") Reconnect();
+        await Tasks.ExecuteTaskImmediatelyAsync(new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), path,
+            new IdentificationOptions { AutoAddToDatabase = kind == "imported" }));
+        var scan = await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Folder, startMonitoringAfterCompletion: false));
+        await Tasks.ExecuteParentTaskAsync(scan, null);
+        var id = Assert.Single(Metadata.GetActiveTaskIds(), task => task != scan);
+        if (kind == "imported") await Use<MediaService>().RunAsync(async s => await s.RemoveMediaAsync((await Database.RunAsync(db => db.Medias.SingleAsync())).Id));
+        else if (kind == "unidentified") await Use<SourceService>().RunAsync(async s => await s.RemoveUnidentifiedAsync((await OnlySourceAsync()).Id));
+        else await Use<PendingIdentificationService>().RunAsync(async s => await s.DiscardAsync((await s.LoadInboxAsync()).Drafts.Single()));
+
+        Reconnect();
+        await Tasks.ExecuteTaskAsync(id, null);
+        var inbox = await Use<PendingIdentificationService>().RunAsync(s => s.LoadInboxAsync());
+        Assert.Equal((0, kind == "pending" ? 1 : 0), (inbox.Drafts.Count, inbox.Unidentified.Count));
+        Assert.False(await Database.RunAsync(db => db.Medias.AnyAsync()));
+    }
+
+    [Fact]
+    public async Task RemovedWhileAnotherTaskWasAskingTheSite_IsNotAddedBackByIt()
+    {
+        // 同一个新文件上有两个任务。监视提交的先得出结果，用户把它移除了，这时用户自己提交的那个还在等站点答复。
+        var path = Source("新作品.mp3").FullPath;
+        var first = await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(path));
+        Reconnect();
+        _dlsite.Answer = () =>
+        {
+            _dlsite.Answer = () => null;
+            Tasks.ExecuteTaskAsync(QueueAsync(path).Result, null).Wait();
+            Use<SourceService>().RunAsync(async s => await s.RemoveUnidentifiedAsync((await OnlySourceAsync()).Id)).Wait();
+            return AudioWork("新作品", "1") with { Website = "DLsite" };
+        };
+        await Tasks.ExecuteTaskAsync(first, null);
+        await AssertNothingWasAddedAsync();
+    }
+
     [Fact]
     public async Task IdentifyingAPendingSourceAgain_ReportsTheOutageAndKeepsTheCandidate()
     {

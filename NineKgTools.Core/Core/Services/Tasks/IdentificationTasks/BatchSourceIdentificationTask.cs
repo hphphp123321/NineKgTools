@@ -81,6 +81,8 @@ public class BatchSourceIdentificationTask : IParentTask
         }
 
         // 为每个文件创建独立的子任务
+        using var scope = _serviceScopeFactory.CreateScope();
+        var discovery = scope.ServiceProvider.GetRequiredService<SourceDiscovery>();
         var childTasks = new List<IExecutableTask>();
         foreach (var filePath in files)
         {
@@ -90,7 +92,13 @@ public class BatchSourceIdentificationTask : IParentTask
                 filePath,
                 _options,
                 Priority // 子任务继承父任务的优先级
-            ) { ParentTaskId = TaskId, IsDiscovery = true, SkipKnownUnmatched = SkipKnownUnmatched };
+            )
+            {
+                ParentTaskId = TaskId,
+                IsDiscovery = true,
+                SkipKnownUnmatched = SkipKnownUnmatched,
+                DismissalsWhenQueued = discovery.CountDismissals(filePath)
+            };
 
             childTasks.Add(childTask);
         }

@@ -32,12 +32,14 @@ public class SourceService
     private readonly MediaDbContext _dbContext;
     private readonly Config _config;
     private readonly StorageProbe _storage;
+    private readonly SourceDiscovery _discovery;
 
-    public SourceService(MediaDbContext dbContext, Config config, StorageProbe storage)
+    public SourceService(MediaDbContext dbContext, Config config, StorageProbe storage, SourceDiscovery discovery)
     {
         _dbContext = dbContext;
         _config = config;
         _storage = storage;
+        _discovery = discovery;
     }
 
     /// <summary>
@@ -253,14 +255,22 @@ public class SourceService
         return added.Id;
     }
 
-    /// <returns>路径上登记的来源现在的版本，没有登记时编号为 0。</returns>
-    internal async Task<SourceRevision> ReadRevisionAsync(string path, CancellationToken ct)
+    /// <summary>提交后台任务时记下来源现在的样子。</summary>
+    internal async Task<SourceBaseline> ReadBaselineAsync(string path, CancellationToken ct)
     {
-        var row = await _dbContext.MediaSources.AsNoTracking().Include(s => s.MediaBase).Where(s => s.FullPath == path)
+        var dismissals = _discovery.CountDismissals(path);
+        var row = await _dbContext.MediaSources.AsNoTracking().Where(s => s.FullPath == path)
             .Select(s => new { Source = s, Pending = _dbContext.PendingIdentifications.FirstOrDefault(p => p.MediaSourceId == s.Id) })
             .SingleOrDefaultAsync(ct);
-        return SourceRevision.Read(row?.Source, row?.Pending);
+        return new SourceBaseline(row?.Source.Id ?? 0, PendingRevision.Read(row?.Pending), dismissals);
     }
+
+    /// <summary>提交之后，来源被用户移除，或者移除后又重新登记过。</summary>
+    internal bool IsGone(SourceBaseline baseline, MediaSource now) =>
+        baseline.SourceId > 0 && now.Id != baseline.SourceId || now.Id == 0 && IsDismissed(baseline, now.FullPath);
+
+    /// <summary>提交之后，用户在这个位置上移除过来源或作品，或者丢弃过候选。只看内存。</summary>
+    internal bool IsDismissed(SourceBaseline baseline, string path) => baseline.Dismissals != _discovery.CountDismissals(path);
 
     /// <summary>因为站点没能答复，或者所在的存储读不到，而留在待识别列表里的来源。</summary>
     internal Task<List<MediaSource>> GetFailedAsync(CancellationToken ct) =>
@@ -335,9 +345,14 @@ public class SourceService
     // 界面列表可能早于另一个窗口的确认操作，不能直接删除从列表传来的实体。
     public async Task RemoveUnidentifiedAsync(int id, CancellationToken ct = default)
     {
+        var path = await Unidentified(_dbContext).Where(s => s.Id == id).Select(s => s.FullPath).SingleOrDefaultAsync(ct);
         var removed = await Unidentified(_dbContext).Where(s => s.Id == id).ExecuteDeleteAsync(ct);
-        if (removed != 1) throw new MediaConflictException("来源已被处理或移除，请刷新后重试。");
+        if (path == null || removed != 1) throw new MediaConflictException("来源已被处理或移除，请刷新后重试。");
+        _discovery.RecordDismissal(path);
     }
+
+    /// <summary>作品连同来源被用户移出媒体库之后调用，排队的旧任务不会再把它加回来。</summary>
+    internal void RecordDismissal(string path) => _discovery.RecordDismissal(path);
 
     /// <summary>补扫时不用再识别的路径：已经登记过的。上次因为存储读不到而没识别的除外，补扫就是因为存储恢复了。</summary>
     internal async Task<HashSet<string>> FindSettledAsync(IReadOnlyCollection<string> paths, CancellationToken ct)

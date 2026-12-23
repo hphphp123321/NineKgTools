@@ -767,7 +767,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         {
             await Database.RunAsync(async db =>
             {
-                var sources = new SourceService(db, Root.GetRequiredService<Config>(), storage);
+                var sources = new SourceService(db, Root.GetRequiredService<Config>(), storage, new SourceDiscovery());
                 var elapsed = Stopwatch.StartNew();
                 Assert.Equal(SourceLocation.Unavailable, await sources.CheckLocationAsync("/nas/作品.mp3").WaitAsync(TimeSpan.FromSeconds(20)));
                 Assert.InRange(elapsed.Elapsed, TimeSpan.FromSeconds(4.5), TimeSpan.FromSeconds(15));
