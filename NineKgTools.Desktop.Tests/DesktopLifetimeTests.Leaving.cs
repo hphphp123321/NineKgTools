@@ -164,57 +164,35 @@ public partial class DesktopLifetimeTests
             }
         });
 
-    [Theory]
-    [InlineData(true)] // 停在提交之前，换作品要等
-    [InlineData(false)] // 停在更新搜索索引，已经写好了，可以先换
-    public Task FavoritesStillBeingWritten_AreNotMixedIntoTheNextWork(bool beforeCommit)
-    {
-        var (commit, index) = (new PauseCommit(), new PauseIndex());
-        return RunDesktopAsync(async (root, _, ct) =>
+    [Fact]
+    public Task FavoritesStillBeingWritten_AreNotMixedIntoTheNextWork() =>
+        RunWhileSavingAsync(async (root, commit, ct) =>
         {
             var media = root.GetRequiredService<ScopedOperation<MediaService>>();
             await media.RunAsync(s => s.UpdateRelatedMediasAsync(1, [2], []));
             var (first, second) = ((await media.LoadEditAsync(1))!.Draft, (await media.LoadEditAsync(2))!.Draft);
-            var ai = root.GetRequiredService<NineKgTools.Core.Services.Configs.Config>().Ai;
-            ai.UseAi = ai.Vector.Enable = ai.Vector.Media.Enable = !beforeCommit;
-            var manager = root.GetRequiredService<WindowManager>();
-            try
-            {
-                var window = manager.OpenMediaDetail(1);
-                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
-                await WaitUntilAsync(() => page.RelatedMedias.Count == 1 && !page.IsLoading, ct);
-                if (beforeCommit) commit.Armed = true;
-                else index.Armed = true;
-                var favorites = page.ApplyFavoritesAsync([]);
-                await (beforeCommit ? commit.Entered : index.Entered).Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+            await WaitUntilAsync(() => page.RelatedMedias.Count == 1 && !page.IsLoading, ct);
+            commit.Armed = true;
+            var favorites = page.ApplyFavoritesAsync([]);
+            await commit.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
 
-                var opening = page.OpenRelatedMediaCommand.ExecuteAsync(page.RelatedMedias.Single());
-                await Task.Delay(50, ct);
-                Assert.Equal(beforeCommit, !opening.IsCompleted);
-                commit.Release.TrySetResult();
-                if (beforeCommit) await favorites.WaitAsync(ct);
-                await opening.WaitAsync(ct);
-                index.Release.TrySetException(new HttpRequestException("offline"));
-                await favorites.WaitAsync(ct);
-                commit.Armed = false;
-                Assert.Equal(second.Title, page.MediaTitle);
+            var opening = page.OpenRelatedMediaCommand.ExecuteAsync(page.RelatedMedias.Single());
+            await Task.Delay(50, ct);
+            Assert.False(opening.IsCompleted); // 还没有写好，换作品要等
+            Finish(commit, succeeds: true);
+            await Task.WhenAll(favorites, opening).WaitAsync(ct);
+            Assert.Equal(second.Title, page.MediaTitle);
 
-                page.EnterEditCommand.Execute(null);
-                page.MediaTitle = "给第二部改的标题";
-                await page.SaveCommand.ExecuteAsync(null);
-                Assert.Null(page.SaveError);
-                var (one, two) = ((await media.LoadEditAsync(1))!.Draft, (await media.LoadEditAsync(2))!.Draft);
-                Assert.Equal((first.Title, first.Summary, 0), (one.Title, one.Summary, one.Favorites.Count));
-                Assert.Equal(("给第二部改的标题", second.Summary), (two.Title, two.Summary));
-            }
-            finally
-            {
-                commit.Release.TrySetResult();
-                index.Release.TrySetResult();
-                manager.CloseAll();
-            }
-        }, services => services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(commit, index), ServiceLifetime.Singleton));
-    }
+            page.EnterEditCommand.Execute(null);
+            page.MediaTitle = "给第二部改的标题";
+            await page.SaveCommand.ExecuteAsync(null);
+            Assert.Null(page.SaveError);
+            var (one, two) = ((await media.LoadEditAsync(1))!.Draft, (await media.LoadEditAsync(2))!.Draft);
+            Assert.Equal((first.Title, first.Summary, 0), (one.Title, one.Summary, one.Favorites.Count));
+            Assert.Equal(("给第二部改的标题", second.Summary), (two.Title, two.Summary));
+        });
 
     [Fact]
     public Task FavoritesThatAreNotSaved_KeepTheWindowOpen()

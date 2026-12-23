@@ -99,7 +99,8 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
     /// 添加一个标签
     /// </summary>
     /// <param name="tag">需要新增标签</param>
-    public async Task<Tag> AddTagAsync(Tag tag)
+    /// <param name="written">见 <see cref="UpdateTagAsync"/>。</param>
+    public async Task<Tag> AddTagAsync(Tag tag, Action? written = null)
     {
         // 找到对应的数据库顶层标签
         var dbTopTag = await context.TopTags.FindAsync(tag.TopTag.Id)
@@ -108,6 +109,7 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
 
         await context.Tags.AddAsync(tag);
         await context.SaveChangesAsync();
+        written?.Invoke();
 
         await vectors.AfterCommitAsync(tag.Id);
 

@@ -13,9 +13,10 @@ public static class MediaTypeConversion
         MediaEdit edit, CancellationToken ct = default) =>
         services.RunAsync(service => service.ReadConversionAsync(edit, ct));
 
+    /// <inheritdoc cref="MediaEditing.SaveEditAsync"/>
     public static Task<MediaEdit> ConfirmConversionAsync(this ScopedOperation<MediaService> services,
-        MediaConversionPreview preview, CancellationToken ct = default) =>
-        services.RunAsync(service => service.ConvertAsync(preview, ct));
+        MediaConversionPreview preview, Action<MediaEdit>? written = null, CancellationToken ct = default) =>
+        services.RunAsync(service => service.ConvertAsync(preview, written, ct));
 }
 
 public partial class MediaService
@@ -29,7 +30,7 @@ public partial class MediaService
         return new MediaConversion(_dbContext.Entry(media), categories);
     }
 
-    internal async Task<MediaEdit> ConvertAsync(MediaConversionPreview preview, CancellationToken ct)
+    internal async Task<MediaEdit> ConvertAsync(MediaConversionPreview preview, Action<MediaEdit>? written, CancellationToken ct)
     {
         if (preview.NeedsAuthor) throw new MediaConflictException("文本只能保留一名作者，请先选择。");
         var id = preview.Source.MediaId;
@@ -80,8 +81,7 @@ public partial class MediaService
             await tx.CommitAsync(ct);
         }
 
-        await _index.AfterCommitAsync(saved.Id);
-        return new MediaEdit(_dbContext.Entry(saved));
+        return await FinishAsync(saved, written);
     }
 
     private async Task<MediaBase> ReadConversionMediaAsync(int id, CancellationToken ct)

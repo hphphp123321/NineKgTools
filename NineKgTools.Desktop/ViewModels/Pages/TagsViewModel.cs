@@ -450,12 +450,8 @@ public partial class TagsViewModel : PageViewModelBase
 
         try
         {
-            await _tagService.RunAsync(service => service.AddTagAsync(new Tag
-            {
-                Name = result.Name,
-                Description = result.Description,
-                TopTag = result.TopTag,
-            }));
+            var added = new Tag { Name = result.Name, Description = result.Description, TopTag = result.TopTag };
+            await UntilWritten.RunAsync(written => _tagService.RunAsync(service => service.AddTagAsync(added, written)));
 
             // 视情况刷新
             if (SelectedTopTag is not null)
@@ -487,13 +483,8 @@ public partial class TagsViewModel : PageViewModelBase
 
         try
         {
-            await _tagService.RunAsync(service => service.UpdateTagAsync(new Tag
-            {
-                Id = item.Id,
-                Name = result.Name,
-                Description = result.Description,
-                TopTag = result.TopTag,
-            }));
+            var edited = new Tag { Id = item.Id, Name = result.Name, Description = result.Description, TopTag = result.TopTag };
+            await UntilWritten.RunAsync(written => _tagService.RunAsync(service => service.UpdateTagAsync(edited, written)));
 
             // 重命名 / 改顶级后都重新拉当前列表（顶级如果改了，当前列表也可能少一项）
             if (SelectedTopTag is not null)

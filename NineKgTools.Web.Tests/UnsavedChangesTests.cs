@@ -436,6 +436,58 @@ public class UnsavedChangesTests : WebTest
         _index.Release.SetException(new HttpRequestException("offline"));
     }
 
+    /// <summary>开着向量搜索，写好之后 AI 服务一直没有答复。</summary>
+    [Fact]
+    public async Task SearchIndexStillBeingUpdated_LocksNothing()
+    {
+        var ai = Settings.Current.Ai;
+        ai.UseAi = ai.Vector.Enable = ai.Vector.Media.Enable = true;
+        var page = Render<MediaPage>(p => p.Add(x => x.Id, 1));
+        await page.ClickAsync("button", "编辑");
+        await FillAsync(page, "标题", "改过的标题");
+        _index.Armed = true;
+        await page.ClickAsync("button", "保存");
+        await _index.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            // 同一部可以马上再改，不会被当成在别处改过
+            page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "保存成功"));
+            Toasts.Clear();
+            await page.ClickAsync("button", "编辑");
+            await FillAsync(page, "标题", "接着改的标题");
+            await page.ClickAsync("button", "保存");
+            page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "保存成功"));
+
+            page.Render(p => p.Add(x => x.Id, 2));
+            page.WaitForAssertion(() => Assert.False(page.FindAll("button").Single(b => b.TextContent.Trim() == "编辑").HasAttribute("disabled")));
+        }
+        finally { _index.Release.SetException(new HttpRequestException("offline")); }
+        await using var db = await Services.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync();
+        Assert.Equal("接着改的标题", await db.Medias.Where(m => m.Id == 1).Select(m => m.Title).SingleAsync());
+    }
+
+    /// <summary>开着标签的向量搜索，AI 服务一直没有答复。以前要等它答复才显示新标签，用户以为没有成功，又建了一个同名的。</summary>
+    [Fact]
+    public async Task AddingATag_DoesNotWaitForTheSearchIndex()
+    {
+        var ai = Settings.Current.Ai;
+        ai.UseAi = ai.Vector.Enable = ai.Vector.Tag.Enable = true;
+        var page = Render<TagsPage>();
+        IRenderedComponent<MudIconButton> Add() => page.FindComponents<MudIconButton>().First(b => b.Instance.Icon == Icons.Material.Filled.AddCircleOutline);
+        page.WaitForAssertion(() => Add());
+        _index.Armed = true;
+        try
+        {
+            await page.InvokeAsync(() => Add().Find("button").Click());
+            await FillAsync(Dialogs, "标签名字", "新标签");
+            await Dialogs.ClickAsync("button", "添加");
+            await _index.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            page.WaitForAssertion(() => Assert.Equal(["添加成功"], Toasts.ShownSnackbars.Select(s => s.Message)));
+            page.WaitForAssertion(() => Assert.Contains(page.FindAll(".mud-chip"), c => c.TextContent.Trim() == "新标签"));
+        }
+        finally { _index.Release.SetException(new HttpRequestException("offline")); }
+    }
+
     /// <summary>单页保存还没写完又点了保存全部，两次都没有写成。磁盘上还是原来的，要继续提醒。</summary>
     [Fact]
     public async Task SettingsSavedTwiceWithoutSuccess_StillCountAsUnsaved()
@@ -526,7 +578,7 @@ public class UnsavedChangesTests : WebTest
         second.Remember("乙");
         TaskCompletionSource one = new(), both = new();
         var single = first.SaveAsync("甲1", () => one.Task);
-        var all = SavedContent.SaveAsync([(first, "甲2"), (second, "乙2")], _ => both.Task);
+        var all = SavedContent.SaveAsync([(first, "甲2"), (second, "乙2")], () => both.Task);
         var saving = first.Saving;
         Assert.Same(saving, second.Saving);
         one.SetResult();

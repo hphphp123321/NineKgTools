@@ -205,11 +205,13 @@ public partial class TagsPage : ComponentBase
     }
 
     /// <summary>写入之后重新读取列表。没有成功时说明原因，例如它已经在另一个窗口被删除。</summary>
-    private async Task SaveAsync(Func<TagService, Task> save, string done)
+    private Task SaveAsync(Func<TagService, Task> save, string done) => SaveAsync(() => TagService.RunAsync(save), done);
+
+    private async Task SaveAsync(Func<Task> save, string done)
     {
         try
         {
-            await TagService.RunAsync(save);
+            await save();
             SnackBar.Add(done, Severity.Success);
         }
         catch (Exception ex)
@@ -266,7 +268,7 @@ public partial class TagsPage : ComponentBase
         if (result is not { Canceled: false, Data: Tag tag })
             return;
 
-        await SaveAsync(service => service.AddTagAsync(tag), "添加成功");
+        await SaveAsync(() => UntilWritten.RunAsync(written => TagService.RunAsync(service => service.AddTagAsync(tag, written))), "添加成功");
     }
 
     private async Task RemoveTag(Tag tag)
@@ -328,7 +330,7 @@ public partial class TagsPage : ComponentBase
             if (result is not { Canceled: false, Data: Tag editedTag })
                 return;
 
-            await TagService.RunAsync(service => service.UpdateTagAsync(editedTag));
+            await UntilWritten.RunAsync(written => TagService.RunAsync(service => service.UpdateTagAsync(editedTag, written)));
             SnackBar.Add("编辑成功", Severity.Success);
             await LoadAllTags(_tagNameFilter);
         }

@@ -186,7 +186,7 @@ public partial class Settings : ComponentBase
             Config.Search = _searchConfig.Copy();
             Config.Identification = _identificationConfig.Copy();
 
-            await SavedContent.SaveAsync([.. Tabs.Select(tab => (_saved[tab], GetContent(tab)))], _ => SettingsStore.SaveAsync());
+            await SavedContent.SaveAsync([.. Tabs.Select(tab => (_saved[tab], GetContent(tab)))], () => SettingsStore.SaveAsync());
             Snackbar.Add("所有配置保存成功", Severity.Success);
         }
         catch (Exception ex)

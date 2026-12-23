@@ -28,28 +28,24 @@ public sealed class SavedContent
     /// 保存这时的内容。保存期间又改的内容仍然算没保存。没有成功时回到上一次写好的内容，连着几次都没有成功也一样。
     /// 写好之前离开页面要等结果，见 <see cref="UnsavedChangesGuard"/>。
     /// </summary>
-    public Task SaveAsync(object content, Func<Task> save) => SaveAsync(content, _ => save());
-
-    /// <param name="save">参数在内容写好之后调用。后面还有更新搜索索引一类的事要做时，离开页面不必等它们。</param>
-    public Task SaveAsync(object content, Func<Action, Task> save) => SaveAsync([(this, content)], save);
+    public Task SaveAsync(object content, Func<Task> save) => SaveAsync([(this, content)], save);
 
     /// <summary>几处内容写进同一个地方，一起保存。</summary>
-    public static async Task SaveAsync(IReadOnlyCollection<(SavedContent Saved, object Content)> parts, Func<Action, Task> save)
+    public static async Task SaveAsync(IReadOnlyCollection<(SavedContent Saved, object Content)> parts, Func<Task> save)
     {
         // 页面先显示这次保存的结果，再轮到等着离开的一方。
         var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         foreach (var (saved, content) in parts) saved._saving.Add((JsonSerializer.Serialize(content), result.Task));
+        var written = false;
         try
         {
-            await save(() => Finish(true));
-            Finish(true);
+            await save();
+            written = true;
         }
-        finally { Finish(false); }
-
-        void Finish(bool written)
+        finally
         {
-            if (!result.TrySetResult(written)) return; // 已经有结果了
             foreach (var (saved, _) in parts) saved.End(result.Task, written);
+            result.SetResult(written);
         }
     }
 

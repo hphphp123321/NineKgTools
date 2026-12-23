@@ -8,10 +8,9 @@ namespace NineKgTools.Desktop.Services;
 public sealed class DesktopShutdown
 {
     private int _saving;
-    private bool _exitRequested;
+    private bool _exiting;
     private TaskCompletionSource<bool>? _drained;
     private IClassicDesktopStyleApplicationLifetime? _lifetime;
-    private bool _asking;
 
     /// <summary>退出前先问的问题，返回 false 时留在应用里。</summary>
     internal Func<Task<bool>> ConfirmExit { get; set; } = () => Task.FromResult(true);
@@ -34,20 +33,47 @@ public sealed class DesktopShutdown
         catch (Exception ex) { Log.Error(ex, "退出桌面应用失败"); }
     }
 
-    /// <summary>先问没保存的修改，再等正在进行的写入，然后执行 <paramref name="exit"/>。所有退出都经过这里，包括安装更新之后的重启。</summary>
+    /// <summary>
+    /// 先等正在进行的写入，再问没保存的修改，然后执行 <paramref name="exit"/>。所有退出都经过这里，包括安装更新之后的重启。
+    /// 作品写好之后还要更新搜索索引，可能要等几十秒，窗口这时照常可用。所以等完了再问，期间接着改的、又保存的才都不会丢。
+    /// </summary>
     /// <returns>是否已经退出。用户选择留下、写入没有成功，或者已经有一次退出在进行时为 false。</returns>
     internal async Task<bool> ExitAsync(Action exit)
     {
-        if (_asking) return false;
-        _asking = true;
-        try { return await ConfirmExit() && await TryExitAsync(exit); }
-        finally { _asking = false; }
+        Dispatcher.UIThread.VerifyAccess();
+        if (_exiting) return false;
+        _exiting = true;
+        try
+        {
+            while (true)
+            {
+                if (!await WaitForSavesAsync() || !await ConfirmExit()) return false;
+                // 脱离 Closing / ShutdownRequested 的调用栈，先让保存命令处理返回结果。这时又开始了一次保存的话，重新来过。
+                if (await Dispatcher.UIThread.InvokeAsync(TryExit, DispatcherPriority.Background)) return true;
+            }
+        }
+        finally { _exiting = false; }
+
+        bool TryExit()
+        {
+            if (_saving > 0) return false;
+            exit();
+            return true;
+        }
+    }
+
+    /// <returns>没有写入在进行，或者都写成了。</returns>
+    private async Task<bool> WaitForSavesAsync()
+    {
+        if (_saving == 0) return true;
+        _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try { return await _drained.Task; }
+        finally { _drained = null; }
     }
 
     internal async Task<T> SaveAsync<T>(Func<Task<T>> save, Func<T, bool>? succeeded = null)
     {
         Dispatcher.UIThread.VerifyAccess();
-        if (_exitRequested) throw new InvalidOperationException("应用正在退出，未开始新的保存。");
         _saving++;
         var completed = false;
         try
@@ -63,33 +89,5 @@ public sealed class DesktopShutdown
             if (!completed) _drained?.TrySetResult(false);
             else if (_saving == 0) _drained?.TrySetResult(true);
         }
-    }
-
-    internal async Task<bool> TryExitAsync(Action exit)
-    {
-        Dispatcher.UIThread.VerifyAccess();
-        if (_exitRequested) return false;
-        _exitRequested = true;
-        try
-        {
-            if (_saving > 0)
-            {
-                _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                if (!await _drained.Task)
-                {
-                    _exitRequested = false;
-                    return false;
-                }
-            }
-            // 脱离 Closing / ShutdownRequested 的调用栈，先让保存命令处理返回结果。
-            await Dispatcher.UIThread.InvokeAsync(exit, DispatcherPriority.Background);
-            return true;
-        }
-        catch
-        {
-            _exitRequested = false;
-            throw;
-        }
-        finally { _drained = null; }
     }
 }

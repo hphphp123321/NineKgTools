@@ -170,7 +170,7 @@ public partial class MediaPage : ComponentBase
             if (await dialog.Result is not { Canceled: false, Data: MediaConversionPreview preview } ||
                 _edit != edit || Id != conversion.MediaId || _isEditMode) return;
 
-            var saved = await MediaService.ConfirmConversionAsync(preview);
+            var saved = await UntilWritten.RunAsync<MediaEdit>(written => MediaService.ConfirmConversionAsync(preview, written));
             if (_edit != edit || Id != conversion.MediaId) return;
             _edit = saved;
             _previews.Clear();
@@ -204,12 +204,12 @@ public partial class MediaPage : ComponentBase
     {
         if (_edit is not { } edit || _saveProcessing) return;
         var saving = _saving = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        try { saving.TrySetResult(await SaveAsync(edit, () => saving.TrySetResult(true))); }
+        try { saving.TrySetResult(await SaveAsync(edit)); }
         finally { saving.TrySetResult(false); }
     }
 
     /// <returns>是否保存成功。没有成功时原因已经显示在页面上。</returns>
-    private async Task<bool> SaveAsync(MediaEdit edit, Action written)
+    private async Task<bool> SaveAsync(MediaEdit edit)
     {
         _saveProcessing = true;
         _saveError = null;
@@ -222,7 +222,7 @@ public partial class MediaPage : ComponentBase
 
             edit.Draft.Title = edit.Draft.Title?.Trim() ?? "";
             _sent = edit.Content;
-            var saved = await MediaService.SaveEditAsync(edit, written);
+            var saved = await UntilWritten.RunAsync<MediaEdit>(written => MediaService.SaveEditAsync(edit, written));
             if (Id == edit.Draft.Id && HasUnsavedChanges)
             {
                 // 表单锁住之前输入的、先前开始的翻译才返回的内容，不能被保存的结果盖掉。

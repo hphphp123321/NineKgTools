@@ -11,11 +11,12 @@ public sealed class DesktopMediaWriter(DesktopShutdown shutdown, ScopedOperation
     public Task<int> CommitAsync(MediaDraft draft) =>
         shutdown.SaveAsync(() => files.RunAsync(service => service.CommitAsync(draft)));
 
-    public Task<MediaEdit> SaveEditAsync(MediaEdit edit, Action? written = null) =>
-        shutdown.SaveAsync(() => media.SaveEditAsync(edit, written));
+    // 写好就返回，界面接着用。退出程序时仍然等到搜索索引更新完。
+    public Task<MediaEdit> SaveEditAsync(MediaEdit edit) =>
+        UntilWritten.RunAsync<MediaEdit>(written => shutdown.SaveAsync(() => media.SaveEditAsync(edit, written)));
 
     public Task<MediaEdit> ConfirmConversionAsync(MediaConversionPreview preview) =>
-        shutdown.SaveAsync(() => media.ConfirmConversionAsync(preview));
+        UntilWritten.RunAsync<MediaEdit>(written => shutdown.SaveAsync(() => media.ConfirmConversionAsync(preview, written)));
 
     public Task<MediaEdit> ConfirmReplacementAsync(MediaReplacement replacement) =>
         shutdown.SaveAsync(() => media.ConfirmReplacementAsync(replacement));

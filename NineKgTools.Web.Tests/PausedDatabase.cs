@@ -1,5 +1,8 @@
 using System.Data.Common;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Models.Tags;
 
 namespace NineKgTools.Web.Tests;
 
@@ -48,22 +51,22 @@ internal sealed class PauseSave : SaveChangesInterceptor
 /// <summary>停在写进数据库之后、更新搜索索引之前。开着向量搜索时，这一步实际要等网络。</summary>
 internal sealed class PauseIndex : DbCommandInterceptor, ISaveChangesInterceptor
 {
-    private bool _written;
+    private DbContext? _written; // 更新索引用的还是保存时的上下文。这时别的页面读数据库，不能停下来
     public bool Armed { get; set; }
     public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
     {
-        _written = Armed;
+        if (Armed && eventData.Context!.ChangeTracker.Entries().Any(e => e.Entity is MediaBase or Tag)) _written = eventData.Context;
         return new(result);
     }
 
     public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
         CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
     {
-        if (!_written) return result;
-        (_written, Armed) = (false, false);
+        if (_written == null || eventData.Context != _written) return result;
+        (_written, Armed) = (null, false);
         Entered.TrySetResult();
         await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
         return result;

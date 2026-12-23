@@ -1406,7 +1406,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         {
             WriteDraft(edit.Draft);
             _sent = edit.Content;
-            var saved = await _writer.SaveEditAsync(edit, () => saving.TrySetResult());
+            var saved = await _writer.SaveEditAsync(edit);
             Log.Information("MediaDetail 保存成功：mediaId={Id}, title={Title}", saved.Draft.Id, saved.Draft.Title);
             if (_media?.Id != saved.Draft.Id) return; // 等保存时这个窗口已经换成另一部作品
 
@@ -1423,7 +1423,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             _edit = saved;
             IsEditMode = false;
             ApplyToProperties(_edit.Draft);
-            if (_edit.Draft.Poster is { } poster) await LoadCoverAsync(poster.Name);
+            if (_edit.Draft.Poster is { } poster) _ = LoadCoverAsync(poster.Name); // 缓存清理过时可能要重新下载，不等它
         }
         catch (Exception ex)
         {
@@ -1587,12 +1587,11 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         try
         {
             edit.Draft.Favorites = result;
-            var saved = await _writer.SaveEditAsync(edit, () => saving.TrySetResult());
+            var saved = await _writer.SaveEditAsync(edit);
             Log.Information("收藏夹更新（非编辑模式）：mediaId={Id}, count={N}", edit.Draft.Id, result.Count);
-            // 写好之后还要更新搜索索引，这期间可能已经换成了另一部作品，不能把它换回来。
-            if (_edit != edit) return;
-            _edit = saved;
-            ShowEditedFavorites(result);
+            if (_edit != edit) return; // 等写入时重新读取过
+            _edit = edit.ContinueFrom(saved); // 这期间可能已经开始编辑，草稿不能换掉
+            ShowEditedFavorites(IsEditMode ? _editingFavorites : result);
         }
         catch
         {

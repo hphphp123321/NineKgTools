@@ -253,7 +253,7 @@ public class MediaConversionTests : LibraryFixture
         var edit = await SeedAsync(TopCategory.Audio);
         var preview = (await Media.BeginConversionAsync(edit)).Preview(StaticCategories.OtherText.Id);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            Media.ConfirmConversionAsync(preview, new CancellationToken(true)));
+            Media.ConfirmConversionAsync(preview, ct: new CancellationToken(true)));
         var id = edit.Draft.Id;
         await Database.RunAsync(db => db.Database.ExecuteSqlInterpolatedAsync(
             $"INSERT INTO Pictures (Id, PageNum) VALUES ({id}, 1)"));

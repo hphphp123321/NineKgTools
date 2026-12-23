@@ -93,8 +93,8 @@ public static class MediaEditing
     public static Task<MediaEdit?> LoadEditAsync(this ScopedOperation<MediaService> services, int id) =>
         services.RunAsync(service => service.ReadDraftAsync(id));
 
-    /// <param name="written">写进数据库后调用。之后还要更新搜索索引，可能要等网络，已经保存的内容不受影响，界面不必等它。</param>
-    public static Task<MediaEdit> SaveEditAsync(this ScopedOperation<MediaService> services, MediaEdit edit, Action? written = null) =>
+    /// <param name="written">写进数据库后，带着保存的结果调用。之后还要更新搜索索引，可能要等网络，见 <see cref="UntilWritten"/>。</param>
+    public static Task<MediaEdit> SaveEditAsync(this ScopedOperation<MediaService> services, MediaEdit edit, Action<MediaEdit>? written = null) =>
         services.RunAsync(service => service.ApplyDraftAsync(edit, written));
 }
 
@@ -106,7 +106,7 @@ public partial class MediaService
         return media == null ? null : new MediaEdit(_dbContext.Entry(media));
     }
 
-    internal async Task<MediaEdit> ApplyDraftAsync(MediaEdit edit, Action? written = null)
+    internal async Task<MediaEdit> ApplyDraftAsync(MediaEdit edit, Action<MediaEdit>? written = null)
     {
         var draft = edit.Draft;
         MediaBase current;
@@ -163,10 +163,18 @@ public partial class MediaService
             }
         }
 
-        written?.Invoke();
         await _imageService.StoreDeferredImagesAsync(allowNetwork: false);
-        await _index.AfterCommitAsync(current.Id);
-        return new MediaEdit(_dbContext.Entry(current));
+        return await FinishAsync(current, written);
+    }
+
+    // 内容已经写好，先把结果交出去，再更新搜索索引
+    private async Task<MediaEdit> FinishAsync(MediaBase current, Action<MediaEdit>? written)
+    {
+        var saved = new MediaEdit(_dbContext.Entry(current));
+        _dbContext.ChangeTracker.Clear(); // 界面拿到之后马上可能接着编辑，不能再由这里带进数据库
+        written?.Invoke(saved);
+        await _index.AfterCommitAsync(saved.Id);
+        return saved;
     }
 
     private async Task<T> RequireAsync<T>(int id) where T : class =>
