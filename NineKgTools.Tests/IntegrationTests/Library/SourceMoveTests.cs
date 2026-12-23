@@ -141,7 +141,7 @@ public class SourceMoveTests : LibraryFixture
         var key = seen[0].Split(':');
         if (kind == "remounted") (key[1], key[2]) = ("7f", "7f");
         else key[3] = "7f";
-        if (kind == "another") seen[3] = "1" + seen[3]; // 大小也不一样
+        if (kind == "another") (key[2], seen[3]) = ("7f", "1" + seen[3]); // 编号和大小也不一样
         seen[0] = string.Join(':', key);
         await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, string.Join('|', seen))));
 

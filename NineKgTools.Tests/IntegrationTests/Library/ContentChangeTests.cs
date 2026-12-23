@@ -360,7 +360,7 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         Write(Path.Combine(path, "01.mp3"), 10);
         await ImportAsync(path, "专辑");
         var copiedAt = DateTime.UtcNow.AddSeconds(longAgo ? -60 : 1);
-        _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = CreatedAt(identity, copiedAt) } : found;
+        _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = CreatedAt(Change(identity, device: true, created: true), copiedAt) } : found;
         Directory.Move(path, renamed);
         Assert.Equal(longAgo ? SourceState.Imported : null, await Sources.RunAsync(s => s.MoveAsync(path, renamed, default)));
         Assert.Equal([longAgo ? renamed : path], await PathsAsync());
