@@ -1,9 +1,7 @@
 using System.IO.Pipes;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using NineKgTools.Core.Services.Files;
 using Serilog;
 
 namespace NineKgTools.Desktop.Services;
@@ -16,7 +14,7 @@ namespace NineKgTools.Desktop.Services;
 /// 协议：JSON-Lines（每行一个 <see cref="IpcCommand"/>）
 /// 平台：
 /// - Windows → NamedPipe `NineKgTools.Desktop.IPC.{username}`
-/// - macOS / Linux → Unix Domain Socket `/tmp/nkg-{用户名和锁文件编号的摘要}`
+/// - macOS / Linux → Unix Domain Socket `/tmp/nkg-{用户名和数据目录编号的摘要}`
 /// </summary>
 public class IpcService : IDisposable
 {
@@ -58,24 +56,9 @@ public class IpcService : IDisposable
     }
 
     /// <summary>
-    /// 当前进程的 IPC 通道名，范围和 <see cref="SingleInstance"/> 一致：
-    /// Windows 每用户一个，macOS / Linux 每用户、每个数据目录一个。
+    /// 当前进程的 IPC 通道名，由 <see cref="SingleInstance"/> 决定。
     /// </summary>
-    public static string PipeName => ChannelFor(Environment.UserName, Program.DataDirectory);
-
-    /// <summary>macOS / Linux 上由锁文件决定，要在 <see cref="SingleInstance.TryAcquire"/> 之后调用。</summary>
-    internal static string ChannelFor(string user, string dataDir)
-    {
-        if (OperatingSystem.IsWindows()) return $"NineKgTools.Desktop.IPC.{user}";
-
-        // 锁认的是文件本身。同一个目录可以有几条路径：符号链接、另一个挂载点、不区分大小写的卷上的不同写法。
-        // 所以通道名也取自锁文件的设备号和编号，不看路径。系统读不到编号时才退回路径。
-        var lockFile = Path.GetFullPath(SingleInstance.LockFile(dataDir));
-        var scope = FileIdentity.ReadInode(lockFile) ?? lockFile;
-        // macOS 的套接字路径最多 103 字节，所以取固定 20 个 ASCII 字节的摘要。
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes($"{user}\0{scope}"));
-        return "nkg-" + Convert.ToHexString(digest.AsSpan(0, 8));
-    }
+    public static string PipeName => Program.Instance.Channel;
 
     // .NET 默认把套接字放在 TMPDIR 下，不同会话的 TMPDIR 可能不同，后来的进程就找不到已有实例。
     // 也不能放进数据目录，它可能在不支持套接字的 U 盘（exFAT）上。给出绝对路径时 .NET 会原样使用。

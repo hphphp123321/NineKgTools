@@ -24,6 +24,11 @@ internal static class Program
     /// </summary>
     internal static string DataDirectory { get; } = Path.GetFullPath(GetPlatformDataDirectory());
 
+    /// <summary>
+    /// 数据目录的单实例锁和 IPC 通道。
+    /// </summary>
+    internal static SingleInstance Instance { get; private set; } = null!;
+
     [STAThread]
     public static int Main(string[] args)
     {
@@ -37,13 +42,12 @@ internal static class Program
         // --autostart：开机自启拉起，要求静默隐藏到托盘启动（不弹主窗）。不是 IPC 转发命令，是本进程启动模式。
         var startHidden = args.Contains("--autostart", StringComparer.OrdinalIgnoreCase);
 
-        SingleInstance? instance = null;
         try
         {
             // 单实例守门：如果已有进程在跑 → 把命令转发给它，自己退出。无法确认独占时抛出异常，以 1 退出。
             // 必须早于其他读写数据目录的代码，后来的进程不能碰配置和数据库。
-            instance = SingleInstance.TryAcquire(DataDirectory);
-            if (instance is null) return ForwardToRunningInstance(pendingCommand, startHidden);
+            Instance = SingleInstance.Open(DataDirectory);
+            if (!Instance.IsOwner) return ForwardToRunningInstance(pendingCommand, startHidden);
 
             StartHidden = startHidden;
 
@@ -83,7 +87,7 @@ internal static class Program
             }
             finally
             {
-                instance?.Dispose();
+                Instance?.Dispose();
             }
         }
     }
