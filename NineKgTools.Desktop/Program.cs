@@ -213,6 +213,7 @@ internal static class Program
         var config = store.Current;
         var logger = AppBootstrap.ConfigureLogger(config);
         Log.Information("桌面端数据目录：{DataDir}", dataDir);
+        HardLinkedDatabase.ThrowIfAny(config);
 
         // 加载桌面端独有的 UI 偏好（关窗行为 / 主题 / 窗口位置等），与 config.yaml 解耦
         var preferences = DesktopPreferences.Load(dataDir);

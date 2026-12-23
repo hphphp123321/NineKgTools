@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Desktop.Services;
 using Xunit;
 
@@ -205,6 +206,56 @@ public sealed class SingleInstanceTests : IDisposable
         original.ReceivedNothingElse();
         copy.ReceivedNothingElse();
     }
+
+    // 用硬链接复制的数据目录有自己的锁，数据库却还是同一个文件，不能让它打开。
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // 配置里改过数据库的位置
+    public async Task HardLinkedDatabase_IsRefusedBeforeItIsOpened(bool customPath)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var copyHome = Path.Combine(_home, "copy");
+        var copyDir = DataDirIn(copyHome);
+        var original = Path.Combine(DataDir, "Database", "database.db");
+        var linked = customPath ? Path.Combine(_home, "elsewhere", "media.db") : Path.Combine(copyDir, "Database", "database.db");
+        Directory.CreateDirectory(Path.GetDirectoryName(original)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(linked)!);
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "seed", "demo.db"), original);
+        Assert.Equal(0, await RunAsync("ln", original, linked));
+        if (customPath)
+        {
+            var store = await ConfigStore.OpenAsync(Path.Combine(copyDir, "Config"));
+            store.Current.Database.Path = linked;
+            await store.SaveAsync();
+        }
+        var content = await File.ReadAllBytesAsync(original);
+
+        using var running = new RunningInstance(DataDir);
+        string[] fromCopy = ["env", $"HOME={copyHome}"];
+        Assert.Equal(1, await RunDesktopThroughAsync(fromCopy, "--identify", "/x"));
+        Assert.Equal(1, await RunDesktopThroughAsync(fromCopy, "--quit"));
+
+        // 原因写进日志，从图标启动也能查到。数据库没有被打开过，也就没有第二套 WAL。
+        Assert.Contains("还有其他硬链接", ReadLogs(copyDir));
+        Assert.DoesNotContain("媒体库迁移检查", ReadLogs(copyDir));
+        Assert.Equal([Path.GetFileName(linked)], Directory.EnumerateFiles(Path.GetDirectoryName(linked)!).Select(Path.GetFileName));
+        Assert.Equal(content, await File.ReadAllBytesAsync(original));
+
+        // 换成普通复制的文件后，能和原来的那份同时运行。
+        // 只在 Linux 上验证：没有显示器时它会在打开数据库之后停下，不会真的弹出窗口。
+        if (OperatingSystem.IsLinux())
+        {
+            File.Delete(linked);
+            File.Copy(original, linked);
+            await RunDesktopThroughAsync(fromCopy, "--quit");
+            Assert.Contains("媒体库迁移检查完成", ReadLogs(copyDir));
+            Assert.Equal(content, await File.ReadAllBytesAsync(original));
+        }
+        running.ReceivedNothingElse();
+    }
+
+    private static string ReadLogs(string dataDir) =>
+        string.Concat(Directory.EnumerateFiles(Path.Combine(dataDir, "Logs")).Order().Select(File.ReadAllText));
 
     // 后来的进程环境受限，也要认出已有实例，并算出和它相同的通道。
     [Theory]

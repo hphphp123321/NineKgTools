@@ -53,14 +53,13 @@ internal sealed class SingleInstance : IDisposable
         // 不用锁文件：文件可以有硬链接，用硬链接做的副本会和原来的媒体库共用一把锁。目录没有这个问题。
         // 不用 FileShare.None：它打不开目录，还会忽略占用以外的加锁错误。
         Directory.CreateDirectory(dataDir);
-        var directory = new SafeFileHandle(Retry(() => OpenDirectory(dataDir)), ownsHandle: true);
+        var directory = UnixFile.Open(dataDir);
         // 编号从已经打开的目录读取，和用哪条路径打开无关。读不到就不启动，不能猜一个通道名。
-        if (!directory.IsInvalid && Stat(directory, out var stat) == 0)
+        if (!directory.IsInvalid && UnixFile.GetStatus(directory) is { } status)
         {
-            var channel = ChannelFor(user, stat.Device, stat.Inode);
-            if (Retry(() => FLock(directory, LockExclusive | LockNonBlocking)) == 0)
-                return new SingleInstance(channel, directory: directory);
-            if (Marshal.GetLastPInvokeError() == LockHeld)
+            var channel = ChannelFor(user, status.Device, status.Inode);
+            if (UnixFile.TryLock(directory)) return new SingleInstance(channel, directory: directory);
+            if (UnixFile.IsLockedElsewhere)
             {
                 directory.Dispose();
                 return new SingleInstance(channel);
@@ -87,58 +86,4 @@ internal sealed class SingleInstance : IDisposable
         var digest = SHA256.HashData(Encoding.UTF8.GetBytes($"{user}\0{device:x}:{inode:x}"));
         return "nkg-" + Convert.ToHexString(digest.AsSpan(0, 8));
     }
-
-    // 以下常量在 Linux 和 macOS 上相同，标明的除外。
-    private const int LockExclusive = 2, LockNonBlocking = 4, Interrupted = 4;
-    private static readonly int LockHeld = OperatingSystem.IsMacOS() ? 35 : 11; // EAGAIN
-    private static readonly int CloseOnExec = OperatingSystem.IsMacOS() ? 0x1000000 : 0x80000; // O_CLOEXEC
-
-    // 只读打开。子进程不继承，否则它们会一直占着锁。
-    private static int OpenDirectory(string path) => Open(path, CloseOnExec);
-
-    private static int Stat(SafeFileHandle directory, out FileStat stat)
-    {
-        var x64 = RuntimeInformation.ProcessArchitecture == Architecture.X64;
-        if (OperatingSystem.IsMacOS())
-        {
-            var result = x64 ? FStatIntel(directory, out stat) : FStatArm(directory, out stat);
-            stat.Device = (uint)stat.Device; // macOS 的设备号只有 32 位，后面紧跟着权限和链接数。
-            return result;
-        }
-        // glibc 2.33 以前没有导出 fstat，直接发系统调用，各版本都能用。
-        return (int)Syscall(x64 ? 5 : 80, directory, out stat);
-    }
-
-    // 系统调用可能被运行时自己的信号打断。
-    private static int Retry(Func<int> call)
-    {
-        int result;
-        do result = call();
-        while (result < 0 && Marshal.GetLastPInvokeError() == Interrupted);
-        return result;
-    }
-
-    // struct stat 的开头。Linux 和 macOS、x64 和 arm64 的 inode 都在这个位置。
-    [StructLayout(LayoutKind.Explicit, Size = 256)]
-    private struct FileStat
-    {
-        [FieldOffset(0)] public ulong Device;
-        [FieldOffset(8)] public ulong Inode;
-    }
-
-    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
-    private static extern int Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
-
-    [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
-    private static extern int FLock(SafeFileHandle directory, int operation);
-
-    [DllImport("libc", EntryPoint = "syscall", SetLastError = true)]
-    private static extern nint Syscall(nint number, SafeFileHandle directory, out FileStat stat);
-
-    // macOS x64 和 arm64 的导出符号不同。
-    [DllImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)]
-    private static extern int FStatIntel(SafeFileHandle directory, out FileStat stat);
-
-    [DllImport("libc", EntryPoint = "fstat", SetLastError = true)]
-    private static extern int FStatArm(SafeFileHandle directory, out FileStat stat);
 }
