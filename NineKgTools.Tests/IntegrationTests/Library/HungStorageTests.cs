@@ -88,11 +88,12 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         return path;
     }
 
-    private async Task<MediaDraft> StageAsync(string path, string title, Uri page)
+    /// <param name="old">较早的版本留下的候选，没有记录匹配信息。</param>
+    private async Task<MediaDraft> StageAsync(string path, string title, Uri page, bool old = false)
     {
         var audio = Audio("unused.mp3", title);
         (audio.Source, audio.Links) = (new MediaSource(path), [page]);
-        var match = WorkMatch.ById("Test", "1") with { Title = title };
+        var match = old ? null : WorkMatch.ById("Test", "1") with { Title = title };
         await Use<FilesService>().RunAsync(s => s.SavePendingAsync(new MediaDraft(audio, match)));
         return (await Pending.RunAsync(s => s.LoadDraftAsync(audio.Source.Id)))!;
     }
@@ -141,21 +142,59 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         Assert.Empty((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts);
     }
 
-    [Fact]
-    public async Task TitleChangedByTheUser_IsSavedAsAnotherWorkWithoutWaitingForTheStorage()
+    [Theory]
+    [InlineData(false)] // 先被告知冲突，再改标题
+    [InlineData(true)] // 只是自己起了个名字，还不知道库里有这个文件
+    public async Task SavingTheSameFileAgain_NeedsAChangedTitleAfterBeingTold(bool renamedFirst)
     {
-        // 原来的存储可能永远不会恢复，用户改了标题就是明确要另存一份。
-        var original = await ImportOnNasAsync("原作.mp3", "同名作品", Page);
+        // 原来的存储可能永远不会恢复，所以用户明确要求时可以另存一份。
+        var original = await ImportOnNasAsync("原作.mp3", "我起的名字", Page);
         var target = Path.Combine(Folder, "新位置.mp3");
         File.Move(original, target);
-        var draft = await StageAsync(target, "同名作品", Page);
+        var draft = await StageAsync(target, "站点上的名字", Page);
         _storage.Hang(Nas);
-        Assert.False(Assert.Single((await Batch.ApproveAsync([draft])).Items).Success);
+        if (renamedFirst) draft.Preview.Title = "另存的一份";
+        for (var i = 0; i < (renamedFirst ? 1 : 2); i++) // 标题没有改过时，再点多少次都不会另存
+        {
+            var refused = Assert.Single((await Batch.ApproveAsync([draft]).WaitAsync(TimeSpan.FromSeconds(30))).Items);
+            Assert.Contains("“我起的名字”登记的就是这个文件，但原位置暂不可访问", refused.Message);
+            Assert.Equal([original], await PathsAsync());
+        }
         draft.Preview.Title = "另存的一份";
         var again = Assert.Single((await Batch.ApproveAsync([draft]).WaitAsync(TimeSpan.FromSeconds(30))).Items);
         Assert.True(again.Success, again.Message);
         Assert.Null(draft.MovedFrom);
         Assert.Equal([original, target], await PathsAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OldCandidateWithoutMatchInfo_WaitsUntilTheMoveCanBeConfirmed(bool batch)
+    {
+        var original = await ImportOnNasAsync("原作.mp3", "我起的名字", Page);
+        var id = await Database.RunAsync(db => db.Medias.Select(m => m.Id).SingleAsync());
+        var target = Path.Combine(Folder, "新位置.mp3");
+        File.Move(original, target);
+        var draft = await StageAsync(target, "站点上的名字", Page, old: true);
+        Assert.Null(draft.Match);
+        async Task<string?> ApproveAsync()
+        {
+            if (batch) return Assert.Single((await Batch.ApproveAsync([draft]).WaitAsync(TimeSpan.FromSeconds(30))).Items) is { Success: false } item ? item.Message : null;
+            try { await Use<FilesService>().RunAsync(s => s.CommitAsync(draft)).WaitAsync(TimeSpan.FromSeconds(30)); return null; }
+            catch (MediaConflictException ex) { return ex.Message; }
+        }
+
+        _storage.Hang(Nas);
+        Assert.Contains("“我起的名字”登记的就是这个文件，但原位置暂不可访问", await ApproveAsync());
+        Assert.Equal([original], await PathsAsync());
+        draft = Assert.Single((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts);
+
+        _storage.Recover();
+        Assert.Null(await ApproveAsync());
+        Assert.Equal((original, id), (draft.MovedFrom, draft.Preview.Id));
+        Assert.Equal([target], await PathsAsync());
+        Assert.Empty((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts);
     }
 
     [Theory]

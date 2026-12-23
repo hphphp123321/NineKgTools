@@ -194,13 +194,15 @@ public partial class MediaService
     /// <param name="media"></param>
     /// <returns></returns>
     public async Task<MediaBase?> AddOrUpdateMediaAsync(MediaBase media) =>
-        (await ImportAsync(media, ImportOrigin.Unknown, CancellationToken.None)).Media;
+        (await ImportAsync(media, ImportOrigin.Unknown, _ => false, CancellationToken.None)).Media;
 
     /// <param name="Media">写入后的媒体。</param>
     /// <param name="MovedFrom">不为空时没有新建记录：库里已有的同一作品从这个旧路径跟随到了新路径。</param>
     internal sealed record ImportResult(MediaBase Media, string? MovedFrom);
 
-    internal async Task<ImportResult> ImportAsync(MediaBase media, ImportOrigin origin, CancellationToken cancellationToken)
+    /// <param name="isSeparate">用户是不是明确要和库里的这一部分开，另存一份。</param>
+    internal async Task<ImportResult> ImportAsync(MediaBase media, ImportOrigin origin, Func<int, bool> isSeparate,
+        CancellationToken cancellationToken)
     {
         MediaBase saved;
         string? movedFrom = null;
@@ -215,7 +217,7 @@ public partial class MediaService
             var file = await ReadFileAsync(source, () => _storage.Inspect(source.FullPath), cancellationToken);
             EnsureFound(source, file);
             fileKey = file.Identity;
-            movedCandidate = await FindMovedCandidateAsync(media, origin, fileKey, cancellationToken);
+            movedCandidate = await FindMovedCandidateAsync(media, isSeparate, fileKey, cancellationToken);
             if (movedCandidate != null || source.IsFolder)
             {
                 var entry = movedCandidate?.Entry ?? source.EntryFilePath;
@@ -320,7 +322,7 @@ public partial class MediaService
     /// 不再报标题冲突，也不另建重复记录。这里只读数据库并探测文件系统，不做任何修改。
     /// </summary>
     /// <exception cref="MediaConflictException">就是库里那个文件，但原位置读不到，还不能确认是移动。</exception>
-    private async Task<MovedCandidate?> FindMovedCandidateAsync(MediaBase media, ImportOrigin origin, string? fileKey, CancellationToken ct)
+    private async Task<MovedCandidate?> FindMovedCandidateAsync(MediaBase media, Func<int, bool> isSeparate, string? fileKey, CancellationToken ct)
     {
         var source = media.Source;
         if (media.Id != 0 || source == null || fileKey == null)
@@ -353,10 +355,9 @@ public partial class MediaService
             if (!sameObject) continue;
 
             var location = await _sourceService.CheckLocationAsync(old.FullPath, ct);
-            if (location == SourceLocation.Unavailable && (media.Title == candidate.Title || media.Title == origin.SiteTitle))
+            if (location == SourceLocation.Unavailable && !isSeparate(candidate.Id))
             {
                 // 读不到时不能当成移动，也不能另存一份，否则存储恢复后同一个文件会有两条记录。
-                // 标题既不是库里的、也不是站点给的，说明用户改过，是明确要另存。
                 var existing = new LibraryConflict(candidate.Id, candidate.Title, old.FullPath);
                 throw new MediaConflictException(existing.DescribeSameFile(media.Title)) { Existing = existing };
             }

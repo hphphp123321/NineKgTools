@@ -26,5 +26,5 @@ public sealed record LibraryConflict(int MediaId, string Title, string? Path)
     /// <summary>要入库的就是它登记的那个文件，但原位置读不到，还不能确认是不是移动过来的。标题可能不同。</summary>
     internal string DescribeSameFile(string title) => title == Title ? Describe(SourceLocation.Unavailable) :
         $"库里的“{Title}”登记的就是这个文件，但原位置暂不可访问，还不能确认是不是移动过来的。已保留原关联和候选。" +
-        "请恢复连接后重试。确定要另存一份时，再改入库标题。";
+        "请恢复连接后重试。确定要另存一份时，改一下入库标题再确认。";
 }

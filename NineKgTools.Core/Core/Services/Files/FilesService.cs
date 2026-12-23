@@ -273,7 +273,17 @@ public class FilesService
         }
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<MediaService>();
-        var (saved, movedFrom) = await writer.ImportAsync(draft.PrepareImport(), draft.Origin, cancellationToken);
+        MediaBase? saved;
+        string? movedFrom;
+        try
+        {
+            (saved, movedFrom) = await writer.ImportAsync(draft.PrepareImport(), draft.Origin, draft.IsSeparateFrom, cancellationToken);
+        }
+        catch (MediaConflictException ex) when (ex.Existing is { } existing)
+        {
+            draft.ReportConflict(existing.MediaId);
+            throw;
+        }
         if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
         if (movedFrom != null) draft.AcceptMoved(saved, movedFrom);
         else draft.Accept(saved.Source, saved.Id);

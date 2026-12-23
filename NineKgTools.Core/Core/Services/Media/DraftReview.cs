@@ -76,6 +76,7 @@ public sealed class DraftReview
             var found = await _media.RunAsync(service => service.FindTitleConflictAsync(Title.Trim(), ct: ct));
             if (check != _check || found == null) return;
             _sameTitle = found;
+            Draft.ReportConflict(found.MediaId);
             Changed?.Invoke();
             // 原位置可能在很久没有答复的网络盘上，先让用户看到同名作品。
             var location = found.Path == null
