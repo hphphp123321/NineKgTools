@@ -95,7 +95,7 @@ public class SourceService
     /// <summary>
     /// 来源在磁盘上改名或移动后，让原记录跟随到新路径。已入库媒体、待确认结果和入口文件一并保留。
     /// 只在旧路径确认已不存在、新路径存在时处理；目标路径已有记录的那一条保持原样，不会被覆盖。
-    /// 改名的是文件夹时，里面单独登记过的来源一并跟随，不论文件夹自己有没有记录。
+    /// 改名的是文件夹时，里面单独登记过的来源一并跟随，不论文件夹自己有没有记录，见 <see cref="FindInsideAsync"/>。
     /// </summary>
     /// <returns>
     /// 原路径上那条记录移动后所处的状态。原路径没有记录、或新路径已被占用时返回 null，
@@ -110,30 +110,31 @@ public class SourceService
         // 只改大小写时，Windows 上新旧路径指向同一个对象：旧路径“仍存在”是正常的，两个路径也谈不上谁包含谁。
         var onlyCase = SourceDiscovery.PathComparer.Equals(oldPath, newPath);
         if (oldPath == newPath || !onlyCase && (SourcePresence.IsInside(newPath, oldPath) || SourcePresence.IsInside(oldPath, newPath))) return null;
-        var seen = await _dbContext.MediaSources.Where(s => s.FullPath == oldPath && s.MediaBase == null).Select(s => s.FileKey).SingleOrDefaultAsync(ct);
+        var seen = await ReadSeen(_dbContext.MediaSources.Where(s => s.FullPath == oldPath)).SingleOrDefaultAsync(ct);
         // 文件系统的探测都在写事务开始之前完成，存储没有答复时不当成改名。
         // 旧路径读不到（没有权限、I/O 出错）时无法判断它是否真的被改走了，同样不能当成改名。
-        var (_, moved) = await _storage.ReadAsync(newPath, () =>
+        var (_, moved) = await _storage.ListAsync(newPath, () =>
         {
             if (!SourcePresence.Exists(newPath) || !onlyCase && SourcePresence.Probe(oldPath) != PathState.Missing) return null;
-            var key = FileIdentity.Read(newPath);
-            return new { IsFolder = Directory.Exists(newPath), Key = key, IsAnother = SeenFile.FindReplacement(seen, key, newPath, _storage.Inspect) != null };
-        }, ct, patient: true);
+            var key = _storage.Inspect(newPath).Identity ?? FileIdentity.Read(newPath);
+            return new { IsFolder = Directory.Exists(newPath), Key = key, IsSame = seen != null && IsStill(seen, key, newPath) };
+        }, ct);
         if (moved == null) return null;
-        var (isFolder, newKey, isAnother) = (moved.IsFolder, moved.Key, moved.IsAnother);
+        var (isFolder, newKey, isSame) = (moved.IsFolder, moved.Key, moved.IsSame);
+        var inside = !isFolder ? [] : await FindInsideAsync(oldPath, newPath,
+            isSameFolder: !FileIdentity.WasCreatedAtAnotherTime(SeenFile.ReadIdentity(seen?.FileKey), newKey), ct);
 
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         SourceState? state = null;
         var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
             .SingleOrDefaultAsync(s => s.FullPath == oldPath, ct);
-        // 拒绝迟到的改名事件。旧库没有凭证时仍可依据系统的成对改名事件，还没入库的只要不是明显换了一个文件就行。
-        if (source?.MediaBase == null ? isAnother : source.FileKey != null && source.FileKey != newKey) return null;
-        if (source != null && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == newPath, ct))
+        // 拒绝迟到的改名事件：新位置上已经是另一个文件。核对之后记录又变过的，看到的也不算数。
+        if (source != null && isSame && seen!.Matches(source) && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == newPath, ct))
         {
             var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
             source.EntryFilePath = SourcePresence.Rebase(source.EntryFilePath, oldPath, newPath);
             source.FullPath = newPath;
-            source.FileKey = source.MediaBase == null ? SeenFile.Follow(source.FileKey, newKey) : newKey;
+            source.FileKey = source.MediaBase == null ? SeenFile.Follow(source.FileKey, newKey) : newKey ?? source.FileKey;
             // 还没识别成功的单个文件：分类是按扩展名猜的，换了扩展名就要重新猜，接下来的识别才会去找对的站点。
             // 用户手动改过分类的（与按旧名字猜的不一致）保持不动。已入库和待确认的来源不改。
             if (!source.IsFolder && source.MediaBase == null && !hasPending &&
@@ -142,23 +143,18 @@ public class SourceService
             state = source.Classify(source.MediaBase != null, hasPending);
         }
 
+        // 文件夹内单独登记过的来源随文件夹一起移动，与文件夹自己有没有记录、能不能移动无关：
+        // 只登记了里面某个文件的文件夹改名后，那个文件的记录同样要跟到新路径。
+        // 记录原地改写，已入库媒体和待确认结果都挂在同一条记录上，不受影响。目标路径已有记录的保持原样。
         var nested = 0;
-        if (isFolder)
+        foreach (var (before, target, key) in inside)
         {
-            // 文件夹内单独登记过的来源随文件夹一起移动，与文件夹自己有没有记录、能不能移动无关：
-            // 只登记了里面某个文件的文件夹改名后，那个文件的记录同样要跟到新路径。
-            // 记录原地改写，已入库媒体和待确认结果都挂在同一条记录上，不受影响。目标路径已有记录的保持原样。
-            var prefix = oldPath + Path.DirectorySeparatorChar;
-            var children = await _dbContext.MediaSources.Where(s => s.FullPath.StartsWith(prefix)).ToListAsync(ct);
-            foreach (var child in children)
-            {
-                var target = SourcePresence.Rebase(child.FullPath, oldPath, newPath)!;
-                if (target == child.FullPath || await _dbContext.MediaSources.AnyAsync(s => s.FullPath == target, ct))
-                    continue;
-                child.EntryFilePath = SourcePresence.Rebase(child.EntryFilePath, oldPath, newPath);
-                child.FullPath = target;
-                nested++;
-            }
+            var child = await _dbContext.MediaSources.Include(s => s.MediaBase).SingleOrDefaultAsync(s => s.Id == before.Id, ct);
+            if (child == null || !before.Matches(child) || await _dbContext.MediaSources.AnyAsync(s => s.FullPath == target, ct)) continue;
+            child.EntryFilePath = SourcePresence.Rebase(child.EntryFilePath, oldPath, newPath);
+            child.FullPath = target;
+            child.FileKey = before.IsImported ? key ?? child.FileKey : SeenFile.Follow(child.FileKey, key);
+            nested++;
         }
 
         if (state == null && nested == 0) return null;
@@ -168,6 +164,49 @@ public class SourceService
             Log.Information("文件夹改名，其中 {Count} 条来源记录跟随到新路径: {OldPath} -> {NewPath}",
                 nested, oldPath, newPath);
         return state;
+    }
+
+    /// <summary>核对磁盘之前读到的来源。之后写入时要再比较一次，中间可能又被移动、入库或者重新识别过。</summary>
+    private sealed record SeenSource(int Id, string FullPath, string? EntryFilePath, bool IsFolder, string? FileKey, bool IsImported)
+    {
+        public bool Matches(MediaSource now) => (now.Id, now.FullPath, now.EntryFilePath, now.FileKey, now.MediaBase != null) ==
+            (Id, FullPath, EntryFilePath, FileKey, IsImported);
+    }
+
+    private static IQueryable<SeenSource> ReadSeen(IQueryable<MediaSource> sources) => sources.AsNoTracking()
+        .Select(s => new SeenSource(s.Id, s.FullPath, s.EntryFilePath, s.IsFolder, s.FileKey, s.MediaBase != null));
+
+    /// <summary>改名之后，这个位置上的还是不是登记的那个。旧库没有凭证时，依据系统成对的改名通知。</summary>
+    private bool IsStill(SeenSource source, string? key, string path)
+    {
+        if (source.IsImported) return FileIdentity.CanBeRenamed(source.FileKey, key);
+        try { return SeenFile.FindReplacement(source.FileKey, key, path, _storage.Inspect) == null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Debug(ex, "没能核对改名之后的来源: {Path}", path);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 改名的文件夹里单独登记过的来源，以及它们的新位置。逐个限时核对，互不影响：
+    /// 换成了别的文件、不在了或者暂时读不到的不在返回里，记录留在原处，等恢复之后重新识别或者由用户处理。
+    /// </summary>
+    /// <param name="isSameFolder">新位置上还是那个文件夹。不是的话，只有能认出来的才算跟着移动过去了。</param>
+    private async Task<List<(SeenSource Source, string Target, string? Key)>> FindInsideAsync(string oldPath, string newPath, bool isSameFolder, CancellationToken ct)
+    {
+        var found = new List<(SeenSource, string, string?)>();
+        var prefix = oldPath + Path.DirectorySeparatorChar;
+        foreach (var source in await ReadSeen(_dbContext.MediaSources.Where(s => s.FullPath.StartsWith(prefix))).ToListAsync(ct))
+        {
+            var target = SourcePresence.Rebase(source.FullPath, oldPath, newPath)!;
+            if (target == source.FullPath || source.FileKey == null && !isSameFolder) continue;
+            var (_, file) = await _storage.ListAsync(target, () => _storage.Inspect(target) is { State: PathState.Present } now &&
+                (source.FileKey == null || now.IsFolder == source.IsFolder) && IsStill(source, now.Identity, target) ? now : null, ct);
+            if (file != null) found.Add((source, target, file.Identity));
+            else Log.Warning("文件夹改名后，新位置上不是原来的文件，或者读不到，记录留在原处: {Path}", source.FullPath);
+        }
+        return found;
     }
 
     /// <summary>

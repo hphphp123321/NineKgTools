@@ -507,6 +507,46 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         Assert.Equal(renamed, await Database.RunAsync(db => db.MediaSources.Select(s => s.FullPath).SingleAsync()));
     }
 
+    [Theory]
+    [InlineData(true)] // 单独登记的是已经入库的作品
+    [InlineData(false)] // 是待入库的候选
+    public async Task RenamedFolder_SourcesInsideAreCheckedOneByOne(bool imported)
+    {
+        // 文件夹改名，处理通知之前里面又有变动。能认出来的跟过去，换成了别的文件、不见了、读不到的都留在原处，互不影响。
+        var (before, after) = (Path.Combine(Nas, "before"), Path.Combine(Nas, "after"));
+        string[] names = ["没有变.mp3", "换掉了.mp3", "移走了.mp3", Path.Combine("慢的", "读不到.mp3"), "也没有变.mp3"];
+        foreach (var (name, i) in names.Select((name, i) => (name, i)))
+        {
+            var (path, page) = (Path.Combine(before, name), new Uri($"https://works.example/item/{i + 1}"));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllTextAsync(path, name);
+            if (imported) await ImportOnNasAsync(Path.Combine("before", name), name, page);
+            else await StageAsync(path, name, page);
+        }
+        Directory.Move(before, after);
+        var replaced = Path.Combine(after, "换掉了.mp3");
+        File.Delete(replaced);
+        await File.WriteAllTextAsync(replaced, "同名的另一部作品");
+        _storage.Alter = (at, found) => at == replaced ? found with { Identity = Change(found.Identity!, created: true) } : found;
+        File.Delete(Path.Combine(after, "移走了.mp3"));
+        _storage.Hang(Path.Combine(after, "慢的"));
+
+        Assert.Null(await Use<SourceService>().RunAsync(s => s.MoveAsync(before, after, default)).WaitAsync(TimeSpan.FromSeconds(30)));
+        _storage.Recover();
+        var sources = await Database.RunAsync(db => db.MediaSources.AsNoTracking().OrderBy(s => s.Id).ToArrayAsync());
+        Assert.Equal(names.Select((name, i) => Path.Combine(i is 0 or 4 ? after : before, name)), sources.Select(s => s.FullPath));
+        Assert.All(sources, s => Assert.Equal(s.FullPath, s.EntryFilePath));
+        if (imported) Assert.Equal(names, await Database.RunAsync(db => db.MediaSources.OrderBy(s => s.Id).Select(s => s.MediaBase!.Title).ToArrayAsync()));
+        else
+        {
+            var drafts = (await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts;
+            Assert.Equal(names.Order(), drafts.Select(d => d.Preview.Title).Order());
+            // 跟过去的照常入库，换掉的不会以原来的资料入库
+            var result = await Batch.ApproveAsync(drafts);
+            Assert.Equal(["也没有变.mp3", "没有变.mp3"], result.Items.Where(i => i.Success).Select(i => i.Name).Order());
+        }
+    }
+
     [Fact]
     public async Task ReplacedFile_CanBeAcceptedAfterReadingTheNotice()
     {

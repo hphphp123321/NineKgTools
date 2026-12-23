@@ -58,6 +58,18 @@ internal static class FileIdentity
     /// <summary>两次读到的创建时间都知道，而且一样。</summary>
     public static bool WasCreatedAtTheSameTime(string? before, string? now) => ReadCreated(before) is { } a && ReadCreated(now) is { } b && a == b;
 
+    /// <summary>
+    /// 系统说已入库的文件改了名，现在这个位置上的是不是它。明确是另一个才说不是：创建时间不一样，或者 Windows 上同一个卷里的文件编号不一样
+    /// （刚删掉的名字马上再用，新文件会沿用原来的创建时间）。设备号和文件编号在网络盘重新挂载后都可能变，单独变了不算。
+    /// </summary>
+    /// <param name="before">入库时的标识。旧库没有，只能相信系统的改名通知。</param>
+    public static bool CanBeRenamed(string? before, string? now)
+    {
+        if (before == null || before == now) return true;
+        if (!WasCreatedAtTheSameTime(before, now)) return false;
+        return !(before.Split(':') is ["win", var volume, var index, ..] && now!.Split(':') is [_, var sameVolume, var other, ..] && volume == sameVolume && index != other);
+    }
+
     private static (string System, string Time)? ReadCreated(string? key) => key?.Split(':') switch
     {
         [var system, _, _, .. var created] when created.Length > 0 => (system, string.Join(':', created)),
