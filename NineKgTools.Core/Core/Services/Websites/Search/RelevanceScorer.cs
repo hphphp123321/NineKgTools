@@ -13,7 +13,8 @@ namespace NineKgTools.Core.Services.Websites.Search;
 internal sealed class RelevanceScorer
 {
     /// <summary>
-    /// 按作品 ID 去重。名称一致的排在最前面，其余按匹配度排列，分数相同的保持站点返回顺序。诊断与实际选择共享排序。
+    /// 按作品 ID 去重。名称一致的排在最前面，几部都一致时写法更接近的在前。其余按匹配度排列，分数相同的保持站点返回顺序。
+    /// 诊断与实际选择共享排序。
     /// </summary>
     /// <param name="fileTitle">文件名里的作品名，见 <see cref="TitleMatch.FromFileName"/>。</param>
     /// <param name="minSimilarity">自动识别时的最低相似度。用户自己挑选时为 null，不筛掉任何结果，只排序。</param>
@@ -23,7 +24,7 @@ internal sealed class RelevanceScorer
         var scorer = new RelevanceScorer();
         var unique = results.DistinctBy(item => item.Id).ToArray();
         var ranked = unique.Select(item => scorer.Rate(item, keywords, fileTitle, minSimilarity ?? 0)).OfType<RankedCandidate>()
-            .OrderByDescending(candidate => candidate.Score).ThenBy(candidate => candidate.Item.IsOtherType)
+            .OrderByDescending(candidate => candidate.Score).ThenBy(candidate => candidate.Item.IsOtherType).ThenBy(candidate => candidate.Distance)
             .ToArray();
         IdentificationDiagnosticsContext.RecordCandidates(ranked, unique.Length);
         return ranked;
@@ -42,7 +43,9 @@ internal sealed class RelevanceScorer
             var relevance = same ? 1 : CalculateRelevance(item with { Title = title }, keywords);
             if (relevance < minSimilarity) continue;
             var score = same ? 1 : relevance * (0.85 + 0.14 * TitleMatch.LengthRatio(normalized, fileTitle.Core));
-            if (best is not { } current || score > current.Score) best = new RankedCandidate(item, score, same);
+            var distance = same ? fileTitle.DistanceTo(title) : 0;
+            if (best is not { } current || score > current.Score || same && current.SameTitle && distance < current.Distance)
+                best = new RankedCandidate(item, score, same) { Distance = distance };
         }
         return best;
     }

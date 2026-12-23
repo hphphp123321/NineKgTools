@@ -84,6 +84,19 @@ public sealed class SteamWebsiteTests : LibraryFixture
         Assert.Single(_responses.Requests, r => r.AbsolutePath == "/api/appdetails");
     }
 
+    [Theory]
+    [InlineData("game", WorkMatchKind.SimilarTitle)] // 两个开发商各有一部同名的游戏
+    [InlineData("music", WorkMatchKind.SameTitle)] // 同名的原声带不会和游戏混淆
+    public async Task AnotherAppWithTheSameName_IsLeftToTheUserOnlyWhenItIsAGame(string type, WorkMatchKind kind)
+    {
+        _responses.Reply = (url, _) => Task.FromResult(url.Host == "steamcommunity.com"
+            ? """[{"appid":"730","name":"Orbit"},{"appid":"99","name":"Orbit"}]"""
+            : url.Query.Contains("appids=99")
+                ? """{"99":{"success":true,"data":{"type":"game","steam_appid":99,"name":"Orbit"}}}""".Replace("game", type) : Game);
+        var match = Assert.IsType<IdentificationOutcome.Matched>(await Identify("Orbit.exe", new() { PreferredWebsite = "Steam" })).Draft.Match!;
+        Assert.Equal(("730", kind, kind == WorkMatchKind.SimilarTitle), (match.Id, match.Kind, match.HasNamesake));
+    }
+
     [Fact]
     public async Task LocaleChangeDuringRequest_DoesNotPolluteNewVariant()
     {

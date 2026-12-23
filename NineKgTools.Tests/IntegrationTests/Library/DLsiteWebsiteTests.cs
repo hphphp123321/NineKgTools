@@ -131,6 +131,25 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         Assert.Single(game.Musicians);
     }
 
+    [Theory]
+    [InlineData("Orbit", WorkMatchKind.SameTitle)]
+    [InlineData("Orbit [完全版]", WorkMatchKind.SimilarTitle)] // 末尾的括号是作品名的一部分，不是社团
+    [InlineData("【20%OFF】Orbit", WorkMatchKind.SameTitle)]
+    public async Task EditionInTheListedTitle_IsPartOfTheName(string title, WorkMatchKind kind)
+    {
+        var reply = _responses.Reply;
+        _responses.Reply = (uri, ct) => uri.AbsolutePath.StartsWith("/maniax/fsr/") ? Task.FromResult($"""
+            <ul class="n_worklist" id="search_result_img_box"><li>
+            <div class="multiline_truncate"><a href="https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html">{title}</a></div>
+            <dd class="work_category_free_sample">视频</dd></li></ul>
+            """)
+            : uri.AbsolutePath.Contains("RJ123456") ? Task.FromResult(Video.Replace("Orbit [Studio]", $"{title} [Studio]")) : reply(uri, ct);
+        var match = Assert.IsType<IdentificationOutcome.Matched>(await Identify("Orbit.mp4"));
+        Assert.Equal(kind, match.Draft.Match!.Kind);
+        Assert.Equal(title.Replace("【20%OFF】", ""), match.Metadata.Title);
+        Assert.Equal("Studio", match.Metadata.Circle?.Name);
+    }
+
     [Fact]
     public async Task Video_OldHeadingsAndSourceFallbackStillWork()
     {

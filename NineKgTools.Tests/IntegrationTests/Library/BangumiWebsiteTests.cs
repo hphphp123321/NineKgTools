@@ -11,6 +11,7 @@ using NineKgTools.Core.Models.Media.Picture;
 using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Models.Tasks.Diagnostics;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Cache;
@@ -200,6 +201,58 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         Assert.NotEqual(title, (await Match("云端列车 - 01.mp4", "60")).Metadata.Title);
     }
 
+    private async Task<(TaskResult Result, string[] Links, WorkMatch? Pending)> ImportAsync(string file, IdentificationOptions? options = null)
+    {
+        var priority = Config.Website.Priority;
+        priority.Video = priority.Picture = priority.Unknown = ["Bangumi"];
+        var result = await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(
+            new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), Source(file).FullPath,
+                options ?? new IdentificationOptions { AutoAddToDatabase = true })
+            { IsDiscovery = true });
+        Assert.True(result.Success, result.ErrorMessage);
+        var pending = await Use<PendingIdentificationService>().RunAsync(s => s.GetDraftsAsync());
+        var links = await Use<MediaDbContext>().RunAsync(async db => (await db.Medias.ToListAsync()).Select(m => m.Links[0].ToString()).ToArray());
+        return (result, links, pending.SingleOrDefault()?.Match);
+    }
+
+    /// <summary>站点上有两部作品的名称都对得上，旧版或第一季排在前面。</summary>
+    [Theory]
+    [InlineData("[某某字幕组] 銀の列車' - 01.mkv", "銀の列車", "銀の列車'", true)] // 续作只多一个撇号
+    [InlineData("[某某字幕组] 銀の列車。 - 01.mkv", "銀の列車", "銀の列車。", true)]
+    [InlineData("[某某字幕组] 云端列车 V2 - 01.mkv", "云端列车", "云端列车 V2", true)]
+    [InlineData("[某某字幕组] 云端列车 - 01.mkv", "云端列车", "云端列车", false)] // 旧版和新版完全同名
+    [InlineData("[某某字幕组] 銀の列車 - 01.mkv", "銀の列車'", "銀の列車。", false)] // 两部都只差标点
+    public async Task TwoWorksThatBothMatch_AreOnlyImportedWhenOneIsSpelledTheSame(string file, string first, string second, bool certain)
+    {
+        foreach (var (id, name) in new[] { (101, first), (202, second) })
+            _json[$"/v0/subjects/{id}"] = JsonSerializer.Serialize(new { id, type = 2, name });
+        _search = JsonSerializer.Serialize(new { results = 2, list = new[] { new { id = 101, type = 2, name = first }, new { id = 202, type = 2, name = second } } });
+        var (result, links, pending) = await ImportAsync(file);
+        if (certain)
+        {
+            Assert.Equal(["https://bgm.tv/subject/202"], links);
+            return;
+        }
+        Assert.Empty(links);
+        Assert.Contains("名称一致，但站点上不止一部叫这个名字", result.Message);
+        Assert.Equal((true, false), (pending!.HasNamesake, pending.IsCertain));
+        Assert.Equal(["101", "202"], pending.Candidates.Select(c => c.Id));
+        Assert.Contains("不止一部", pending.Describe());
+    }
+
+    [Theory]
+    [InlineData("Orbit.jpg", 44, 45, "44")] // 同名的漫画和小说，搜索列表里都标成书籍，详情能分清
+    [InlineData("Orbit.jpg", 45, 44, "44")]
+    [InlineData("Orbit.zip", 42, 44, null)] // 看不出类型的压缩包，动画和漫画都有可能
+    public async Task SameNameInAnotherMedium_OnlyMattersWhenTheFileCouldBeEither(string file, int first, int second, string? chosen)
+    {
+        _search = JsonSerializer.Serialize(new { results = 2, list = new[] { first, second }.Select(id => new { id, type = id == 42 ? 2 : 1, name = "Orbit" }) });
+        var (_, links, pending) = await ImportAsync(file);
+        if (chosen != null) Assert.Equal([$"https://bgm.tv/subject/{chosen}"], links);
+        else Assert.True(pending!.HasNamesake);
+        Assert.Equal(chosen == null, links.Length == 0);
+    }
+
     /// <summary>开着自动入库走完整的识别流程，站点只收录了《云端列车》。</summary>
     [Theory]
     [InlineData("【前传】云端列车 - 01.mp4", "名称不完全一致")]
@@ -215,28 +268,24 @@ public sealed class BangumiWebsiteTests : LibraryFixture
     [InlineData("[前传][云端列车][01][1080p].mkv", null, "60")]
     public async Task VideoFromAReleaseGroup_IsOnlyImportedWhenEveryPrefixIsKnown(string file, string? reason, string? id = null)
     {
-        Config.Website.Priority.Video = ["Bangumi"];
         _json["/v0/subjects/60"] = Train;
         _search = """{"results":1,"list":[{"id":60,"type":2,"name":"雲の列車","name_cn":"云端列车"}]}""";
-        var result = await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(
-            new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), Source(file).FullPath,
-                new IdentificationOptions { AutoAddToDatabase = true, PreferredWebsite = id == null ? null : "Bangumi", WebsiteSpecificId = id })
-            { IsDiscovery = true });
-
-        Assert.True(result.Success, result.ErrorMessage);
-        var pending = await Use<PendingIdentificationService>().RunAsync(s => s.GetDraftsAsync());
-        var titles = await Use<MediaDbContext>().RunAsync(db => db.Medias.Select(m => m.Title).ToListAsync());
+        var (result, links, pending) = await ImportAsync(file, new IdentificationOptions
+        {
+            AutoAddToDatabase = true,
+            PreferredWebsite = id == null ? null : "Bangumi",
+            WebsiteSpecificId = id
+        });
         if (reason == null)
         {
-            Assert.Empty(pending);
-            Assert.Equal(["雲の列車"], titles);
+            Assert.Null(pending);
+            Assert.Equal(["https://bgm.tv/subject/60"], links);
             return;
         }
-        Assert.Empty(titles);
+        Assert.Empty(links);
         Assert.Contains(reason, result.Message);
-        var match = Assert.Single(pending).Match!;
-        Assert.Equal((false, "60"), (match.IsCertain, match.Id));
-        Assert.Contains(reason, match.Describe());
+        Assert.Equal((false, "60"), (pending!.IsCertain, pending.Id));
+        Assert.Contains(reason, pending.Describe());
     }
 
     [Fact]

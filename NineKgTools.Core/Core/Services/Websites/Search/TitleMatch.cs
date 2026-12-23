@@ -23,7 +23,7 @@ internal static partial class TitleMatch
     {
         var file = FromFileName(name, category);
         // 站点的标题也带着同样的括号，就没有疑问了。
-        if (file.Groups.Count == 0 || work.AliasTitles.Prepend(work.Title).Any(title => Normalize(title) == file.Full)) return null;
+        if (file.Groups.Count == 0 || work.AliasTitles.Prepend(work.Title).Any(title => file.IsWhole(Normalize(title)))) return null;
         var credited = Credits(work).SelectMany(WithParts).ToHashSet();
         return file.Groups.FirstOrDefault(group => !WithParts(group).Any(credited.Contains));
 
@@ -35,8 +35,15 @@ internal static partial class TitleMatch
     /// <summary>从文件名（不含扩展名）取出作品名，并整理成可以直接比较的写法。</summary>
     internal static FileTitle FromFileName(string name, TopCategory category)
     {
+        var text = ProductCode().Replace(name, " ");
+        var title = Read(Version().Replace(text, " "), name, category);
+        // 作品名自己也可能带着“V2”这样的字样，站点上有完全相同的名字时要认得出来。
+        return Version().IsMatch(text) ? title with { Versioned = Read(text, name, category) } : title;
+    }
+
+    private static FileTitle Read(string text, string name, TopCategory category)
+    {
         var video = category == TopCategory.Video;
-        var text = Version().Replace(ProductCode().Replace(name, " "), " ");
         // 剧集的 S01E03 后面都是格式和发布信息。不是第一季时保留季数参与比较，S00 是特别篇。
         if (video) text = SeasonEpisode().Replace(Airing().Replace(text, ""),
             m => int.Parse(m.Groups["season"].Value) is not 1 and var season ? $" S{season}" : "");
@@ -44,14 +51,13 @@ internal static partial class TitleMatch
         // 字幕组常把各部分全放在括号里：[字幕组][作品名][01][1080p]。去掉第一个和标注，剩下唯一的一个才是作品名。
         if (video && string.IsNullOrWhiteSpace(Bracket().Replace(text, "")) &&
             Bracket().Matches(text).Select(m => m.Groups["text"].Value.Trim()).ToArray() is [var first, .. var rest] &&
-            rest.Where(part => !IsLabel(part)).ToArray() is [var only] && Normalize(only) is { Length: > 0 } inner)
+            rest.Where(part => !IsLabel(part)).ToArray() is [var only] && Normalize(only).Length > 0)
         {
-            var full = Normalize(first) + inner;
             return Kind(first) switch
             {
-                Prefix.Label => new FileTitle(inner, inner, []),
-                Prefix.Edition => new FileTitle(full, full, []),
-                _ => new FileTitle(inner, full, [first])
+                Prefix.Label => new FileTitle(only, only, []),
+                Prefix.Edition => new FileTitle(first + only, first + only, []),
+                _ => new FileTitle(only, first + only, [first])
             };
         }
 
@@ -63,7 +69,7 @@ internal static partial class TitleMatch
             var part = leading.Groups["text"].Value.Trim();
             var kind = part.Length == 0 ? Prefix.Label : Kind(part);
             if (kind == Prefix.Label) continue;
-            whole += part;
+            whole += leading.Value;
             if (kind == Prefix.Edition) core += part;
             else groups.Add(part);
         }
@@ -71,8 +77,7 @@ internal static partial class TitleMatch
         text = Bracket().Replace(text, group => IsLabel(group.Groups["text"].Value.Trim()) ? " " : group.Value);
         if (video) text = Episode().Replace(text.TrimEnd(), "");
 
-        var title = Normalize(core + text);
-        return title.Length > 0 ? new FileTitle(title, Normalize(whole + text), groups) : new FileTitle(Normalize(name), Normalize(name), []);
+        return Normalize(core + text).Length > 0 ? new FileTitle(core + text, whole + text, groups) : new FileTitle(name, name, []);
 
         bool IsLabel(string part) => video && Episodes().IsMatch(part) || !Edition().IsMatch(part) && (Label().IsMatch(part) || IsTeam(part));
     }
@@ -107,6 +112,10 @@ internal static partial class TitleMatch
             // 其余的开发商、发行商和出版社等只写在附加信息里。
             .Concat(work.Infos.Values.SelectMany(value => Separator().Split(value)));
     }
+
+    /// <summary>只忽略大小写、全半角和空格，标点都保留。</summary>
+    internal static string Spell(string title) =>
+        string.Concat(WebUtility.HtmlDecode(title).Normalize(NormalizationForm.FormKC).Where(c => !char.IsWhiteSpace(c))).ToLowerInvariant();
 
     /// <summary>忽略大小写、全半角、空格，以及不能出现在文件名里或常被省略的标点。</summary>
     internal static string Normalize(string title)
@@ -205,12 +214,33 @@ internal static partial class TitleMatch
     private static partial Regex Airing();
 }
 
-/// <summary>文件名里的作品名，已经整理成可以直接比较的写法。</summary>
-/// <param name="Core">作品名。开头说不清是社团还是作品名的括号不算在内。</param>
-/// <param name="Full">连同那些括号在内的名字。站点的标题本身也可能以括号开头。</param>
+/// <summary>文件名里的作品名。</summary>
+/// <param name="CoreText">作品名。开头说不清是社团还是作品名的括号不算在内。</param>
+/// <param name="FullText">连同那些括号在内的名字。站点的标题本身也可能以括号开头。</param>
 /// <param name="Groups">开头说不清是什么的括号，见 <see cref="TitleMatch.FindUnexplained"/>。</param>
-internal sealed record FileTitle(string Core, string Full, IReadOnlyList<string> Groups)
+internal sealed record FileTitle(string CoreText, string FullText, IReadOnlyList<string> Groups)
 {
+    /// <summary>没有去掉“v2”这类版本号的名字。文件名里没有版本号时为空。</summary>
+    internal FileTitle? Versioned { get; init; }
+
+    /// <summary>已经整理成可以直接比较的写法。</summary>
+    internal string Core { get; } = TitleMatch.Normalize(CoreText);
+    private string Full { get; } = TitleMatch.Normalize(FullText);
+
+    /// <summary>从最完整的写法开始，标点都保留。</summary>
+    private string[] Spellings => [.. Versioned?.Spellings ?? [], TitleMatch.Spell(FullText), TitleMatch.Spell(CoreText)];
+
     /// <param name="title">用 <see cref="TitleMatch.Normalize"/> 整理过的站点标题。</param>
-    internal bool IsSame(string title) => title.Length > 0 && (title == Core || title == Full);
+    internal bool IsSame(string title) => title.Length > 0 && (title == Core || title == Full || Versioned?.IsSame(title) == true);
+
+    /// <summary>连同开头说不清的括号都一致。</summary>
+    internal bool IsWhole(string title) => title == Full || Versioned?.IsWhole(title) == true;
+
+    /// <summary>名称都算一致时，看写法差多少。数字越小越接近，连标点都相同的排在最前。</summary>
+    /// <param name="title">站点标题的原文。</param>
+    internal int DistanceTo(string title)
+    {
+        var index = Array.IndexOf(Spellings, TitleMatch.Spell(title));
+        return index < 0 ? int.MaxValue : index;
+    }
 }

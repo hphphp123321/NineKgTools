@@ -70,22 +70,24 @@ public class DLsiteService : IWebsite
             ? DLsiteSearch.Direct(code, query.Name)
             : await _search.SearchTitleAsync(query.Name, query.Category, _config.Identification.MinSimilarity, ct);
 
-        foreach (var ranked in candidates)
+        foreach (var candidate in candidates)
         {
-            var (candidate, score, _) = ranked;
-            ct.ThrowIfCancellationRequested();
-            var page = await ReadPageAsync(candidate.Id, candidate.Url!, ct);
-            if (page == null) continue;
-            if (code == null && query.Category != TopCategory.Unknown && query.Category != page.Category.TopCategory)
-            {
-                await IdentificationDiagnosticsContext.DebugAsync($"[DLsite] 跳过 {page.Id}，详情分类为 {page.Category.Name}");
-                continue;
-            }
-            IdentificationDiagnosticsContext.MarkChosen(page.Id, score);
+            if (await ReadAsync(candidate) is not { } page) continue;
+            IdentificationDiagnosticsContext.MarkChosen(page.Id, candidate.Score);
             // 文件名里写着编号，和用户直接指定编号一样可靠。
-            return (page, code != null ? WorkMatch.ById(Site.Name, page.Id) : RankedCandidate.Match(Site.Name, ranked, candidates));
+            return (page, code != null ? WorkMatch.ById(Site.Name, page.Id)
+                : await RankedCandidate.MatchAsync(Site.Name, candidate, candidates, async other => await ReadAsync(other) != null));
         }
         return null;
+
+        async Task<DLsiteWorkPage?> ReadAsync(RankedCandidate candidate)
+        {
+            ct.ThrowIfCancellationRequested();
+            var page = await ReadPageAsync(candidate.Item.Id, candidate.Item.Url!, ct);
+            if (page == null || code != null || query.Category == TopCategory.Unknown || query.Category == page.Category.TopCategory) return page;
+            await IdentificationDiagnosticsContext.DebugAsync($"[DLsite] 跳过 {page.Id}，详情分类为 {page.Category.Name}");
+            return null;
+        }
     }
 
     private async Task<DLsiteWorkPage?> ReadPageAsync(string id, string url, CancellationToken ct)

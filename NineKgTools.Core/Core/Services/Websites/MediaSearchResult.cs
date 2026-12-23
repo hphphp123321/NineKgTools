@@ -20,8 +20,23 @@ internal sealed record MediaSearchResult
 /// <param name="SameTitle">名称和文件名一致，不只是相近。</param>
 internal readonly record struct RankedCandidate(MediaSearchResult Item, double Score, bool SameTitle)
 {
-    internal static WorkMatch Match(string site, RankedCandidate chosen, IReadOnlyList<RankedCandidate> all) =>
-        new(site, chosen.Item.Id, chosen.SameTitle ? WorkMatchKind.SameTitle : WorkMatchKind.SimilarTitle, chosen.Score, ForUser(site, all));
+    /// <summary>名称一致时写法差多少，见 <see cref="FileTitle.DistanceTo"/>。</summary>
+    public int Distance { get; init; }
+
+    /// <summary>站点上不止一部叫这个名字时，例如旧版和新版、动画和漫画，只看名称分不出是哪一部，要由用户来选。</summary>
+    /// <param name="fits">读取详情，看名称同样接近的另一部是不是也说得通。</param>
+    internal static async Task<WorkMatch> MatchAsync(string site, RankedCandidate chosen, IReadOnlyList<RankedCandidate> all,
+        Func<RankedCandidate, Task<bool>> fits)
+    {
+        var match = new WorkMatch(site, chosen.Item.Id, chosen.SameTitle ? WorkMatchKind.SameTitle : WorkMatchKind.SimilarTitle,
+            chosen.Score, ForUser(site, all));
+        if (!chosen.SameTitle) return match;
+        // 排在前面的已经看过详情，都不合适。
+        foreach (var other in all.SkipWhile(c => c.Item.Id != chosen.Item.Id).Skip(1))
+            if (other.SameTitle && other.Distance == chosen.Distance && await fits(other))
+                return match with { Kind = WorkMatchKind.SimilarTitle, HasNamesake = true };
+        return match;
+    }
 
     /// <summary>给用户改选的候选。排在后面的已经很不像了，不全部列出来。</summary>
     internal static ImmutableArray<WorkCandidate> ForUser(string site, IReadOnlyList<RankedCandidate> all) =>

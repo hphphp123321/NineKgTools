@@ -210,6 +210,21 @@ public class TitleMatchTests
         Assert.All(ranked.Skip(1), c => { Assert.False(c.SameTitle); Assert.InRange(c.Score, 0.68, 0.995); });
     }
 
+    [Theory]
+    [InlineData("銀の列車'", "銀の列車", "銀の列車'")]
+    [InlineData("銀の列車", "銀の列車'", "銀の列車")]
+    [InlineData("云端列车。", "云端列车", "云端列车。")]
+    [InlineData("云端列车 V2", "云端列车", "云端列车 V2")]
+    [InlineData("云端列车 V2", "云端列车V3", "云端列车")]
+    [InlineData("【海滨】云端列车", "云端列车", "【海滨】云端列车")]
+    public void WhenSeveralNamesMatch_TheClosestSpellingComesFirst(string name, string other, string expected)
+    {
+        var ranked = Rank(name, 0.5, ("1", other, null), ("2", expected, null));
+        Assert.Equal("2", ranked[0].Item.Id);
+        Assert.True(ranked[0].SameTitle);
+        Assert.All(ranked.Skip(1), c => Assert.False(c.SameTitle && c.Distance == ranked[0].Distance));
+    }
+
     [Fact]
     public void AlternativeName_CountsWhenItIsTheCloserOne()
     {

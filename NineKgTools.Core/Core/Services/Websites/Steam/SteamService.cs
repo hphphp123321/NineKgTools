@@ -39,6 +39,7 @@ public partial class SteamService(Config config, HttpService http, TagService ta
         var locale = config.Website.Steam.GetLocale();
         int appId;
         var match = WorkMatch.ById(Site.Name, query.ExternalId);
+        IReadOnlyList<RankedCandidate> candidates = [];
         if (query.ExternalId is { } id)
         {
             if (!PositiveWebsiteId.TryParse(id.Trim(), out appId))
@@ -50,12 +51,11 @@ public partial class SteamService(Config config, HttpService http, TagService ta
         else
         {
             if (progressReporter != null) await progressReporter.DebugAsync($"[Steam] 开始解析: {query.FileName}");
-            var candidates = await _steamSearch.SearchCandidatesAsync(query.Name, config.Identification.MinSimilarity, cancellationToken);
+            candidates = await _steamSearch.SearchCandidatesAsync(query.Name, config.Identification.MinSimilarity, cancellationToken);
             if (candidates.Count == 0) return null;
             var (top, score, _) = candidates[0];
             IdentificationDiagnosticsContext.MarkChosen(top.Id, score);
             await IdentificationDiagnosticsContext.DebugAsync($"[Steam] 选中候选: AppID={top.Id} (得分 {score:F3}) {top.Title}");
-            match = RankedCandidate.Match(Site.Name, candidates[0], candidates);
             appId = int.Parse(top.Id, CultureInfo.InvariantCulture);
         }
 
@@ -66,6 +66,9 @@ public partial class SteamService(Config config, HttpService http, TagService ta
             if (progressReporter != null) await progressReporter.DebugAsync($"[Steam] AppID {appId} 没有可用的游戏详情");
             return null;
         }
+        if (candidates.Count > 0)
+            match = await RankedCandidate.MatchAsync(Site.Name, candidates[0], candidates, async other =>
+                await FetchAppDetailsAsync(int.Parse(other.Item.Id, CultureInfo.InvariantCulture), locale, cancellationToken) != null);
 
         return new WebsiteResult(await CreateGameAsync(data, locale, progressReporter, cancellationToken), match);
     }

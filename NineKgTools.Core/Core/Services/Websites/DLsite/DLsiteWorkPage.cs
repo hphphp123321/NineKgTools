@@ -127,11 +127,15 @@ internal sealed partial class DLsiteWorkPage
 
     internal static string CleanTitle(string title)
     {
+        // 作品页给出的是“作品名 [社团] | DLsite”。搜索列表里只有作品名，末尾的括号可能写着“完全版”，不能当成社团去掉。
         var suffix = title.IndexOf(" | DLsite", StringComparison.Ordinal);
-        if (suffix >= 0) title = title[..suffix];
+        if (suffix >= 0) title = CircleSuffix().Replace(title[..suffix].TrimEnd(), "");
         return TitleDecoration().Replace(title.Trim(), "").Trim();
     }
 
-    [GeneratedRegex(@"【\d+%OFF】|【期間限定\d+円】| \[[^\]]*\]$|<[^>]+>")]
+    [GeneratedRegex(@" \[[^\]]*\]$")]
+    private static partial Regex CircleSuffix();
+
+    [GeneratedRegex(@"【\d+%OFF】|【期間限定\d+円】|<[^>]+>")]
     private static partial Regex TitleDecoration();
 }
