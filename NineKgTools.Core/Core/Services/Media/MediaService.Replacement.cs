@@ -30,14 +30,14 @@ public sealed class MediaReplacement
     public bool KnowsEdits { get; }
     internal string Version { get; }
 
-    internal MediaReplacement(MediaBase current, MediaDraft draft, string version)
+    internal MediaReplacement(MediaBase current, MediaBase work, WorkMatch? match, IReadOnlyList<ReplacedField> changes, string version)
     {
         MediaId = current.Id;
         CurrentTitle = current.Title;
-        Work = MediaDraft.ForImport(draft.Preview);
-        Work.Title = Title = draft.SuggestedTitle ?? draft.Preview.Title;
-        Match = draft.Match;
-        Changes = MediaFields.Compare(current, Work);
+        Work = work;
+        Title = work.Title;
+        Match = match;
+        Changes = changes;
         KnowsEdits = current.SiteValues != null;
         Version = version;
     }
@@ -62,7 +62,27 @@ public partial class MediaService
         var current = await ReadConversionMediaAsync(id, ct);
         if (current.Source?.Id != source.Id || current.Source.FullPath != source.FullPath)
             throw new MediaConflictException("来源已变更，请刷新后重试。");
-        return new MediaReplacement(current, draft, ReadReplacementVersion(current));
+        var version = ReadReplacementVersion(current);
+        var work = MediaDraft.ForImport(draft.Preview);
+        work.Title = draft.SuggestedTitle ?? draft.Preview.Title;
+        return new MediaReplacement(current, work, draft.Match, MediaFields.Compare(current, await AsWrittenAsync(work)), version);
+    }
+
+    // 写入时社团和创作者按名称、别名沿用库里已有的记录，标签和分类也取库里的。比较之前照样对应一遍，只读取，不写入。
+    private async Task<MediaBase> AsWrittenAsync(MediaBase work)
+    {
+        var media = MediaDraft.ForImport(work);
+        media.Category = await _categoryService.FindCategoryAsync(media.Category);
+        media.Tags = await _tagService.FindTagsAsync(media.Tags);
+        if (media.Circle is { } circle) media.Circle = await _creatorService.FindExistingAsync(circle) ?? circle;
+        if (media is TextMedia { Author: { } author } text) text.Author = await _creatorService.FindExistingAsync(author) ?? author;
+        if (media is VideoMedia { Makers: { } makers })
+            for (var i = 0; i < makers.Count; i++) makers[i] = await _creatorService.FindExistingAsync(makers[i]) ?? makers[i];
+        foreach (var role in MediaEdit.CreatorRoles(_dbContext.Entry(media)))
+            if (role.CurrentValue is List<Creator> people)
+                for (var i = 0; i < people.Count; i++) people[i] = await _creatorService.FindExistingAsync(people[i]) ?? people[i];
+        media.SyncCreators();
+        return media;
     }
 
     // 只比较会被覆盖的内容，以及这条记录还是不是原来的来源。收藏、相关作品和入口在替换后保留，期间改动不影响。

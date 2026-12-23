@@ -217,7 +217,7 @@ public partial class DesktopLifetimeTests
             var id = await root.GetRequiredService<ScopedOperation<FilesService>>()
                 .RunAsync(async s => await s.CommitAsync(await IdentifyAsync(root, folder, "月下旅馆")));
             var edit = (await media.LoadEditAsync(id))!;
-            edit.Draft.Summary = "我写的感想";
+            edit.Draft.Summary = "月下旅馆的简介 <我的笔记>"; // 去掉尖括号里的字就和新作品的一样
             await media.SaveEditAsync(edit);
             FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
             var manager = root.GetRequiredService<WindowManager>();
@@ -255,7 +255,7 @@ public partial class DesktopLifetimeTests
                 await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                 Assert.True(dialog.IsKeyboardFocusWithin);
                 Assert.Contains("你手工改过的 1 项会被覆盖，换了之后不能恢复", TextsIn(view));
-                Assert.Contains("我写的感想", TextsIn(view));
+                Assert.Contains("月下旅馆的简介 <我的笔记>", TextsIn(view));
                 Assert.Contains("→ 月下旅馆的简介", TextsIn(view));
 
                 // 标题已被别的作品占用时留在对话框里，改了就能继续。

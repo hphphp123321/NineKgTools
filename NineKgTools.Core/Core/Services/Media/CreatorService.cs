@@ -29,6 +29,31 @@ public class CreatorService
         return shared.Id > 0 ? shared.Id : null;
     }
 
+    /// <summary>入库时会沿用的已有记录：名称优先，其次是已维护的别名。没有时返回 null。只读取。</summary>
+    internal async Task<Circle?> FindExistingAsync(Circle circle)
+    {
+        var named = await _dbContext.Circles.Include(c => c.Avatar).FirstOrDefaultAsync(c => c.Name == circle.Name);
+        if (named != null) return named;
+        var known = await _dbContext.Circles.AsNoTracking().OrderBy(c => c.Id)
+            .Select(c => new { c.Id, c.AliasNames }).ToListAsync();
+        return MatchAlias(known.Select(c => (c.Id, c.AliasNames)), circle.Name, circle.AliasNames) is int id
+            ? await _dbContext.Circles.Include(c => c.Avatar).FirstAsync(c => c.Id == id)
+            : null;
+    }
+
+    /// <inheritdoc cref="FindExistingAsync(Circle)"/>
+    internal async Task<Creator?> FindExistingAsync(Creator creator)
+    {
+        var named = await _dbContext.Creators.Include(c => c.Avatar)
+            .FirstOrDefaultAsync(c => creator.Name == c.Name && !string.IsNullOrEmpty(creator.Name));
+        if (named != null) return named;
+        var known = await _dbContext.Creators.AsNoTracking().OrderBy(c => c.Id)
+            .Select(c => new { c.Id, c.AliasNames }).ToListAsync();
+        return MatchAlias(known.Select(c => (c.Id, c.AliasNames)), creator.Name, creator.AliasNames) is int id
+            ? await _dbContext.Creators.Include(c => c.Avatar).FirstAsync(c => c.Id == id)
+            : null;
+    }
+
     private async Task SaveChangesAsync()
     {
         await _dbContext.SaveChangesAsync();
@@ -64,18 +89,7 @@ public class CreatorService
     /// <returns></returns>
     public async Task<Circle> AddOrUpdateCircle(Circle circle)
     {
-        // 名称优先，其次是已维护的别名
-        var dbGameCircle = await _dbContext.Circles
-            .Include(c => c.Avatar)
-            .FirstOrDefaultAsync(c => c.Name == circle.Name);
-        if (dbGameCircle == null)
-        {
-            var known = await _dbContext.Circles.AsNoTracking().OrderBy(c => c.Id)
-                .Select(c => new { c.Id, c.AliasNames }).ToListAsync();
-            if (MatchAlias(known.Select(c => (c.Id, c.AliasNames)), circle.Name, circle.AliasNames) is int id)
-                dbGameCircle = await _dbContext.Circles.Include(c => c.Avatar).FirstAsync(c => c.Id == id);
-        }
-
+        var dbGameCircle = await FindExistingAsync(circle);
         circle.Avatar = await _imageService.ResolveSharedAsync(circle.Avatar);
         if (dbGameCircle != null)
         {
@@ -109,18 +123,7 @@ public class CreatorService
     /// <returns>与数据库数据一致的Creator</returns>
     public async Task<Creator> AddOrUpdateCreator(Creator creator)
     {
-        // 名称优先，其次是已维护的别名
-        var dbGameCreator = await _dbContext.Creators
-            .Include(c => c.Avatar)
-            .FirstOrDefaultAsync(c => creator.Name == c.Name && !string.IsNullOrEmpty(creator.Name));
-        if (dbGameCreator == null)
-        {
-            var known = await _dbContext.Creators.AsNoTracking().OrderBy(c => c.Id)
-                .Select(c => new { c.Id, c.AliasNames }).ToListAsync();
-            if (MatchAlias(known.Select(c => (c.Id, c.AliasNames)), creator.Name, creator.AliasNames) is int id)
-                dbGameCreator = await _dbContext.Creators.Include(c => c.Avatar).FirstAsync(c => c.Id == id);
-        }
-
+        var dbGameCreator = await FindExistingAsync(creator);
         creator.Avatar = await _imageService.ResolveSharedAsync(creator.Avatar);
         if (dbGameCreator != null)
         {

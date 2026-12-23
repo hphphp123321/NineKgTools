@@ -166,7 +166,7 @@ public class WorkMatchTests : WebTest
     {
         var id = await Files.RunAsync(async s => await s.CommitAsync(await IdentifyAsync("月下旅馆")));
         var edit = (await Media.LoadEditAsync(id))!;
-        edit.Draft.Summary = "我写的感想";
+        edit.Draft.Summary = "月下旅馆 特别篇的简介 <我的笔记>"; // 去掉尖括号里的字就和新作品的一样
         await Media.SaveEditAsync(edit);
         var page = Render<MediaPage>(p => p.Add(x => x.Id, id));
         Assert.Equal("月下旅馆 II", page.WaitForElement(".media-title").TextContent.Trim());
@@ -182,11 +182,10 @@ public class WorkMatchTests : WebTest
         await OpenAsync();
         var warning = Dialogs.Find(".mud-alert").TextContent;
         Assert.Contains("你手工改过的 1 项会被覆盖", warning);
-        Assert.Contains("我写的感想", warning);
-        Assert.Contains("月下旅馆 特别篇的简介", warning);
+        Assert.Contains("月下旅馆 特别篇的简介 <我的笔记>", warning);
         await Dialogs.ClickAsync("button", "取消");
         WaitClosed();
-        Assert.Equal("我写的感想", (await Media.LoadEditAsync(id))!.Draft.Summary);
+        Assert.Equal("月下旅馆 特别篇的简介 <我的笔记>", (await Media.LoadEditAsync(id))!.Draft.Summary);
 
         // 库里已经有这个标题时留在对话框里，改个标题就能继续。
         var other = (await Media.LoadEditAsync(1))!;
@@ -199,7 +198,7 @@ public class WorkMatchTests : WebTest
         await Dialogs.ClickAsync("button", "换成这部作品");
         WaitToast("已换成：月下旅馆 特别篇（音声）");
         page.WaitForAssertion(() => Assert.Equal("月下旅馆 特别篇（音声）", page.Find(".media-title").TextContent.Trim()));
-        Assert.Contains("月下旅馆 特别篇的简介", page.Markup);
+        Assert.Equal("月下旅馆 特别篇的简介", (await Media.LoadEditAsync(id))!.Draft.Summary);
     }
 
     [Fact]

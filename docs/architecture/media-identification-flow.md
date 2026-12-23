@@ -141,7 +141,7 @@
 
 认错作品时用 [MediaReplacement](../../NineKgTools.Core/Core/Services/Media/MediaService.Replacement.cs) 整体替换，和只补空缺的刷新是两个动作。
 
-1. `BeginReplacementAsync` 读取当前记录和新作品，按 [MediaFields](../../NineKgTools.Core/Core/Services/Media/MediaFields.cs) 的清单逐项比较，列出会覆盖的内容。
+1. `BeginReplacementAsync` 读取当前记录和新作品，按 [MediaFields](../../NineKgTools.Core/Core/Services/Media/MediaFields.cs) 的清单逐项比较，列出会覆盖的内容。比较的是实际会写入的值：社团和创作者先按名称、别名对应到库里已有的记录。去掉格式、合并换行后的文字只用来展示，看起来一样也可能不同，不能用来判断要不要列。
 2. 入库时把站点给出的各项原值的摘要写进 `Medias.SiteValues`。之后和当前值不同的就是手工改过的，不需要在每个编辑入口分别登记。手动添加的作品全部算手工填写。旧版本入库的没有摘要，只能说明分不出来。
 3. `ConfirmReplacementAsync` 在一个事务里核对版本和标题，必要时切换子类型，写入新作品的全部资料，新作品没有的内容清空。来源、入口文件、收藏及时间、相关作品和入库日期在写入前后各读一次，不一致就回滚。
 4. 核对期间内容被改过时拒绝替换。收藏、相关作品和入口的变化不影响，因为它们会保留。
