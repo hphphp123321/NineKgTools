@@ -49,7 +49,7 @@ public sealed class ConfigStore
             Directory.CreateDirectory(root);
             var path = Path.Combine(root, ConfigFile);
             await EnsureDefaultAsync(path, ct);
-            var store = new ConfigStore(root, Parse(await File.ReadAllTextAsync(path, ct), path));
+            var store = new ConfigStore(root, Parse(await ReadAsync(path, ct), path));
             await EnsureDefaultAsync(store.TagsPath, ct);
             return store;
         }
@@ -123,6 +123,15 @@ public sealed class ConfigStore
                 var key => $"{line}的 {key} 不是有效的配置项，请删除这一行，或对照 config.example.yaml 改正名称。"
             });
         }
+    }
+
+    // 几个进程竞争首次启动时，发布文件的一方改名后还会短暂持有带删除权限的句柄。
+    // Windows 上读取方必须共享删除，否则报“文件被占用”，而 File.ReadAllText 只共享读取。
+    private static async Task<string> ReadAsync(string path, CancellationToken ct)
+    {
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return await reader.ReadToEndAsync(ct);
     }
 
     private static async Task<string> ReadDefaultAsync(string name, CancellationToken ct)

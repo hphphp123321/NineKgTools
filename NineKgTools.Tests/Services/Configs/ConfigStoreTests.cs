@@ -19,6 +19,17 @@ public sealed class ConfigStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task OpenSucceedsWhileThePublisherStillHoldsTheFile()
+    {
+        var store = await ConfigStore.OpenAsync(Folder);
+        // Windows 改名后会短暂持有带删除权限的句柄。DeleteOnClose 申请同样的权限，可以稳定复现。
+        using var publisher = new FileStream(store.ConfigPath, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.DeleteOnClose);
+        var other = await ConfigStore.OpenAsync(Folder);
+        Assert.Equal(store.Current.App.WebPort, other.Current.App.WebPort);
+    }
+
+    [Fact]
     public async Task RestartPreservesBothFilesAndOnlyRestoresMissingOnes()
     {
         var store = await ConfigStore.OpenAsync(Folder);
