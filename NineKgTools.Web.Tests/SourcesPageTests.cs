@@ -44,7 +44,7 @@ public sealed class SourcesPageTests : WebTest
         });
 
         page.WaitForAssertion(() => Assert.Equal([folder], Settings.Current.Source.WatchFolders));
-        page.WaitForAssertion(() => Assert.Contains(folder, File.ReadAllText(Settings.ConfigPath)));
+        page.WaitForAssertion(() => Assert.Contains(folder, SavedConfig));
         page.WaitForAssertion(() => Assert.NotEmpty(Jobs.Submitted)); // 写好配置之后才开始识别
         Assert.Single(Jobs.Submitted);
         // 配置写好以后页面才重新渲染
@@ -87,7 +87,7 @@ public sealed class SourcesPageTests : WebTest
         Assert.Empty(Jobs.Submitted);
 
         await Dialogs.ClickAsync("button", "选择此文件夹");
-        page.WaitForAssertion(() => Assert.Contains(local, File.Exists(Settings.ConfigPath) ? File.ReadAllText(Settings.ConfigPath) : ""));
+        page.WaitForAssertion(() => Assert.Contains(local, SavedConfig));
         Assert.Equal([watched, local], Settings.Current.Source.WatchFolders);
         page.WaitForAssertion(() => Assert.Single(Jobs.Submitted));
     }
@@ -113,7 +113,7 @@ public sealed class SourcesPageTests : WebTest
         Directory.CreateDirectory(path); // 网络盘恢复
         await ClickAddAsync(page);
         page.WaitForAssertion(() => Assert.Equal([watched, path], Settings.Current.Source.WatchFolders));
-        page.WaitForAssertion(() => Assert.Contains(path, File.ReadAllText(Settings.ConfigPath)));
+        page.WaitForAssertion(() => Assert.Contains(path, SavedConfig));
         page.WaitForAssertion(() => Assert.Single(Jobs.Submitted));
     }
 
@@ -145,9 +145,9 @@ public sealed class SourcesPageTests : WebTest
         File.SetAttributes(Settings.ConfigPath, FileAttributes.Normal);
         _dialogs.Answer = added;
         await ClickAddAsync(page);
-        page.WaitForAssertion(() => Assert.Contains(added, File.ReadAllText(Settings.ConfigPath)));
+        page.WaitForAssertion(() => Assert.Contains(added, SavedConfig));
         await RemoveAsync();
-        page.WaitForAssertion(() => Assert.DoesNotContain(watched, File.ReadAllText(Settings.ConfigPath)));
+        page.WaitForAssertion(() => Assert.DoesNotContain(watched, SavedConfig));
         Assert.Equal([added], Settings.Current.Source.WatchFolders);
     }
 }

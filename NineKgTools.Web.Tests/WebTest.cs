@@ -34,6 +34,17 @@ public abstract class WebTest : BunitContext, IAsyncLifetime
     protected JobQueue Jobs { get; } = new();
     protected ConfigStore Settings { get; private set; } = null!;
 
+    /// <summary>配置文件现在的内容。可能正在保存，Windows 上普通方式打开着的文件换不掉，会让那次保存失败。</summary>
+    protected string SavedConfig
+    {
+        get
+        {
+            if (!File.Exists(Settings.ConfigPath)) return "";
+            using var reader = new StreamReader(new FileStream(Settings.ConfigPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+            return reader.ReadToEnd();
+        }
+    }
+
     // 和 MainLayout 一样，菜单、提示和对话框渲染在页面之外的这两个组件里
     protected IRenderedComponent<MudPopoverProvider> Popovers { get; private set; } = null!;
     protected IRenderedComponent<MudDialogProvider> Dialogs { get; private set; } = null!;

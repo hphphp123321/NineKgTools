@@ -432,9 +432,8 @@ public class UnsavedChangesTests : WebTest
         await editor.Page.ClickAsync("button", editor.Button);
         await editor.FillAsync(editor.Second);
         finish(true);
-        for (var i = 0; i < 100 && await editor.ReadAsync() is var stored && stored != editor.First && stored != editor.Second; i++) await Task.Delay(50);
+        await AsksAsync(); // 有了结果才会问。写完之前不能去读，Windows 上正打开着的配置文件换不掉
         Assert.Equal(editor.First, await editor.ReadAsync());
-        await AsksAsync();
 
         await GoAsync("/elsewhere");
         Dialogs.WaitForElement(".mud-dialog");
