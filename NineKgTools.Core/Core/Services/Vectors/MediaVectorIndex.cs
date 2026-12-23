@@ -16,6 +16,9 @@ public sealed class MediaVectorIndex(MediaDbContext db, Config config, VectorSer
 {
     internal bool Enabled => config.Ai is { UseAi: true, Vector.Enable: true, Vector.Media.Enable: true };
 
+    /// <summary>已启用但向量库不可用时，原因在创建它时已经记入日志。这时不要读取记录，否则每条都会失败。</summary>
+    internal bool Available => store != null;
+
     private IQueryable<MediaBase> Records => db.Medias.AsNoTracking().AsSingleQuery()
         .Include(m => m.Category).Include(m => m.Circle).Include(m => m.Tags);
 
@@ -24,7 +27,7 @@ public sealed class MediaVectorIndex(MediaDbContext db, Config config, VectorSer
 
     internal async Task AfterCommitAsync(int id)
     {
-        if (!Enabled) return;
+        if (!Enabled || !Available) return;
         try
         {
             var media = await Records.SingleOrDefaultAsync(m => m.Id == id);

@@ -17,6 +17,8 @@ public sealed class MediaVectorSyncTask(MediaVectorIndex index, Config config) :
         cancellationToken.ThrowIfCancellationRequested();
         if (!index.Enabled)
             return TaskResult.CreateSuccess(TaskId, TaskName, "向量存储未启用，跳过媒体同步任务");
+        if (!index.Available)
+            return TaskResult.CreateFailure(TaskId, TaskName, "向量库不可用，媒体没有同步。原因见日志。");
         if (Options is not { } options)
             return TaskResult.CreateFailure(TaskId, TaskName, "媒体向量同步参数无效。清理孤立向量须使用全量同步。");
         var (batchSize, force, cleanup, type) = options;
