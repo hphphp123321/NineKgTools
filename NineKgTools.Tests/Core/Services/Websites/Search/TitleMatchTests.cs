@@ -74,6 +74,12 @@ public class TitleMatchTests
     [InlineData("[外传][云端列车][01][1080p]", "云端列车")]
     [InlineData("[海边篇][云端列车][01][1080p]", "云端列车")]
     [InlineData("云端列车 - 01 [第二季中字]", "云端列车")]
+    [InlineData("【某某字幕组 第二季】云端列车 - 01", "云端列车")]
+    [InlineData("[某某字幕组 S2][云端列车][01][1080p]", "云端列车")]
+    [InlineData("【前传】云端列车 - 01", "云端列车")]
+    [InlineData("[前传][云端列车][01][1080p]", "云端列车")]
+    [InlineData("【某某字幕组】【后日谈】云端列车 - 01", "云端列车")]
+    [InlineData("云端列车.S00E01.1080p.WEB-DL", "云端列车")]
     public void LaterSeasons_AreDifferentEvenForVideo(string name, string title) =>
         Assert.False(IsSame(name, title, TopCategory.Video));
 
@@ -150,16 +156,45 @@ public class TitleMatchTests
     }
 
     [Theory]
-    [InlineData("[Night-Raws] 云端列车 - 01 (BD 1920x1080 x264).mkv", null)]
-    [InlineData("[Moonlit kissaten][云端列车][01][1080p]", null)]
-    [InlineData("[某某字幕组] 云端列车 [03][1080p][CHS]", null)]
-    [InlineData("[某某&另一个] 云端列车.S01E03.1080p.WEB-DL", null)]
-    [InlineData("[SweetSub] 云端列车", null)]
+    [InlineData("[某某字幕组] 云端列车 [03][1080p][CHS]")]
+    [InlineData("[某某字幕组][云端列车][01][1080p]")]
+    [InlineData("[Night-Raws] 云端列车 - 01 (BD 1920x1080 x264)")]
+    [InlineData("[SweetSub] 云端列车")]
+    [InlineData("[HYSUB]云端列车[01][1080p]")]
+    [InlineData("[LoliHouse] 云端列车 - 01 [WebRip 1080p HEVC-10bit AAC]")]
+    [InlineData("[Nekomoe kissaten][云端列车][01][1080p][CHS]")]
+    [InlineData("【某某字幕组&Moonlit】云端列车 - 01")]
+    [InlineData("【某某字幕组】【简日双语字幕】云端列车 - 01")]
+    [InlineData("【某某汉化】云端列车 - 01")]
+    public void RecognisedReleaseGroups_NeedNoCheck(string name)
+    {
+        Assert.True(IsSame(name, "云端列车", TopCategory.Video));
+        Assert.Null(Doubt(name, "云端列车", TopCategory.Video));
+    }
+
+    // 集数和画质只说明这是一集视频，不能证明前面的括号是字幕组。
+    [Theory]
     [InlineData("[Moonlit] 云端列车", "Moonlit")]
     [InlineData("[Moonlit][云端列车]", "Moonlit")]
+    [InlineData("[Moonlit kissaten][云端列车][01][1080p]", "Moonlit kissaten")]
+    [InlineData("[某某&另一个] 云端列车.S01E03.1080p.WEB-DL", "某某&另一个")]
     [InlineData("[某某字幕组][Moonlit] 云端列车 - 01", "Moonlit")]
-    public void FirstBracketOfAReleaseName_IsTheGroup(string name, string? doubt) =>
+    [InlineData("【海边】云端列车 - 01", "海边")]
+    [InlineData("[海边][云端列车][01][1080p]", "海边")]
+    [InlineData("【某某字幕组 海边】云端列车 - 01", "某某字幕组 海边")]
+    [InlineData("【某某字幕组海边】云端列车 - 01", "某某字幕组海边")]
+    [InlineData("【海边 某某字幕组】云端列车 - 01", "海边 某某字幕组")]
+    [InlineData("【海边/某某字幕组】云端列车 - 01", "海边/某某字幕组")]
+    [InlineData("【海边中字】云端列车 - 01", "海边中字")]
+    [InlineData("[2] 云端列车 [01][1080p]", "2")]
+    [InlineData("[2][云端列车][01][1080p]", "2")]
+    [InlineData("[C2] 云端列车 - 01", "C2")]
+    [InlineData("[DRAWS] 云端列车 - 01", "DRAWS")]
+    public void PrefixOfAVideo_NothingAccountsFor_IsReported(string name, string doubt)
+    {
+        Assert.True(IsSame(name, "云端列车", TopCategory.Video));
         Assert.Equal(doubt, Doubt(name, "云端列车", TopCategory.Video));
+    }
 
     private static IReadOnlyList<RankedCandidate> Rank(string name, double minimum, params (string Id, string Title, string? Alt)[] works) =>
         RelevanceScorer.RankById(works.Select(w => new MediaSearchResult { Id = w.Id, Title = w.Title, AltTitle = w.Alt, SearchKey = name }),

@@ -18,7 +18,9 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Http;
 using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.Diagnostics;
+using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 using NineKgTools.Core.Services.Websites;
 using NineKgTools.Core.Services.Websites.Bangumi;
 
@@ -196,6 +198,45 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         Config.Website.Bangumi.PreferChineseTitle = !preferChinese;
         Assert.Null(Cache.Find(BangumiService.Site, "60"));
         Assert.NotEqual(title, (await Match("云端列车 - 01.mp4", "60")).Metadata.Title);
+    }
+
+    /// <summary>开着自动入库走完整的识别流程，站点只收录了《云端列车》。</summary>
+    [Theory]
+    [InlineData("【前传】云端列车 - 01.mp4", "名称不完全一致")]
+    [InlineData("[前传][云端列车][01][1080p].mkv", "名称不完全一致")]
+    [InlineData("【某某字幕组 第二季】云端列车 - 01.mp4", "名称不完全一致")]
+    [InlineData("云端列车.S00E01.1080p.mkv", "名称不完全一致")]
+    [InlineData("【海边】云端列车 - 01.mp4", "“海边”")]
+    [InlineData("[海边][云端列车][01][1080p].mkv", "“海边”")]
+    [InlineData("【某某字幕组 海边】云端列车 - 01.mp4", "“某某字幕组 海边”")]
+    [InlineData("[某某字幕组][云端列车][01][1080p].mkv", null)]
+    [InlineData("【某某字幕组】云端列车 - 01.mp4", null)]
+    [InlineData("[Night-Raws] 云端列车 - 01 (BD 1080p x264).mkv", null)]
+    [InlineData("[前传][云端列车][01][1080p].mkv", null, "60")]
+    public async Task VideoFromAReleaseGroup_IsOnlyImportedWhenEveryPrefixIsKnown(string file, string? reason, string? id = null)
+    {
+        Config.Website.Priority.Video = ["Bangumi"];
+        _json["/v0/subjects/60"] = Train;
+        _search = """{"results":1,"list":[{"id":60,"type":2,"name":"雲の列車","name_cn":"云端列车"}]}""";
+        var result = await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(
+            new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), Source(file).FullPath,
+                new IdentificationOptions { AutoAddToDatabase = true, PreferredWebsite = id == null ? null : "Bangumi", WebsiteSpecificId = id })
+            { IsDiscovery = true });
+
+        Assert.True(result.Success, result.ErrorMessage);
+        var pending = await Use<PendingIdentificationService>().RunAsync(s => s.GetDraftsAsync());
+        var titles = await Use<MediaDbContext>().RunAsync(db => db.Medias.Select(m => m.Title).ToListAsync());
+        if (reason == null)
+        {
+            Assert.Empty(pending);
+            Assert.Equal(["雲の列車"], titles);
+            return;
+        }
+        Assert.Empty(titles);
+        Assert.Contains(reason, result.Message);
+        var match = Assert.Single(pending).Match!;
+        Assert.Equal((false, "60"), (match.IsCertain, match.Id));
+        Assert.Contains(reason, match.Describe());
     }
 
     [Fact]

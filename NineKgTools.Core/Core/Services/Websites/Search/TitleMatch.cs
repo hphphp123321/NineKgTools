@@ -37,28 +37,22 @@ internal static partial class TitleMatch
     {
         var video = category == TopCategory.Video;
         var text = Version().Replace(ProductCode().Replace(name, " "), " ");
-        var release = false; // 带着集数或格式，是字幕组发布的写法
-        if (video)
-        {
-            // 剧集的 S01E03 后面都是格式和发布信息。第二季以后要保留季数参与比较。
-            text = SeasonEpisode().Replace(Airing().Replace(text, ""), m =>
-            {
-                release = true;
-                return int.Parse(m.Groups["season"].Value) is > 1 and var season ? $" S{season}" : "";
-            });
-        }
+        // 剧集的 S01E03 后面都是格式和发布信息。不是第一季时保留季数参与比较，S00 是特别篇。
+        if (video) text = SeasonEpisode().Replace(Airing().Replace(text, ""),
+            m => int.Parse(m.Groups["season"].Value) is not 1 and var season ? $" S{season}" : "");
 
         // 字幕组常把各部分全放在括号里：[字幕组][作品名][01][1080p]。去掉第一个和标注，剩下唯一的一个才是作品名。
-        if (video && string.IsNullOrWhiteSpace(Bracket().Replace(text, "")) && Parts(text) is [var first, .. var rest])
+        if (video && string.IsNullOrWhiteSpace(Bracket().Replace(text, "")) &&
+            Bracket().Matches(text).Select(m => m.Groups["text"].Value.Trim()).ToArray() is [var first, .. var rest] &&
+            rest.Where(part => !IsLabel(part)).ToArray() is [var only] && Normalize(only) is { Length: > 0 } inner)
         {
-            var names = rest.Where(part => !IsLabel(part)).ToArray();
-            if (names.Length == 1 && Normalize(names[0]) is { Length: > 0 } only)
+            var full = Normalize(first) + inner;
+            return Kind(first) switch
             {
-                var opening = Kind(first);
-                var full = opening == Prefix.Label ? only : Normalize(first) + only;
-                return opening == Prefix.Edition ? new FileTitle(full, full, [])
-                    : new FileTitle(only, full, opening == Prefix.Label || release || names.Length < rest.Length ? [] : [first]);
-            }
+                Prefix.Label => new FileTitle(inner, inner, []),
+                Prefix.Edition => new FileTitle(full, full, []),
+                _ => new FileTitle(inner, full, [first])
+            };
         }
 
         // 开头的括号按惯例是社团、字幕组或展会。写着季数、外传、重制版等内容的是作品名的一部分，要保留。
@@ -74,29 +68,24 @@ internal static partial class TitleMatch
             else groups.Add(part);
         }
         // 后面的括号只有写着格式、语言等标注时才去掉。
-        text = Bracket().Replace(text, group =>
-        {
-            if (!IsLabel(group.Groups["text"].Value.Trim())) return group.Value;
-            release = true;
-            return " ";
-        });
-        if (video) text = Episode().Replace(text.TrimEnd(), _ => { release = true; return ""; });
-        // 字幕组发布的写法里，第一个括号就是字幕组。它们的名字五花八门，不必逐个认识。
-        if (video && release && groups.Count > 0 && Parts(name) is [var group1, ..] && group1 == groups[0]) groups.RemoveAt(0);
+        text = Bracket().Replace(text, group => IsLabel(group.Groups["text"].Value.Trim()) ? " " : group.Value);
+        if (video) text = Episode().Replace(text.TrimEnd(), "");
 
         var title = Normalize(core + text);
         return title.Length > 0 ? new FileTitle(title, Normalize(whole + text), groups) : new FileTitle(Normalize(name), Normalize(name), []);
 
-        bool IsLabel(string part) => video && Episodes().IsMatch(part) || Label().IsMatch(part) && !Edition().IsMatch(part);
-
-        static string[] Parts(string value) => Bracket().Matches(value).Select(m => m.Groups["text"].Value.Trim()).ToArray();
-
-        Prefix Kind(string part) =>
-            video && Episodes().IsMatch(part) || Team().IsMatch(part) || Event().IsMatch(part) ? Prefix.Label
-            : Edition().IsMatch(part) ? Prefix.Edition
-            : Label().IsMatch(part) ? Prefix.Label
-            : EditionLike().IsMatch(part) ? Prefix.Edition : Prefix.Unknown;
+        bool IsLabel(string part) => video && Episodes().IsMatch(part) || !Edition().IsMatch(part) && (Label().IsMatch(part) || IsTeam(part));
     }
+
+    // 开头的括号整个都认得出来才能忽略。季数和版本最先看，它们也会和字幕组写在一起。
+    // 单独的数字在后面是集数，放在开头分不清是集数还是季数，算说不清的。
+    private static Prefix Kind(string part) =>
+        Edition().IsMatch(part) ? Prefix.Edition
+        : Label().IsMatch(part) || Event().IsMatch(part) || IsTeam(part) ? Prefix.Label
+        : EditionLike().IsMatch(part) ? Prefix.Edition : Prefix.Unknown;
+
+    // 几个小组合作时用 & 连起来，认得其中一个，其余的也是小组。
+    private static bool IsTeam(string part) => Partners().Split(part).Any(name => Team().IsMatch(name));
 
     private enum Prefix { Label, Edition, Unknown }
 
@@ -152,7 +141,8 @@ internal static partial class TitleMatch
     [GeneratedRegex("""
         ^(?:(?:
             音声|音聲|ボイス|ASMR|游戏|遊戲|ゲーム|漫画|漫畫|动画|動畫|アニメ|小说|小說|CG集?|写真集?|寫真集?|同人[志誌]?
-            |[^\s\[\]]*(?:汉化|漢化|中字|字幕|翻译|翻譯|翻訳)[^\s\[\]]*
+            |[\p{L}\p{M}\p{N}.☆★!！]*(?:汉化|漢化|翻译|翻譯|翻訳)版?
+            |(?:中文|日文|英文|[简簡繁日中英双雙][体體语語]?|[内內][嵌封]|外挂|外掛|特效|官方|无|無)*(?:中字|字幕)版?
             |(?:简|簡|繁)[体體]?(?:中文)?版?|中文版?|日文版?|日[语語]版?|英文版?|生肉|熟肉|CH[ST]|JPN?|JAP|ENG?|DL版?
             |\d{3,4}p|\d{3,4}x\d{3,4}|[248]k|WEB(?:-?DL|Rip)?|BD(?:Rip)?|DVD(?:Rip)?|[xh]\.?26[45]|HEVC|AVC|AAC|FLAC|MP[34]|WAV|MKV|10-?bit
             |(?:PC|Steam|GOG|Switch|PS[1-5V]|安卓|Android|iOS)版?|双端|雙端|官中|官方中文|机翻|機翻|RPG|SLG|ADV|AVG|ACT|STG
@@ -170,6 +160,7 @@ internal static partial class TitleMatch
         |(?<![A-Za-z])(?:II|III|IV|VI{0,3}|IX)(?![A-Za-z])
         |重制|重製|复刻|復刻|リメイク|リマスター|高清版|完全版|完整版|[加强強増豪特限初通][强強華华装裝定回常版]版
         |外传|外傳|外伝|番外|特别篇|特別篇|特別編|特典|剧场版|劇場版|[总總総]集|[前后後中续続][篇編编]|[续続]作|序章|[终終]章|完结|完結
+        |前[传傳伝]|[后後][传傳伝]|前日[谭譚谈談]|[后後]日[谭譚谈談]
         |导演剪辑|体验版|體驗版|体験版|试玩|試玩|抢先体验|追加|拡張|扩展|资料片|資料片|アペンド|ファンディスク
         |(?<![A-Za-z])(?:remake|remaster(?:ed)?|remix|reboot|definitive|enhanced|deluxe|complete|goty|edition|director'?s\s*cut
             |demo|trial|beta|early\s*access|DLC|append|fan\s*dis[ck]|FD|OVA|OAD|SP|movie|side\s*story|spin-?off|sequel|prequel)(?![A-Za-z])
@@ -180,12 +171,21 @@ internal static partial class TitleMatch
     [GeneratedRegex(@"[篇編编版章部季卷巻]$")]
     private static partial Regex EditionLike();
 
-    // 翻译、字幕和压制的小组，和作品本身无关。
-    [GeneratedRegex(@"(?:字幕|汉化|漢化|翻译|翻譯|翻訳|压制|壓制|搬运|搬運)[组組社团團]|(?:^|[^A-Za-z])(?i:raws?|subs?|fansubs?)$|(?<=[a-z])(?:Raws?|Subs?|Fansubs?)$")]
+    // 翻译、字幕和压制的小组，和作品本身无关。要整个是小组的名字，旁边还写着别的内容时不能一起忽略。
+    // 最后一行是名字里看不出来、又很常见的几个。没有列出的会请用户确认。
+    [GeneratedRegex("""
+        ^(?:[A-Za-z0-9]+-)*[\p{L}\p{M}\p{N}_.☆★!！]*(?:
+            (?:字幕|汉化|漢化|翻译|翻譯|翻訳|压制|壓制|搬运|搬運|发布|發布|制作|製作)[组組社团團]
+            |(?i:subs?)|(?<![A-Za-z])(?i:raws?)|(?<=[a-z])Raws?)$
+        |^(?i:ANi|LoliHouse|VCB-Studio|SubsPlease|Nekomoe\ kissaten|喵萌奶茶屋|澄空学园|雪飘工作室|UHA-WINGS|GM-Team)$
+        """, RegexOptions.IgnorePatternWhitespace)]
     private static partial Regex Team();
 
+    [GeneratedRegex(@"\s*[&＆×]\s*|\s+x\s+")]
+    private static partial Regex Partners();
+
     // 同人志写在最前面的展会。
-    [GeneratedRegex(@"^(?:(?:C|FF|CP|CWT|M3)[\s\-]*\d{1,4}(?:春|秋)?|(?:コミケ(?:ット)?|Comiket|COMIC\s*1|COMITIA|コミティア|サンクリ|こみトレ|(?:博麗神社)?例大祭|(?:東方)?紅楼夢)[\s☆★\-]*\d{0,4})$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:(?:C|FF|CP|CWT|M3)[\s\-]*\d{2,3}(?:春|秋)?|(?:コミケ(?:ット)?|Comiket|COMIC\s*1|COMITIA|コミティア|サンクリ|こみトレ|(?:博麗神社)?例大祭|(?:東方)?紅楼夢)[\s☆★\-]*\d{0,4})$", RegexOptions.IgnoreCase)]
     private static partial Regex Event();
 
     [GeneratedRegex(@"\s*[()（）×&＆/／、,，;；+＋|｜]\s*|\s+(?:x|feat\.?)\s+", RegexOptions.IgnoreCase)]
