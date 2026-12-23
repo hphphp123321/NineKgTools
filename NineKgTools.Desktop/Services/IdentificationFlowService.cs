@@ -75,7 +75,7 @@ public class IdentificationFlowService
         }
     }
 
-    /// <summary>不打开预览，直接入库。遇到同名作品时改为核对，让用户对照两边再决定。</summary>
+    /// <summary>不打开预览，直接入库。遇到同名作品，或者文件在识别之后换过时，改为核对，让用户看清楚再决定。</summary>
     public async Task<IdentificationFlowResult> ImportAsync(Visual? owner, MediaDraft draft)
     {
         try
@@ -83,7 +83,7 @@ public class IdentificationFlowService
             await _writer.CommitAsync(draft);
             return IdentificationFlowResult.Imported;
         }
-        catch (MediaConflictException ex) when (ex.Existing != null)
+        catch (MediaConflictException ex) when (ex.Existing != null || ex.IsFileReplaced)
         {
             return await ReviewAsync(owner, draft);
         }

@@ -30,13 +30,13 @@ public partial class PendingMediaPreviewDialog : UserControl
         {
             Title = review.IsRefresh ? "更新媒体资料" : "核对识别结果",
             Content = new PendingMediaPreviewDialog { DataContext = review },
-            PrimaryButtonText = review.IsRefresh ? "更新资料" : "入库",
             SecondaryButtonText = review.IsRefresh ? "换成这部作品" : "",
             DefaultButton = FAContentDialogButton.Primary
         };
 
         void Refresh()
         {
+            dialog.PrimaryButtonText = review.Review.ImportText;
             dialog.IsPrimaryButtonEnabled = review.CanImport;
             dialog.IsSecondaryButtonEnabled = review.IsIdle;
             dialog.CloseButtonText = review.HasConflict ? "稍后处理" : "取消";

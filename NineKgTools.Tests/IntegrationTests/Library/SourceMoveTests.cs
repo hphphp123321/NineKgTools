@@ -104,17 +104,21 @@ public class SourceMoveTests : LibraryFixture
     }
 
     [Theory]
-    [InlineData(false, true)] // 网络盘重新挂载过，设备号和文件编号都变了，文件还是原来那个
-    [InlineData(true, false)] // 迟到的改名事件，新路径上已经是另一个文件
-    public async Task MoveAsync_PendingSourceFollowsUnlessItIsAnotherFile(bool another, bool follows)
+    [InlineData("remounted", true)] // 网络盘重新挂载过，设备号和文件编号都变了，文件还是原来那个
+    [InlineData("played", true)] // Samba 上播放过之后，报出来的创建时间也会变
+    [InlineData("another", false)] // 迟到的改名事件，新路径上已经是另一个文件
+    public async Task MoveAsync_PendingSourceFollowsUnlessItIsAnotherFile(string kind, bool follows)
     {
         Respond("待确认的");
         var path = Source("old.mp3").FullPath;
         Assert.True((await IdentifyAsync(path, autoAdd: false)).Success);
-        var key = (await Database.RunAsync(db => db.MediaSources.Select(s => s.FileKey).SingleAsync()))!.Split(':');
-        if (another) key[^1] += "0";
-        else (key[1], key[2]) = ("7f", "7f");
-        await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, string.Join(':', key))));
+        var seen = (await Database.RunAsync(db => db.MediaSources.Select(s => s.FileKey).SingleAsync()))!.Split('|');
+        var key = seen[0].Split(':');
+        if (kind == "remounted") (key[1], key[2]) = ("7f", "7f");
+        else key[3] = "7f";
+        if (kind == "another") seen[1] += "0";
+        seen[0] = string.Join(':', key);
+        await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, string.Join('|', seen))));
 
         var target = Move("old.mp3", "new.mp3");
         var state = await Sources.RunAsync(s => s.MoveAsync(path, target, default));

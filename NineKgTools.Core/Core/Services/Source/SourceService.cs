@@ -108,29 +108,30 @@ public class SourceService
         // 只改大小写时，Windows 上新旧路径指向同一个对象：旧路径“仍存在”是正常的，两个路径也谈不上谁包含谁。
         var onlyCase = SourceDiscovery.PathComparer.Equals(oldPath, newPath);
         if (oldPath == newPath || !onlyCase && (SourcePresence.IsInside(newPath, oldPath) || SourcePresence.IsInside(oldPath, newPath))) return null;
+        var seen = await _dbContext.MediaSources.Where(s => s.FullPath == oldPath && s.MediaBase == null).Select(s => s.FileKey).SingleOrDefaultAsync(ct);
         // 文件系统的探测都在写事务开始之前完成，存储没有答复时不当成改名。
         // 旧路径读不到（没有权限、I/O 出错）时无法判断它是否真的被改走了，同样不能当成改名。
         var (_, moved) = await _storage.ReadAsync(newPath, () =>
         {
             if (!SourcePresence.Exists(newPath) || !onlyCase && SourcePresence.Probe(oldPath) != PathState.Missing) return null;
-            return new { IsFolder = Directory.Exists(newPath), Key = FileIdentity.Read(newPath) };
+            var key = FileIdentity.Read(newPath);
+            return new { IsFolder = Directory.Exists(newPath), Key = key, IsAnother = SeenFile.IsReplaced(seen, key, newPath) };
         }, ct, patient: true);
         if (moved == null) return null;
-        var (isFolder, newKey) = (moved.IsFolder, moved.Key);
+        var (isFolder, newKey, isAnother) = (moved.IsFolder, moved.Key, moved.IsAnother);
 
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         SourceState? state = null;
         var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
             .SingleOrDefaultAsync(s => s.FullPath == oldPath, ct);
         // 拒绝迟到的改名事件。旧库没有凭证时仍可依据系统的成对改名事件，还没入库的只要不是明显换了一个文件就行。
-        if (source?.MediaBase == null ? FileIdentity.IsReplaced(source?.FileKey, newKey)
-            : source.FileKey != null && source.FileKey != newKey) return null;
+        if (source?.MediaBase == null ? isAnother : source.FileKey != null && source.FileKey != newKey) return null;
         if (source != null && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == newPath, ct))
         {
             var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
             source.EntryFilePath = SourcePresence.Rebase(source.EntryFilePath, oldPath, newPath);
             source.FullPath = newPath;
-            source.FileKey = newKey;
+            source.FileKey = source.MediaBase == null ? SeenFile.Follow(source.FileKey, newKey) : newKey;
             // 还没识别成功的单个文件：分类是按扩展名猜的，换了扩展名就要重新猜，接下来的识别才会去找对的站点。
             // 用户手动改过分类的（与按旧名字猜的不一致）保持不动。已入库和待确认的来源不改。
             if (!source.IsFolder && source.MediaBase == null && !hasPending &&

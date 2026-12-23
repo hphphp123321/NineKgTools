@@ -26,6 +26,16 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     // 没有权限的子文件夹跳过，不影响其他的。
     private static readonly EnumerationOptions Everything = new() { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = true };
 
+    /// <summary>链接自己的大小和修改时间没有意义，要看它指向的文件。指向的文件读不到时只能看链接。</summary>
+    internal static FileInfo Follow(FileInfo file)
+    {
+        try
+        {
+            return file.Attributes.HasFlag(FileAttributes.ReparsePoint) && file.ResolveLinkTarget(true) is FileInfo { Exists: true } target ? target : file;
+        }
+        catch (IOException) { return file; }
+    }
+
     public static SourceContent Read(string path, bool isFolder)
     {
         var files = new Dictionary<TopCategory, int>();
@@ -33,14 +43,14 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         (string, long Size, DateTime)? largest = null;
         try
         {
-            foreach (var file in isFolder ? new DirectoryInfo(path).EnumerateFiles("*", Everything) : [new FileInfo(path)])
+            foreach (var entry in isFolder ? new DirectoryInfo(path).EnumerateFiles("*", Everything) : [new FileInfo(path)])
             {
-                if (!file.Exists) continue;
-                var kind = MediaSourceExtensions.GetMediaTopCategory(file.Name);
+                if (!entry.Exists) continue;
+                var (kind, file) = (MediaSourceExtensions.GetMediaTopCategory(entry.Name), Follow(entry));
                 files[kind] = files.GetValueOrDefault(kind) + 1;
                 size += file.Length;
                 if (largest is not { } known || file.Length > known.Size)
-                    largest = (isFolder ? Path.GetRelativePath(path, file.FullName) : "", file.Length, file.LastWriteTimeUtc);
+                    largest = (isFolder ? Path.GetRelativePath(path, entry.FullName) : "", file.Length, file.LastWriteTimeUtc);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)

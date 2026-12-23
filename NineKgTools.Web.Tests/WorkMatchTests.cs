@@ -61,9 +61,10 @@ public class WorkMatchTests : WebTest
         return Assert.IsType<IdentificationOutcome.Matched>(await Files.RunAsync(s => s.IdentifyAsync(path))).Draft;
     }
 
-    private async Task<IRenderedComponent<UnknownPage>> OpenPendingAsync()
+    private async Task<IRenderedComponent<UnknownPage>> OpenPendingAsync(Func<MediaDbContext, Task>? change = null)
     {
         await Files.RunAsync(async s => await s.SavePendingAsync(await IdentifyAsync("月下旅馆")));
+        await using (var db = await DbAsync()) await (change?.Invoke(db) ?? Task.CompletedTask);
         var page = Render<UnknownPage>();
         page.WaitForElement("#tab-pending");
         await page.InvokeAsync(() => page.Find("#tab-pending").Click());
@@ -159,6 +160,32 @@ public class WorkMatchTests : WebTest
         WaitClosed();
         Assert.Equal(1, await ReadAsync(db => db.PendingIdentifications.CountAsync()));
         Assert.Equal(original.Source.FullPath, await ReadAsync(db => db.Medias.Where(m => m.Title == "月下旅馆 II").Select(m => m.Source!.FullPath).SingleAsync()));
+    }
+
+    [Fact]
+    public async Task FolderThatWasReplaced_IsImportedOnceTheUserConfirmsItIsStillTheWork()
+    {
+        var page = await OpenPendingAsync(async db =>
+        {
+            // 换成另一个同名文件夹。Windows 让很快重建的文件沿用原来的创建时间，所以改登记的标识
+            var source = await db.MediaSources.SingleAsync(s => !s.InDatabase);
+            var seen = source.FileKey!.Split('|');
+            var identity = seen[0].Split(':');
+            (identity[3], seen[1]) = ("7f", seen[1] + "0");
+            source.FileKey = string.Join('|', [string.Join(':', identity), .. seen[1..]]);
+            await db.SaveChangesAsync();
+        });
+        await page.ClickAsync("button", "月下旅馆 的更多操作");
+        await Popovers.ClickAsync(".mud-menu-item", "直接入库");
+        Dialogs.WaitForAssertion(() => Assert.Contains("这个位置的文件夹在识别之后换过，没有入库。请核对还是不是这部作品。", Dialogs.Markup));
+        Assert.DoesNotContain(Dialogs.FindAll("button"), b => b.TextContent.Trim() == "入库");
+        await Dialogs.ClickAsync("button", "还是这部作品，入库"); // 双击的第二下，不算看过说明
+        Assert.True(await ReadAsync(db => db.PendingIdentifications.AnyAsync()));
+        await Task.Delay(1100);
+        await Dialogs.ClickAsync("button", "还是这部作品，入库");
+        WaitClosed();
+        Assert.True(await ReadAsync(db => db.Medias.AnyAsync(m => m.Title == "月下旅馆 II")));
+        page.WaitForAssertion(() => Assert.Empty(page.FindAll(".pending-row-actions")));
     }
 
     [Fact]

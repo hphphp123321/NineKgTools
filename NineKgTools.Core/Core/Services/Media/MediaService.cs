@@ -214,10 +214,14 @@ public partial class MediaService
         // 已入库的作品只补资料，不用文件，存储没接上时也可以更新。
         if (source.Revision?.MediaId == null)
         {
-            var file = await ReadFileAsync(source, () => _storage.Inspect(source.FullPath), cancellationToken);
+            var (file, isReplaced) = await ReadFileAsync(source, () =>
+            {
+                var found = _storage.Inspect(source.FullPath);
+                return (found, SeenFile.IsReplaced(source.FileKey, found.Identity, source.FullPath));
+            }, cancellationToken);
             EnsureFound(source, file);
-            if (FileIdentity.IsReplaced(source.FileKey, file.Identity))
-                throw new MediaConflictException($"这个位置的{Kind(file.IsFolder)}在识别之后换成了另一个，没有入库。" + Rematch);
+            if (isReplaced)
+                throw new MediaConflictException($"这个位置的{Kind(file.IsFolder)}在识别之后换过，没有入库。请核对还是不是这部作品。") { IsFileReplaced = true };
             fileKey = file.Identity;
             movedCandidate = await FindMovedCandidateAsync(media, isSeparate, fileKey, cancellationToken);
             if (movedCandidate != null || source.IsFolder)

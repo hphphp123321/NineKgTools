@@ -106,7 +106,7 @@ public sealed class IdentificationDialogService(IDialogService dialogs, ISnackba
 
     public Task<bool> ShowPreviewAsync(MediaDraft draft) => ShowAsync(draft.Preview, draft);
 
-    /// <summary>不打开预览，直接入库。遇到同名作品时改为打开预览，让用户对照两边再决定。</summary>
+    /// <summary>不打开预览，直接入库。遇到同名作品，或者文件在识别之后换过时，改为打开预览，让用户核对再决定。</summary>
     public async Task<bool> ImportAsync(MediaDraft draft)
     {
         try
@@ -115,7 +115,7 @@ public sealed class IdentificationDialogService(IDialogService dialogs, ISnackba
             snackbar.Add(DescribeSaved(draft, refresh: false), Severity.Success);
             return true;
         }
-        catch (MediaConflictException ex) when (ex.Existing != null)
+        catch (MediaConflictException ex) when (ex.Existing != null || ex.IsFileReplaced)
         {
             return await ShowPreviewAsync(draft);
         }

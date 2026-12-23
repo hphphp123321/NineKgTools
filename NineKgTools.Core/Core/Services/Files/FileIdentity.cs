@@ -50,10 +50,9 @@ internal static class FileIdentity
     }
 
     /// <summary>
-    /// 同一个位置上的文件是不是换成了另一个。只比较创建时间：网络盘重新挂载后，设备号和文件编号都可能变，文件还是原来那个。
-    /// 有一边不知道时看不出来，不算换过。
+    /// 两次读到的创建时间是不是不同。不比较设备号和文件编号，网络盘重新挂载后都可能变。有一边不知道时看不出来，不算不同。
     /// </summary>
-    public static bool IsReplaced(string? before, string? now) =>
+    public static bool WasCreatedAtAnotherTime(string? before, string? now) =>
         ReadCreated(before) is { } a && ReadCreated(now) is { } b && a.System == b.System && a.Time != b.Time;
 
     private static (string System, string Time)? ReadCreated(string? key) => key?.Split(':') switch

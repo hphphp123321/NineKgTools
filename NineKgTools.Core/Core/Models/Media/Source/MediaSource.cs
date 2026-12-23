@@ -19,7 +19,7 @@ public class MediaSource
     internal RefreshFields? FieldsAtRead { get; set; }
 
     // 仅由识别和入库服务从本机文件系统采集。旧库、草稿 JSON 和客户端均不能提供移动凭证。
-    // 已入库的来源记的是入库时的文件，用来确认移动。还没入库的记的是识别时的文件，只用来发现它换成了另一个。
+    // 已入库的来源记的是入库时的文件，用来确认移动。还没入库的见 SeenFile，只用来发现它换成了另一个。
     internal string? FileKey { get; set; }
     internal string? EntryFileKey { get; set; }
 

@@ -5,4 +5,7 @@ public sealed class MediaConflictException(string message) : InvalidOperationExc
 {
     /// <summary>因为库里已有同名作品而没有入库时，是哪一部。</summary>
     public LibraryConflict? Existing { get; init; }
+
+    /// <summary>没有入库是因为这个位置上的文件在识别之后换过。用户核对过还是这部作品时可以接着入库。</summary>
+    public bool IsFileReplaced { get; init; }
 }

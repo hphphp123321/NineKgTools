@@ -264,7 +264,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         async Task<MediaDraft> ReloadAsync() => (await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts.Single(d => d.Source.FullPath == path);
 
         var draft = await ReloadAsync(); // 重启之后重新读出来的
-        const string reason = "这个位置的文件在识别之后换成了另一个，没有入库。请重新匹配，确认还是不是这部作品。";
+        const string reason = "这个位置的文件在识别之后换过，没有入库。请核对还是不是这部作品。";
         if (batch)
         {
             var result = await Batch.ApproveAsync([draft, second]);
@@ -294,24 +294,86 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     [InlineData(null, "linux:1:2:a:b", false)]
     [InlineData("linux:1:2:a:b", null, false)]
     [InlineData("无效", "linux:1:2:a:b", false)]
-    public void FileIsReplaced_OnlyWhenItWasCreatedAtAnotherTime(string? before, string? now, bool replaced) =>
-        Assert.Equal(replaced, FileIdentity.IsReplaced(before, now));
+    public void CreationTime_IsComparedWithoutTheDeviceAndFileNumber(string? before, string? now, bool different) =>
+        Assert.Equal(different, FileIdentity.WasCreatedAtAnotherTime(before, now));
 
     [Theory]
     [InlineData("remounted")] // 网络盘重新挂载之后，设备号和文件编号都可能变，创建时间不变
+    [InlineData("copied to a new disk")] // 创建时间也变了，大小和修改时间不变。Samba 上播放过之后也是这样
+    [InlineData("edited")] // 大小和修改时间变了，创建时间不变
     [InlineData("no longer provided")]
     [InlineData("never provided")]
-    public async Task SameFileWithAnUnstableIdentity_IsImported(string kind)
+    public async Task SameFile_IsImportedEvenWhenItsIdentityChanged(string kind)
     {
         if (kind == "never provided") _storage.Alter = (_, found) => found with { Identity = null };
-        var draft = await StageAsync(Source("作品.mp3").FullPath, "作品", Page);
+        var path = Source("作品.mp3").FullPath;
+        var draft = await StageAsync(path, "作品", Page);
         Assert.Equal(kind == "never provided", draft.Source.FileKey == null);
-        _storage.Alter = (_, found) => found with
-        {
-            Identity = kind == "remounted" ? string.Join(':', found.Identity!.Split(':').Select((part, i) => i is 1 or 2 ? "7f" : part)) : null
-        };
+        if (kind == "edited") await File.WriteAllTextAsync(path, "改过标签");
+        else _storage.Alter = (_, found) => found with { Identity = kind is "remounted" or "copied to a new disk" ? Change(found.Identity!, created: kind != "remounted") : null };
         await Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
-        Assert.Equal([draft.Source.FullPath], await PathsAsync());
+        Assert.Equal([path], await PathsAsync());
+    }
+
+    // 换一个设备号和文件编号，created 为真时创建时间也换掉
+    private static string Change(string identity, bool created) =>
+        string.Join(':', identity.Split(':').Select((part, i) => i is 1 or 2 || created && i == 3 ? "7f" : part));
+
+    [Theory]
+    [InlineData(true)] // 目标换成了另一个文件
+    [InlineData(false)] // 目标没有变，链接重新建过
+    public async Task SourceThatIsALink_IsJudgedByWhatItPointsTo(bool replaced)
+    {
+        // 媒体文件夹里放的是链接，指向下载目录里的文件。链接自己的大小和修改时间说明不了什么。
+        var real = Path.Combine(Nas, "作品.mp3");
+        await File.WriteAllTextAsync(real, "A");
+        var link = File.CreateSymbolicLink(Path.Combine(Folder, "作品.mp3"), real).FullName;
+        var draft = await StageAsync(link, "作品", Page);
+        Assert.Equal(1, SourceContent.Read(link, isFolder: false).Size);
+        if (replaced)
+        {
+            File.Move(real, real + ".原来的");
+            await File.WriteAllTextAsync(real, "另一部作品");
+        }
+        else
+        {
+            File.Delete(link);
+            File.CreateSymbolicLink(link, real);
+        }
+        _storage.Alter = (_, found) => found with { Identity = Change(found.Identity!, created: true) };
+        Assert.Equal(!replaced, Assert.Single((await Batch.ApproveAsync([draft])).Items).Success);
+    }
+
+    [Fact]
+    public async Task FolderWithACoverAdded_IsStillTheSameWork()
+    {
+        // Samba 把文件夹的修改时间当作创建时间报出来，往里面放一张封面就变了。最大的那个文件没有变，还是原来的作品。
+        var album = Directory.CreateDirectory(Path.Combine(Folder, "专辑")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(album, "01.mp3"), "很长的一段音频");
+        var drafts = new[] { await StageAsync(album, "专辑", Page), await StageAsync(album + "2", "另一张", new("https://works.example/item/2")) };
+        await File.WriteAllTextAsync(Path.Combine(album, "cover.jpg"), "封面");
+        _storage.Alter = (_, found) => found with { Identity = Change(found.Identity!, created: true) };
+        await Use<FilesService>().RunAsync(s => s.CommitAsync(drafts[0]));
+        Assert.Equal([album], await PathsAsync());
+    }
+
+    [Fact]
+    public async Task ReplacedFile_CanBeAcceptedAfterReadingTheNotice()
+    {
+        var path = Source("作品.mp3").FullPath;
+        var draft = await StageAsync(path, "作品", Page);
+        File.Delete(path);
+        await File.WriteAllTextAsync(path, "换成了音质更好的一份");
+        _storage.Alter = (_, found) => found with { Identity = Change(found.Identity!, created: true) };
+
+        // 批量入库不会认定，点多少次都一样
+        for (var i = 0; i < 2; i++) Assert.False(Assert.Single((await Batch.ApproveAsync([draft])).Items).Success);
+        var review = new DraftReview(draft, Use<FilesService>(), Use<MediaService>(), Use<SourceService>());
+        Assert.Equal(("这个位置的文件在识别之后换过，没有入库。请核对还是不是这部作品。", "还是这部作品，入库"), (review.Error, review.ImportText));
+        Assert.False(await review.ImportAsync(_ => throw new InvalidOperationException("双击的第二下，还没有看过说明")));
+        await Task.Delay(1100);
+        Assert.True(await review.ImportAsync(d => Use<FilesService>().RunAsync(s => s.CommitAsync(d))));
+        Assert.Equal([path], await PathsAsync());
     }
 
     [Theory]

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services.Files;
@@ -17,6 +18,7 @@ public sealed class DraftReview
     private readonly ScopedOperation<SourceService> _sources;
     private LibraryConflict? _sameTitle;
     private int _check;
+    private long _noticedAt = Stopwatch.GetTimestamp(); // 什么时候说明文件换过的
 
     public DraftReview(MediaDraft draft, ScopedOperation<FilesService> files, ScopedOperation<MediaService> media,
         ScopedOperation<SourceService> sources)
@@ -26,6 +28,7 @@ public sealed class DraftReview
         Draft = draft;
         IsRefresh = draft.OriginalTitle != null;
         Title = draft.Preview.Title;
+        Error = draft.ReplacedNotice;
     }
 
     /// <summary>内容有变化，界面需要刷新。在发起操作的线程上触发。</summary>
@@ -49,6 +52,9 @@ public sealed class DraftReview
     public LibraryConflict? Conflict => _sameTitle != null && Title.Trim() == _sameTitle.Title ? _sameTitle : null;
     /// <summary>同名作品登记的位置现在的状态，检查出来之前为空。</summary>
     public SourceLocation? ConflictLocation { get; private set; }
+
+    /// <summary>确认按钮上的文字。文件在识别之后换过时写明点下去的意思，看过说明再点才算认定还是这部作品。</summary>
+    public string ImportText => IsRefresh ? "更新资料" : Draft.ReplacedNotice != null ? "还是这部作品，入库" : "入库";
 
     /// <summary>上一步没有成功的原因，可以直接展示。</summary>
     public string? Error { get; set; }
@@ -138,6 +144,8 @@ public sealed class DraftReview
     public async Task<bool> ImportAsync(Func<MediaDraft, Task> commit, CancellationToken ct = default)
     {
         if (!CanImport) return false;
+        // 双击“入库”时，第一下被拦住，按钮马上换成“还是这部作品，入库”，第二下就点在它上面。说明刚出来，不能算用户看过了。
+        if (Draft.ReplacedNotice != null && Stopwatch.GetElapsedTime(_noticedAt) < TimeSpan.FromSeconds(1)) return false;
         IsSaving = true;
         Error = null;
         Changed?.Invoke();
@@ -145,6 +153,7 @@ public sealed class DraftReview
         try
         {
             Work.Title = Title.Trim();
+            if (Draft.ReplacedNotice != null) Draft.AcceptFile();
             await commit(Draft);
             return true;
         }
@@ -152,6 +161,7 @@ public sealed class DraftReview
         {
             Work.Title = original;
             IsSaving = false;
+            if (ex is MediaConflictException { IsFileReplaced: true }) _noticedAt = Stopwatch.GetTimestamp();
             if (ex is not MediaConflictException) Log.Error(ex, "入库失败: {Path}", Draft.Source.FullPath);
             if (ex is MediaConflictException { Existing: not null }) await CheckTitleAsync(ct);
             // 同名作品的情况单独展示，这里不重复一遍。

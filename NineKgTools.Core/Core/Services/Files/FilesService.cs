@@ -163,6 +163,8 @@ public class FilesService
         var look = await LookAsync(path, filter: false, mustExist: false, cancellationToken);
         source = look.IsOutage || await DescribeAsync(source, look, cancellationToken) is not { } described
             ? throw new MediaConflictException($"不能手动添加：{StorageProbe.NoAnswer}。") : described;
+        // 资料是用户对着现在的文件填的，没有识别结果可以张冠李戴，入库时不用再核对是不是同一个文件。
+        source.FileKey = null;
         return new ManualAddTarget(source);
     }
 
@@ -210,7 +212,7 @@ public class FilesService
             (answered, found) = await _storage.DescribeAsync(source.FullPath, ct);
         }
         if (!answered) return null;
-        found!.FileKey = look.File?.Identity;
+        found!.FileKey = SeenFile.Describe(look.File?.Identity, found.Content);
         if (source.Id == 0)
         {
             found.Revision = source.Revision;
@@ -381,6 +383,11 @@ public class FilesService
             draft.ReportConflict(existing.MediaId);
             throw;
         }
+        catch (MediaConflictException ex) when (ex.IsFileReplaced)
+        {
+            draft.ReportReplaced(ex.Message);
+            throw;
+        }
         if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
         if (movedFrom != null) draft.AcceptMoved(saved, movedFrom);
         else draft.Accept(saved.Source, saved.Id);
@@ -391,9 +398,9 @@ public class FilesService
     {
         cancellationToken.ThrowIfCancellationRequested();
         // 没有经过识别的（例如手动填写的），以现在的文件为准。
-        var path = draft.Source.FullPath;
-        if (draft.Source.FileKey == null)
-            draft.Remember((await _storage.ReadAsync(path, () => _storage.Inspect(path), cancellationToken)).Value?.Identity);
+        if (draft.Source is { FileKey: null } unseen)
+            draft.Remember((await _storage.ListAsync(unseen.FullPath, () => _storage.Inspect(unseen.FullPath) is { State: PathState.Present } file
+                ? SeenFile.Describe(file.Identity, SourceContent.Read(unseen.FullPath, file.IsFolder)) : null, cancellationToken)).Value);
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var pending = scope.ServiceProvider.GetRequiredService<PendingIdentificationService>();
         var saved = await pending.SaveCandidateAsync(draft, cancellationToken);

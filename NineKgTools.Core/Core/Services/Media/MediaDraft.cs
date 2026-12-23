@@ -35,8 +35,15 @@ public sealed class MediaDraft
     /// <summary>用户知道和库里的那一部冲突之后又改了标题来入库，才是明确要另存一份。原样再点一次不算，之前就改过的也不算，那时他还不知道。</summary>
     internal bool IsSeparateFrom(int mediaId) => _told.TryGetValue(mediaId, out var title) && Preview.Title.Trim() != title;
 
-    /// <summary>记下这份草稿说的是哪个文件，之后发现换成了另一个就不能再用它入库。</summary>
+    /// <summary>记下这份草稿说的是哪个文件，之后发现换成了另一个就不能直接用它入库。</summary>
     internal void Remember(string? fileKey) => _source.FileKey = fileKey;
+
+    /// <summary>文件在识别之后换过，因此没有入库时的说明。用户核对之后可以认定还是这部作品。</summary>
+    internal string? ReplacedNotice { get; private set; }
+    internal void ReportReplaced(string notice) => ReplacedNotice = notice;
+
+    /// <summary>用户看过说明，确认现在的文件还是这部作品。</summary>
+    internal void AcceptFile() => (ReplacedNotice, _source.FileKey) = (null, null);
 
     public string? OriginalTitle => _source.Revision?.Title;
     public string? SuggestedTitle { get; private set; }
