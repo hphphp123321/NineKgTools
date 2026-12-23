@@ -63,7 +63,7 @@ public partial class MainWindowViewModel : ObservableObject
         {
             var info = await _update.CheckAsync();
             _preferences.LastUpdateCheck = DateTime.UtcNow;
-            _preferences.RequestSave();
+            _preferences.RequestSave(isChoice: false);
             if (info?.TargetFullRelease is { } rel)
             {
                 _pendingUpdate = info;

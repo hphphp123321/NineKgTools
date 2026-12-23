@@ -15,24 +15,29 @@ public sealed class DesktopShutdown
     /// <summary>退出前先问的问题，返回 false 时留在应用里。</summary>
     internal Func<Task<bool>> ConfirmExit { get; set; } = () => Task.FromResult(true);
 
-    /// <summary>决定退出之后、真正退出之前要写完的。</summary>
-    internal Func<Task> BeforeExit { get; set; } = () => Task.CompletedTask;
+    /// <summary>决定退出之后、真正退出之前要写好的设置。返回 false 时是用户改的没能写进去。</summary>
+    internal Func<Task<bool>> BeforeExit { get; set; } = () => Task.FromResult(true);
+
+    /// <summary>设置还是写不进去，问用户要不要放弃它们、照样退出。返回 false 时留在应用里。</summary>
+    internal Func<Task<bool>> ConfirmLosingSettings { get; set; } = () => Task.FromResult(false);
 
     internal void Attach(IClassicDesktopStyleApplicationLifetime lifetime)
     {
         _lifetime = lifetime;
         lifetime.ShutdownRequested += (_, e) =>
         {
-            if (e.Cancel) return;
-            if (_saving == 0)
-            {
-                // 注销、关机或者 macOS 的退出菜单，不用拖住它，只把刚改过的写完
-                Task.Run(BeforeExit).Wait(TimeSpan.FromSeconds(2));
-                return;
-            }
+            if (e.Cancel || _saving == 0 && TryWriteSettings()) return;
             e.Cancel = true;
             RequestExit();
         };
+    }
+
+    /// <summary>注销、关机或者 macOS 的退出菜单，不用拖住它，只把刚改过的写完。存储没有答复的不等。</summary>
+    /// <returns>false 表示写不进去，要先问用户。</returns>
+    private bool TryWriteSettings()
+    {
+        var write = Task.Run(BeforeExit);
+        return !write.Wait(TimeSpan.FromSeconds(2)) || write.Result;
     }
 
     public async void RequestExit()
@@ -43,7 +48,7 @@ public sealed class DesktopShutdown
     }
 
     /// <summary>
-    /// 先等正在进行的写入，再问没保存的修改，然后执行 <paramref name="exit"/>。所有退出都经过这里，包括安装更新之后的重启。
+    /// 先等正在进行的写入，再问没保存的修改，写好剩下的设置，然后执行 <paramref name="exit"/>。所有退出都经过这里，包括安装更新之后的重启。
     /// 作品写好之后还要更新搜索索引，可能要等几十秒，窗口这时照常可用。所以等完了再问，期间接着改的、又保存的才都不会丢。
     /// </summary>
     /// <returns>是否已经退出。用户选择留下、写入没有成功，或者已经有一次退出在进行时为 false。</returns>
@@ -56,8 +61,7 @@ public sealed class DesktopShutdown
         {
             while (true)
             {
-                if (!await WaitForSavesAsync() || !await ConfirmExit()) return false;
-                await BeforeExit();
+                if (!await WaitForSavesAsync() || !await ConfirmExit() || !await BeforeExit() && !await ConfirmLosingSettings()) return false;
                 // 脱离 Closing / ShutdownRequested 的调用栈，先让保存命令处理返回结果。这时又开始了一次保存的话，重新来过。
                 if (await Dispatcher.UIThread.InvokeAsync(TryExit, DispatcherPriority.Background)) return true;
             }

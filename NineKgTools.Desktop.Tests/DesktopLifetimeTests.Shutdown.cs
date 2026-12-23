@@ -7,8 +7,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Pages;
+using NineKgTools.Desktop.Views.Pages;
 using Xunit;
 
 namespace NineKgTools.Desktop.Tests;
@@ -90,9 +92,9 @@ public partial class DesktopLifetimeTests
             var store = root.GetRequiredService<ConfigStore>();
             Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
             await store.SaveAsync(ct);
-            var preferences = DesktopPreferences.Load(folder);
+            var preferences = root.GetRequiredService<DesktopPreferences>();
             var shutdown = root.GetRequiredService<DesktopShutdown>();
-            shutdown.BeforeExit = preferences.FlushAsync;
+            shutdown.BeforeExit = root.GetRequiredService<AutoSave>().FlushAsync;
             var (file, expected) = (store.ConfigPath, "retry_count: 9");
             if (kind == "settings")
             {
@@ -114,21 +116,186 @@ public partial class DesktopLifetimeTests
             Assert.Contains(expected, atExit);
         });
 
-    [Fact]
-    public Task PreferenceChangedRightBeforeTheSystemAsksToExit_IsWritten() =>
-        RunDesktopAsync((_, folder, _) =>
+    /// <summary>写不进去时不能就这么退出：用户还没有看到说明，下次启动又变回原来的。</summary>
+    [Theory]
+    [InlineData("settings", "at exit")]
+    [InlineData("websites", "at exit")]
+    [InlineData("preferences", "at exit")]
+    [InlineData("settings", "earlier")] // 早就没有写成，过了一会儿才退出
+    [InlineData("preferences", "earlier")]
+    [InlineData("settings", "given up")] // 用户决定放弃
+    [InlineData("preferences", "given up")]
+    public Task SettingThatCannotBeWritten_KeepsTheAppOpenUntilItIsWrittenOrGivenUp(string kind, string when) =>
+        RunDesktopAsync(async (root, folder, ct) =>
         {
-            var preferences = DesktopPreferences.Load(folder);
-            var shutdown = new DesktopShutdown { BeforeExit = preferences.FlushAsync };
-            var lifetime = DispatchProxy.Create<IClassicDesktopStyleApplicationLifetime, LifetimeStub>();
-            shutdown.Attach(lifetime);
-            preferences.SetUseGlassBackground(true);
-            var request = new ShutdownRequestedEventArgs();
-            ((LifetimeStub)(object)lifetime).Requested!(lifetime, request);
-            Assert.False(request.Cancel); // 没有别的在保存，不拖住注销和关机
-            Assert.Contains("\"UseGlassBackground\": true", File.ReadAllText(Path.Combine(folder, "desktop-preferences.json")));
-            return Task.CompletedTask;
+            var store = root.GetRequiredService<ConfigStore>();
+            Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
+            await store.SaveAsync(ct);
+            var (shutdown, autoSave) = (root.GetRequiredService<DesktopShutdown>(), root.GetRequiredService<AutoSave>());
+            var preferences = root.GetRequiredService<DesktopPreferences>();
+            shutdown.BeforeExit = autoSave.FlushAsync;
+            var (file, expected) = (store.ConfigPath, kind == "settings" ? "retry_count: 9" : "虚构的密钥");
+            if (kind == "preferences")
+            {
+                (file, expected) = (Path.Combine(folder, "desktop-preferences.json"), "\"UseGlassBackground\": true");
+                Directory.CreateDirectory(file); // 测试可能以 root 运行，只读拦不住它
+                preferences.RequestSave(isChoice: false); // 只有窗口的位置没有写进去的话，不用问
+                Assert.True(await shutdown.ExitAsync(() => { }).WaitAsync(ct));
+            }
+            else File.SetAttributes(file, FileAttributes.ReadOnly);
+
+            Assert.Null(autoSave.Problem);
+            if (kind == "settings") root.GetRequiredService<SettingsViewModel>().RetryCount = 9;
+            else if (kind == "websites") root.GetRequiredService<WebsitesViewModel>().BangumiApiKey = expected;
+            else preferences.SetUseGlassBackground(true);
+            if (when == "earlier") await WaitUntilAsync(() => autoSave.Problem != null, ct);
+
+            var (exits, asked) = (0, 0);
+            if (when != "at exit") shutdown.ConfirmLosingSettings = () =>
+            {
+                asked++;
+                return Task.FromResult(when == "given up");
+            };
+            Assert.Equal(when == "given up", await shutdown.ExitAsync(() => exits++).WaitAsync(ct));
+            Assert.Equal((when == "given up" ? 1 : 0, when == "at exit" ? 0 : 1), (exits, asked));
+            if (when == "given up") return;
+            await WaitUntilAsync(() => autoSave.Problem != null, ct);
+
+            // 修好之后直接退出，先写好再走
+            if (kind == "preferences") Directory.Delete(file);
+            else File.SetAttributes(file, FileAttributes.Normal);
+            var atExit = "";
+            Assert.True(await shutdown.ExitAsync(() => atExit = File.ReadAllText(file)).WaitAsync(ct));
+            Assert.Contains(expected, atExit);
+            await WaitUntilAsync(() => autoSave.Problem == null, ct);
         });
+
+    /// <summary>说明旁边可以再保存一次，离开页面再回来还在。系统要求退出时，也要先问还没有写进去的设置。</summary>
+    [Theory]
+    [InlineData("settings")]
+    [InlineData("websites")]
+    [InlineData("theme")] // 界面偏好在另一个文件里
+    public Task SettingThatCouldNotBeWritten_CanBeSavedAgainOnThePage(string kind) =>
+        RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var store = root.GetRequiredService<ConfigStore>();
+            Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
+            await store.SaveAsync(ct);
+            var file = kind == "theme" ? Path.Combine(folder, "desktop-preferences.json") : store.ConfigPath;
+            if (kind == "theme") Directory.CreateDirectory(file);
+            else File.SetAttributes(file, FileAttributes.ReadOnly);
+            var windows = new List<Window>();
+            Button Open()
+            {
+                Control view = kind == "websites" ? new WebsitesPage { DataContext = root.GetRequiredService<WebsitesViewModel>() } : new SettingsPage { DataContext = root.GetRequiredService<SettingsViewModel>() };
+                windows.Add(new Window { Width = 1140, Height = 780, Content = view });
+                windows[^1].Show();
+                return windows[^1].GetVisualDescendants().OfType<Button>().Single(b => b.Content as string == "再保存一次");
+            }
+            try
+            {
+                var again = Open();
+                var page = ((Control)windows[0].Content!).DataContext;
+                Assert.False(again.IsEffectivelyVisible);
+                if (page is WebsitesViewModel websites) websites.BangumiPreferChineseTitle ^= true;
+                else if (kind == "theme") ((SettingsViewModel)page!).SelectThemeCommand.Execute("Dark");
+                else ((SettingsViewModel)page!).RetryCount = 9;
+                await WaitUntilAsync(() => again.IsEffectivelyVisible, ct);
+                var problem = kind == "theme" ? "没有保存：没能写进数据目录，请检查它能否写入，再试一次" : "没有保存：没能写进配置文件，请检查配置目录能否写入，再试一次";
+                Assert.Contains(problem, TextsIn(windows[0]));
+
+                var asked = new TaskCompletionSource();
+                Assert.True(AskToExit(root, () => asked.SetResult()));
+                await asked.Task.WaitAsync(ct);
+
+                // 每次打开都是新的页面，改过的值却还是没有写进去的那个
+                again = Open();
+                await WaitUntilAsync(() => again.IsEffectivelyVisible, ct);
+                Assert.Contains(problem, TextsIn(windows[1]));
+                if (kind == "theme") Directory.Delete(file);
+                else File.SetAttributes(file, FileAttributes.Normal);
+                again.Command!.Execute(null);
+                await WaitUntilAsync(() => !again.IsEffectivelyVisible, ct);
+                Assert.Contains(TextsIn(windows[1]), text => text.StartsWith("已保存"));
+                Assert.DoesNotContain(problem, TextsIn(windows[0]));
+                Assert.Contains(kind switch
+                {
+                    "websites" => "prefer_chinese_title: " + store.Current.Website.Bangumi.PreferChineseTitle.ToString().ToLowerInvariant(),
+                    "theme" => "\"Theme\": \"Dark\"",
+                    _ => "retry_count: 9"
+                }, File.ReadAllText(file));
+            }
+            finally { windows.ForEach(window => window.Close()); }
+        });
+
+    /// <summary>修好之后加了一个监视文件夹，没有写成的设置也一起写进去了。不能还说没有保存，也不能拦着注销和关机。</summary>
+    [Fact]
+    public Task SettingWrittenLaterInAnotherWay_IsNoLongerAProblem() =>
+        RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var (store, autoSave) = (root.GetRequiredService<ConfigStore>(), root.GetRequiredService<AutoSave>());
+            Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
+            await store.SaveAsync(ct);
+            File.SetAttributes(store.ConfigPath, FileAttributes.ReadOnly);
+            root.GetRequiredService<SettingsViewModel>().RetryCount = 9;
+            await WaitUntilAsync(() => autoSave.Problem != null, ct);
+            File.SetAttributes(store.ConfigPath, FileAttributes.Normal);
+            await root.GetRequiredService<WatchFolderService>().AddAsync(folder, ct);
+            Assert.Contains("retry_count: 9", File.ReadAllText(store.ConfigPath));
+            await WaitUntilAsync(() => autoSave.Problem == null, ct);
+            Assert.False(AskToExit(root, () => Assert.Fail("都写好了，没有什么要问的")));
+        });
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // 写不进去的话，主题、关闭窗口时怎么做，下次启动又变回原来的，不能不说一声
+    public Task PreferenceChangedRightBeforeTheSystemAsksToExit_IsWrittenOrAskedAbout(bool writable) =>
+        RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var file = Path.Combine(folder, "desktop-preferences.json");
+            if (!writable) Directory.CreateDirectory(file);
+            root.GetRequiredService<SettingsViewModel>().SelectThemeCommand.Execute("Dark");
+            var asked = new TaskCompletionSource();
+            Assert.Equal(!writable, AskToExit(root, () => asked.SetResult())); // 没有别的在保存，不拖住注销和关机
+            if (writable) Assert.Contains("\"Theme\": \"Dark\"", File.ReadAllText(file));
+            else await asked.Task.WaitAsync(ct);
+        });
+
+    [Fact]
+    public Task RerunningTheWizardThatCannotBeRemembered_SaysSo() =>
+        RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var file = Path.Combine(folder, "desktop-preferences.json");
+            Directory.CreateDirectory(file);
+            var page = root.GetRequiredService<SettingsViewModel>();
+            await page.RerunOnboardingCommand.ExecuteAsync(null);
+            Assert.Equal("没有重置：没能写进数据目录，请检查它能否写入，再试一次", page.UpdateCheckStatus);
+            var asked = new TaskCompletionSource();
+            Assert.True(AskToExit(root, () => asked.SetResult()));
+            await asked.Task.WaitAsync(ct);
+            Directory.Delete(file);
+            await page.RerunOnboardingCommand.ExecuteAsync(null);
+            Assert.Equal("已重置 · 下次启动重新引导", page.UpdateCheckStatus);
+        });
+
+    /// <summary>注销、关机或者 macOS 的退出菜单。用户选择留在应用里。</summary>
+    /// <param name="asked">设置写不进去，问用户的时候执行。</param>
+    /// <returns>是不是拦了下来。</returns>
+    private static bool AskToExit(IServiceProvider root, Action asked)
+    {
+        var shutdown = root.GetRequiredService<DesktopShutdown>();
+        shutdown.BeforeExit = root.GetRequiredService<AutoSave>().FlushAsync;
+        shutdown.ConfirmLosingSettings = () =>
+        {
+            asked();
+            return Task.FromResult(false);
+        };
+        var lifetime = DispatchProxy.Create<IClassicDesktopStyleApplicationLifetime, LifetimeStub>();
+        shutdown.Attach(lifetime);
+        var request = new ShutdownRequestedEventArgs();
+        ((LifetimeStub)(object)lifetime).Requested!(lifetime, request);
+        return request.Cancel;
+    }
 
     /// <summary>只记下谁在等退出的通知。</summary>
     public class LifetimeStub : DispatchProxy

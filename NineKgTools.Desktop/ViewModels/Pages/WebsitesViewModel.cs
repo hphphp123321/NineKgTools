@@ -19,11 +19,9 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 /// </summary>
 public partial class WebsitesViewModel : PageViewModelBase
 {
-    private readonly ConfigStore _store;
     private readonly Config _config;
     public IReadOnlyList<WebsiteCardViewModel> Sites { get; }
     private bool _suppressSave;
-    private readonly DelayedSave _delayedSave;
 
     public override string Title => "网站";
 
@@ -76,15 +74,17 @@ public partial class WebsitesViewModel : PageViewModelBase
     [ObservableProperty]
     private string? _saveStatusText;
 
+    /// <summary>有改动没能写进去时的说明在这里。</summary>
+    public AutoSave AutoSave { get; }
+
     // ========== 网站优先级（6 行全开版，与 Web 对齐） ==========
 
     /// <summary>6 行分类（视频/音频/游戏/图片/文字/未知）。每行独立持 Chips 集合，CollectionChanged 自动回写 Config + 防抖保存。</summary>
     public IReadOnlyList<PriorityRowViewModel> PriorityRows { get; }
 
-    public WebsitesViewModel(ConfigStore store, ScopedOperation<WebsiteService> websiteService, DesktopShutdown shutdown)
+    public WebsitesViewModel(ConfigStore store, ScopedOperation<WebsiteService> websiteService, AutoSave autoSave)
     {
-        _delayedSave = new DelayedSave(shutdown, SaveConfigAsync);
-        _store = store;
+        AutoSave = autoSave;
         _config = store.Current;
         var catalog = websiteService.Run(service => service.Catalog);
         Sites = catalog.Sites.Select(site => new WebsiteCardViewModel(site, _config.Website, DebouncedSave)).ToList();
@@ -184,21 +184,10 @@ public partial class WebsitesViewModel : PageViewModelBase
         DebouncedSave();
     }
 
-    private void DebouncedSave() => _delayedSave.Request();
+    private void DebouncedSave() => AutoSave.Request(text => SaveStatusText = text);
 
-    private async Task SaveConfigAsync()
-    {
-        try
-        {
-            await _store.SaveAsync();
-            SaveStatusText = $"已保存 · {DateTime.Now:HH:mm:ss}";
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Websites 保存失败");
-            SaveStatusText = "保存失败";
-        }
-    }
+    [RelayCommand]
+    private Task SaveAgainAsync() => AutoSave.SaveAgainAsync(text => SaveStatusText = text);
 
     [RelayCommand]
     private void OpenBangumiApiKeyPage()

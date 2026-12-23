@@ -1,5 +1,6 @@
 using Avalonia.Controls;
 using Microsoft.Extensions.DependencyInjection;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Desktop.ViewModels.Pages;
 using NineKgTools.Desktop.Views.Dialogs;
 using NineKgTools.Desktop.Views.Windows;
@@ -69,10 +70,25 @@ public sealed class WindowManager
         var titles = windows.Select(w => w.UnsavedChanges!).Concat(pages).Distinct().ToArray();
         if (titles.Length == 0) return true;
         var owner = windows.FirstOrDefault() ?? main;
-        owner.Show();
-        if (owner.WindowState == Avalonia.Controls.WindowState.Minimized) owner.WindowState = Avalonia.Controls.WindowState.Normal;
-        owner.Activate();
+        Present(owner);
         return await UnsavedChangesDialog.ConfirmAsync(owner, titles);
+    }
+
+    /// <summary>设置写不进去时，问用户还要不要退出。</summary>
+    /// <param name="problem">什么没能写进去，见 <see cref="AutoSave.FindProblem"/>。</param>
+    internal static Task<bool> ConfirmLosingSettingsAsync(Window main, string? problem)
+    {
+        Present(main);
+        return NineKgConfirmDialog.ShowAsync(main, "设置没有保存", $"{problem ?? ConfigStore.NotSaved}。现在退出的话，刚才改的设置会丢失。",
+            DialogIntent.Destructive, confirmText: "放弃修改，退出", cancelText: "留在应用里", defaultToCancel: true);
+    }
+
+    // 可能最小化了，或者藏在托盘里
+    private static void Present(Window window)
+    {
+        window.Show();
+        if (window.WindowState == Avalonia.Controls.WindowState.Minimized) window.WindowState = Avalonia.Controls.WindowState.Normal;
+        window.Activate();
     }
 
     /// <summary>主窗关闭时调用，清理所有子窗</summary>

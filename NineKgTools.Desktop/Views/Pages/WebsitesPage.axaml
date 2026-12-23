@@ -194,10 +194,15 @@
                 <TextBlock Text="管理识别源和分类优先级 · 修改自动保存"
                            Opacity="0.7" FontSize="13" />
             </StackPanel>
-            <TextBlock Grid.Column="1"
-                       Text="{Binding SaveStatusText}"
-                       Opacity="0.6" FontSize="12"
-                       VerticalAlignment="Center" />
+            <StackPanel Grid.Column="1" Spacing="4" MaxWidth="280" VerticalAlignment="Center">
+                <TextBlock Text="{Binding SaveStatusText}"
+                           IsVisible="{Binding SaveStatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                           Opacity="0.6" FontSize="12" TextWrapping="Wrap" />
+                <StackPanel Spacing="4" IsVisible="{Binding AutoSave.Problem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                    <TextBlock Text="{Binding AutoSave.Problem}" Opacity="0.6" FontSize="12" TextWrapping="Wrap" />
+                    <Button Content="再保存一次" Command="{Binding SaveAgainCommand}" FontSize="12" HorizontalAlignment="Right" />
+                </StackPanel>
+            </StackPanel>
         </Grid>
 
         <!-- 主滚动区 -->
