@@ -267,16 +267,18 @@ public class UnsavedChangesTests : WebTest
             () => sites.ClickAsync("button", "保存网站配置"));
     }
 
-    /// <summary>一个改好内容、可以保存的页面，以及内容有没有写进数据库或配置文件。</summary>
-    private sealed record Editor(IRenderedComponent<IComponent> Page, string Button, Func<Task> Change, Func<Task<bool>> IsStored)
+    /// <summary>一个可以修改、保存的页面，以及现在写在数据库或配置文件里的内容。</summary>
+    private sealed record Editor(IRenderedComponent<IComponent> Page, string Button, Func<string, Task> FillAsync, Func<Task<string?>> ReadAsync, string First, string Second)
     {
         /// <summary>从点保存之前开始停住写入，返回结束它的方法，参数是有没有成功。</summary>
         public required Func<Task<Action<bool>>> Hold { get; init; }
+
+        public Task Change() => FillAsync(First);
+        public async Task<bool> IsStored() => await ReadAsync() == First;
     }
 
     private async Task<Editor> OpenAsync(string kind)
     {
-        const string text = "新的内容";
         Task<Action<bool>> HoldDatabaseAsync()
         {
             _save.Arm();
@@ -287,12 +289,12 @@ public class UnsavedChangesTests : WebTest
             });
         }
         Task<MediaDbContext> DbAsync() => Services.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync();
-        Editor InDatabase<T>(IRenderedComponent<T> page, string button, Action<IRenderedComponent<T>> change, Func<MediaDbContext, IQueryable<string?>> read)
-            where T : IComponent => new((IRenderedComponent<IComponent>)page, button, () => page.InvokeAsync(() => change(page)), async () =>
+        Editor InDatabase<T>(IRenderedComponent<T> page, string button, Action<IRenderedComponent<T>, string> fill, Func<MediaDbContext, IQueryable<string?>> read)
+            where T : IComponent => new((IRenderedComponent<IComponent>)page, button, text => page.InvokeAsync(() => fill(page, text)), async () =>
             {
                 await using var db = await DbAsync();
-                return await read(db).SingleAsync() == text;
-            })
+                return await read(db).SingleAsync();
+            }, "新的内容", "后来又改的内容")
             { Hold = HoldDatabaseAsync };
 
         // 占住配置的写入。没有成功用只读的配置文件模拟。
@@ -306,9 +308,9 @@ public class UnsavedChangesTests : WebTest
                 writer.Release();
             };
         }
-        Editor InConfig<T>(IRenderedComponent<T> page, string button, Func<Task> change, Func<Config, bool> isChanged) where T : IComponent =>
-            new((IRenderedComponent<IComponent>)page, button, change,
-                async () => isChanged((await ConfigStore.OpenAsync(Path.GetDirectoryName(Settings.ConfigPath)!)).Current))
+        Editor InConfig<T>(IRenderedComponent<T> page, string button, Func<string, Task> fill, Func<Config, string?> read, string first, string second) where T : IComponent =>
+            new((IRenderedComponent<IComponent>)page, button, fill,
+                async () => read((await ConfigStore.OpenAsync(Path.GetDirectoryName(Settings.ConfigPath)!)).Current), first, second)
             { Hold = HoldConfigAsync };
 
         await using (var db = await DbAsync())
@@ -323,36 +325,38 @@ public class UnsavedChangesTests : WebTest
             switch (kind)
             {
                 case "作品":
-                    return InDatabase(await EditMediaAsync(), "保存", page => page.Find($"#{page.FindAll("label").Single(l => l.TextContent.Trim() == "标题").GetAttribute("for")}").Change(text),
+                    return InDatabase(await EditMediaAsync(), "保存", (page, text) => page.Find($"#{page.FindAll("label").Single(l => l.TextContent.Trim() == "标题").GetAttribute("for")}").Change(text),
                         saved => saved.Medias.Where(m => m.Id == 1).Select(m => m.Title));
                 case "人物":
                     var people = Render<CreatorPage>(p => p.Add(x => x.Id, person.Id));
                     people.WaitForElement(".creator-description-card textarea");
-                    return InDatabase(people, "保存修改", page => page.Find(".creator-description-card textarea").Input(text),
+                    return InDatabase(people, "保存修改", (page, text) => page.Find(".creator-description-card textarea").Input(text),
                         saved => saved.Creators.Where(c => c.Id == person.Id).Select(c => c.Description));
                 case "社团":
                     var circles = Render<CirclePage>(p => p.Add(x => x.Id, group.Id));
                     circles.WaitForElement(".circle-description-card textarea");
-                    return InDatabase(circles, "保存修改", page => page.Find(".circle-description-card textarea").Input(text),
+                    return InDatabase(circles, "保存修改", (page, text) => page.Find(".circle-description-card textarea").Input(text),
                         saved => saved.Circles.Where(c => c.Id == group.Id).Select(c => c.Description));
                 case "标签":
                     var tags = Render<TagPage>(p => p.Add(x => x.TagId, label.Id));
                     tags.WaitForElement("label");
                     return InDatabase(tags, "保存修改",
-                        page => page.Find($"#{page.FindAll("label").Single(l => l.TextContent.Trim() == "标签描述").GetAttribute("for")}").Input(text),
+                        (page, text) => page.Find($"#{page.FindAll("label").Single(l => l.TextContent.Trim() == "标签描述").GetAttribute("for")}").Input(text),
                         saved => saved.Tags.Where(t => t.Id == label.Id).Select(t => t.Description));
                 case "站点管理":
                     var sites = Render<WebsitePage>();
-                    return InConfig(sites, "保存网站配置", () => sites.InvokeAsync(() => sites.FindAll(".website-card input[type=checkbox]").First().Change(true)),
-                        config => config.Website is { DLsite.Enable: true } or { Bangumi.Enable: true } or { Steam.Enable: true });
+                    return InConfig(sites, "保存网站配置", async count =>
+                        {
+                            for (var i = 0; i < int.Parse(count); i++) await sites.InvokeAsync(() => sites.FindAll(".website-card input[type=checkbox]")[i].Change(true));
+                        }, config => new[] { config.Website.DLsite.Enable, config.Website.Bangumi.Enable, config.Website.Steam.Enable }.Count(enabled => enabled).ToString(), "1", "2"); // 启用了几个站点
                 case "定时任务":
                     var tasks = Render<ScheduledTasksPage>();
-                    return InConfig(tasks, "保存配置", () => FillAsync(tasks, "Cron 表达式", "0 5 * * *"),
-                        config => config.Tasks.ScheduledTasks.Single().CronExpression == "0 5 * * *");
+                    return InConfig(tasks, "保存配置", text => FillAsync(tasks, "Cron 表达式", text),
+                        config => config.Tasks.ScheduledTasks.Single().CronExpression, "0 5 * * *", "0 6 * * *");
                 default:
                     var settings = Render<SettingsPage>();
-                    return InConfig(settings, kind, () => FillAsync(settings, "代理服务器地址", "http://127.0.0.1:7890"),
-                        config => config.App.Proxy.ProxyAddr == "http://127.0.0.1:7890");
+                    return InConfig(settings, kind, text => FillAsync(settings, "代理服务器地址", text),
+                        config => config.App.Proxy.ProxyAddr, "http://127.0.0.1:7890", "http://127.0.0.1:7891");
             }
         }
     }
@@ -408,6 +412,71 @@ public class UnsavedChangesTests : WebTest
         await BrowserPromptAsync(false);
         Assert.True(await editor.IsStored());
         await LeavesQuietlyAsync("/elsewhere");
+    }
+
+    /// <summary>保存要等一会儿才轮到，这期间又改了。写进去的是点保存时的内容，后来改的没有检查过，还算没有保存，放弃之后也不会留下。</summary>
+    [Theory]
+    [InlineData("作品")]
+    [InlineData("人物")]
+    [InlineData("社团")]
+    [InlineData("标签")]
+    [InlineData("站点管理")]
+    [InlineData("定时任务")]
+    [InlineData("保存应用设置")]
+    [InlineData("保存全部")]
+    public async Task ChangedWhileTheSaveIsWaiting_IsNotWrittenWithIt(string kind)
+    {
+        var editor = await OpenAsync(kind);
+        await editor.FillAsync(editor.First);
+        var finish = await editor.Hold();
+        await editor.Page.ClickAsync("button", editor.Button);
+        await editor.FillAsync(editor.Second);
+        finish(true);
+        for (var i = 0; i < 100 && await editor.ReadAsync() is var stored && stored != editor.First && stored != editor.Second; i++) await Task.Delay(50);
+        Assert.Equal(editor.First, await editor.ReadAsync());
+        await AsksAsync();
+
+        await GoAsync("/elsewhere");
+        Dialogs.WaitForElement(".mud-dialog");
+        await Dialogs.ClickAsync("button", "不保存，离开");
+        await EventuallyAsync(() => Location == "/elsewhere");
+        await Settings.SaveAsync(); // 别的页面又保存了一次
+        Assert.Equal(editor.First, await editor.ReadAsync());
+    }
+
+    /// <summary>点了保存，还没有写进去就点重置。要等有了结果再读，不然页面上是写进去之前的，实际生效的却是点保存时的那份，离开时也不会问。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ResettingWhileTheSaveIsWaiting_ShowsWhatIsInEffect(bool succeeds)
+    {
+        var editor = await OpenAsync("保存全部");
+        await editor.Change();
+        var finish = await editor.Hold();
+        await editor.Page.ClickAsync("button", editor.Button);
+        await editor.Page.ClickAsync("button", "重置全部");
+        finish(succeeds);
+        editor.Page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "所有配置已重置"));
+        var field = editor.Page.Find($"#{editor.Page.FindAll("label").Single(l => l.TextContent.Trim() == "代理服务器地址").GetAttribute("for")}");
+        Assert.Equal((succeeds, succeeds ? editor.First : ""), (await editor.IsStored(), field.GetAttribute("value") ?? ""));
+        await LeavesQuietlyAsync();
+        File.SetAttributes(Settings.ConfigPath, FileAttributes.Normal);
+    }
+
+    /// <summary>定时任务在另一个页面维护。设置页打开之后、轮到写之前改过的，不能被它盖掉。</summary>
+    [Fact]
+    public async Task SavingAllSettings_KeepsTheScheduleThatIsWrittenJustBefore()
+    {
+        var schedule = await OpenAsync("定时任务");
+        var settings = Render<SettingsPage>();
+        await FillAsync(settings, "代理服务器地址", "http://127.0.0.1:7890");
+        await schedule.Change();
+        var finish = await schedule.Hold();
+        await schedule.Page.ClickAsync("button", schedule.Button);
+        await settings.ClickAsync("button", "保存全部");
+        finish(true);
+        settings.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "所有配置保存成功"));
+        Assert.Equal((schedule.First, "http://127.0.0.1:7890"), (await schedule.ReadAsync(), Settings.Current.App.Proxy.ProxyAddr));
     }
 
     [Fact]

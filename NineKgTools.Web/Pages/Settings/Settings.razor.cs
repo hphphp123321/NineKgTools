@@ -193,12 +193,14 @@ public partial class Settings : ComponentBase
     /// <summary>
     /// 重置全部配置
     /// </summary>
-    private void _resetAllConfig()
+    private async Task _resetAllConfig()
     {
         Log.Debug("开始重置全部配置项");
 
         try
         {
+            // 正在写的先等它有结果。现在就读的话，读到的是写进去之前的，页面上和实际生效的就不一样了
+            while (_saved.Values.Select(saved => saved.Saving).OfType<Task>().ToArray() is { Length: > 0 } saving) await Task.WhenAll(saving);
             ReadConfig();
             Snackbar.Add("所有配置已重置", Severity.Info);
         }
@@ -247,35 +249,49 @@ public partial class Settings : ComponentBase
     }
 
     /// <summary>把这几页写进配置文件。写不进去时配置恢复原样，填写的还在页面上：用户放弃之后，别的页面保存时才不会把它们带进去。</summary>
-    private Task WriteAsync(params string[] tabs) => SavedContent.SaveAsync([.. tabs.Select(tab => (_saved[tab], GetContent(tab)))],
-        () => SettingsStore.UpdateAsync(config =>
+    private Task WriteAsync(params string[] tabs)
+    {
+        // 点下去的时候就取好要写的。等别处写完可能要一会儿，这期间又改的没有检查过，也还算没有保存，不能跟着写进去
+        var changes = tabs.Select(Capture).ToArray();
+        return SavedContent.SaveAsync([.. tabs.Select(tab => (_saved[tab], GetContent(tab)))], () => SettingsStore.UpdateAsync(config =>
         {
-            var undo = tabs.Select(tab => Apply(config, tab)).ToArray();
+            var undo = changes.Select(apply => apply(config)).ToArray();
             return () => Array.ForEach(undo, action => action());
         }));
+    }
 
-    /// <returns>换回原来的。</returns>
-    private Action Apply(Config config, string tab)
+    /// <summary>取出这一页现在的内容。</summary>
+    /// <returns>写进配置，结果是换回原来的。</returns>
+    private Func<Config, Action> Capture(string tab)
     {
-        return tab switch
+        switch (tab)
         {
-            "app" => Swap(config.App, _appConfig.Copy(), value => config.App = value),
-            "log" => Swap(config.Log, LogForSave(), value => config.Log = value),
-            "ai" => Swap(config.Ai, _aiConfig.Copy(), value => config.Ai = value),
-            "files" => Swap(config.Files, FilesForSave(), value => config.Files = value),
-            // 定时任务配置已移至定时任务页面，这里只保存缓存清理等配置
-            "tasks" => Swap(config.Tasks, TasksForSave(), value => config.Tasks = value),
-            "tag_matching" => Swap(config.TagMatching, _tagMatchingConfig.Copy(), value => config.TagMatching = value),
-            "search" => Swap(config.Search, _searchConfig.Copy(), value => config.Search = value),
-            "identification" => Swap(config.Identification, _identificationConfig.Copy(), value => config.Identification = value),
-            _ => throw new ArgumentException($"未知的配置标签页: {tab}")
-        };
-
-        static Action Swap<T>(T before, T now, Action<T> set)
-        {
-            set(now);
-            return () => set(before);
+            case "app": return Set(_appConfig.Copy(), config => config.App, (config, value) => config.App = value);
+            case "log": return Set(LogForSave(), config => config.Log, (config, value) => config.Log = value);
+            case "ai": return Set(_aiConfig.Copy(), config => config.Ai, (config, value) => config.Ai = value);
+            case "files": return Set(FilesForSave(), config => config.Files, (config, value) => config.Files = value);
+            case "tasks":
+                // 定时任务列表在“定时任务”页面维护。这里的副本是打开设置页时读到的，写的时候换成那时最新的
+                var set = Set(_tasksConfig.Copy(), config => config.Tasks, (config, value) => config.Tasks = value);
+                return config =>
+                {
+                    var scheduled = config.Tasks.ScheduledTasks;
+                    var undo = set(config);
+                    config.Tasks.ScheduledTasks = scheduled;
+                    return undo;
+                };
+            case "tag_matching": return Set(_tagMatchingConfig.Copy(), config => config.TagMatching, (config, value) => config.TagMatching = value);
+            case "search": return Set(_searchConfig.Copy(), config => config.Search, (config, value) => config.Search = value);
+            case "identification": return Set(_identificationConfig.Copy(), config => config.Identification, (config, value) => config.Identification = value);
+            default: throw new ArgumentException($"未知的配置标签页: {tab}");
         }
+
+        static Func<Config, Action> Set<T>(T now, Func<Config, T> get, Action<Config, T> set) => config =>
+        {
+            var before = get(config);
+            set(config, now);
+            return () => set(config, before);
+        };
     }
 
     // 多选项单独绑定，保存时合进配置。
@@ -293,17 +309,6 @@ public partial class Settings : ComponentBase
         files.IgnoredPatterns = _selectedIgnoredPatterns.ToList();
         files.AllowedExtensions = _selectedAllowedExtensions.ToList();
         return files;
-    }
-
-    /// <summary>
-    /// 任务设置的保存内容。定时任务列表在“定时任务”页面维护，这里的副本是打开设置页时读到的，
-    /// 不能拿它覆盖之后在那个页面做的修改。
-    /// </summary>
-    private TaskConfig TasksForSave()
-    {
-        var tasks = _tasksConfig.Copy();
-        tasks.ScheduledTasks = Config.Tasks.ScheduledTasks;
-        return tasks;
     }
 
     /// <summary>
