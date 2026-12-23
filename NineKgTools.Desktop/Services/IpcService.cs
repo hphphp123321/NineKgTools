@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NineKgTools.Core.Services.Files;
 using Serilog;
 
 namespace NineKgTools.Desktop.Services;
@@ -15,7 +16,7 @@ namespace NineKgTools.Desktop.Services;
 /// 协议：JSON-Lines（每行一个 <see cref="IpcCommand"/>）
 /// 平台：
 /// - Windows → NamedPipe `NineKgTools.Desktop.IPC.{username}`
-/// - macOS / Linux → Unix Domain Socket `/tmp/nkg-{用户名和数据目录的摘要}`
+/// - macOS / Linux → Unix Domain Socket `/tmp/nkg-{用户名和锁文件编号的摘要}`
 /// </summary>
 public class IpcService : IDisposable
 {
@@ -62,25 +63,18 @@ public class IpcService : IDisposable
     /// </summary>
     public static string PipeName => ChannelFor(Environment.UserName, Program.DataDirectory);
 
+    /// <summary>macOS / Linux 上由锁文件决定，要在 <see cref="SingleInstance.TryAcquire"/> 之后调用。</summary>
     internal static string ChannelFor(string user, string dataDir)
     {
         if (OperatingSystem.IsWindows()) return $"NineKgTools.Desktop.IPC.{user}";
 
-        // macOS 的套接字路径最多 103 字节，放不下完整的用户名和目录，所以取固定 20 个 ASCII 字节的摘要。
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes($"{user}\0{RealPath(dataDir)}"));
+        // 锁认的是文件本身。同一个目录可以有几条路径：符号链接、另一个挂载点、不区分大小写的卷上的不同写法。
+        // 所以通道名也取自锁文件的设备号和编号，不看路径。系统读不到编号时才退回路径。
+        var lockFile = Path.GetFullPath(SingleInstance.LockFile(dataDir));
+        var scope = FileIdentity.ReadInode(lockFile) ?? lockFile;
+        // macOS 的套接字路径最多 103 字节，所以取固定 20 个 ASCII 字节的摘要。
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes($"{user}\0{scope}"));
         return "nkg-" + Convert.ToHexString(digest.AsSpan(0, 8));
-    }
-
-    // 锁认的是目录本身，不管路径怎么写。这里逐级解开符号链接，同一个目录才会得到同一个通道名。
-    private static string RealPath(string path)
-    {
-        path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        if (Path.GetDirectoryName(path) is not { } parent) return path;
-
-        var directory = new DirectoryInfo(Path.Combine(RealPath(parent), Path.GetFileName(path)));
-        return directory.LinkTarget is null
-            ? directory.FullName
-            : RealPath(directory.ResolveLinkTarget(returnFinalTarget: true)!.FullName);
     }
 
     // .NET 默认把套接字放在 TMPDIR 下，不同会话的 TMPDIR 可能不同，后来的进程就找不到已有实例。

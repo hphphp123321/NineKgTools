@@ -35,10 +35,9 @@ internal static class FileIdentity
 
             if (OperatingSystem.IsMacOS())
             {
-                var error = RuntimeInformation.ProcessArchitecture == Architecture.X64
-                    ? StatIntel(path, out var stat) : StatArm(path, out stat);
-                if (error != 0 || stat.Inode == 0 || stat.BirthSeconds <= 0) return null;
-                return $"mac:{stat.Device:x}:{stat.Inode:x}:{stat.BirthSeconds:x}:{stat.BirthNanos:x}";
+                return ReadMac(path) is { BirthSeconds: > 0 } s
+                    ? $"mac:{s.Device:x}:{s.Inode:x}:{s.BirthSeconds:x}:{s.BirthNanos:x}"
+                    : null;
             }
         }
         catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException or IOException
@@ -47,6 +46,26 @@ internal static class FileIdentity
             return null;
         }
         return null;
+    }
+
+    /// <summary>
+    /// 设备号和文件编号。同一个文件经符号链接、另一个挂载点或不同大小写找到时，得到的值都相同。
+    /// 文件删除后编号可能复用，只能比较同时存在的文件，不能保存。Windows 上和读不到时返回 null。
+    /// </summary>
+    public static string? ReadInode(string path)
+    {
+        if (OperatingSystem.IsLinux())
+            return LinuxStat.Read(path) is { Inode: not 0 } linux ? $"{linux.Device:x}:{linux.Inode:x}" : null;
+        if (OperatingSystem.IsMacOS())
+            return ReadMac(path) is { } mac ? $"{mac.Device:x}:{mac.Inode:x}" : null;
+        return null;
+    }
+
+    private static MacStat? ReadMac(string path)
+    {
+        var error = RuntimeInformation.ProcessArchitecture == Architecture.X64
+            ? StatIntel(path, out var stat) : StatArm(path, out stat);
+        return error == 0 && stat.Inode != 0 ? stat : null;
     }
 
     // Win32 BY_HANDLE_FILE_INFORMATION。只比较同一平台内的值，文件编号的两个 DWORD 作为整体保存。

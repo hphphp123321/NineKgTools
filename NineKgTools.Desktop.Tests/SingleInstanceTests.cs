@@ -11,8 +11,10 @@ public sealed class SingleInstanceTests : IDisposable
 {
     private readonly string _home = Directory.CreateTempSubdirectory("ninekg-instance-").FullName;
 
+    private string DataDir => DataDirIn(_home);
+
     // 子进程按 HOME 定位数据目录，规则见 Program.GetPlatformDataDirectory。
-    private string DataDir => Path.Combine(_home, OperatingSystem.IsMacOS()
+    private static string DataDirIn(string home) => Path.Combine(home, OperatingSystem.IsMacOS()
         ? "Library/Application Support/NineKgTools.Desktop"
         : ".local/share/NineKgTools.Desktop");
 
@@ -26,15 +28,6 @@ public sealed class SingleInstanceTests : IDisposable
         {
             Assert.NotNull(first);
             Assert.Null(SingleInstance.TryAcquire(DataDir));
-
-            // 锁认的是目录本身，换一条路径也绕不开。
-            var link = Path.Combine(_home, "link");
-            Directory.CreateSymbolicLink(link, DataDir);
-            Assert.Null(SingleInstance.TryAcquire(link));
-
-            // 另一份便携版用自己的数据目录，不受影响。
-            using var other = SingleInstance.TryAcquire(Path.Combine(_home, "other"));
-            Assert.NotNull(other);
         }
 
         // 锁文件留在原处，不影响下次启动。
@@ -43,13 +36,50 @@ public sealed class SingleInstanceTests : IDisposable
         Assert.NotNull(next);
     }
 
+    // 锁和通道的范围必须一致：拿不到锁的路径要能算出已有实例的通道，拿得到锁的路径不能和它共用通道。
+    [Fact]
+    public void Lock_AndChannelAgreeOnWhichPathsAreTheSameDirectory()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var data = Path.Combine(_home, "real", "data");
+        using var instance = SingleInstance.TryAcquire(data);
+        Assert.NotNull(instance);
+        var channel = IpcService.ChannelFor("user", data);
+
+        // 末尾斜杠、多余的层级、上级目录是链接、链接指向另一个链接。
+        Directory.CreateSymbolicLink(Path.Combine(_home, "parent"), "real");
+        Directory.CreateSymbolicLink(Path.Combine(_home, "chain"), "parent/data");
+        List<string> same = [$"{data}/", $"{_home}/real/x/../data", $"{_home}/parent/data", $"{_home}/chain"];
+        // 另一份便携版有自己的数据目录。
+        List<string> different = [Path.Combine(_home, "real", "other")];
+        // 换一种大小写，在不区分大小写的卷（macOS 默认）上还是同一个目录，在区分的卷上是另一个。
+        var upper = Path.Combine(_home, "real", "DATA");
+        (Directory.Exists(upper) ? same : different).Add(upper);
+
+        foreach (var path in same)
+        {
+            Assert.Null(SingleInstance.TryAcquire(path));
+            Assert.Equal(channel, IpcService.ChannelFor("user", path));
+        }
+        foreach (var path in different)
+        {
+            using var other = SingleInstance.TryAcquire(path);
+            Assert.NotNull(other);
+            Assert.NotEqual(channel, IpcService.ChannelFor("user", path));
+        }
+    }
+
     [Fact]
     public void Lock_OnWindowsStillCoversTheWholeUser()
     {
         if (!OperatingSystem.IsWindows()) return;
-        // 开发机上可能正开着桌面端，这时第一次就拿不到，不影响后面的判断。
-        using var first = SingleInstance.TryAcquire(Path.Combine(_home, "a"));
-        Assert.Null(SingleInstance.TryAcquire(Path.Combine(_home, "b")));
+        // 名称不能变，否则升级时新旧版本互相找不到。
+        // 开发机上可能正开着桌面端，这时第一次就拿不到锁，不影响后面的判断。
+        string a = Path.Combine(_home, "a"), b = Path.Combine(_home, "b");
+        using var first = SingleInstance.TryAcquire(a);
+        Assert.Null(SingleInstance.TryAcquire(b));
+        Assert.Equal("NineKgTools.Desktop.IPC.user", IpcService.ChannelFor("user", a));
+        Assert.Equal("NineKgTools.Desktop.IPC.user", IpcService.ChannelFor("user", b));
         Assert.True(Mutex.TryOpenExisting($@"Local\NineKgTools.Desktop.{Environment.UserName}", out var mutex));
         mutex.Dispose();
         Assert.Empty(Directory.EnumerateFileSystemEntries(_home));
@@ -96,7 +126,7 @@ public sealed class SingleInstanceTests : IDisposable
         if (OperatingSystem.IsWindows()) return;
         using var instance = SingleInstance.TryAcquire(DataDir);
         var received = new ConcurrentQueue<string>();
-        using var server = Listen(received);
+        using var server = Listen(received, DataDir);
 
         // --autostart 遇到已有实例时不发命令。放在最前面，误发的命令会让后面对不上。
         Assert.Equal(0, await RunDesktopAsync("--autostart"));
@@ -118,13 +148,67 @@ public sealed class SingleInstanceTests : IDisposable
         AssertDataDirectoryUntouched();
     }
 
+    // 两条路径解开符号链接后仍然不同，指向的却是同一个锁文件。
+    [Theory]
+    [InlineData(false)] // 硬链接
+    [InlineData(true)] // 另一个挂载点，系统不允许普通用户挂载时跳过
+    public async Task LaterLaunches_ThroughAnotherPathReachTheSameInstance(bool mount)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var instance = SingleInstance.TryAcquire(DataDir);
+        Assert.NotNull(instance);
+        var otherHome = Path.Combine(_home, "other-home");
+        string[] launcher = ["env", $"HOME={otherHome}"];
+        var user = Environment.UserName;
+        if (mount)
+        {
+            // 在子进程自己的命名空间里挂载，退出后自动消失。那里的当前用户显示为 root。
+            Directory.CreateDirectory(otherHome);
+            launcher = ["unshare", "--user", "--map-root-user", "--mount", "sh", "-c",
+                "mount --bind \"$0\" \"$1\" && shift && exec \"$@\"", _home, otherHome, .. launcher];
+            if (await RunAsync([.. launcher, "true"]) != 0) return;
+            user = "root";
+        }
+        else
+        {
+            Directory.CreateDirectory(DataDirIn(otherHome));
+            Assert.Equal(0, await RunAsync("ln", SingleInstance.LockFile(DataDir), SingleInstance.LockFile(DataDirIn(otherHome))));
+        }
+
+        var received = new ConcurrentQueue<string>();
+        using var server = Listen(received, DataDir, user);
+        Assert.Equal(0, await RunDesktopThroughAsync(launcher, "--show-main"));
+        Assert.Equal(0, await RunDesktopThroughAsync(launcher, "--quit"));
+        await IpcServiceTests.UntilAsync(() => received.Count >= 2);
+        Assert.Equal(["quit:", "show-main:"], received.Order());
+        AssertDataDirectoryUntouched();
+    }
+
+    [Fact]
+    public async Task Instances_OfDifferentDataDirectoriesReceiveOnlyTheirOwnCommands()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var otherHome = Path.Combine(_home, "other-home");
+        using var first = SingleInstance.TryAcquire(DataDir);
+        using var second = SingleInstance.TryAcquire(DataDirIn(otherHome));
+        ConcurrentQueue<string> toFirst = new(), toSecond = new();
+        using var firstServer = Listen(toFirst, DataDir);
+        using var secondServer = Listen(toSecond, DataDirIn(otherHome));
+
+        Assert.Equal(0, await RunDesktopAsync("--identify", "first"));
+        Assert.Equal(0, await RunDesktopThroughAsync(["env", $"HOME={otherHome}"], "--identify", "second"));
+        await IpcServiceTests.UntilAsync(() => !toFirst.IsEmpty && !toSecond.IsEmpty);
+        Assert.Equal(["identify:first"], toFirst);
+        Assert.Equal(["identify:second"], toSecond);
+    }
+
     [Fact]
     public async Task LaterLaunch_WithDotnetFileLocksDisabledStillFindsTheInstance()
     {
         if (OperatingSystem.IsWindows()) return;
         using var instance = SingleInstance.TryAcquire(DataDir);
         var received = new ConcurrentQueue<string>();
-        using var server = Listen(received);
+        using var server = Listen(received, DataDir);
 
         // 这个开关让 FileShare.None 不再加锁。后来的进程仍要认出已有实例，不能自己启动。
         Assert.Equal(0, await RunDesktopThroughAsync(["env", "DOTNET_SYSTEM_IO_DISABLEFILELOCKING=1"], "--quit"));
@@ -148,7 +232,7 @@ public sealed class SingleInstanceTests : IDisposable
         using var instance = SingleInstance.TryAcquire(DataDir);
         Assert.NotNull(instance);
         var received = new ConcurrentQueue<string>();
-        using var server = Listen(received);
+        using var server = Listen(received, DataDir);
         Assert.Equal(1, await RunDesktopThroughAsync(WithoutFlock, "--quit"));
         Assert.Equal(0, await RunDesktopAsync("--show-main"));
         await IpcServiceTests.UntilAsync(() => !received.IsEmpty);
@@ -183,9 +267,9 @@ public sealed class SingleInstanceTests : IDisposable
         """];
 
     // 代替已有实例接收命令，不需要拉起窗口。
-    private IpcService Listen(ConcurrentQueue<string> received)
+    private static IpcService Listen(ConcurrentQueue<string> received, string dataDir, string? user = null)
     {
-        var server = new IpcService(IpcService.ChannelFor(Environment.UserName, DataDir), cmd =>
+        var server = new IpcService(IpcService.ChannelFor(user ?? Environment.UserName, dataDir), cmd =>
         {
             received.Enqueue($"{cmd.Cmd}:{cmd.Path}");
             return Task.CompletedTask;

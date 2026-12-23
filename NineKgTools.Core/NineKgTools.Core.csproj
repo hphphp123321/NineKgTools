@@ -15,6 +15,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="NineKgTools.Desktop" />
     <InternalsVisibleTo Include="NineKgTools.Tests" />
     <InternalsVisibleTo Include="NineKgTools.Desktop.Tests" />
     <InternalsVisibleTo Include="NineKgTools.Web.Tests" />

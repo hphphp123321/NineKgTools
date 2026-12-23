@@ -22,60 +22,6 @@ public class IpcServiceTests
             Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(name), 1, 20);
     }
 
-    [Fact]
-    public void ChannelNames_FollowTheDataDirectoryExceptOnWindows()
-    {
-        var root = Directory.CreateTempSubdirectory("ninekg-channel-").FullName;
-        try
-        {
-            var data = Directory.CreateDirectory(Path.Combine(root, "real", "data")).FullName;
-            var other = Directory.CreateDirectory(Path.Combine(root, "real", "other")).FullName;
-            var name = IpcService.ChannelFor("user", data);
-            if (OperatingSystem.IsWindows())
-            {
-                // 名称不能变，否则升级时新旧版本互相找不到。
-                Assert.Equal("NineKgTools.Desktop.IPC.user", name);
-                Assert.Equal(name, IpcService.ChannelFor("user", other));
-                return;
-            }
-
-            Assert.NotEqual(name, IpcService.ChannelFor("user", other));
-
-            // 同一个目录的不同写法得到同一个通道：末尾斜杠、上级目录或目录本身是链接、链接指向另一个链接。
-            Directory.CreateSymbolicLink(Path.Combine(root, "parent"), "real");
-            Directory.CreateSymbolicLink(Path.Combine(root, "chain"), "parent/data");
-            foreach (var alias in new[] { data + "/", $"{root}/real/other/../data", $"{root}/parent/data", $"{root}/chain" })
-                Assert.Equal(name, IpcService.ChannelFor("user", alias));
-        }
-        finally { Directory.Delete(root, recursive: true); }
-    }
-
-    [Fact]
-    public async Task CommandsReachTheInstanceOfTheirOwnDataDirectory()
-    {
-        if (OperatingSystem.IsWindows()) return;
-        var user = $"ninekg-test-{Guid.NewGuid():N}";
-        string[] channels = [IpcService.ChannelFor(user, "/data/a"), IpcService.ChannelFor(user, "/data/b")];
-        var received = new ConcurrentQueue<string>();
-        IpcService Listen(string channel) => new(channel, cmd =>
-        {
-            received.Enqueue($"{Array.IndexOf(channels, channel)}:{cmd.Path}");
-            return Task.CompletedTask;
-        });
-        using var first = Listen(channels[0]);
-        using var second = Listen(channels[1]);
-        first.StartServer();
-        second.StartServer();
-
-        var wait = TimeSpan.FromSeconds(10);
-        for (var i = 0; i < 2; i++)
-        {
-            Assert.True(await IpcService.TrySendAsync(new IpcCommand { Cmd = "identify", Path = $"to-{i}" }, wait, channels[i]));
-            await UntilAsync(() => received.Contains($"{i}:to-{i}"));
-        }
-        Assert.Equal(2, received.Count);
-    }
-
     internal static async Task UntilAsync(Func<bool> condition, int seconds = 15)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
