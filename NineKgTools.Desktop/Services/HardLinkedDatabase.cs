@@ -50,7 +50,7 @@ internal static class HardLinkedDatabase
             if (vectors.ConnectionString != refused)
             {
                 if (WhyNotToUseVectors(vectors.ConnectionString) is not { } reason) return vectors;
-                Log.Error("不使用向量功能，因为向量库 {Reason}", reason);
+                Log.Error("不使用向量功能，因为{Reason}", reason);
                 refused = vectors.ConnectionString;
             }
             vectors.Dispose();
@@ -60,26 +60,46 @@ internal static class HardLinkedDatabase
 
     private static string? WhyNotToUseVectors(string connectionString)
     {
-        var options = new SqliteConnectionStringBuilder(connectionString) { Pooling = false };
-        using var connection = new SqliteConnection(options.ToString());
-        try { connection.Open(); }
-        catch (SqliteException ex) { return $"{options.DataSource} 打不开。{ex.Message}"; }
-        return WhyNotToUse(connection, UnixFile.ReadStatus);
+        try
+        {
+            var options = new SqliteConnectionStringBuilder(connectionString) { Pooling = false };
+            using var connection = new SqliteConnection(options.ToString());
+            connection.Open();
+            return WhyNotToUse(connection, UnixFile.ReadStatus);
+        }
+        catch (Exception ex)
+        {
+            // 连接串里可能有密码，不能写进日志，只指出是哪一项配置。
+            return $"向量库打不开，请检查 ai.vector.db.connection_string。{ex.Message}";
+        }
     }
 
     /// <summary>可以使用时返回 null。核实不了时不能当成没问题。</summary>
     private static string? WhyNotToUse(DbConnection opened, Func<string, UnixFile.Status> readStatus)
     {
-        var path = opened.DataSource; // 打开以后是实际文件的绝对路径，内存库和临时库为空
-        if (path == "") return null;
+        var database = opened.DataSource; // 打开以后是实际文件的绝对路径，内存库和临时库为空
+        if (database == "") return null;
+        // 程序运行时或异常退出后复制，会连同这几个文件一起链接。只把数据库换成独立的文件，两份仍会共用它们。
+        string[] files = [database, database + "-wal", database + "-shm", database + "-journal"];
+        return files.Select(file => WhyNotToUse(file, optional: file != database, readStatus)).FirstOrDefault(reason => reason != null);
+    }
+
+    private static string? WhyNotToUse(string file, bool optional, Func<string, UnixFile.Status> readStatus)
+    {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                if (readStatus(path).Links <= 1) return null; // 有些网络盘不知道链接数，报告为 0
-                return $"{path} 还有其他硬链接。另一个目录里的副本（例如用 cp -al 复制的数据目录）" +
-                       "和它是同一个文件，两份同时使用会损坏数据库。请先退出所有实例并备份，再删除不需要的副本，" +
-                       "或用普通复制重新做一份。";
+                var links = readStatus(file).Links;
+                if (links == 1) return null;
+                if (links == 0) throw new IOException("文件系统没有报告链接数");
+                return $"数据库文件 {file} 还有其他硬链接。另一个目录里的副本（例如用 cp -al 复制的数据目录）" +
+                       "和它是同一个文件，两份同时使用会损坏数据库。请先退出所有实例并备份，再删掉整个副本，" +
+                       "需要时用普通复制重新做一份。不要只替换其中一个文件，数据库和它的 -wal、-shm 是一套。";
+            }
+            catch (FileNotFoundException) when (optional)
+            {
+                return null;
             }
             catch (IOException) when (attempt < Attempts)
             {
@@ -87,7 +107,7 @@ internal static class HardLinkedDatabase
             }
             catch (IOException ex)
             {
-                return $"{path} 读取失败（{ex.Message}），不能确认它有没有其他硬链接。请检查文件权限和磁盘后重新启动。";
+                return $"数据库文件 {file} 读取失败（{ex.Message}），不能确认它有没有其他硬链接。请检查文件权限和磁盘后重新启动。";
             }
         }
     }
@@ -101,7 +121,7 @@ internal static class HardLinkedDatabase
             // 只查第一次。运行期间数据目录被复制时，不能启动的是那份副本，正在运行的这份不受影响。
             if (_passed) return;
             if (WhyNotToUse(connection, readStatus) is { } reason)
-                throw new InvalidOperationException($"没有启动，因为数据库 {reason}");
+                throw new InvalidOperationException($"没有启动，因为{reason}");
             _passed = true;
         }
 

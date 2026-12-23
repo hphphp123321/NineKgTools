@@ -7,11 +7,15 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Hosting;
+using NineKgTools.Core.Models.Search;
+using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Logger;
 using NineKgTools.Core.Services.Progress;
+using NineKgTools.Core.Services.Search;
+using NineKgTools.Core.Services.Tags;
 using NineKgTools.Core.Services.Tasks.Base;
 using NineKgTools.Core.Services.Tasks.ScheduledTasks;
 using NineKgTools.Core.Services.Vectors;
@@ -90,27 +94,60 @@ public sealed class HardLinkedDatabaseTests : IDisposable
         await OpenLibraryAsync();
     }
 
+    // 程序运行时用 cp -al 复制，会连同这些文件一起硬链接。只把数据库换成普通复制的，两份仍会共用它们。
     [Theory]
-    [InlineData(1, "还有其他硬链接")] // 暂时读不到，重试后看到了真实的链接数
-    [InlineData(100, "disk I/O error")] // 一直读不到，说明系统给出的原因
-    public async Task Library_ReadErrorsAreRetriedButNeverIgnored(int failures, string expected)
+    [InlineData("-wal")]
+    [InlineData("-shm")]
+    [InlineData("-journal")]
+    public async Task Library_IsRefusedWhileItsSideFilesAreShared(string suffix)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        AddLibrary();
+        File.WriteAllText(Library + suffix, "");
+        Link(Library + suffix, Copy);
+        var content = await File.ReadAllBytesAsync(Library);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => OpenLibraryAsync());
+        Assert.Contains($"library.db{suffix} 还有其他硬链接", error.Message);
+        Assert.Equal(content, await File.ReadAllBytesAsync(Library));
+        Assert.True(File.Exists(Library + suffix));
+
+        File.Delete(Copy);
+        await OpenLibraryAsync();
+    }
+
+    // links 是依次读到的主库链接数，最后一个会一直重复。0 表示文件系统没有报告，-1 表示读取失败，-2 表示找不到文件。
+    [Theory]
+    [InlineData(null, 1)]
+    [InlineData(null, -1, 1)]
+    [InlineData(null, 0, 1)]
+    [InlineData("library.db 还有其他硬链接", -1, 2)] // 暂时读不到，重试后看到了真实的链接数
+    [InlineData("library.db 还有其他硬链接", 0, 2)]
+    [InlineData("disk I/O error", -1)] // 一直读不到，说明系统给出的原因
+    [InlineData("没有报告链接数", 0)]
+    [InlineData("找不到文件", -2)] // 刚刚打开的文件不可能不存在
+    public async Task Library_IsUsedOnlyAfterItsLinkCountIsConfirmed(string? refusal, params int[] links)
     {
         if (OperatingSystem.IsWindows()) return;
         var calls = 0;
-        UnixFile.Status Read(string path) =>
-            ++calls <= failures ? throw new IOException("disk I/O error") : new(1, 1, Links: 2);
+        UnixFile.Status Read(string path) => Path.GetFileName(path) != "library.db"
+            ? throw new FileNotFoundException() // 没有附属文件
+            : links[Math.Min(calls++, links.Length - 1)] switch
+            {
+                -1 => throw new IOException("disk I/O error"),
+                -2 => throw new FileNotFoundException("找不到文件"),
+                var count => new(1, 1, (ulong)count)
+            };
+        if (refusal == null)
+        {
+            await OpenLibraryAsync(Read);
+            return;
+        }
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => OpenLibraryAsync(Read));
-        Assert.Contains(expected, error.Message);
+        Assert.Contains(refusal, error.Message);
         Assert.InRange(calls, 2, 5);
         Assert.Equal(0, new FileInfo(Library).Length); // 没有执行迁移
-
-        // 找不到文件也是读取失败，不能当成没有问题。
-        Assert.Throws<IOException>(() => UnixFile.ReadStatus(Path.Combine(_root, "missing")));
     }
-
-    // 有些网络盘不知道链接数，报告为 0，不能当成还有其他链接。
-    [Fact]
-    public Task Library_IsUsedWhenTheLinkCountIsUnknown() => OpenLibraryAsync(_ => new(1, 1, Links: 0));
 
     // 运行期间数据目录被硬链接复制时，不能启动的是那份副本，正在运行的这份照常工作。
     [Fact]
@@ -164,6 +201,27 @@ public sealed class HardLinkedDatabaseTests : IDisposable
         File.Delete(Copy);
         await using var restarted = BuildApp();
         Assert.True(CanUseVectors(restarted));
+    }
+
+    // 搜索会核对向量库有没有变化，也不能因此打开被拒绝的文件。
+    [Fact]
+    public async Task Vectors_RefusedForAnotherLinkAreNotOpenedBySearch()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        AddLibrary();
+        await using (var vectors = new SqliteConnection($"Data Source={Vectors};Pooling=False"))
+        {
+            vectors.Open();
+            await using var command = vectors.CreateCommand();
+            command.CommandText = "PRAGMA journal_mode=wal; CREATE TABLE t (x);";
+            command.ExecuteNonQuery();
+        }
+        Link(Vectors, Copy);
+        await using var app = BuildApp();
+        var found = await app.GetRequiredService<GlobalSearchService>().SearchAsync(new() { Query = "a", EnableVectorSearch = true });
+        Assert.Null(found.ErrorMessage);
+        Assert.Equal(SearchMode.TextFallback, found.Mode);
+        Assert.Equal(["copy.db", "vectors.db"], Directory.EnumerateFiles(_root, "*.db*").Select(Path.GetFileName).Order()); // 没有第二套 WAL
     }
 
     // 启动时和不用 AI 一样，不读取标签和媒体。定时同步只说明一次原因。
@@ -224,17 +282,21 @@ public sealed class HardLinkedDatabaseTests : IDisposable
     [InlineData("Data Source=vectors.db;Default Timeout=99999999999")]
     [InlineData("Data Source=vectors.db;Pooling=maybe")]
     [InlineData("Unknown Keyword=1")]
-    [InlineData("Data Source={0}/real/dir")] // 是目录，打不开
-    public async Task Vectors_WithAnUnusableConnectionStringNeverStopTheApp(string connectionString)
+    [InlineData("Data Source={0}/real/dir", true)] // 是目录，打不开
+    [InlineData("Data Source={0}/vectors.db;Password=secret", true)] // 自带的 SQLite 不支持加密，打开时才报错
+    public async Task Vectors_WithAnUnusableConnectionStringNeverStopTheApp(string connectionString, bool failsOnOpen = false)
     {
+        AddLibrary();
         _config.Ai.Vector.Db.ConnectionString = connectionString.Replace("{0}", _root);
-        await OpenLibraryAsync();
         foreach (var useAi in new[] { false, true })
         {
             _config.Ai.UseAi = useAi;
             await using var app = BuildApp();
-            // Windows 上没有这项检查，打不开的文件要到使用时才会报告。
-            if (!OperatingSystem.IsWindows() || !connectionString.EndsWith("dir")) Assert.False(CanUseVectors(app));
+            await AppBootstrap.RunStartupAsync(app);
+            var tags = app.GetRequiredService<ScopedOperation<TagService>>();
+            await tags.RunAsync(s => s.AddTopTagAsync(new TopTag { Name = $"编辑 {useAi}" }));
+            // Windows 上没有这项检查，打不开的向量库要到使用时才报告。
+            if (!OperatingSystem.IsWindows() || !failsOnOpen) Assert.False(CanUseVectors(app));
         }
     }
 

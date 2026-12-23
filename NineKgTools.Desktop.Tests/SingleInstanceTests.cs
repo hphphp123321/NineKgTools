@@ -266,17 +266,20 @@ public sealed class SingleInstanceTests : IDisposable
         running.ReceivedNothingElse();
     }
 
-    // 向量库有其他硬链接时只停用向量功能。只在 Linux 上验证，原因同上。
-    [Fact]
-    public async Task HardLinkedVectors_AreSkippedForOneReasonAndTheAppStillStarts()
+    // 向量库不能用时只停用向量功能。只在 Linux 上验证，原因同上。
+    [Theory]
+    [InlineData("hard link")]
+    [InlineData("password")] // 能解析，打开时才报错
+    public async Task UnusableVectors_AreSkippedForOneReasonAndTheAppStillStarts(string kind)
     {
         if (!OperatingSystem.IsLinux()) return;
         var vectors = Path.Combine(DataDir, "Database", "vectors.db");
         Directory.CreateDirectory(Path.GetDirectoryName(vectors)!);
         await File.WriteAllTextAsync(vectors, "");
-        Assert.Equal(0, await RunAsync("ln", vectors, Path.Combine(_home, "copy.db")));
         var store = await ConfigStore.OpenAsync(Path.Combine(DataDir, "Config"));
         store.Current.Ai.UseAi = store.Current.Ai.Vector.Enable = true;
+        if (kind == "password") store.Current.Ai.Vector.Db.ConnectionString += ";Password=do-not-log-me";
+        else Assert.Equal(0, await RunAsync("ln", vectors, Path.Combine(_home, "copy.db")));
         await store.SaveAsync();
 
         await RunDesktopAsync();
@@ -284,6 +287,7 @@ public sealed class SingleInstanceTests : IDisposable
         Assert.Contains("媒体库迁移检查完成", log);
         Assert.Single(log.Split('\n'), line => line.Contains("不使用向量功能"));
         Assert.DoesNotContain("向量同步失败", log); // 新库里有几百个标签，不能逐个失败
+        Assert.DoesNotContain("do-not-log-me", log);
         Assert.Equal(0, new FileInfo(vectors).Length);
     }
 
@@ -341,6 +345,23 @@ public sealed class SingleInstanceTests : IDisposable
         try { Assert.Equal(2, await RunDesktopAsync("--show-main")); }
         finally { File.Delete(socket); }
         AssertDataDirectoryUntouched();
+    }
+
+    // 程序会打开文件管理器、播放器等。它们比程序活得久，不能把锁一起带走。
+    [Fact]
+    public void Lock_IsNotInheritedByChildProcesses()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        using var instance = SingleInstance.Open(DataDir);
+        using var child = Process.Start("sleep", "60");
+        try
+        {
+            instance.Dispose();
+            using var next = SingleInstance.Open(DataDir);
+            Assert.True(next.IsOwner);
+            Assert.False(child.HasExited);
+        }
+        finally { child.Kill(); }
     }
 
     // 没有建库，也没有写配置和日志。

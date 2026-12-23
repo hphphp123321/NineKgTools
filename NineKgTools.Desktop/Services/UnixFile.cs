@@ -26,7 +26,8 @@ internal static class UnixFile
     }
 
     /// <summary>
-    /// 按路径读取，会跟随符号链接。读不到时抛出 <see cref="IOException"/>，说明系统给出的原因。
+    /// 按路径读取，会跟随符号链接。读不到时抛出 <see cref="IOException"/>，说明系统给出的原因，
+    /// 其中文件不存在时是 <see cref="FileNotFoundException"/>。
     /// 不能改成打开文件再读：关闭数据库文件的任意一个句柄，都会释放 SQLite 在本进程里对它持有的锁。
     /// </summary>
     public static Status ReadStatus(string path)
@@ -35,7 +36,10 @@ internal static class UnixFile
         var result = OperatingSystem.IsMacOS()
             ? X64 ? StatIntel(path, out stat) : StatArm(path, out stat)
             : Syscall(X64 ? 262 : 79, CurrentDirectory, path, out stat, 0); // SYS_newfstatat
-        return result == 0 ? stat.ToStatus() : throw new IOException(Marshal.GetLastPInvokeErrorMessage());
+        if (result == 0) return stat.ToStatus();
+        var error = Marshal.GetLastPInvokeError();
+        var reason = Marshal.GetPInvokeErrorMessage(error);
+        throw error == NotFound ? new FileNotFoundException(reason) : new IOException(reason);
     }
 
     /// <summary>独占锁住，不等待。所有指向它的句柄关闭后由系统释放。</summary>
@@ -45,7 +49,7 @@ internal static class UnixFile
     public static bool IsLockedElsewhere => Marshal.GetLastPInvokeError() == (OperatingSystem.IsMacOS() ? 35 : 11); // EAGAIN
 
     // 以下常量在 Linux 和 macOS 上相同，标明的除外。
-    private const int LockExclusive = 2, LockNonBlocking = 4, Interrupted = 4;
+    private const int LockExclusive = 2, LockNonBlocking = 4, NotFound = 2, Interrupted = 4;
     private const int CurrentDirectory = -100; // AT_FDCWD，只用于 Linux
     private static readonly int CloseOnExec = OperatingSystem.IsMacOS() ? 0x1000000 : 0x80000; // O_CLOEXEC
 
