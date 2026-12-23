@@ -171,29 +171,6 @@ public class PendingInboxTests : LibraryFixture
         }
     }
 
-    private sealed class HungStorage(MediaDbContext db, Config config, TaskCompletionSource<SourceLocation> answer) : SourceService(db, config)
-    {
-        protected override SourceLocation ProbeLocation(string path) => answer.Task.GetAwaiter().GetResult();
-    }
-
-    [Fact]
-    public async Task StorageThatNeverAnswers_CountsAsUnavailable()
-    {
-        var answer = new TaskCompletionSource<SourceLocation>();
-        try
-        {
-            await Database.RunAsync(async db =>
-            {
-                var sources = new HungStorage(db, Root.GetRequiredService<Config>(), answer);
-                Assert.Equal(SourceLocation.Unavailable, await sources.CheckLocationAsync("/nas/作品.mp3").WaitAsync(TimeSpan.FromSeconds(20)));
-            });
-        }
-        finally
-        {
-            answer.SetResult(SourceLocation.Present);
-        }
-    }
-
     [Fact]
     public async Task DiscardAndRemove_UseIndependentChecksAndPreserveNewerCandidates()
     {

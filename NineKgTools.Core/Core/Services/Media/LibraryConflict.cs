@@ -22,4 +22,9 @@ public sealed record LibraryConflict(int MediaId, string Title, string? Path)
             "请先看看原来的存储有没有接上；确定是另一份时，再改入库标题。",
         _ => $"库里已有同名作品“{Title}”，它的原位置暂不可访问，已保留原关联和候选。请恢复连接后重新检查，先不要改标题，否则会存成重复的作品。"
     };
+
+    /// <summary>要入库的就是它登记的那个文件，但原位置读不到，还不能确认是不是移动过来的。标题可能不同。</summary>
+    internal string DescribeSameFile(string title) => title == Title ? Describe(SourceLocation.Unavailable) :
+        $"库里的“{Title}”登记的就是这个文件，但原位置暂不可访问，还不能确认是不是移动过来的。已保留原关联和候选。" +
+        "请恢复连接后重试。确定要另存一份时，再改入库标题。";
 }

@@ -309,6 +309,29 @@ public class SourceMoveTests : LibraryFixture
         }
     }
 
+    [Fact]
+    public async Task OfflineMove_ThatCannotBeConfirmed_IsNotSavedAsASecondRecordOfTheSameFile()
+    {
+        Respond("Online", Page);
+        // 原来的目录整个没有了，分不清是移走了还是存储没接上。库里那一部改过名字，没有标题冲突可以拦住它。
+        Directory.CreateDirectory(Path.Combine(Folder, "旧目录"));
+        var id = await ImportEditedAsync(Path.Combine("旧目录", "A.mp3"), personalTitle: "我起的名字");
+        var newPath = Move(Path.Combine("旧目录", "A.mp3"), "B.mp3");
+        Directory.Delete(Path.Combine(Folder, "旧目录"));
+
+        var result = await IdentifyAsync(newPath);
+        Assert.False(result.Success);
+        Assert.Contains("“我起的名字”登记的就是这个文件，但原位置暂不可访问", result.ErrorMessage);
+        Assert.Equal(id, await Database.RunAsync(db => db.Medias.Select(m => m.Id).SingleAsync()));
+        Assert.Equal(newPath, await Database.RunAsync(db => db.PendingIdentifications.Select(p => p.MediaSource!.FullPath).SingleAsync()));
+
+        // 目录恢复之后就能确认，原记录跟过来。
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(Folder, "旧目录")).FullName, "别的.mp3"), "test");
+        Assert.Equal("Relinked", (await IdentifyAsync(newPath)).ResultData!["outcome"]);
+        Assert.Equal((id, "我起的名字", newPath), await Database.RunAsync(db =>
+            db.Medias.Select(m => new ValueTuple<int, string, string>(m.Id, m.Title, m.Source!.FullPath)).SingleAsync()));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

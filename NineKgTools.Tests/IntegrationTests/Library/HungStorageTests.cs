@@ -1,0 +1,268 @@
+using System.Diagnostics;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Source;
+
+namespace NineKgTools.Tests.IntegrationTests.Library;
+
+/// <summary>模拟断开的网络盘：指定目录下的访问一直不返回。恢复之后读到的是磁盘上真实的文件。</summary>
+internal sealed class HungStorage : StorageProbe
+{
+    private readonly ManualResetEventSlim _answer = new();
+    private volatile string? _folder;
+    private int _waiting;
+
+    /// <summary>卡住没有返回的访问有几个。</summary>
+    public int Waiting => Volatile.Read(ref _waiting);
+
+    public void Hang(string folder) => _folder = folder;
+
+    /// <summary>强制卸载后重新挂载：新的访问正常，已经卡住的仍然不返回。</summary>
+    public void Remount() => _folder = null;
+
+    /// <summary>恢复连接，卡住的访问也都返回。</summary>
+    public void Recover()
+    {
+        _folder = null;
+        _answer.Set();
+        SpinWait.SpinUntil(() => Waiting == 0, TimeSpan.FromSeconds(10));
+    }
+
+    protected override void Touch(string path)
+    {
+        if (_folder is { } folder && SourcePresence.IsInside(folder, path))
+        {
+            Interlocked.Increment(ref _waiting);
+            _answer.Wait();
+            Interlocked.Decrement(ref _waiting);
+        }
+        base.Touch(path);
+    }
+}
+
+/// <summary>网络盘断开后文件系统可能一直没有答复。入库只等几秒，核实不了的留着，其余照常处理。</summary>
+public sealed class HungStorageTests : LibraryFixture, IDisposable
+{
+    private static readonly Uri Page = new("https://works.example/item/1");
+    private readonly HungStorage _storage = new() { Limit = TimeSpan.FromSeconds(1) };
+
+    private ScopedOperation<T> Use<T>() where T : notnull => Root.GetRequiredService<ScopedOperation<T>>();
+    private ScopedOperation<MediaDbContext> Database => Use<MediaDbContext>();
+    private ScopedOperation<PendingIdentificationService> Pending => Use<PendingIdentificationService>();
+    private PendingBatchService Batch => Root.GetRequiredService<PendingBatchService>();
+    private string Nas => Folder + "-nas";
+
+    protected override void ConfigureServices(IServiceCollection services, Config config)
+    {
+        services.RemoveAll<StorageProbe>();
+        services.AddSingleton<StorageProbe>(_storage);
+        config.Source.WatchFolders.Add(Directory.CreateDirectory(Nas).FullName);
+        File.WriteAllText(Path.Combine(Nas, "别的作品.mp3"), "test"); // 目录里还有内容，才看得出文件是不是真的不在了
+    }
+
+    public void Dispose() => _storage.Recover();
+
+    /// <summary>网络盘上已经入库的一部作品。</summary>
+    private async Task<string> ImportOnNasAsync(string name, string title, Uri page)
+    {
+        var path = Path.Combine(Nas, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await File.WriteAllTextAsync(path, title);
+        var original = Audio("unused.mp3", title);
+        (original.Source, original.Links) = (new MediaSource(path), [page]);
+        await SaveAsync(original);
+        Assert.NotNull(await Database.RunAsync(db => db.MediaSources.Where(s => s.FullPath == path).Select(s => s.FileKey).SingleAsync()));
+        return path;
+    }
+
+    private async Task<MediaDraft> StageAsync(string path, string title, Uri page)
+    {
+        var audio = Audio("unused.mp3", title);
+        (audio.Source, audio.Links) = (new MediaSource(path), [page]);
+        var match = WorkMatch.ById("Test", "1") with { Title = title };
+        await Use<FilesService>().RunAsync(s => s.SavePendingAsync(new MediaDraft(audio, match)));
+        return (await Pending.RunAsync(s => s.LoadDraftAsync(audio.Source.Id)))!;
+    }
+
+    private Task<string[]> PathsAsync() => Database.RunAsync(db =>
+        db.Medias.OrderBy(m => m.Id).Select(m => m.Source!.FullPath).ToArrayAsync());
+
+    [Theory]
+    [InlineData("copy", "同名作品", "原位置暂不可访问，已保留原关联和候选")] // 另一份拷贝
+    [InlineData("moved", "同名作品", "原位置暂不可访问，已保留原关联和候选")] // 就是原来那个文件，从网络盘上移了过来
+    [InlineData("moved", "我起的名字", "登记的就是这个文件，但原位置暂不可访问")] // 同上，库里那一部改过名字，没有标题冲突
+    public async Task BatchImport_KeepsWhatCannotBeVerifiedAndDecidesOnceTheStorageAnswers(string kind, string title, string reason)
+    {
+        var original = await ImportOnNasAsync("原作.mp3", title, Page);
+        var target = Path.Combine(Folder, "新位置.mp3");
+        if (kind == "copy") File.Copy(original, target);
+        else File.Move(original, target);
+        var first = await StageAsync(target, "同名作品", Page);
+        var second = await StageAsync(Source("普通.mp3").FullPath, "另一部", new("https://works.example/item/2"));
+
+        _storage.Hang(Nas);
+        var elapsed = Stopwatch.StartNew();
+        var result = await Batch.ApproveAsync([first, second]).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.InRange(elapsed.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(10));
+        Assert.Equal([false, true], result.Items.Select(i => i.Success));
+        Assert.Contains(reason, result.Items[0].Message);
+        Assert.Equal([original, second.Source.FullPath], await PathsAsync());
+        var kept = Assert.Single((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts);
+        Assert.Equal((target, (string?)null), (kept.Source.FullPath, first.MovedFrom));
+
+        // 恢复之后重新核对，按真实情况处理。
+        _storage.Recover();
+        var again = Assert.Single((await Batch.ApproveAsync([kept])).Items);
+        if (kind == "copy")
+        {
+            Assert.False(again.Success);
+            Assert.Contains("它的文件还在原位置", again.Message);
+            Assert.Equal([original, second.Source.FullPath], await PathsAsync());
+            Assert.Single((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts);
+            return;
+        }
+        Assert.True(again.Success, again.Message);
+        Assert.Equal(original, kept.MovedFrom);
+        Assert.Equal([target, second.Source.FullPath], await PathsAsync());
+        Assert.Equal([title, "另一部"], await Database.RunAsync(db => db.Medias.OrderBy(m => m.Id).Select(m => m.Title).ToArrayAsync()));
+        Assert.Empty((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts);
+    }
+
+    [Fact]
+    public async Task TitleChangedByTheUser_IsSavedAsAnotherWorkWithoutWaitingForTheStorage()
+    {
+        // 原来的存储可能永远不会恢复，用户改了标题就是明确要另存一份。
+        var original = await ImportOnNasAsync("原作.mp3", "同名作品", Page);
+        var target = Path.Combine(Folder, "新位置.mp3");
+        File.Move(original, target);
+        var draft = await StageAsync(target, "同名作品", Page);
+        _storage.Hang(Nas);
+        Assert.False(Assert.Single((await Batch.ApproveAsync([draft])).Items).Success);
+        draft.Preview.Title = "另存的一份";
+        var again = Assert.Single((await Batch.ApproveAsync([draft]).WaitAsync(TimeSpan.FromSeconds(30))).Items);
+        Assert.True(again.Success, again.Message);
+        Assert.Null(draft.MovedFrom);
+        Assert.Equal([original, target], await PathsAsync());
+    }
+
+    [Fact]
+    public async Task BatchImport_WaitsOnceForAStorageAndLeavesOneStuckCall()
+    {
+        var drafts = new List<MediaDraft>();
+        for (var i = 1; i <= 8; i++)
+        {
+            var page = new Uri($"https://works.example/item/{i}");
+            var original = await ImportOnNasAsync(Path.Combine($"社团 {i}", "原作.mp3"), $"作品 {i}", page);
+            var target = Path.Combine(Folder, $"新位置 {i}.mp3");
+            File.Copy(original, target);
+            drafts.Add(await StageAsync(target, $"作品 {i}", page));
+        }
+
+        _storage.Hang(Nas);
+        var elapsed = Stopwatch.StartNew();
+        var result = await Batch.ApproveAsync(drafts).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.InRange(elapsed.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(8)); // 逐个等的话至少要 8 秒
+        Assert.All(result.Items, i => Assert.Contains("原位置暂不可访问", i.Message));
+        Assert.Equal(1, _storage.Waiting);
+        Assert.Equal(8, await Database.RunAsync(db => db.PendingIdentifications.CountAsync()));
+    }
+
+    [Fact]
+    public async Task BatchImport_FileItselfOnAHungStorage_StaysPending()
+    {
+        var path = Path.Combine(Nas, "新作品.mp3");
+        await File.WriteAllTextAsync(path, "test");
+        var first = await StageAsync(path, "新作品", Page);
+        var second = await StageAsync(Source("普通.mp3").FullPath, "另一部", new("https://works.example/item/2"));
+
+        _storage.Hang(Nas);
+        var result = await Batch.ApproveAsync([first, second]).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal([false, true], result.Items.Select(i => i.Success));
+        Assert.Contains("存储没有答复，没有入库", result.Items[0].Message);
+
+        _storage.Recover();
+        var kept = Assert.Single((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts);
+        Assert.Equal(1, (await Batch.ApproveAsync([kept])).Succeeded);
+        Assert.Equal([second.Source.FullPath, path], await PathsAsync());
+    }
+
+    [Fact]
+    public async Task StorageThatNeverAnswers_CountsAsUnavailableAfterFiveSeconds()
+    {
+        var storage = new HungStorage();
+        storage.Hang("/nas");
+        try
+        {
+            await Database.RunAsync(async db =>
+            {
+                var sources = new SourceService(db, Root.GetRequiredService<Config>(), storage);
+                var elapsed = Stopwatch.StartNew();
+                Assert.Equal(SourceLocation.Unavailable, await sources.CheckLocationAsync("/nas/作品.mp3").WaitAsync(TimeSpan.FromSeconds(20)));
+                Assert.InRange(elapsed.Elapsed, TimeSpan.FromSeconds(4.5), TimeSpan.FromSeconds(15));
+            });
+        }
+        finally { storage.Recover(); }
+    }
+
+    [Fact]
+    public async Task StuckFolder_IsNotProbedAgainAndDoesNotAffectOtherFolders()
+    {
+        var storage = new HungStorage { Limit = TimeSpan.FromMilliseconds(200), RetryAfter = TimeSpan.FromHours(1) };
+        storage.Hang(Nas);
+        try
+        {
+            Assert.False((await storage.ReadAsync(Path.Combine(Nas, "a.mp3"), () => 1)).Answered);
+            Assert.False((await storage.ReadAsync(Path.Combine(Nas, "社团", "b.mp3"), () => 1)).Answered);
+            Assert.Equal(1, storage.Waiting);
+            Assert.Equal((true, 1), await storage.ReadAsync(Path.Combine(Folder, "c.mp3"), () => 1));
+        }
+        finally { storage.Recover(); }
+        // 卡住的访问返回了就说明存储已经恢复，不用等到下次重试。
+        Assert.Equal((true, 1), await storage.ReadAsync(Path.Combine(Nas, "a.mp3"), () => 1));
+    }
+
+    [Fact]
+    public async Task CallThatNeverReturns_DoesNotBlockTheFolderForever()
+    {
+        var path = Path.Combine(Nas, "a.mp3");
+        var storage = new HungStorage { Limit = TimeSpan.FromMilliseconds(200), RetryAfter = TimeSpan.FromSeconds(3) };
+        storage.Hang(Nas);
+        try
+        {
+            Assert.False((await storage.ReadAsync(path, () => 1)).Answered);
+            storage.Remount();
+            Assert.False((await storage.ReadAsync(path, () => 1)).Answered);
+            for (var i = 0; i < 200 && storage.IsStuck(path); i++) await Task.Delay(50);
+            Assert.Equal((true, 1), await storage.ReadAsync(path, () => 1));
+            Assert.Equal(1, storage.Waiting);
+        }
+        finally { storage.Recover(); }
+    }
+
+    [Fact]
+    public async Task Cancelling_StopsWaitingAndStillRemembersTheStuckCall()
+    {
+        var path = Path.Combine(Nas, "a.mp3");
+        var storage = new HungStorage { Limit = TimeSpan.FromSeconds(3), RetryAfter = TimeSpan.FromHours(1) };
+        storage.Hang(Nas);
+        try
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+            var reading = storage.ReadAsync(path, () => 1, stop.Token);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reading);
+            Assert.False(storage.IsStuck(path)); // 还没有到时限就已经不等了
+            for (var i = 0; i < 200 && !storage.IsStuck(path); i++) await Task.Delay(50);
+            Assert.False((await storage.ReadAsync(path, () => 1)).Answered);
+            Assert.Equal(1, storage.Waiting);
+        }
+        finally { storage.Recover(); }
+    }
+}

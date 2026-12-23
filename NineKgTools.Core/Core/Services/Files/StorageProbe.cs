@@ -1,0 +1,77 @@
+using System.Collections.Concurrent;
+using Serilog;
+
+namespace NineKgTools.Core.Services.Files;
+
+/// <summary>
+/// 限时访问文件系统。断开的网络盘可能让系统调用一直不返回，也没有办法中止，等几秒没有结果就当作没有答复。
+/// 没有返回的调用会一直占着一个线程，所以同一个目录上还有这样的调用时，隔一段时间才再试一次，其余的直接按没有答复处理。
+/// 一整批作品都在断开的网络盘上时，不会逐个等待，也不会越积越多。
+/// </summary>
+public class StorageProbe
+{
+    internal TimeSpan Limit { get; init; } = TimeSpan.FromSeconds(5);
+    internal TimeSpan RetryAfter { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <param name="Call">没有返回的调用。它返回就说明存储恢复了。</param>
+    /// <param name="Wait">再试一次之前等多久。每次仍然没有答复就加倍。</param>
+    private sealed record Stuck(Task Call, DateTime RetryAt, TimeSpan Wait);
+
+    private readonly ConcurrentDictionary<string, Stuck> _stuck = new(SourceDiscovery.PathComparer);
+
+    /// <param name="path">要访问的位置。</param>
+    /// <param name="read">读取的内容，在单独的线程上执行。</param>
+    /// <param name="ct">取消后立刻不再等待。</param>
+    /// <returns>存储没有答复时 Answered 为 false。</returns>
+    public async Task<(bool Answered, T? Value)> ReadAsync<T>(string path, Func<T> read, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        path = Path.GetFullPath(path);
+        if (IsStuck(path)) return (false, default);
+
+        var current = path;
+        var call = Task.Factory.StartNew(() =>
+        {
+            // 从上往下逐级访问，卡住时就知道没有答复的是哪个目录，不会连累别的存储。
+            foreach (var folder in Parents(path)) Touch(current = folder);
+            Touch(current = path);
+            return read();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        // 调用方取消之后，卡住的调用仍然要记下来。
+        return await ReturnsAsync(call, () => current).WaitAsync(ct) ? (true, await call) : (false, default);
+    }
+
+    /// <summary>它所在的目录上有没返回的调用，而且还没到再试一次的时间。</summary>
+    internal bool IsStuck(string path) => _stuck.Any(s =>
+        !s.Value.Call.IsCompleted && DateTime.UtcNow < s.Value.RetryAt && SourcePresence.IsInside(s.Key, path));
+
+    /// <summary>访问一级目录或文件，存储没有答复时不会返回。测试用它模拟断开的网络盘。</summary>
+    protected virtual void Touch(string path) => SourcePresence.Probe(path);
+
+    private async Task<bool> ReturnsAsync(Task call, Func<string> current)
+    {
+        try
+        {
+            await call.WaitAsync(Limit);
+            return true;
+        }
+        catch (TimeoutException) when (!call.IsCompleted)
+        {
+            var folder = current();
+            var wait = _stuck.TryGetValue(folder, out var earlier) && !earlier.Call.IsCompleted ? earlier.Wait * 2 : RetryAfter;
+            var stuck = _stuck[folder] = new(call, DateTime.UtcNow + wait, wait);
+            _ = call.ContinueWith(_ => _stuck.TryRemove(KeyValuePair.Create(folder, stuck)), TaskScheduler.Default);
+            Log.Warning("存储没有答复，暂时按不可访问处理: {Path}", folder);
+            return false;
+        }
+    }
+
+    private static Stack<string> Parents(string path)
+    {
+        var parents = new Stack<string>();
+        for (var folder = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)); !string.IsNullOrEmpty(folder);
+             folder = Path.GetDirectoryName(folder))
+            parents.Push(folder);
+        return parents;
+    }
+}

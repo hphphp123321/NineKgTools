@@ -31,11 +31,13 @@ public class SourceService
 {
     private readonly MediaDbContext _dbContext;
     private readonly Config _config;
+    private readonly StorageProbe _storage;
 
-    public SourceService(MediaDbContext dbContext, Config config)
+    public SourceService(MediaDbContext dbContext, Config config, StorageProbe storage)
     {
         _dbContext = dbContext;
         _config = config;
+        _storage = storage;
     }
 
     /// <summary>
@@ -163,24 +165,18 @@ public class SourceService
         return state;
     }
 
-    private static readonly TimeSpan LocationTimeout = TimeSpan.FromSeconds(5);
-
-    /// <summary>作品登记的位置现在能不能访问。断开的网络盘可能很久都没有答复，等几秒没有结果就按暂不可访问处理。</summary>
+    /// <summary>
+    /// 作品登记的位置现在能不能访问。它所在的目录或监控目录读不到、为空时不算找不到。
+    /// 断开的网络盘可能很久都没有答复，等几秒没有结果也按暂不可访问处理。
+    /// </summary>
     public async Task<SourceLocation> CheckLocationAsync(string path, CancellationToken ct = default)
     {
-        var probe = Task.Run(() => ProbeLocation(path), ct);
-        try { return await probe.WaitAsync(LocationTimeout, ct); }
-        catch (TimeoutException) { return SourceLocation.Unavailable; }
+        var watchFolders = _config.Source.WatchFolders.ToArray();
+        var (answered, location) = await _storage.ReadAsync(path, () =>
+            SourcePresence.Exists(path) ? SourceLocation.Present
+            : SourcePresence.IsConfirmedMissing(path, watchFolders) ? SourceLocation.Missing : SourceLocation.Unavailable, ct);
+        return answered ? location : SourceLocation.Unavailable;
     }
-
-    /// <summary>实际读取文件系统的一步。测试用它模拟没有答复的存储。</summary>
-    protected virtual SourceLocation ProbeLocation(string path) =>
-        SourcePresence.Exists(path) ? SourceLocation.Present
-        : SourcePresence.IsConfirmedMissing(path, _config.Source.WatchFolders) ? SourceLocation.Missing : SourceLocation.Unavailable;
-
-    /// <summary>来源路径确认已不存在。它所在的目录或监控目录读不到、为空时不算。</summary>
-    internal bool IsConfirmedMissing(MediaSource source) =>
-        SourcePresence.IsConfirmedMissing(source.FullPath, _config.Source.WatchFolders);
 
     /// <summary>
     /// 把已入库媒体的来源记录改到新路径，并替换新路径上尚未入库的记录（连同它的待确认结果）。

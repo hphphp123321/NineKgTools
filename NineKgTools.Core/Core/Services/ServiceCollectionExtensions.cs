@@ -93,6 +93,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ImageService>();
         
         // 添加媒体相关服务
+        services.AddSingleton<StorageProbe>();
         services.AddScoped<SourceService>();
         services.AddScoped<CreatorService>();
         services.AddScoped<PictureMediaService>();
