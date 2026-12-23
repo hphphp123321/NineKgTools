@@ -1373,7 +1373,9 @@ return new WindowIcon(ms);
 
 [DesktopMediaWriter](../../NineKgTools.Desktop/Services/DesktopMediaWriter.cs) 负责跟踪详情编辑、翻译写回、类型转换、手动添加、识别确认和待入库单项或批量批准。等待期间保留所有窗口和 UI 调度线程，拒绝新提交，重复退出请求合并。所有写入及其作用域结束后再执行一次退出。异常或批量部分失败会撤销待执行的退出，让用户查看结果并重试。
 
-关闭详情窗口、在详情窗口里打开关联作品、返回、切换侧栏和退出应用，都会丢掉页面上的草稿。它们先等页面的 `Saving` 结束，再看 `UnsavedChanges`，还有没保存的修改就询问。`Saving` 在写进数据库或者没有成功时结束，不等后面的搜索索引更新。结束之前不知道能不能成功，不能先放行，没有保存成功时窗口和草稿都还在。退出时由 [WindowManager.CanExitAsync](../../NineKgTools.Desktop/Services/WindowManager.cs) 检查所有窗口和主窗口打开过的页面。
+关闭详情窗口、在详情窗口里打开关联作品、返回、切换侧栏和退出应用（包括安装更新后重启），都会丢掉页面上的草稿。它们先等页面的 `Saving` 结束，再看 `UnsavedChanges`，还有没保存的修改就询问。`Saving` 在写进数据库或者没有成功时结束，不等后面的搜索索引更新。结束之前不知道能不能成功，不能先放行，没有保存成功时窗口和草稿都还在。退出时由 [WindowManager.CanExitAsync](../../NineKgTools.Desktop/Services/WindowManager.cs) 检查所有窗口和主窗口打开过的页面。带“保存”按钮的页面重写这两个属性，自己的“返回列表”等按钮先调用 `CanDiscardAsync`。
+
+询问框用 `ShowInAsync` 打开。FluentAvalonia 不会在所在的窗口关闭时结束等待，直接用 `ShowAsync` 会让退出流程一直等下去，之后再也退不出。
 
 系统注销或关机、进程被强制终止和后台识别任务不在此等待范围内。
 

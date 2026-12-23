@@ -27,20 +27,20 @@ public sealed class DesktopShutdown
         };
     }
 
-    public void RequestExit()
+    public async void RequestExit()
     {
-        if (_lifetime != null) _ = ExitAsync(_lifetime);
+        if (_lifetime is not { } lifetime) return;
+        try { await ExitAsync(() => lifetime.Shutdown()); }
+        catch (Exception ex) { Log.Error(ex, "退出桌面应用失败"); }
     }
 
-    private async Task ExitAsync(IClassicDesktopStyleApplicationLifetime lifetime)
+    /// <summary>先问没保存的修改，再等正在进行的写入，然后执行 <paramref name="exit"/>。所有退出都经过这里，包括安装更新之后的重启。</summary>
+    /// <returns>是否已经退出。用户选择留下、写入没有成功，或者已经有一次退出在进行时为 false。</returns>
+    internal async Task<bool> ExitAsync(Action exit)
     {
-        if (_asking) return;
+        if (_asking) return false;
         _asking = true;
-        try
-        {
-            if (await ConfirmExit()) await TryExitAsync(() => lifetime.Shutdown());
-        }
-        catch (Exception ex) { Log.Error(ex, "退出桌面应用失败"); }
+        try { return await ConfirmExit() && await TryExitAsync(exit); }
         finally { _asking = false; }
     }
 

@@ -1,4 +1,5 @@
 using CommunityToolkit.Mvvm.ComponentModel;
+using NineKgTools.Desktop.Views.Dialogs;
 
 namespace NineKgTools.Desktop.ViewModels;
 
@@ -20,6 +21,17 @@ public abstract partial class PageViewModelBase : ObservableObject
     /// 结束之前还不知道能不能成功，草稿也只在这个页面上，会丢掉页面的操作要先等它，再看 <see cref="UnsavedChanges"/>。
     /// </summary>
     public virtual Task? Saving => null;
+
+    /// <summary>页面里有没保存的修改时询问，返回是否放弃。测试用它代替对话框。</summary>
+    internal Func<IReadOnlyList<string>, Task<bool>> ConfirmDiscard { get; set; } =
+        titles => UnsavedChangesDialog.ConfirmAsync(null, titles);
+
+    /// <summary>页面自己的动作会丢掉草稿时（例如返回列表）先调用。等正在进行的保存结束，还有没保存的修改就询问。</summary>
+    protected async Task<bool> CanDiscardAsync()
+    {
+        if (Saving is { } saving) await saving;
+        return UnsavedChanges is not { } title || await ConfirmDiscard([title]);
+    }
 
     /// <summary>导航进入时调用。默认空实现，子类按需 override。</summary>
     public virtual Task OnEnterAsync() => Task.CompletedTask;

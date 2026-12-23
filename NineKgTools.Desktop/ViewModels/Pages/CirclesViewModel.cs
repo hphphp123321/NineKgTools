@@ -283,7 +283,19 @@ public partial class CirclesViewModel : PageViewModelBase
         }
     }
 
+    public override Task? Saving => SaveDetailCommand.ExecutionTask is { IsCompleted: false } saving ? saving : null;
+
+    /// <summary>编辑后还没有保存时是社团的名字。</summary>
+    public override string? UnsavedChanges => IsDetailEditMode && SelectedCircle is { } current &&
+        (_editingAvatarBytes != null || !EditingAliases.SequenceEqual(current.AliasNames) ||
+         EditingDescription.Trim() != (current.Description ?? "").Trim()) ? current.Name : null;
+
     [RelayCommand]
+    private async Task GoBackToListAsync()
+    {
+        if (await CanDiscardAsync()) GoBackToList();
+    }
+
     private void GoBackToList()
     {
         SelectedCircle = null;
@@ -391,6 +403,7 @@ public partial class CirclesViewModel : PageViewModelBase
                 Name = SelectedCircle.Name,
                 AliasNames = EditingAliases.ToList(),
                 Description = string.IsNullOrWhiteSpace(EditingDescription) ? null : EditingDescription.Trim(),
+                DescriptionTranslated = SelectedCircle.DescriptionTranslated, // 这里不能改译文，原样带上，不然会被清空
             };
 
             // 头像：用户选过新图 → 新 Image；否则保留原值

@@ -290,7 +290,20 @@ public partial class CreatorsViewModel : PageViewModelBase
         }
     }
 
+    public override Task? Saving => SaveDetailCommand.ExecutionTask is { IsCompleted: false } saving ? saving : null;
+
+    /// <summary>编辑后还没有保存时是创作者的名字。</summary>
+    public override string? UnsavedChanges => IsDetailEditMode && SelectedCreator is { } current &&
+        (_editingAvatarBytes != null || !EditingAliases.SequenceEqual(current.AliasNames) ||
+         EditingDescription.Trim() != (current.Description ?? "").Trim() ||
+         !EditingCreatorTypes.Where(t => t.IsSelected).Select(t => t.Type).ToHashSet().SetEquals(current.Types)) ? current.Name : null;
+
     [RelayCommand]
+    private async Task GoBackToListAsync()
+    {
+        if (await CanDiscardAsync()) GoBackToList();
+    }
+
     private void GoBackToList()
     {
         SelectedCreator = null;
@@ -419,6 +432,7 @@ public partial class CreatorsViewModel : PageViewModelBase
                 Name = SelectedCreator.Name,
                 AliasNames = EditingAliases.ToList(),
                 Description = string.IsNullOrWhiteSpace(EditingDescription) ? null : EditingDescription.Trim(),
+                DescriptionTranslated = SelectedCreator.DescriptionTranslated, // 这里不能改译文，原样带上，不然会被清空
                 Types = pickedTypes,
             };
 

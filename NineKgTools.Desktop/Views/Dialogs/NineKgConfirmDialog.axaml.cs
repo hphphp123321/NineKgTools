@@ -60,10 +60,8 @@ public partial class NineKgConfirmDialog : UserControl
             DefaultButton = defaultToCancel ? FAContentDialogButton.Close : FAContentDialogButton.Primary,
         };
 
-        var result = ownerVisual != null && TopLevel.GetTopLevel(ownerVisual) is { } owner
-            ? await dialog.ShowAsync(owner)
-            : await dialog.ShowAsync();
-        return result == FAContentDialogResult.Primary;
+        // 所在的窗口关掉时按取消处理，不然调用方会一直等下去。
+        return await dialog.ShowInAsync(ownerVisual) == FAContentDialogResult.Primary;
     }
 
     /// <summary>
