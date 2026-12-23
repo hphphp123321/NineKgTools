@@ -46,8 +46,10 @@ internal sealed class SqliteChangeMonitor : IDisposable
             }
             return _revision;
         }
-        catch (Exception ex) when (ex is SqliteException or ArgumentException or IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
+            // 核对版本只为了复用缓存，任何原因失败都不能影响搜索。
+            // 驱动打开失败时抛出的不一定是 SqliteException，例如连接串带了密码而 SQLite 不支持加密。
             Dispose();
             Log.Debug("无法核对 SQLite 提交版本，跳过搜索缓存。原因 {Reason}", ex.GetType().Name);
             return null;

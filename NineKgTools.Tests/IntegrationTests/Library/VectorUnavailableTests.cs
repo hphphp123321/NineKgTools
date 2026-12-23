@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -43,15 +44,7 @@ public class VectorUnavailableTests : VectorLibraryFixture
             var group = await tags.RunAsync(s => s.AddTopTagAsync(new TopTag { Name = "Group" }));
             foreach (var name in new[] { "A", "B", "C" })
                 await tags.RunAsync(s => s.AddTagAsync(new Tag { Name = name, TopTag = group }));
-            var found = await Root.GetRequiredService<GlobalSearchService>().SearchAsync(new()
-            {
-                Query = "Changed",
-                EnableVectorSearch = true,
-                EntityTypes = SearchEntityTypes.Media
-            });
-            Assert.Null(found.ErrorMessage);
-            Assert.Equal(SearchMode.TextFallback, found.Mode); // 退回关键词搜索
-            Assert.Single(found.MediaResults);
+            await AssertFoundByKeywordAsync("Changed");
 
             _queries.Clear();
             foreach (var result in new[] { await RunAsync<MediaVectorSyncTask>(), await RunAsync<TagVectorSyncTask>() })
@@ -100,6 +93,42 @@ public class VectorUnavailableTests : VectorLibraryFixture
         }
         Assert.Empty(_queries);
         Assert.Equal(0, Requests);
+    }
+
+    // 连接串能解析，文件也在，打开时才报错：自带的 SQLite 不支持加密，驱动抛出的不是 SqliteException。
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StoreThatFailsToOpen_StillAllowsKeywordSearch(bool cache)
+    {
+        await using var server = await StartAsync((_, _) => Task.FromResult(Valid()));
+        var config = Root.GetRequiredService<Config>();
+        config.Search.EnableSearchCache = cache;
+        await using (var file = new SqliteConnection(config.Ai.Vector.Db.ConnectionString))
+        {
+            file.Open();
+            await using var command = file.CreateCommand();
+            command.CommandText = "CREATE TABLE t (x)";
+            command.ExecuteNonQuery();
+        }
+        config.Ai.Vector.Db.ConnectionString += ";Password=secret";
+        await SaveAsync(Audio("song.mp3", "Song"));
+
+        await AssertFoundByKeywordAsync("Song");
+        await AssertFoundByKeywordAsync("Song");
+    }
+
+    private async Task AssertFoundByKeywordAsync(string title)
+    {
+        var found = await Root.GetRequiredService<GlobalSearchService>().SearchAsync(new()
+        {
+            Query = title,
+            EnableVectorSearch = true,
+            EntityTypes = SearchEntityTypes.Media
+        });
+        Assert.Null(found.ErrorMessage);
+        Assert.Equal(SearchMode.TextFallback, found.Mode);
+        Assert.Equal(title, Assert.Single(found.MediaResults).Entity.Title);
     }
 
     private Task<TaskResult> RunAsync<T>() where T : ScheduledTaskBase =>
