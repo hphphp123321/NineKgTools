@@ -11,6 +11,7 @@
     <ProjectReference Include="../NineKgTools.Desktop/NineKgTools.Desktop.csproj" />
     <Compile Include="../NineKgTools.Web.Tests/ExampleSite.cs" Link="ExampleSite.cs" />
     <Compile Include="../NineKgTools.Web.Tests/PausedDatabase.cs" Link="PausedDatabase.cs" />
+    <Compile Include="../NineKgTools.Web.Tests/SilentStorage.cs" Link="SilentStorage.cs" />
     <None Include="../docs/assets/seed/demo.db" Link="seed/demo.db" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -95,7 +95,7 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
         {
             var (answered, content) = await Storage.ListAsync(source.FullPath, () => SourceContent.Read(source.FullPath, source.IsFolder), _leaving.Token);
             if (_source != source) return; // 已经换到另一个来源
-            (_content, _isSilent) = (content, !answered);
+            (_content, _isSilent) = answered && !content!.IsPartial ? (content, false) : (null, true); // 只读到一部分的数量和大小都不对
             StateHasChanged();
         }
         catch (OperationCanceledException) { }

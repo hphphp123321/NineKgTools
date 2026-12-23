@@ -7,18 +7,24 @@ namespace NineKgTools.Core.Models.Media.Source;
 /// 来源在磁盘上的内容。文件夹要列出里面的全部文件，断开的网络盘可能一直没有答复，要通过
 /// <see cref="Services.Files.StorageProbe"/> 限时读取。
 /// </summary>
-/// <param name="Size">全部文件的大小，单位字节。</param>
+/// <param name="Size">全部文件的大小，单位字节。没能读全时为 0，不能把一部分当成全部。</param>
 /// <param name="Files">每种类型的文件各有几个。</param>
 public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, int> Files)
 {
     /// <summary>最大的那个文件，路径相对来源，来源就是单个文件时为空。之后用它分辨是不是换了内容。</summary>
     internal (string Path, long Size, DateTime Modified)? Largest { get; private init; }
 
+    /// <summary>列到一半出错，只看到一部分文件。多半是存储在这时断开了。</summary>
+    public bool IsPartial { get; internal init; }
+
     public int FileCount => Files.Values.Sum();
 
     /// <summary>里面有多种文件时按这个顺序决定分类。</summary>
     public TopCategory Category => new[] { TopCategory.Game, TopCategory.Video, TopCategory.Audio, TopCategory.Picture, TopCategory.Text }
         .FirstOrDefault(Files.ContainsKey, TopCategory.Unknown);
+
+    // 没有权限的子文件夹跳过，不影响其他的。
+    private static readonly EnumerationOptions Everything = new() { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = true };
 
     public static SourceContent Read(string path, bool isFolder)
     {
@@ -27,7 +33,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         (string, long Size, DateTime)? largest = null;
         try
         {
-            foreach (var file in isFolder ? new DirectoryInfo(path).GetFiles("*", SearchOption.AllDirectories) : [new FileInfo(path)])
+            foreach (var file in isFolder ? new DirectoryInfo(path).EnumerateFiles("*", Everything) : [new FileInfo(path)])
             {
                 if (!file.Exists) continue;
                 var kind = MediaSourceExtensions.GetMediaTopCategory(file.Name);
@@ -39,7 +45,8 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
-            Log.Error(ex, "读取来源的内容失败：{Path}", path);
+            Log.Warning(ex, "没能读全来源的内容：{Path}", path);
+            return new SourceContent(0, files) { IsPartial = true };
         }
         return new SourceContent(size, files) { Largest = largest };
     }

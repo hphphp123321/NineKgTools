@@ -6,7 +6,7 @@ namespace NineKgTools.Core.Services.Files;
 /// <summary>
 /// 文件/文件夹稳定性检测器 - 确保文件完全写入后再处理
 /// </summary>
-public class FileStabilityChecker
+public class FileStabilityChecker(StorageProbe storage)
 {
     private const int InitialDelayMs = 1500;
     private const int PollingIntervalMs = 2000;
@@ -18,6 +18,23 @@ public class FileStabilityChecker
     /// 防止同一路径重复检测
     /// </summary>
     private readonly ConcurrentDictionary<string, byte> _pendingPaths = new(SourceDiscovery.PathComparer);
+
+    // 一次放进来很多作品时，同时检查的不能太多。
+    private readonly SemaphoreSlim _reading = new(8);
+
+    /// <summary>
+    /// 断开的网络盘可能一直没有答复。直接访问会把后台线程全部占住，别的页面打不开，程序也退不出。
+    /// </summary>
+    private async Task<T> ReadAsync<T>(string path, Func<T> read, CancellationToken cancellationToken)
+    {
+        await _reading.WaitAsync(cancellationToken);
+        try
+        {
+            var (answered, value) = await storage.ListAsync(path, read, cancellationToken);
+            return answered ? value! : throw new IOException("所在的存储没有答复");
+        }
+        finally { _reading.Release(); }
+    }
 
     /// <summary>
     /// 等待文件或文件夹稳定（完全写入）
@@ -40,8 +57,7 @@ public class FileStabilityChecker
             await Task.Delay(InitialDelayMs, cancellationToken);
 
             // 检查路径是否仍然存在（可能是临时文件已被删除）
-            bool isDirectory = Directory.Exists(path);
-            bool isFile = File.Exists(path);
+            var (isDirectory, isFile) = await ReadAsync(path, () => (Directory.Exists(path), File.Exists(path)), cancellationToken);
 
             if (!isDirectory && !isFile)
             {
@@ -95,26 +111,16 @@ public class FileStabilityChecker
 
             try
             {
-                long currentSize;
-                int currentFileCount;
-
-                if (isDirectory)
+                var (currentSize, currentFileCount) = await ReadAsync(path, () =>
                 {
-                    var (size, count) = GetDirectoryMetrics(path, cancellationToken);
-                    currentSize = size;
-                    currentFileCount = count;
-                }
-                else
-                {
+                    if (isDirectory) return GetDirectoryMetrics(path, cancellationToken);
                     var fileInfo = new FileInfo(path);
-                    if (!fileInfo.Exists)
-                    {
-                        Log.Debug("文件在稳定性检测期间被删除: {Path}", path);
-                        return false;
-                    }
-
-                    currentSize = fileInfo.Length;
-                    currentFileCount = 1;
+                    return fileInfo.Exists ? (fileInfo.Length, 1) : (0, 0);
+                }, cancellationToken);
+                if (!isDirectory && currentFileCount == 0)
+                {
+                    Log.Debug("文件在稳定性检测期间被删除: {Path}", path);
+                    return false;
                 }
 
                 // 检查是否与上次相同
@@ -183,9 +189,11 @@ public class FileStabilityChecker
 
             try
             {
-                using var stream = File.Open(filePath, FileMode.Open, FileAccess.Read, FileShare.None);
-                // 成功打开，文件未被锁定
-                return true;
+                return await ReadAsync(filePath, () =>
+                {
+                    using var stream = File.Open(filePath, FileMode.Open, FileAccess.Read, FileShare.None);
+                    return true; // 成功打开，文件未被锁定
+                }, cancellationToken);
             }
             catch (IOException)
             {

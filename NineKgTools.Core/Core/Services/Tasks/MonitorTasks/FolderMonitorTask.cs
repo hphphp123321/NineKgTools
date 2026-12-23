@@ -29,6 +29,9 @@ public class FolderMonitorTask : IBackgroundTask
     public TaskPriority Priority { get; set; }
     public string? ParentTaskId { get; set; }
 
+    /// <summary>还要不要监控。启动前要等存储答复，用户可能在这期间把它移出了监视列表。</summary>
+    internal Func<bool>? IsWanted { get; init; }
+
     // IBackgroundTask properties
     public bool IsRunning { get; private set; }
     public DateTime? StartedAt { get; private set; }
@@ -73,18 +76,22 @@ public class FolderMonitorTask : IBackgroundTask
             // 通知开始
             await progressReporter.StartAsync("正在启动文件夹监控");
 
-            // 启动监控要访问文件夹，而且没有时限。先确认它有答复，不能让其他文件夹的监控跟着等。
-            if (await scope.ServiceProvider.GetRequiredService<FilesService>().FindFolderObstacleAsync(_folderPath, cancellationToken) is { } obstacle)
+            // 启动监控要访问文件夹，而且没有时限，先确认它有答复。还没挂载好、正在休眠的网络盘先登记，恢复后自动开始。
+            var obstacle = await scope.ServiceProvider.GetRequiredService<FilesService>().FindFolderObstacleAsync(_folderPath, cancellationToken);
+            var success = monitorService.TryStart(_folderPath, TaskId, _options, isReady: obstacle == null);
+
+            if (success && IsWanted?.Invoke() == false)
             {
-                Log.Warning("没有启动文件夹监控: {FolderPath}，{Reason}", _folderPath, obstacle);
-                await progressReporter.FailAsync($"没有开始监控：{obstacle}。");
-                return TaskResult.CreateFailure(TaskId, TaskName, $"没有开始监控：{obstacle}。");
+                // 移除的时候还没有登记，那边没有什么可停的
+                await monitorService.StopAsync(_folderPath);
+                await progressReporter.CompleteAsync("文件夹已经移出监视列表", 0, 0);
+                return TaskResult.CreateSuccess(TaskId, TaskName, "文件夹已经移出监视列表");
             }
-            var success = monitorService.TryStart(_folderPath, TaskId, _options);
 
             if (success)
             {
-                if (_reconcileOnStart) await monitorService.ReconcileAsync(_folderPath);
+                // 启动期间的扫描可能因为存储断开没能进行
+                if (obstacle == null) await (_reconcileOnStart ? monitorService.ReconcileAsync(_folderPath) : monitorService.ScanMissedAsync(_folderPath));
 
                 // 标记任务为运行中
                 IsRunning = true;
@@ -92,12 +99,13 @@ public class FolderMonitorTask : IBackgroundTask
 
                 // 监控成功启动，任务立即完成返回
                 // 监控在后台持续运行，通过MonitorService管理
-                await progressReporter.CompleteAsync("文件夹监控已启动，正在后台运行", 0, 0);
+                var message = obstacle == null ? "监控已启动，正在后台运行" : $"{obstacle}。恢复后自动开始监控，并补上漏掉的内容";
+                await progressReporter.CompleteAsync(message, 0, 0);
 
-                Log.Information("文件夹监控任务已启动: {FolderPath} (TaskId: {TaskId})",
-                    _folderPath, TaskId);
+                Log.Information("文件夹监控任务已启动: {FolderPath} (TaskId: {TaskId})，{Message}",
+                    _folderPath, TaskId, message);
 
-                return TaskResult.CreateSuccess(TaskId, TaskName, "监控已启动，正在后台运行");
+                return TaskResult.CreateSuccess(TaskId, TaskName, message);
             }
             else
             {

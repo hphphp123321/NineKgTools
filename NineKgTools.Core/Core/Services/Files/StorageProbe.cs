@@ -27,8 +27,11 @@ public class StorageProbe
     internal TimeSpan ListLimit { get; init; } = TimeSpan.FromMinutes(2);
     internal TimeSpan RetryAfter { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>强制重新挂载之后，原来卡住的调用可能永远不返回，只能靠再试一次发现已经恢复，所以间隔不能无限加倍。</summary>
+    internal TimeSpan MaxRetryAfter { get; init; } = TimeSpan.FromMinutes(5);
+
     /// <param name="Call">没有返回的调用。它返回就说明存储恢复了。</param>
-    /// <param name="Wait">再试一次之前等多久。每次仍然没有答复就加倍。</param>
+    /// <param name="Wait">再试一次之前等多久。每次仍然没有答复就加倍，最长 <see cref="MaxRetryAfter"/>。</param>
     private sealed record Stuck(Task Call, DateTime StartedAt, DateTime RetryAt, TimeSpan Wait);
 
     private readonly ConcurrentDictionary<string, Stuck> _stuck = new(SourceDiscovery.PathComparer);
@@ -47,7 +50,10 @@ public class StorageProbe
 
     /// <summary>按磁盘上现在的样子描述这个来源。文件夹的分类要看里面的全部文件。</summary>
     internal Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct) =>
-        ReadAsync(path, () => MediaSourceFactory.Create(path), ListLimit, ct);
+        ListAsync(path, () => Describe(path), ct);
+
+    /// <summary>测试用它模拟列到一半出错。</summary>
+    internal virtual MediaSource Describe(string path) => new(path);
 
     private async Task<(bool Answered, T? Value)> ReadAsync<T>(string path, Func<T> read, TimeSpan limit, CancellationToken ct)
     {
@@ -100,6 +106,7 @@ public class StorageProbe
         {
             var folder = current();
             var wait = _stuck.TryGetValue(folder, out var earlier) && !earlier.Call.IsCompleted ? earlier.Wait * 2 : RetryAfter;
+            if (wait > MaxRetryAfter) wait = MaxRetryAfter;
             var stuck = _stuck[folder] = new(call, startedAt, DateTime.UtcNow + wait, wait);
             _ = call.ContinueWith(_ => _stuck.TryRemove(KeyValuePair.Create(folder, stuck)), TaskScheduler.Default);
             Log.Warning("存储没有答复，暂时按不可访问处理: {Path}", folder);

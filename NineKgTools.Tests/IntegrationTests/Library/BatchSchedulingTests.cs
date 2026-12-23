@@ -365,6 +365,7 @@ public partial class BatchSchedulingTests : LibraryFixture
     [Fact]
     public async Task DispatchFailure_AccountsForInvalidChildAndRunsOthers()
     {
+        Source("other.mp3"); // 文件夹里还有别的内容，才看得出那个文件是真的不在了，不是存储断开
         var invalid = new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(),
             Path.Combine(Folder, "gone.mp3"));
         var group = new Group(invalid, new Work());

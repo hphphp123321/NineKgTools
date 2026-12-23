@@ -1,0 +1,194 @@
+using System.Reflection;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Platform.Storage;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
+using NineKgTools.Desktop.Services;
+using NineKgTools.Desktop.ViewModels.Pages;
+using NineKgTools.Web.Tests;
+using Xunit;
+
+namespace NineKgTools.Desktop.Tests;
+
+// 来源所在的存储没有答复。
+public partial class DesktopLifetimeTests
+{
+    [Fact]
+    public Task SilentStorage_DoesNotFreezeTheWatchFolderPage()
+    {
+        var storage = new SilentStorage();
+        return RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var (nas, local) = (Directory.CreateDirectory(Path.Combine(folder, "nas")).FullName, Directory.CreateDirectory(Path.Combine(folder, "本机")).FullName);
+            root.GetRequiredService<Config>().Source.WatchFolders = [nas, local];
+            Assert.True(root.GetRequiredService<MonitorService>().TryStart(nas, "watch", null, isReady: false));
+            storage.Folder = nas;
+            var page = root.GetRequiredService<WatchFoldersViewModel>();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            await page.OnEnterAsync();
+            Assert.InRange(watch.Elapsed, TimeSpan.Zero, TimeSpan.FromMilliseconds(400)); // 存储要 500 毫秒才算没有答复
+            try
+            {
+                var rows = page.Folders.ToDictionary(f => f.Path);
+                await WaitUntilAsync(() => rows[local].State == MonitorState.Stopped, ct); // 不等读不到的那一个
+                Assert.True(rows[local].DirectoryExists);
+                await WaitUntilAsync(() => rows[nas].State == MonitorState.Recovering, ct);
+                Assert.Equal(("读不到，等它恢复", false), (rows[nas].StatusText, rows[nas].DirectoryExists));
+                Assert.Contains("恢复后自动继续", rows[nas].StatsText);
+
+                storage.Recover();
+                page.RefreshCommand.Execute(null);
+                await WaitUntilAsync(() => rows[nas].DirectoryExists, ct);
+                Assert.NotEqual("读不到，等它恢复", rows[nas].StatusText);
+            }
+            finally
+            {
+                storage.Recover();
+                await page.OnLeaveAsync();
+                await root.GetRequiredService<MonitorService>().DisposeAsync();
+            }
+        }, services =>
+        {
+            services.RemoveAll<StorageProbe>();
+            services.AddSingleton<StorageProbe>(storage);
+        });
+    }
+
+    /// <summary>没有给出宿主窗口的对话框在当前窗口里显示，要登记过的窗口才找得到。</summary>
+    private static async Task WithActiveWindowAsync(Window window, Func<Task> exercise)
+    {
+        FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+        static FieldInfo[] FieldsOf(Type type) => type.GetFields(BindingFlags.NonPublic | BindingFlags.Instance);
+        var lifetime = new ClassicDesktopStyleApplicationLifetime { MainWindow = window };
+        FieldsOf(lifetime.GetType()).Select(f => f.GetValue(lifetime)).OfType<ICollection<Window>>().Single().Add(window);
+        var registered = FieldsOf(typeof(Application)).Single(f => f.FieldType == typeof(IApplicationLifetime));
+        var before = registered.GetValue(Application.Current);
+        registered.SetValue(Application.Current, lifetime);
+        window.Show();
+        window.Activate();
+        try { await exercise(); }
+        finally
+        {
+            registered.SetValue(Application.Current, before);
+            window.Close();
+        }
+    }
+
+    /// <summary>把系统的文件选择框换成直接返回一个文件。</summary>
+    public class Picker : DispatchProxy
+    {
+        private string _path = "";
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
+        {
+            nameof(IStorageProvider.OpenFilePickerAsync) => Task.FromResult<IReadOnlyList<IStorageFile>>([PickedFile.For(_path)]),
+            nameof(IStorageProvider.TryGetFolderFromPathAsync) => Task.FromResult<IStorageFolder?>(null),
+            _ => throw new NotSupportedException(method.Name)
+        };
+
+        public static void Install(Window window, string path)
+        {
+            var provider = Create<IStorageProvider, Picker>();
+            ((Picker)(object)provider)._path = path;
+            typeof(TopLevel).GetFields(BindingFlags.NonPublic | BindingFlags.Instance).Single(f => f.FieldType == typeof(IStorageProvider)).SetValue(window, provider);
+        }
+    }
+
+    public class PickedFile : DispatchProxy
+    {
+        private string _path = "";
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name == "get_Path" ? new Uri(_path) : null;
+
+        public static IStorageFile For(string path)
+        {
+            var file = Create<IStorageFile, PickedFile>();
+            ((PickedFile)(object)file)._path = path;
+            return file;
+        }
+    }
+
+    /// <summary>两部互相关联的作品，来源各是一个文件夹。在独立窗口里打开第一部。</summary>
+    private Task RunWithEntriesAsync(SilentStorage storage, Func<ServiceProvider, Window, MediaDetailViewModel, string, CancellationToken, Task> exercise) =>
+        RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var nas = Directory.CreateDirectory(Path.Combine(folder, "nas")).FullName;
+            await using (var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct))
+            {
+                foreach (var media in await db.Medias.Include(m => m.Source).Where(m => m.Id <= 2).ToListAsync(ct))
+                    media.Source = new MediaSource { FullPath = media.Id == 1 ? nas : folder, IsFolder = true, Identified = true, InDatabase = true };
+                await db.SaveChangesAsync(ct);
+            }
+            await root.GetRequiredService<ScopedOperation<MediaService>>().RunAsync(s => s.UpdateRelatedMediasAsync(1, [2], []));
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+            await WaitUntilAsync(() => page.RelatedMedias.Count == 1 && !page.IsLoading, ct);
+            try { await WithActiveWindowAsync(window, () => exercise(root, window, page, nas, ct)); }
+            finally { storage.Recover(); }
+        }, services =>
+        {
+            services.RemoveAll<StorageProbe>();
+            services.AddSingleton<StorageProbe>(storage);
+        });
+
+    private static async Task<string?> ReadEntryAsync(ServiceProvider root, int media, CancellationToken ct)
+    {
+        await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
+        return await db.MediaSources.Where(s => s.MediaBase!.Id == media).Select(s => s.EntryFilePath).SingleAsync(ct);
+    }
+
+    [Fact]
+    public Task EntryChosenForOneWork_IsNotWrittenToTheNextOne()
+    {
+        var storage = new SilentStorage();
+        return RunWithEntriesAsync(storage, async (root, window, page, nas, ct) =>
+        {
+            Picker.Install(window, Path.Combine(nas, "game.exe"));
+            storage.Folder = nas; // 选择框要等它答复才出来
+            var choosing = page.SetEntryFileCommand.ExecuteAsync(null);
+            await page.OpenRelatedMediaCommand.ExecuteAsync(page.RelatedMedias.Single()); // 等的时候点开了第二部
+            await choosing.WaitAsync(ct);
+            Assert.Equal((null, null), (await ReadEntryAsync(root, 1, ct), await ReadEntryAsync(root, 2, ct)));
+            Assert.Null(page.EntryFilePath);
+        });
+    }
+
+    [Fact]
+    public Task ReasonForNotOpeningTheEntry_IsGoneOnceItIsSolved()
+    {
+        var storage = new SilentStorage(patience: 1500);
+        return RunWithEntriesAsync(storage, async (root, window, page, nas, ct) =>
+        {
+            var entry = Path.Combine(nas, OperatingSystem.IsWindows() ? "game.cmd" : "game.sh");
+            Picker.Install(window, entry);
+            await page.SetEntryFileCommand.ExecuteAsync(null);
+            Assert.Equal(entry, await ReadEntryAsync(root, 1, ct));
+            await page.OpenEntryFileCommand.ExecuteAsync(null);
+            Assert.Contains("找不到入口文件", page.SaveError);
+            await page.SetEntryFileCommand.ExecuteAsync(null); // 按提示重新选择
+            Assert.Null(page.SaveError);
+
+            storage.Folder = nas;
+            var opening = page.OpenEntryFileCommand.ExecuteAsync(null);
+            await Task.Delay(700, ct); // 休眠的硬盘要等一会儿才转起来，比只看状态时等得久
+            Assert.False(opening.IsCompleted);
+            await opening.WaitAsync(ct);
+            Assert.Contains("没有答复", page.SaveError);
+
+            storage.Recover();
+            await File.WriteAllTextAsync(entry, OperatingSystem.IsWindows() ? "@exit" : "#!/bin/sh\n", ct);
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(entry, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            await page.OpenEntryFileCommand.ExecuteAsync(null).WaitAsync(ct); // 真的打开了
+            Assert.Null(page.SaveError);
+        });
+    }
+}

@@ -50,10 +50,10 @@ public class SourceService
             .SingleOrDefaultAsync(m => m.FullPath == mediaSource.FullPath);
     }
 
-    // 同一条 SQL 取得来源、正式关联和待入库版本。快照不持有 EF 导航。
-    internal async Task<(MediaSource Source, MediaBase? Pending)> ReadForIdentificationAsync(MediaSource candidate, CancellationToken ct)
+    // 同一条 SQL 取得来源、正式关联和待入库版本。快照不持有 EF 导航。只读数据库，没有登记过的来源只有路径。
+    internal async Task<(MediaSource Source, MediaBase? Pending)> ReadForIdentificationAsync(string path, CancellationToken ct)
     {
-        var row = await _dbContext.MediaSources.AsNoTracking().Where(s => s.FullPath == candidate.FullPath)
+        var row = await _dbContext.MediaSources.AsNoTracking().Where(s => s.FullPath == path)
             .Select(s => new
             {
                 Source = s, Media = s.MediaBase,
@@ -62,7 +62,7 @@ public class SourceService
                 Pending = _dbContext.PendingIdentifications.FirstOrDefault(p => p.MediaSourceId == s.Id)
             }).SingleOrDefaultAsync(ct);
         var pending = row?.Pending == null ? null : PendingIdentificationService.EnsureReadable(row.Pending);
-        var source = row?.Source ?? candidate;
+        var source = row?.Source ?? new MediaSource { FullPath = path };
         source.MediaBase = row?.Media;
         source.Revision = SourceRevision.Read(source, row?.Pending);
         if (row?.Media != null)
@@ -103,19 +103,20 @@ public class SourceService
     {
         oldPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(oldPath));
         newPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(newPath));
-        if (oldPath == newPath || !SourcePresence.Exists(newPath)) return null;
+        // 一个路径不可能被改名成自己的上级或下级目录。系统通知不完整时会给出这样的路径
+        //（例如新名字缺失时得到的是监控目录本身），照着改会把记录指到整个目录上。
         // 只改大小写时，Windows 上新旧路径指向同一个对象：旧路径“仍存在”是正常的，两个路径也谈不上谁包含谁。
-        if (!SourceDiscovery.PathComparer.Equals(oldPath, newPath))
+        var onlyCase = SourceDiscovery.PathComparer.Equals(oldPath, newPath);
+        if (oldPath == newPath || !onlyCase && (SourcePresence.IsInside(newPath, oldPath) || SourcePresence.IsInside(oldPath, newPath))) return null;
+        // 文件系统的探测都在写事务开始之前完成，存储没有答复时不当成改名。
+        // 旧路径读不到（没有权限、I/O 出错）时无法判断它是否真的被改走了，同样不能当成改名。
+        var (_, moved) = await _storage.ReadAsync(newPath, () =>
         {
-            // 旧路径读不到（没有权限、I/O 出错）时无法判断它是否真的被改走了，不能当成改名。
-            if (SourcePresence.Probe(oldPath) != PathState.Missing) return null;
-            // 一个路径不可能被改名成自己的上级或下级目录。系统通知不完整时会给出这样的路径
-            //（例如新名字缺失时得到的是监控目录本身），照着改会把记录指到整个目录上。
-            if (SourcePresence.IsInside(newPath, oldPath) || SourcePresence.IsInside(oldPath, newPath)) return null;
-        }
-        // 文件系统的探测都在写事务开始之前完成。
-        var isFolder = Directory.Exists(newPath);
-        var newKey = FileIdentity.Read(newPath);
+            if (!SourcePresence.Exists(newPath) || !onlyCase && SourcePresence.Probe(oldPath) != PathState.Missing) return null;
+            return new { IsFolder = Directory.Exists(newPath), Key = FileIdentity.Read(newPath) };
+        }, ct, patient: true);
+        if (moved == null) return null;
+        var (isFolder, newKey) = (moved.IsFolder, moved.Key);
 
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         SourceState? state = null;
@@ -219,12 +220,13 @@ public class SourceService
     /// 为空表示站点都答复了，确实没有匹配，例行扫描不再重复查询。
     /// </summary>
     /// <param name="sourceId">查询开始时读到的来源编号。不为 0 时只更新那一条：用户在查询期间移除的来源不会被加回来。</param>
+    /// <param name="found">识别时在磁盘上看到的来源。没能读到时为空，这里不再访问磁盘，先按名字登记。</param>
     /// <returns>来源编号。来源已移除、已有识别结果时没有改动，返回 0。</returns>
     internal async Task<int> RememberUnidentifiedAsync(string path, int sourceId, IReadOnlyList<SiteFailure>? failures,
-        CancellationToken ct)
+        MediaSource? found, CancellationToken ct)
     {
-        // 判断文件夹的分类要列出里面的全部文件，先做完再开始写事务。
-        var added = sourceId == 0 ? new MediaSource(path) { SiteFailures = failures } : null;
+        var added = sourceId == 0 ? found?.Copy() ?? MediaSource.Guess(path) : null;
+        if (added != null) (added.Id, added.SiteFailures) = (0, failures);
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         if (added == null || await _dbContext.MediaSources.AnyAsync(s => s.FullPath == path, ct))
         {
@@ -232,6 +234,15 @@ public class SourceService
             var current = Unidentified(_dbContext).Where(s => s.FullPath == path && (sourceId == 0 || s.Id == sourceId));
             var updated = await current.ExecuteUpdateAsync(set => set.SetProperty(s => s.SiteFailures, failures), ct);
             var id = updated == 0 ? 0 : await current.Select(s => s.Id).SingleAsync(ct);
+            // 登记时读不到磁盘的，类型是按名字猜的。这次看到了就更正，用户自己选过的分类不动。
+            if (id != 0 && found != null)
+            {
+                await current.Where(s => s.IsFolder != found.IsFolder).ExecuteUpdateAsync(set => set.SetProperty(s => s.IsFolder, found.IsFolder)
+                    .SetProperty(s => s.PossibleTopCategory, found.PossibleTopCategory)
+                    .SetProperty(s => s.EntryFilePath, found.EntryFilePath).SetProperty(s => s.EntryFileKey, (string?)null), ct);
+                await current.Where(s => s.PossibleTopCategory == TopCategory.Unknown)
+                    .ExecuteUpdateAsync(set => set.SetProperty(s => s.PossibleTopCategory, found.PossibleTopCategory), ct);
+            }
             await transaction.CommitAsync(ct);
             return id;
         }
@@ -250,7 +261,7 @@ public class SourceService
         return SourceRevision.Read(row?.Source, row?.Pending);
     }
 
-    /// <summary>因为站点没能答复而留在待识别列表里的来源。</summary>
+    /// <summary>因为站点没能答复，或者所在的存储读不到，而留在待识别列表里的来源。</summary>
     internal Task<List<MediaSource>> GetFailedAsync(CancellationToken ct) =>
         Unidentified(_dbContext).AsNoTracking().Where(s => s.SiteFailures != null).OrderBy(s => s.Id).ToListAsync(ct);
 
@@ -325,6 +336,14 @@ public class SourceService
     {
         var removed = await Unidentified(_dbContext).Where(s => s.Id == id).ExecuteDeleteAsync(ct);
         if (removed != 1) throw new MediaConflictException("来源已被处理或移除，请刷新后重试。");
+    }
+
+    /// <summary>补扫时不用再识别的路径：已经登记过的。上次因为存储读不到而没识别的除外，补扫就是因为存储恢复了。</summary>
+    internal async Task<HashSet<string>> FindSettledAsync(IReadOnlyCollection<string> paths, CancellationToken ct)
+    {
+        var known = await _dbContext.MediaSources.AsNoTracking().Where(s => paths.Contains(s.FullPath))
+            .Select(s => new { s.FullPath, s.SiteFailures }).ToListAsync(ct);
+        return known.Where(s => s.SiteFailures?.Any(f => f.Problem == SiteProblem.Storage) != true).Select(s => s.FullPath).ToHashSet(SourceDiscovery.PathComparer);
     }
 
     public async Task RemoveMediaSourceAsync(MediaSource mediaSource)

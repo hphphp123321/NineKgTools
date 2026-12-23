@@ -5,14 +5,14 @@ using Serilog;
 namespace NineKgTools.Core.Services.Files;
 
 /// <summary>一个目录从启动到停止的完整生命周期。重连只替换系统监听器，保留任务编号、计数和正在处理的路径。</summary>
-internal sealed class FolderMonitor(string folderPath, string taskId, IdentificationOptions? options)
+internal sealed class FolderMonitor(string folderPath, string taskId, IdentificationOptions? options, StorageProbe storage)
 {
     public string FolderPath { get; } = folderPath;
     public string TaskId { get; } = taskId;
     public IdentificationOptions? Options { get; } = options;
     private readonly CancellationTokenSource _cts = new();
     public CancellationToken Token => _cts.Token;
-    public FileStabilityChecker StabilityChecker { get; } = new();
+    public FileStabilityChecker StabilityChecker { get; } = new(storage);
     private readonly DateTime _startTime = DateTime.UtcNow;
     private readonly SemaphoreSlim _scan = new(1, 1);
     private volatile TaskCompletionSource<Exception> _fault = NewSignal();
@@ -42,11 +42,18 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         }
     }
 
+    /// <summary>
+    /// 一直在监听，而且还是开始监听时的那个文件夹。这时里面空了就是真的空了，不是存储没有接上。
+    /// 要访问磁盘，通过 <see cref="StorageProbe"/> 调用。
+    /// </summary>
+    public bool IsIntact => !Status.IsRecovering && _root != default && WatchRoot.Read(FolderPath) == _root;
+
     private static TaskCompletionSource<Exception> NewSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <param name="isReady">文件夹现在读得到。读不到时先登记，等它恢复后再监听和补扫。</param>
     public void Start(Func<string, Task> created, Func<string, Task> deleted, Func<string, string, Task> renamed,
-        Func<Task> reconcile)
+        Func<Task> reconcile, bool isReady)
     {
         FileSystemWatcher Subscribe()
         {
@@ -91,8 +98,9 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             }
         }
 
-        FileSystemWatcher initial;
-        try { initial = Subscribe(); }
+        FileSystemWatcher? initial = null;
+        _recovering = !isReady;
+        try { if (isReady) initial = Subscribe(); }
         catch
         {
             _scan.Dispose();
@@ -116,33 +124,41 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         return false;
     }
 
-    private async Task WatchAsync(FileSystemWatcher initial, Func<FileSystemWatcher> subscribe, Func<Task> reconcile)
+    // 断开的网络盘可能一直没有答复，访问它没有时限。先确认有答复，停止监控和退出程序时才不会跟着等。
+    private async Task<bool> AnswersAsync(Func<bool> read, CancellationToken ct) =>
+        (await storage.ReadAsync(FolderPath, read, ct, patient: true)).Value;
+
+    private async Task WatchAsync(FileSystemWatcher? watcher, Func<FileSystemWatcher> subscribe, Func<Task> reconcile)
     {
         var ct = Token;
-        FileSystemWatcher? watcher = initial;
         var retrySeconds = 1;
         try
         {
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
-                var fault = _fault;
-                // 根目录移走时部分平台不会发送 Error。正常轮询只检查目录，不枚举文件。
-                while (!fault.Task.IsCompleted)
+                if (watcher != null)
                 {
-                    await Task.WhenAny(fault.Task, Task.Delay(TimeSpan.FromSeconds(5), ct));
-                    ct.ThrowIfCancellationRequested();
-                    if (fault.Task.IsCompleted) break;
-                    if (!watcher.EnableRaisingEvents)
-                        fault.TrySetResult(new IOException("系统监听已停止"));
-                    else if (CheckRoot(_root, fault))
-                        retrySeconds = 1;
-                }
+                    var fault = _fault;
+                    // 根目录移走时部分平台不会发送 Error。正常轮询只检查目录，不枚举文件。
+                    while (!fault.Task.IsCompleted)
+                    {
+                        await Task.WhenAny(fault.Task, Task.Delay(TimeSpan.FromSeconds(5), ct));
+                        ct.ThrowIfCancellationRequested();
+                        if (fault.Task.IsCompleted) break;
+                        if (!watcher.EnableRaisingEvents)
+                            fault.TrySetResult(new IOException("系统监听已停止"));
+                        else if (await AnswersAsync(() => CheckRoot(_root, fault), ct))
+                            retrySeconds = 1;
+                        else
+                            fault.TrySetResult(new IOException("监控目录所在的存储没有答复"));
+                    }
 
-                _recovering = true;
-                Log.Warning(await fault.Task, "文件监控中断，将重试并补扫，保留库记录: {Path}", FolderPath);
-                watcher.Dispose();
-                watcher = null;
+                    _recovering = true;
+                    Log.Warning(await fault.Task, "文件监控中断，将重试并补扫，保留库记录: {Path}", FolderPath);
+                    watcher.Dispose();
+                    watcher = null;
+                }
                 while (watcher is null)
                 {
                     await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct);
@@ -150,7 +166,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                     _fault = NewSignal();
                     try
                     {
-                        watcher = subscribe();
+                        if (await AnswersAsync(() => Directory.Exists(FolderPath), ct)) watcher = subscribe();
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
                     {
@@ -230,9 +246,13 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         }
         finally
         {
-            await _drained.Task.ConfigureAwait(false);
-            _scan.Dispose();
-            _cts.Dispose();
+            // 断开的网络盘可能让某个回调一直不返回，移除监控和退出程序时不能跟着等。迟到的回调看到已经取消，就此结束。
+            if (await Task.WhenAny(_drained.Task, Task.Delay(TimeSpan.FromSeconds(10))).ConfigureAwait(false) == _drained.Task)
+            {
+                _scan.Dispose();
+                _cts.Dispose();
+            }
+            else Log.Warning("监控的回调还没有结束，不再等待: {FolderPath}", FolderPath);
         }
     }
 }

@@ -1,5 +1,6 @@
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Models.Media.Source;
 
 namespace NineKgTools.Core.Services.Media;
 
@@ -11,6 +12,9 @@ public abstract record IdentificationOutcome
     /// <summary>查询之前来源就已经有识别结果，待入库或者已入库。</summary>
     internal bool HadResult { get; init; }
 
+    /// <summary>识别时在磁盘上看到的来源。查询可能要等很久，之后登记时不再访问磁盘。</summary>
+    internal MediaSource? Found { get; init; }
+
     public sealed record Existing(int MediaId, string Title, string MediaType) : IdentificationOutcome;
     internal sealed record Pending(MediaBase Preview) : IdentificationOutcome;
     public sealed record Matched(WorkMetadata Metadata, MediaDraft Draft) : IdentificationOutcome;
@@ -19,7 +23,7 @@ public abstract record IdentificationOutcome
     // 自动扫描不重复查询此前没有结果的来源。来源留在待识别列表，手动识别或重新扫描时再查。
     internal sealed record KnownUnmatched(string Path, int SourceId) : IdentificationOutcome;
     public sealed record CacheMiss : IdentificationOutcome;
-    // 有站点没能答复，不能当成没有匹配。来源同样留在待识别列表，下次扫描照常再试。
+    // 有站点没能答复，或者来源所在的存储读不到，不能当成没有匹配。来源同样留在待识别列表，下次扫描照常再试。
     public sealed record SitesFailed(string Path, int SourceId, IReadOnlyList<SiteFailure> Failures) : IdentificationOutcome;
     /// <summary>来源状态或识别参数不允许这次识别，重试也不会有结果。</summary>
     public sealed record Unavailable(string Reason) : IdentificationOutcome;

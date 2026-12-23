@@ -14,6 +14,8 @@ public sealed class ManualAddTarget
 {
     private readonly MediaSource _source;
     public MediaSource Source => _source.Copy();
+    /// <summary>里面有几个文件。</summary>
+    public int FileCount => _source.Content?.FileCount ?? 0;
     public int? ExistingMediaId => _source.Revision!.MediaId;
     public bool ReplacesPending => _source.Revision!.Pending != null;
 

@@ -52,8 +52,11 @@ public partial class PendingMediaViewModel : PageViewModelBase
     [NotifyPropertyChangedFor(nameof(HasOutage))]
     [NotifyPropertyChangedFor(nameof(OutageTitle))]
     [NotifyPropertyChangedFor(nameof(OutageText))]
+    [NotifyPropertyChangedFor(nameof(HasSiteOutage))]
     private IReadOnlyList<PendingMediaItemViewModel> _outages = [];
     public bool HasOutage => Outages.Count > 0;
+    /// <summary>有的是站点连不上。只是存储读不到时不用去设置代理。</summary>
+    public bool HasSiteOutage => Outages.Any(row => row.Source.SiteFailures!.Any(f => f.Problem != SiteProblem.Storage));
     public string OutageTitle => $"{Outages.Count} 个作品没能识别";
     public string OutageText =>
         SiteFailure.Describe(Outages.SelectMany(row => row.Source.SiteFailures!)) + "解决后点“全部重试”，下次启动时也会自动再试。";

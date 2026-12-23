@@ -105,38 +105,40 @@ public class BatchSourceIdentificationTask : IParentTask
     /// </summary>
     public async Task OnAllChildTasksCompletedAsync(List<TaskResult> childResults)
     {
-        if (_startMonitoringAfterCompletion && !childResults.Any(r => r.Cancelled))
+        if (_startMonitoringAfterCompletion && !childResults.Any(r => r.Cancelled)) await StartMonitoringAsync();
+    }
+
+    private async Task StartMonitoringAsync()
+    {
+        try
         {
-            try
-            {
-                using var scope = _serviceScopeFactory.CreateScope();
-                var monitorService = scope.ServiceProvider.GetRequiredService<MonitorService>();
-                var taskService = scope.ServiceProvider.GetRequiredService<UnifiedTaskService>();
+            using var scope = _serviceScopeFactory.CreateScope();
+            var monitorService = scope.ServiceProvider.GetRequiredService<MonitorService>();
+            var taskService = scope.ServiceProvider.GetRequiredService<UnifiedTaskService>();
 
-                // 检查是否已在监控
-                if (monitorService.GetStatus(_folderPath) is null)
-                {
-                    // 创建FolderMonitorTask
-                    var monitorTask = new MonitorTasks.FolderMonitorTask(
-                        _serviceScopeFactory,
-                        _folderPath,
-                        _monitorOptions ?? _options,
-                        TaskPriority.Low,
-                        reconcileOnStart: true
-                    );
-
-                    await taskService.SubmitTaskAsync(monitorTask);
-                    Log.Information("批量识别完成，已提交文件夹监控任务: {Path}", _folderPath);
-                }
-                else
-                {
-                    Log.Information("文件夹已在监控中，跳过创建新监控任务: {Path}", _folderPath);
-                }
-            }
-            catch (Exception ex)
+            // 检查是否已在监控
+            if (monitorService.GetStatus(_folderPath) is null)
             {
-                Log.Warning(ex, "启动文件夹监控任务失败: {Path}", _folderPath);
+                // 创建FolderMonitorTask
+                var monitorTask = new MonitorTasks.FolderMonitorTask(
+                    _serviceScopeFactory,
+                    _folderPath,
+                    _monitorOptions ?? _options,
+                    TaskPriority.Low,
+                    reconcileOnStart: true
+                );
+
+                await taskService.SubmitTaskAsync(monitorTask);
+                Log.Information("已提交文件夹监控任务: {Path}", _folderPath);
             }
+            else
+            {
+                Log.Information("文件夹已在监控中，跳过创建新监控任务: {Path}", _folderPath);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "启动文件夹监控任务失败: {Path}", _folderPath);
         }
     }
 
@@ -150,13 +152,32 @@ public class BatchSourceIdentificationTask : IParentTask
         var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
         // 排队期间网络盘可能断开了，扫描没有时限，先确认它有答复。
         if (await filesService.FindFolderObstacleAsync(_folderPath, cancellationToken) is { } obstacle)
-            throw new IOException($"没有扫描：{obstacle}。");
-        return await Task.Run(() =>
         {
-            var files = new List<string>();
-            ScanDirectoryWithDepth(_folderPath, 0, filesService, files, cancellationToken);
-            return files;
-        }, cancellationToken).WaitAsync(cancellationToken); // 扫描中途存储断开时，取消任务就不再等
+            await ScanLaterAsync();
+            throw new IOException($"没有扫描：{obstacle}。");
+        }
+        try
+        {
+            return await Task.Run(() =>
+            {
+                var files = new List<string>();
+                ScanDirectoryWithDepth(_folderPath, 0, filesService, files, cancellationToken);
+                return files;
+            }, cancellationToken).WaitAsync(cancellationToken); // 扫描中途存储断开时，取消任务就不再等
+        }
+        catch (IOException)
+        {
+            // 列到一半断开。文件夹还读得到的话是别的问题，重新扫描一样会失败，不能反复地补
+            if (await filesService.FindFolderObstacleAsync(_folderPath, cancellationToken) != null) await ScanLaterAsync();
+            throw;
+        }
+
+        // 漏掉的扫描由监控补上。本来要等扫描完成才开始的监控，现在就登记，恢复后自动开始
+        async Task ScanLaterAsync()
+        {
+            filesService.ScanWhenReady(_folderPath, _options, SkipKnownUnmatched);
+            if (_startMonitoringAfterCompletion) await StartMonitoringAsync();
+        }
     }
 
     // 未能枚举的目录必须报告失败，不能当作一次成功的空扫描。

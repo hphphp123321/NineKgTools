@@ -92,6 +92,13 @@ internal static class SourcePresence
         return false;
     }
 
+    /// <summary>文件夹读得到，里面什么都没有。</summary>
+    public static bool IsEmpty(string folder)
+    {
+        try { return !Directory.EnumerateFileSystemEntries(folder).Any(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     /// <summary>
     /// 来源所在的那一级目录当前读得到，并且里面还有别的内容。
     /// 监控目录本身可读时，里面单独挂载的存储仍可能离线：挂载点只剩一个空目录，或者是一个目标暂时不可达的目录链接。

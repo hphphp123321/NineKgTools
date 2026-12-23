@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Media;
 
 namespace NineKgTools.Desktop.ViewModels.Dialogs;
 
@@ -14,9 +15,12 @@ public partial class ManualAddMediaDialogContext : ObservableObject
 {
     public MediaSource Source { get; }
 
-    public ManualAddMediaDialogContext(MediaSource source)
+    private readonly int _fileCount;
+
+    public ManualAddMediaDialogContext(ManualAddTarget target)
     {
-        Source = source;
+        var source = Source = target.Source;
+        _fileCount = target.FileCount;
 
         TitleValue = Path.GetFileNameWithoutExtension(source.FullPath);
         if (string.IsNullOrWhiteSpace(TitleValue))
@@ -28,8 +32,6 @@ public partial class ManualAddMediaDialogContext : ObservableObject
             SelectedTopCategory = TopCategoryOptions
                 .FirstOrDefault(c => c.Value == source.PossibleTopCategory);
         }
-
-        BuildSourceKindHint();
     }
 
     // ===== Source meta（只读 / 一次计算） =====
@@ -42,7 +44,9 @@ public partial class ManualAddMediaDialogContext : ObservableObject
 
     public string SourceKindLabel => Source.IsFolder ? "文件夹" : "文件";
 
-    public string? SourceKindHint { get; private set; }
+    public string? SourceKindHint => !Source.IsFolder
+        ? Path.GetExtension(Source.FullPath) is { Length: > 1 } extension ? extension[1..].ToLowerInvariant() : null
+        : _fileCount > 0 ? $"{_fileCount} 个文件" : null;
 
     public bool HasSourceKindHint => !string.IsNullOrEmpty(SourceKindHint);
 
@@ -156,30 +160,6 @@ public partial class ManualAddMediaDialogContext : ObservableObject
                      .OrderBy(c => c.Id))
         {
             AvailableSubCategories.Add(c);
-        }
-    }
-
-    private void BuildSourceKindHint()
-    {
-        try
-        {
-            if (Source.IsFolder)
-            {
-                var count = new DirectoryInfo(Source.FullPath).GetFileSystemInfos().Length;
-                SourceKindHint = count > 0 ? $"{count} 个条目" : null;
-            }
-            else
-            {
-                var ext = Path.GetExtension(Source.FullPath);
-                SourceKindHint = string.IsNullOrEmpty(ext)
-                    ? null
-                    : ext.TrimStart('.').ToLowerInvariant();
-            }
-        }
-        catch
-        {
-            // Hero chip 装饰失败静默——不影响主流程
-            SourceKindHint = null;
         }
     }
 }

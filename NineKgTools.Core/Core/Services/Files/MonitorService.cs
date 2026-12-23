@@ -10,13 +10,16 @@ using Serilog;
 namespace NineKgTools.Core.Services.Files;
 
 /// <summary>按规范化路径注册监控，停止时等待该次注册的监听、补扫和文件回调全部结束。</summary>
-public sealed class MonitorService(TaskProgressService progress, IServiceScopeFactory scopes) : IDisposable, IAsyncDisposable
+public sealed class MonitorService(TaskProgressService progress, IServiceScopeFactory scopes, StorageProbe storage) : IDisposable, IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, FolderMonitor> _activeMonitors = new(SourceDiscovery.PathComparer);
     private readonly object _lifecycle = new();
+    private readonly Dictionary<string, Func<FilesService, Task>> _missed = new(SourceDiscovery.PathComparer); // 没能进行的扫描，等文件夹读得到了补上
     private bool _shutdown;
 
-    public bool TryStart(string folderPath, string taskId, IdentificationOptions? options)
+    /// <param name="isReady">文件夹现在读得到。读不到时先登记，状态是正在重连，恢复后自动开始监听并补扫。</param>
+    /// <returns>已经登记。同一个文件夹不能重复登记。</returns>
+    public bool TryStart(string folderPath, string taskId, IdentificationOptions? options, bool isReady = true)
     {
         try
         {
@@ -26,16 +29,16 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             lock (_lifecycle)
             {
                 if (_shutdown || _activeMonitors.ContainsKey(folderPath)) return false;
-                var context = new FolderMonitor(folderPath, taskId, options);
+                var context = new FolderMonitor(folderPath, taskId, options, storage);
                 context.Start(
                     path => OnFileCreatedAsync(path, context),
                     path => OnFileDeletedAsync(path, context),
                     (oldPath, newPath) => OnFileRenamedAsync(oldPath, newPath, context),
-                    () => ReconcileCoreAsync(context));
+                    () => ReconcileCoreAsync(context), isReady);
                 _activeMonitors[folderPath] = context;
             }
 
-            Log.Information("文件夹监控已启动: {FolderPath}, TaskId: {TaskId}", folderPath, taskId);
+            Log.Information(isReady ? "文件夹监控已启动: {FolderPath}, TaskId: {TaskId}" : "文件夹恢复后开始监控: {FolderPath}, TaskId: {TaskId}", folderPath, taskId);
             return true;
         }
         catch (Exception ex)
@@ -45,8 +48,11 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         }
     }
 
-    public Task<bool> StopAsync(string folderPath) =>
-        StopAsync(_activeMonitors.GetValueOrDefault(SourceDiscovery.Normalize(folderPath)));
+    public Task<bool> StopAsync(string folderPath)
+    {
+        lock (_lifecycle) _missed.Remove(SourceDiscovery.Normalize(folderPath));
+        return StopAsync(_activeMonitors.GetValueOrDefault(SourceDiscovery.Normalize(folderPath)));
+    }
 
     // 按任务取消时直接停止命中的实例。禁止用旧任务查到的路径再次定位，防止误停同路径的新任务。
     internal Task<bool> StopByTaskIdAsync(string taskId) =>
@@ -81,6 +87,10 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
     public FolderMonitorStatus? GetStatus(string folderPath) =>
         _activeMonitors.GetValueOrDefault(SourceDiscovery.Normalize(folderPath))?.Status;
+
+    /// <summary>见 <see cref="FolderMonitor.IsIntact"/>。没有在监控时不知道，返回 false。</summary>
+    internal bool IsIntact(string? folderPath) => folderPath != null &&
+        _activeMonitors.GetValueOrDefault(SourceDiscovery.Normalize(folderPath)) is { IsIntact: true };
 
     public IReadOnlyList<FolderMonitorStatus> GetStatuses() =>
         _activeMonitors.Values.Select(m => m.Status).ToArray();
@@ -134,8 +144,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             using var scope = scopes.CreateScope();
             var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
 
-            // 验证文件是否有效
-            if (!filesService.IsValidMediaSource(filePath))
+            // 验证文件是否有效。存储恰好在这时没有答复的，留给识别任务去重试
+            if (await storage.ListAsync(filePath, () => filesService.IsValidMediaSource(filePath), context.Token) is (true, false))
             {
                 Log.Debug("文件不符合媒体源要求，跳过: {FilePath}", filePath);
                 return;
@@ -185,23 +195,57 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         }
     }
 
-    // 仅补交没有来源记录的新文件。沿用创建事件的稳定性检测，避免和正常回调重复提交。
-    public Task ReconcileAsync(string folderPath) =>
+    // 仅补交没有来源记录的新文件，以及上次因为存储读不到而没识别的。沿用创建事件的稳定性检测，避免和正常回调重复提交。
+    public Task ReconcileAsync(string folderPath) => ScanAsync(folderPath, ReconcileCoreAsync);
+
+    private Task ScanAsync(string folderPath, Func<FolderMonitor, Task> scan) =>
         _activeMonitors.TryGetValue(SourceDiscovery.Normalize(folderPath), out var context)
-            ? context.TrackAsync(() => Task.Run(() => context.ScanAsync(() => ReconcileCoreAsync(context))))
+            ? context.TrackAsync(() => Task.Run(() => context.ScanAsync(() => scan(context))))
             : Task.CompletedTask;
+
+    /// <summary>
+    /// 扫描因为存储断开没能进行，等文件夹读得到了由监控补上。还没有开始监控的先记着，开始时再补：那时存储可能已经恢复，看不出漏过一次扫描。
+    /// </summary>
+    internal void ScanWhenReady(string folderPath, Func<FilesService, Task> scan)
+    {
+        lock (_lifecycle) _missed[SourceDiscovery.Normalize(folderPath)] = scan;
+        if (GetStatus(folderPath) is { IsRecovering: false }) _ = ScanMissedAsync(folderPath); // 正在等它恢复的，恢复之后自己会补
+    }
+
+    /// <summary>有没能进行的扫描时补上，没有时什么都不做。</summary>
+    internal Task ScanMissedAsync(string folderPath) => ScanAsync(folderPath, ScanMissedCoreAsync);
+
+    private async Task<bool> ScanMissedCoreAsync(FolderMonitor context)
+    {
+        Func<FilesService, Task>? scan;
+        lock (_lifecycle) if (!_missed.Remove(context.FolderPath, out scan)) return false;
+        try
+        {
+            using var scope = scopes.CreateScope();
+            await scan(scope.ServiceProvider.GetRequiredService<FilesService>());
+            return true;
+        }
+        catch
+        {
+            lock (_lifecycle) _missed.TryAdd(context.FolderPath, scan); // 又断开了，下次恢复时再补
+            throw;
+        }
+    }
 
     private async Task ReconcileCoreAsync(FolderMonitor context)
     {
+        if (await ScanMissedCoreAsync(context)) return; // 扫描会收下现有的全部内容，不用再逐个补交
         var ct = context.Token;
         using var scope = scopes.CreateScope();
         var sources = scope.ServiceProvider.GetRequiredService<SourceService>();
-        foreach (var paths in Directory.EnumerateFileSystemEntries(context.FolderPath).Chunk(256))
+        var (answered, entries) = await storage.ListAsync(context.FolderPath, () => Directory.GetFileSystemEntries(context.FolderPath), ct);
+        if (!answered) throw new IOException("监控目录所在的存储没有答复");
+        foreach (var paths in entries!.Chunk(256))
         {
             ct.ThrowIfCancellationRequested();
-            var existing = await sources.GetIdsForPathsAsync(paths, ct);
+            var settled = await sources.FindSettledAsync(paths, ct);
             foreach (var path in paths)
-                if (!existing.ContainsKey(path)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context));
+                if (!settled.Contains(path)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context));
         }
     }
 
@@ -262,7 +306,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         {
             // 原子替换、重命名和挂载点断开都可能先触发 Deleted。
             await Task.Delay(300, context.Token);
-            if (File.Exists(filePath) || Directory.Exists(filePath)) return;
+            if (await storage.ReadAsync(filePath, () => Path.Exists(filePath), context.Token) is (true, true)) return;
 
             context.RecordActivity();
             var reporter = progress.CreateProgressReporter(context.TaskId, context.TaskId,

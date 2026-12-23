@@ -49,7 +49,7 @@ public partial class PendingMediaItemViewModel : ObservableObject
         try
         {
             if (!Path.Exists(source.FullPath)) return "";
-            var bytes = source.GetSize();
+            if (SourceContent.Read(source.FullPath, source.IsFolder) is not { IsPartial: false, Size: var bytes }) return "";
             return bytes switch
             {
                 >= 1L << 30 => $"{bytes / (double)(1L << 30):F2} GB",

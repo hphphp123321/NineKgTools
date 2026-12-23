@@ -62,11 +62,14 @@
                                        OnClick="RetryFailedAsync">
                                 全部重试
                             </MudButton>
-                            <MudButton Variant="Variant.Outlined" Color="Color.Inherit"
-                                       StartIcon="@Icons.Material.Filled.VpnLock"
-                                       Href="/settings">
-                                设置代理
-                            </MudButton>
+                            @if (failed.Any(s => s.SiteFailures!.Any(f => f.Problem != SiteProblem.Storage)))
+                            {
+                                <MudButton Variant="Variant.Outlined" Color="Color.Inherit"
+                                           StartIcon="@Icons.Material.Filled.VpnLock"
+                                           Href="/settings">
+                                    设置代理
+                                </MudButton>
+                            }
                         </div>
                     </div>
                 </MudAlert>

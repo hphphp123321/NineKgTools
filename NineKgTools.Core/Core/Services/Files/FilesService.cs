@@ -123,7 +123,8 @@ public class FilesService
     private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId,
         bool isDiscovery = false)
     {
-        if ((await LookAsync(path, filter: true, mustExist: true)).Obstacle is { } obstacle)
+        // 监控已经检查过一遍。存储恰好在这时没有答复的话，也要留给任务去重试，否则这个新文件就漏掉了。
+        if (!isDiscovery && (await LookAsync(path, filter: true, mustExist: true)).Obstacle is { } obstacle)
             throw new MediaConflictException($"没有加入队列：{obstacle}。");
 
         Log.Information("提交单个媒体识别任务: {Path}", path);
@@ -155,45 +156,80 @@ public class FilesService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         cancellationToken.ThrowIfCancellationRequested();
-        var (obstacle, identity) = await LookAsync(path, filter: false, mustExist: false, cancellationToken);
-        if (obstacle != null) throw new MediaConflictException($"不能手动添加：{obstacle}。");
-        var (answered, found) = await _storage.DescribeAsync(path, cancellationToken);
-        if (!answered) throw new MediaConflictException($"不能手动添加：{NoAnswer}。");
-        var (source, _) = await _sourceService.ReadForIdentificationAsync(found!, cancellationToken);
+        path = Path.GetFullPath(path);
+        var (source, _) = await _sourceService.ReadForIdentificationAsync(path, cancellationToken);
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
             throw new MediaConflictException("来源已移除或已处理，请刷新后核对。");
-        CorrectType(source, found!);
-        source.FileKey = identity;
+        var look = await LookAsync(path, filter: false, mustExist: false, cancellationToken);
+        source = look.IsOutage || await DescribeAsync(source, look, cancellationToken) is not { } described
+            ? throw new MediaConflictException($"不能手动添加：{StorageProbe.NoAnswer}。") : described;
         return new ManualAddTarget(source);
     }
 
+    /// <param name="Obstacle">不能识别的原因，接在“没有识别：”之类的说明后面。</param>
+    /// <param name="IsOutage">是存储读不到，恢复之后可以再试。</param>
+    /// <param name="File">看到的文件，不能识别时为空。</param>
+    private sealed record Look(string? Obstacle, bool IsOutage = false, FoundFile? File = null);
+
     /// <summary>
-    /// 看一眼要识别的位置，返回不能识别的原因和现在是哪个文件。断开的网络盘可能一直没有答复，所以有时限：
-    /// 不能卡住界面，也不能让后面的项目轮不到。
+    /// 看一眼要识别的位置。断开的网络盘可能一直没有答复，所以有时限：不能卡住界面，也不能让后面的项目轮不到。
     /// </summary>
     /// <param name="filter">按设置里的过滤规则检查。</param>
     /// <param name="mustExist">要不要读得到文件。用户更新已入库作品的资料时，存储没接上也可以继续。</param>
-    private async Task<(string? Obstacle, string? Identity)> LookAsync(string path, bool filter, bool mustExist, CancellationToken ct = default)
+    private async Task<Look> LookAsync(string path, bool filter, bool mustExist, CancellationToken ct = default)
     {
-        var (answered, seen) = await _storage.ReadAsync(path, () =>
+        var (answered, look) = await _storage.ReadAsync(path, () =>
         {
             var file = _storage.Inspect(path);
-            var obstacle = mustExist && file.State == PathState.Missing ? "找不到这个文件或文件夹"
-                : mustExist && file.State == PathState.Unknown ? "这个位置暂时读不到，或者里面是空的"
-                : filter && !IsValidMediaSource(path) ? "文件名不合法或已被过滤" : null;
-            return (obstacle, file.Identity);
+            if (mustExist && file.State != PathState.Present)
+            {
+                // 上一级目录读得到、里面也还有别的内容，才是真的不在了或者空了。否则多半是存储没有接上，除非监控一直看着那个目录，知道它没有断开过。
+                var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path));
+                var isConnected = SourcePresence.CanInspectParent(path) || _monitorService.IsIntact(parent);
+                if (isConnected && file.State == PathState.Missing) return new Look("找不到这个文件或文件夹");
+                if (isConnected && file.IsFolder && SourcePresence.IsEmpty(path)) return new Look("文件夹里是空的");
+                return new Look("这个位置暂时读不到", IsOutage: true);
+            }
+            return filter && !IsValidMediaSource(path) ? new Look("文件名不合法或已被过滤") : new Look(null, File: file);
         }, ct, patient: true);
-        return answered ? seen : (NoAnswer, null);
+        return answered ? look! : new Look(StorageProbe.NoAnswer, IsOutage: true);
+    }
+
+    /// <summary>
+    /// 读出来源现在的内容，更正登记的类型，并记下看到的是哪个文件。文件夹要列出里面的全部文件，查询站点之前就读好，
+    /// 之后不再访问磁盘：站点可能很久才有答复，存储多半就在这段时间里断开。
+    /// </summary>
+    /// <returns>存储没有答复时为空。</returns>
+    private async Task<MediaSource?> DescribeAsync(MediaSource source, Look look, CancellationToken ct)
+    {
+        var (answered, found) = await _storage.DescribeAsync(source.FullPath, ct);
+        if (answered && found!.Content is { IsPartial: true })
+        {
+            // 列到一半出错。存储断开的等恢复了再试，不能把看到的一部分当成全部。只是里面个别位置有问题的，用读得到的部分。
+            if ((await LookAsync(source.FullPath, filter: false, mustExist: true, ct)).Obstacle != null) return null;
+            (answered, found) = await _storage.DescribeAsync(source.FullPath, ct);
+        }
+        if (!answered) return null;
+        found!.FileKey = look.File?.Identity;
+        if (source.Id == 0)
+        {
+            found.Revision = source.Revision;
+            return found;
+        }
+        source.Content = found.Content;
+        if (source.InDatabase) return source;
+        // 磁盘上读得到时才更正。
+        if (look.File is { State: PathState.Present } file && file.IsFolder == found.IsFolder) source.CorrectType(found);
+        source.FileKey = found.FileKey ?? source.FileKey;
+        return source;
     }
 
     /// <returns>不能扫描这个文件夹的原因，可以时为空。</returns>
     internal async Task<string?> FindFolderObstacleAsync(string folder, CancellationToken ct = default)
     {
         var (answered, exists) = await _storage.ReadAsync(folder, () => Directory.Exists(folder), ct, patient: true);
-        return !answered ? NoAnswer : exists ? null : "找不到这个文件夹";
+        return !answered ? StorageProbe.NoAnswer : exists ? null : "找不到这个文件夹";
     }
-
-    private const string NoAnswer = "它所在的存储没有答复，请恢复连接后重试";
 
     /// <summary>只识别，不写媒体库。后台和交互预览共用同一次站点查询。</summary>
     public Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options = null,
@@ -211,24 +247,19 @@ public class FilesService
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path)) return new IdentificationOutcome.Unavailable("文件名不合法或已被过滤。");
-        var (obstacle, identity) = await LookAsync(path, options?.Strategy != IdentificationStrategy.Manual, mustExist, cancellationToken);
-        if (obstacle != null) return new IdentificationOutcome.Unavailable($"没有识别：{obstacle}。");
 
-        var (answered, found) = await _storage.DescribeAsync(path, cancellationToken);
-        if (!answered) return new IdentificationOutcome.Unavailable($"没有识别：{NoAnswer}。");
-
+        // 先看库里的记录。已经有结论的不用访问磁盘，重扫大库时快得多，网络盘断开时也不受影响。
+        path = Path.GetFullPath(path);
         MediaSource source;
         MediaBase? pending;
         try
         {
-            (source, pending) = await _sourceService.ReadForIdentificationAsync(found!, cancellationToken);
+            (source, pending) = await _sourceService.ReadForIdentificationAsync(path, cancellationToken);
         }
         catch (MediaConflictException ex)
         {
             return new IdentificationOutcome.Unavailable(ex.Message);
         }
-        if (IdentificationDiagnosticsContext.Current is { } diagnostics) diagnostics.PossibleTopCategory = source.PossibleTopCategory.ToString();
-
         if (source.Revision?.IsConsistent(source) != true)
             return new IdentificationOutcome.Unavailable("来源和正式记录状态不一致，请核对。");
         if (expectedSource != null && (source.Id != expectedSource.Id ||
@@ -251,25 +282,25 @@ public class FilesService
         if ((keepImported || !refresh) && source.MediaBase is { } media)
             return new IdentificationOutcome.Existing(media.Id, media.Title, media.GetType().Name);
         // 排队或等待重试期间用户改选、丢弃或另外得到了结果，以现在的为准。读取后到写入前的变化由同一快照保护。
-        if (baseline != null && source.Revision.Pending != baseline.Pending) return new IdentificationOutcome.Unavailable(ResultChanged);
+        if (baseline != null && source.Revision!.Pending != baseline.Pending) return new IdentificationOutcome.Unavailable(ResultChanged);
         // 到这里状态已核对一致：有记录、没有正式媒体也没有待确认结果，就是此前未匹配的来源。
         // 上次是站点没能答复的不算，还不知道有没有匹配，每次扫描都再试。
         if (skipKnownUnmatched && !refresh && source is { Id: > 0, MediaBase: null, SiteFailures: null } && pending == null)
             return new IdentificationOutcome.KnownUnmatched(source.FullPath, source.Id);
 
-        CorrectType(source, found!);
-        if (!source.InDatabase) source.FileKey = identity ?? source.FileKey;
+        var hadResult = pending != null || source.MediaBase != null;
+        var look = await LookAsync(path, options?.Strategy != IdentificationStrategy.Manual, mustExist, cancellationToken);
+        if (look is { Obstacle: { } obstacle, IsOutage: false }) return new IdentificationOutcome.Unavailable($"没有识别：{obstacle}。");
+        var described = look.IsOutage ? null : await DescribeAsync(source, look, cancellationToken);
+        // 只是更新已入库作品的资料时用不到文件，其余的等存储恢复后再试，和站点没有答复一样处理。
+        if (described == null && source.MediaBase == null)
+            return new IdentificationOutcome.SitesFailed(path, source.Id, [SiteFailure.Storage]) { HadResult = hadResult };
+        source = described ?? source;
+
+        if (IdentificationDiagnosticsContext.Current is { } diagnostics) diagnostics.PossibleTopCategory = source.PossibleTopCategory.ToString();
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
         var outcome = await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
-        return pending == null && source.MediaBase == null ? outcome : outcome with { HadResult = true };
-    }
-
-    // 磁盘上读得到时才更正。随新的识别结果一起保存，这次没有结果时库里的登记不变。
-    private static void CorrectType(MediaSource source, MediaSource found)
-    {
-        if (!source.InDatabase && source.IsFolder != found.IsFolder &&
-            SourcePresence.Inspect(source.FullPath) is { State: PathState.Present } now && now.IsFolder == found.IsFolder)
-            source.CorrectType(found);
+        return outcome with { HadResult = hadResult, Found = source };
     }
 
     private async Task<MediaBase> ReadExistingAsync(IdentificationOutcome.Existing existing, bool cacheOnly,
@@ -292,9 +323,9 @@ public class FilesService
         // 查询之前就有识别结果的，原来的结果留着，不用记进待识别列表。
         IdentificationOutcome.NoMatch { HadResult: true } miss => Task.FromResult(miss.SourceId),
         IdentificationOutcome.SitesFailed { HadResult: true } failed => Task.FromResult(failed.SourceId),
-        IdentificationOutcome.NoMatch miss => _sourceService.RememberUnidentifiedAsync(miss.Path, miss.SourceId, null, ct),
+        IdentificationOutcome.NoMatch miss => _sourceService.RememberUnidentifiedAsync(miss.Path, miss.SourceId, null, miss.Found, ct),
         IdentificationOutcome.SitesFailed failed =>
-            _sourceService.RememberUnidentifiedAsync(failed.Path, failed.SourceId, failed.Failures, ct),
+            _sourceService.RememberUnidentifiedAsync(failed.Path, failed.SourceId, failed.Failures, failed.Found, ct),
         _ => Task.FromResult(0)
     };
 
@@ -568,19 +599,14 @@ public class FilesService
     public async Task StartProcessConfiguredFolders()
     {
         var scanned = new HashSet<string>(SourceDiscovery.PathComparer);
-        foreach (var folder in _config.Source.WatchFolders)
+        var missed = new List<string>();
+        // 没有答复的网络盘要等一会儿，用户可能在这期间增删监视文件夹
+        foreach (var folder in _config.Source.WatchFolders.ToArray())
         {
-            if (string.IsNullOrWhiteSpace(folder))
+            if (string.IsNullOrWhiteSpace(folder) || !_config.Source.WatchFolders.Contains(folder))
                 continue;
 
-            // 断开的网络盘可能一直没有答复，不能让后面的文件夹和失败的来源轮不到。
-            if (await FindFolderObstacleAsync(folder) is { } obstacle)
-            {
-                Log.Warning("跳过监视文件夹: {Folder}，{Reason}", folder, obstacle);
-                continue;
-            }
-
-            // Step 1: 独立启动监控，不依赖批量识别结果
+            // Step 1: 独立启动监控，不依赖批量识别结果。现在读不到的文件夹也登记，恢复后自动开始并补扫。
             if (_monitorService.GetStatus(folder) is null)
             {
                 try
@@ -590,7 +616,7 @@ public class FilesService
                         folder,
                         _config.Identification.ToIdentificationOptions(),
                         TaskPriority.Low
-                    );
+                    ) { IsWanted = () => _config.Source.WatchFolders.Contains(folder) };
                     await _taskService.SubmitTaskAsync(monitorTask);
                     Log.Information("已提交文件夹监控任务: {Folder}", folder);
                 }
@@ -610,24 +636,41 @@ public class FilesService
                 await IdentifyBatchMediaAsync(folder, null, 0, startMonitoringAfterCompletion: false, automatic: true);
                 scanned.Add(SourceDiscovery.Normalize(folder));
             }
+            catch (MediaConflictException ex)
+            {
+                // 断开的网络盘可能一直没有答复，不能让后面的文件夹和失败的来源轮不到。
+                Log.Warning("{Folder}：{Reason}恢复后由监控补扫", folder, ex.Message);
+                missed.Add(folder);
+                ScanWhenReady(folder, null, automatic: true);
+            }
             catch (Exception ex)
             {
                 Log.Warning(ex, "提交启动时批量识别失败: {Folder}", folder);
             }
         }
-        await RetryFailedSourcesAsync(scanned);
+        await RetryFailedSourcesAsync(scanned, path => !missed.Any(folder => SourcePresence.IsInside(folder, path)));
     }
+
+    /// <summary>扫描因为存储断开没能进行，交给监控，等文件夹读得到了补上。</summary>
+    internal void ScanWhenReady(string folder, IdentificationOptions? options, bool automatic) =>
+        _monitorService.ScanWhenReady(folder, async files =>
+        {
+            await files.IdentifyBatchMediaAsync(folder, options, 0, startMonitoringAfterCompletion: false, automatic);
+            await files.RetryFailedSourcesAsync([SourceDiscovery.Normalize(folder)], path => SourcePresence.IsInside(folder, path));
+        });
 
     /// <summary>
     /// 上次因为站点没能答复而没识别成的来源，启动时再试一次。扫描会自己重试它收的来源，也就是监视文件夹第一层的文件和直接放着媒体文件的文件夹；
     /// 其余的（例如单独加入队列的文件，或者媒体文件都在下一层的文件夹）在这里补上。
     /// </summary>
-    private async Task RetryFailedSourcesAsync(HashSet<string> scanned)
+    /// <param name="covers">这一次管不管这个位置上的来源。</param>
+    private async Task RetryFailedSourcesAsync(HashSet<string> scanned, Func<string, bool> covers)
     {
         try
         {
             foreach (var source in await _sourceService.GetFailedAsync(CancellationToken.None))
             {
+                if (!covers(source.FullPath)) continue;
                 var inFirstLevel = scanned.Contains(Path.GetDirectoryName(source.FullPath) ?? "");
                 try
                 {
