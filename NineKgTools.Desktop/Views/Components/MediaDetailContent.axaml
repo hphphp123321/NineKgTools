@@ -84,7 +84,8 @@
         <ScrollViewer Grid.Row="0"
                       IsVisible="{Binding !IsLoading}"
                       HorizontalScrollBarVisibility="Disabled">
-            <StackPanel>
+            <!-- 保存期间锁住整张表单：这时再改的内容不在这次保存里，会被保存的结果盖掉。没保存成功时恢复，内容还在。 -->
+            <StackPanel IsEnabled="{Binding !IsSaving}">
 
                 <!-- ========== Hero 区（封面 + 标题 + 操作） ========== -->
                 <Border Background="{DynamicResource BrandHeroGradient}"

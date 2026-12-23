@@ -1376,9 +1376,19 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         try
         {
             WriteDraft(edit.Draft);
+            var sent = edit.Content;
             var saved = await _writer.SaveEditAsync(edit);
             Log.Information("MediaDetail 保存成功：mediaId={Id}, title={Title}", saved.Draft.Id, saved.Draft.Title);
             if (_media?.Id != saved.Draft.Id) return; // 等保存时这个窗口已经换成另一部作品
+
+            // 保存期间表单是锁住的，但先前开始的翻译可能这时才写进来。
+            WriteDraft(edit.Draft);
+            if (edit.Content != sent)
+            {
+                _edit = edit.ContinueFrom(saved);
+                SaveError = MediaEdit.ChangedWhileSaving;
+                return;
+            }
 
             _edit = saved;
             IsEditMode = false;

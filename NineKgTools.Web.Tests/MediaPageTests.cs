@@ -126,6 +126,69 @@ public sealed class MediaPageTests : WebTest
         Assert.Equal(_before, await TitlesAsync());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhileSaving_TheFormIsLockedAndLateInputIsKept(bool saved)
+    {
+        AngleSharp.Dom.IElement[] Inputs() => _page.FindAll("input, textarea").ToArray();
+        await ClickAsync("编辑");
+        await RenameAsync("第一次的标题");
+        Assert.NotEmpty(Inputs());
+        Assert.All(Inputs(), input => Assert.Null(input.Closest("[inert]")));
+
+        _commit.Armed = true;
+        await ClickAsync("保存");
+        await _commit.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        _page.WaitForAssertion(() => Assert.All(Inputs(), input => Assert.NotNull(input.Closest("[inert]"))));
+        // 界面锁住之前已经发出的输入，到这时才送达。离开页面仍然要问。
+        await RenameAsync("第二次的标题");
+        if (saved) _commit.Release.SetResult();
+        else _commit.Release.SetException(new IOException("disk full"));
+        _page.WaitForAssertion(() => Assert.All(Inputs(), input => Assert.Null(input.Closest("[inert]"))));
+        _commit.Armed = false;
+
+        if (saved) Assert.Contains(Toasts.ShownSnackbars, s => s.Severity == Severity.Warning && s.Message.Contains("再保存一次"));
+        else Assert.Contains("保存失败", _page.Find("[role=alert]").TextContent);
+        Assert.DoesNotContain(Toasts.ShownSnackbars, s => s.Message == "保存成功");
+        if (saved) _before[Id] = "第一次的标题";
+        Assert.Equal(_before, await TitlesAsync());
+        var title = _page.FindAll("label").Single(l => l.TextContent.Trim() == "标题").GetAttribute("for");
+        Assert.Equal("第二次的标题", _page.Find($"#{title}").GetAttribute("value"));
+
+        // 后来的修改还在，也还能保存。
+        await ClickAsync("保存");
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "保存成功"));
+        _before[Id] = "第二次的标题";
+        Assert.Equal(_before, await TitlesAsync());
+        _page.WaitForAssertion(() => Assert.True(CanRemove)); // 已经退出编辑
+    }
+
+    [Fact]
+    public async Task InputQueuedBehindABlockingSave_IsKept()
+    {
+        await ClickAsync("编辑");
+        await RenameAsync("第一次的标题");
+        var title = _page.Find($"#{_page.FindAll("label").Single(l => l.TextContent.Trim() == "标题").GetAttribute("for")}");
+        (_commit.Armed, _commit.Blocking) = (true, true);
+        var save = Task.Run(() => ClickAsync("保存"));
+        await _commit.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        // 页面线程正被数据库占着，这次输入只能排在后面，写入完成才轮到它。
+        var late = _page.InvokeAsync(() => title.Change("第二次的标题"));
+        Assert.False(late.IsCompleted);
+        _commit.Release.SetResult();
+        await Task.WhenAll(save, late).WaitAsync(TimeSpan.FromSeconds(10));
+        _commit.Armed = false;
+
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message.Contains("再保存一次")));
+        _before[Id] = "第一次的标题";
+        Assert.Equal(_before, await TitlesAsync());
+        await ClickAsync("保存");
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "保存成功"));
+        _before[Id] = "第二次的标题";
+        Assert.Equal(_before, await TitlesAsync());
+    }
+
     [Fact]
     public async Task SaveThatFinishesAfterThePageMoved_LeavesTheNewWorkOnScreen()
     {

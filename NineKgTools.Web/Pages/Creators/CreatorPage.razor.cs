@@ -10,6 +10,7 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
 using NineKgTools.Utils;
+using Serilog;
 
 namespace NineKgTools.Pages.Creators;
 
@@ -175,27 +176,35 @@ public partial class CreatorPage : ComponentBase
     /// </summary>
     private async Task SaveCreator()
     {
+        if (_saveProcessing) return;
         _saveProcessing = true;
-
-        var creator = new Creator
+        try
         {
-            Id = Id,
-            Name = _name,
-            AliasNames = _aliasNames,
-            Description = _description,
-            DescriptionTranslated = _descriptionTranslated,
-            Types = _types,
-            Avatar = _avatar?.Image
-        };
-
-        await CreatorService.RunAsync(service => service.FindAndUpdateCreatorAsync(creator));
-        await Task.Delay(500);
-
-        // 刷新数据
-        await GetCreator();
-
-        Snackbar.Add("保存成功", Severity.Success);
-        _saveProcessing = false;
+            await Task.Yield(); // 先把表单锁住再保存
+            var creator = new Creator
+            {
+                Id = Id,
+                Name = _name,
+                AliasNames = [.. _aliasNames],
+                Description = _description,
+                DescriptionTranslated = _descriptionTranslated,
+                Types = [.. _types],
+                Avatar = _avatar?.Image
+            };
+            await _saved.SaveAsync(GetContent(), () => CreatorService.RunAsync(service => service.FindAndUpdateCreatorAsync(creator)));
+            Snackbar.Add("保存成功", Severity.Success);
+            // 保存期间又有改动时（例如先前开始的翻译才返回）留着接着编辑，不能被重新读取的内容盖掉
+            if (!_saved.Differs(GetContent())) await GetCreator();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "保存人物资料失败，编号 {Id}", Id);
+            Snackbar.Add("保存失败，请稍后重试。", Severity.Error);
+        }
+        finally
+        {
+            _saveProcessing = false;
+        }
     }
 
     /// <summary>

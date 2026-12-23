@@ -85,9 +85,11 @@ public partial class MediaPage : ComponentBase
     private InfoEditor? _infoEditor;
     private FavoriteSelector? _favoriteSelector;
 
-    // 正在保存时离开不会丢内容，没保存成功会另外提示。
-    private bool HasUnsavedChanges => _isEditMode && !_saveProcessing &&
-        (_edit?.HasChanges == true || _infoEditor?.HasInput == true);
+    private string? _saving; // 正在保存的内容
+
+    // 正在保存的内容离开也不会丢，没保存成功会另外提示。只有保存期间又改过的才算。
+    private bool HasUnsavedChanges => _isEditMode && _edit != null &&
+        (_infoEditor?.HasInput == true || (_saving == null ? _edit.HasChanges : _edit.Content != _saving));
 
     // 标签颜色映射字典 - 根据标签类别分配不同颜色
     private readonly Dictionary<string, Color> _tagColorMap = new()
@@ -197,16 +199,25 @@ public partial class MediaPage : ComponentBase
     private async Task SaveMedia()
     {
         if (_edit is not { } edit || _saveProcessing) return;
-        // 扩展信息里填了一半、还没点确认的内容一起保存。填得不对时留在编辑状态，不能悄悄丢掉。
-        if (_infoEditor != null && !await _infoEditor.CommitAsync()) return;
-
         _saveProcessing = true;
         _saveError = null;
 
         try
         {
+            await Task.Yield(); // 先把表单锁住再保存。数据库操作可能同步完成，不让出就来不及显示
+            // 扩展信息里填了一半、还没点确认的内容一起保存。填得不对时留在编辑状态，不能悄悄丢掉。
+            if (_infoEditor != null && !await _infoEditor.CommitAsync()) return;
+
             edit.Draft.Title = edit.Draft.Title?.Trim() ?? "";
+            _saving = edit.Content;
             var saved = await MediaService.SaveEditAsync(edit);
+            if (Id == edit.Draft.Id && HasUnsavedChanges)
+            {
+                // 表单锁住之前输入的、先前开始的翻译才返回的内容，不能被保存的结果盖掉。
+                _edit = edit.ContinueFrom(saved);
+                Snackbar.Add(MediaEdit.ChangedWhileSaving, Severity.Warning);
+                return;
+            }
             Snackbar.Add("保存成功", Severity.Success);
             if (Id != edit.Draft.Id) return; // 等保存时已经打开了另一部作品，不要把它换回来
 
@@ -224,6 +235,7 @@ public partial class MediaPage : ComponentBase
         }
         finally
         {
+            _saving = null;
             _saveProcessing = false;
         }
     }

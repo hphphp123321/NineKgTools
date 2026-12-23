@@ -20,7 +20,13 @@ public sealed class MediaEdit
     private readonly int[] _originalFavorites;
 
     /// <summary>草稿里有还没保存的修改。收藏单独看 <see cref="FavoritesChanged"/>，相关作品和入口文件是即时保存的，都不算在内。</summary>
-    public bool HasChanges => _content != MediaFields.Fingerprint(Draft);
+    public bool HasChanges => _content != Content;
+
+    /// <summary>草稿此刻的内容。保存前后各取一次，就知道保存期间有没有又改过。</summary>
+    public string Content => MediaFields.Fingerprint(Draft);
+
+    /// <summary>保存期间草稿又有改动时告诉用户的话。</summary>
+    public const string ChangedWhileSaving = "已经保存。保存期间又有新的修改还没有保存，请核对后再保存一次。";
 
     // Web 收藏选择器即时写入，桌面端则允许在草稿里改收藏。未编辑时保留数据库中的最新值。
     public bool FavoritesChanged => !_originalFavorites.SequenceEqual(Draft.Favorites.Select(f => f.Id).Order());
@@ -33,6 +39,12 @@ public sealed class MediaEdit
         _content = MediaFields.Fingerprint(Draft);
         _originalFavorites = Draft.Favorites.Select(f => f.Id).Order().ToArray();
     }
+
+    private MediaEdit(MediaBase draft, MediaEdit saved) => (Draft, Id, _original, _content, _originalFavorites) =
+        (draft, saved.Id, saved._original, saved._content, saved._originalFavorites);
+
+    /// <summary>接着编辑同一份草稿，以刚保存的版本为准比较和核对。用于保存期间草稿又有改动的时候，那些改动不能被保存的结果盖掉。</summary>
+    public MediaEdit ContinueFrom(MediaEdit saved) => new(Draft, saved);
 
     internal bool Matches(EntityEntry<MediaBase> current) =>
         Draft.Id == Id && Draft.GetType() == current.Entity.GetType() && _original == Snapshot(current)

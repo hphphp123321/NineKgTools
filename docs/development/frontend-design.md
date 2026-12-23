@@ -411,6 +411,7 @@ Text: Color.Info (青色)
 ```
 
 - `Unsaved` 返回没保存的内容叫什么，没有修改时返回 `null`。用 [SavedContent](../../NineKgTools.Web/Components/Common/SavedContent.cs) 记住读取和保存时的内容再比较，改回原样就不再询问。保存需要时间，记住的应当是保存那一刻的内容。
+- 保存期间锁住表单：编辑区域加上 `lock-while-saving` 类，保存时设 `inert`，并在写入之前 `await Task.Yield()`，让界面先锁住。锁住之前发出的输入、先前开始的翻译仍可能在这期间到达，保存之后再比较一次，有新的修改就留在编辑状态，不能用保存的结果盖掉。
 - 选好就保存的内容（收藏、相关作品、入口文件）不算在内。
 - 输入框没有设 `Immediate` 时，内容在离开输入框后才交给服务器。给编辑区域加上 `data-unsaved-guard`，正在输入时刷新或关闭也会询问。
 - 页面自己的“刷新”等按钮会丢掉修改时，先调用组件的 `ConfirmAsync()`。

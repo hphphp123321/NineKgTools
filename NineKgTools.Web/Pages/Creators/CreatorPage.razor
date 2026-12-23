@@ -43,7 +43,7 @@ else if (string.IsNullOrEmpty(_name))
 }
 else
 {
-    <UnsavedChangesGuard Unsaved="@(() => !_saveProcessing && _saved.Differs(GetContent()) ? "人物资料" : null)"/>
+    <UnsavedChangesGuard Unsaved="@(() => _saved.Differs(GetContent()) ? "人物资料" : null)"/>
     <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4 fade-in">
         <!-- 页面标题 -->
         <MudGrid>
@@ -80,8 +80,8 @@ else
             </MudItem>
         </MudGrid>
 
-        <!-- 人物详情 -->
-        <MudGrid Class="mt-4">
+        <!-- 人物详情。保存期间锁住整张表单，这时再改的内容不在这次保存里 -->
+        <MudGrid Class="mt-4 lock-while-saving" inert="@_saveProcessing">
             <!-- 左侧人物头像 -->
             <MudItem xs="12" md="3" Class="creator-sidebar">
                 <MudCard Elevation="3" Class="rounded-lg left-sidebar">

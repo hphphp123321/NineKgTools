@@ -8,6 +8,7 @@ using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
 using NineKgTools.Utils;
+using Serilog;
 
 namespace NineKgTools.Pages.Creators;
 
@@ -150,26 +151,34 @@ public partial class CirclePage : ComponentBase
 
     private async Task _saveCircle()
     {
+        if (_saveProcessing) return;
         _saveProcessing = true;
-
-        var circle = new Circle
+        try
         {
-            Id = Id,
-            Name = _name,
-            AliasNames = _aliasNames,
-            Description = _description,
-            DescriptionTranslated = _descriptionTranslated,
-            Avatar = _avatar?.Image
-        };
-
-        await CreatorService.RunAsync(service => service.FindAndUpdateCircleAsync(circle));
-        await Task.Delay(500);
-
-        // 刷新数据
-        await GetCircle();
-
-        Snackbar.Add("保存成功", Severity.Success);
-        _saveProcessing = false;
+            await Task.Yield(); // 先把表单锁住再保存
+            var circle = new Circle
+            {
+                Id = Id,
+                Name = _name,
+                AliasNames = [.. _aliasNames],
+                Description = _description,
+                DescriptionTranslated = _descriptionTranslated,
+                Avatar = _avatar?.Image
+            };
+            await _saved.SaveAsync(GetContent(), () => CreatorService.RunAsync(service => service.FindAndUpdateCircleAsync(circle)));
+            Snackbar.Add("保存成功", Severity.Success);
+            // 保存期间又有改动时（例如先前开始的翻译才返回）留着接着编辑，不能被重新读取的内容盖掉
+            if (!_saved.Differs(GetContent())) await GetCircle();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "保存社团资料失败，编号 {Id}", Id);
+            Snackbar.Add("保存失败，请稍后重试。", Severity.Error);
+        }
+        finally
+        {
+            _saveProcessing = false;
+        }
     }
 
     private async Task OpenMediaSelectorDialog()

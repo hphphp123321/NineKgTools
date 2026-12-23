@@ -25,7 +25,13 @@ public class UnsavedChangesTests : WebTest
     private BunitNavigationManager Navigation => Services.GetRequiredService<BunitNavigationManager>();
     private string Location => Uri.UnescapeDataString(new Uri(Navigation.Uri).AbsolutePath);
 
-    protected override void ConfigureServices(IServiceCollection services) => services.AddScoped<AuthService>().AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>();
+    private readonly PauseSave _save = new();
+
+    protected override void ConfigureServices(IServiceCollection services)
+    {
+        services.AddScoped<AuthService>().AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>();
+        services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(_save));
+    }
 
     private Task GoAsync(string target) => Dialogs.InvokeAsync(() => Navigation.NavigateTo(target));
 
@@ -198,6 +204,56 @@ public class UnsavedChangesTests : WebTest
         var sites = Render<WebsitePage>();
         await CheckAsync(sites, "站点配置", () => sites.InvokeAsync(() => sites.FindAll(".website-card input[type=checkbox]").First().Change(true)),
             () => sites.ClickAsync("button", "保存网站配置"));
+    }
+
+    [Theory]
+    [InlineData("人物", true)]
+    [InlineData("人物", false)]
+    [InlineData("社团", true)]
+    [InlineData("社团", false)]
+    public async Task CreatorsAndCircles_AreLockedWhileSavingAndKeepLateInput(string kind, bool saved)
+    {
+        int creator, circle;
+        await using (var db = await Services.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync())
+        {
+            var (person, group) = (await db.Creators.FirstAsync(), await db.Circles.FirstAsync());
+            (person.Description, person.DescriptionTranslated, group.Description, group.DescriptionTranslated) = ("原来的简介", "", "原来的简介", "");
+            await db.SaveChangesAsync();
+            (creator, circle) = (person.Id, group.Id);
+        }
+        async Task<string?> StoredAsync()
+        {
+            await using var db = await Services.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync();
+            return kind == "人物" ? await db.Creators.Where(c => c.Id == creator).Select(c => c.Description).SingleAsync()
+                : await db.Circles.Where(c => c.Id == circle).Select(c => c.Description).SingleAsync();
+        }
+        if (kind == "人物") await CheckAsync(Render<CreatorPage>(p => p.Add(x => x.Id, creator)), ".creator-description-card textarea");
+        else await CheckAsync(Render<CirclePage>(p => p.Add(x => x.Id, circle)), ".circle-description-card textarea");
+
+        async Task CheckAsync<T>(IRenderedComponent<T> page, string box) where T : IComponent
+        {
+            page.WaitForElement(box);
+            await page.InvokeAsync(() => page.Find(box).Input("第一次"));
+            Assert.Null(page.Find(box).Closest("[inert]"));
+            _save.Arm();
+            await page.ClickAsync("button", "保存修改");
+            await _save.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            page.WaitForAssertion(() => Assert.NotNull(page.Find(box).Closest("[inert]")));
+            await page.InvokeAsync(() => page.Find(box).Input("第二次"));
+            if (saved) _save.Release.SetResult();
+            else _save.Release.SetException(new IOException("disk full"));
+            page.WaitForAssertion(() => Assert.Null(page.Find(box).Closest("[inert]")));
+
+            Assert.Contains(Toasts.ShownSnackbars, s => s.Message == (saved ? "保存成功" : "保存失败，请稍后重试。"));
+            Assert.Equal(saved ? "第一次" : "原来的简介", await StoredAsync());
+            // 后来输入的还在，离开时照样会问，也还能保存。
+            await AsksAsync();
+            await page.ClickAsync("button", "保存修改");
+            await BrowserPromptAsync(false);
+            page.WaitForAssertion(() => Assert.Null(page.Find(box).Closest("[inert]")));
+            Assert.Equal("第二次", await StoredAsync());
+            await LeavesQuietlyAsync();
+        }
     }
 
     [Fact]

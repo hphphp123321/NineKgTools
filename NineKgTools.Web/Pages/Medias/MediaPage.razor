@@ -193,8 +193,8 @@ else
             </MudAlert>
         }
 
-        <!-- 媒体详情 -->
-        <MudGrid Class="mt-4">
+        <!-- 媒体详情。保存期间锁住整张表单，这时再改的内容不在这次保存里 -->
+        <MudGrid Class="mt-4 lock-while-saving" inert="@(_isEditMode && _saveProcessing)">
             <!-- 左侧媒体信息 -->
             <MudItem xs="12" md="3" Class="media-sidebar">
                 <MudCard Elevation="3" Class="card-base card-sidebar">

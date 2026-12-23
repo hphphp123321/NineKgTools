@@ -7,6 +7,9 @@ namespace NineKgTools.Web.Tests;
 internal sealed class PauseCommit : DbTransactionInterceptor
 {
     public bool Armed { get; set; }
+
+    /// <summary>占住线程等待，不让出。SQLite 的异步方法实际是同步执行的，数据库繁忙时就是这样。</summary>
+    public bool Blocking { get; set; }
     public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -14,6 +17,28 @@ internal sealed class PauseCommit : DbTransactionInterceptor
         TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
     {
         if (!Armed) return result;
+        Entered.TrySetResult();
+        if (Blocking) Release.Task.Wait(TimeSpan.FromSeconds(10), cancellationToken);
+        else await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+        return result;
+    }
+}
+
+/// <summary>停在写入之前。只有一条语句的保存不经过事务，用这个。</summary>
+internal sealed class PauseSave : SaveChangesInterceptor
+{
+    public bool Armed { get; set; }
+    public TaskCompletionSource Entered { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Release { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void Arm() => (Armed, Entered, Release) =
+        (true, new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously));
+
+    public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData, InterceptionResult<int> result,
+        CancellationToken cancellationToken = default)
+    {
+        if (!Armed) return result;
+        Armed = false;
         Entered.TrySetResult();
         await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
         return result;

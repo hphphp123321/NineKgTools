@@ -329,6 +329,62 @@ public partial class DesktopLifetimeTests
             ServiceLifetime.Singleton));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task WhileSaving_TheFormIsLockedAndLateChangesAreKept(bool saved)
+    {
+        var pause = new PauseCommit();
+        return RunDesktopAsync(async (root, _, ct) =>
+        {
+            var media = root.GetRequiredService<ScopedOperation<MediaService>>();
+            var before = (await media.LoadEditAsync(1))!.Draft.Title;
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                await WaitUntilAsync(() => page.MediaTitle.Length > 0 && !page.IsLoading, ct);
+                page.EnterEditCommand.Execute(null);
+                window.UpdateLayout();
+                TextBox[] Inputs() => window.GetVisualDescendants().OfType<TextBox>().Where(t => t.IsEffectivelyVisible).ToArray();
+                var title = Inputs().Single(t => t.Text == before);
+                title.Text = "第一次的标题";
+                Assert.NotEmpty(Inputs());
+                Assert.All(Inputs(), input => Assert.True(input.IsEffectivelyEnabled));
+
+                pause.Armed = true;
+                var save = page.SaveCommand.ExecuteAsync(null);
+                await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                Assert.All(Inputs(), input => Assert.False(input.IsEffectivelyEnabled));
+                // 先前开始的翻译这时才返回。它不经过界面，锁不住。
+                page.EditingSummaryTranslated = "迟到的译文";
+                if (saved) pause.Release.TrySetResult();
+                else pause.Release.TrySetException(new IOException("disk full"));
+                await save.WaitAsync(ct);
+                pause.Armed = false;
+
+                Assert.All(Inputs(), input => Assert.True(input.IsEffectivelyEnabled));
+                Assert.True(page.IsEditMode);
+                Assert.Equal(("第一次的标题", "迟到的译文"), (page.MediaTitle, page.EditingSummaryTranslated));
+                Assert.Equal("第一次的标题", page.UnsavedChanges);
+                Assert.Contains(saved ? "再保存一次" : "保存失败", page.SaveError);
+                Assert.Equal(saved ? "第一次的标题" : before, (await media.LoadEditAsync(1))!.Draft.Title);
+
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.Equal((false, null), (page.IsEditMode, page.SaveError));
+                var stored = (await media.LoadEditAsync(1))!.Draft;
+                Assert.Equal(("第一次的标题", "迟到的译文"), (stored.Title, stored.SummaryTranslated));
+            }
+            finally
+            {
+                pause.Release.TrySetResult();
+                pause.Armed = false;
+                root.GetRequiredService<WindowManager>().CloseAll();
+            }
+        }, services => services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(pause),
+            ServiceLifetime.Singleton));
+    }
+
     [Fact]
     public Task CloseDetailWhileCommitting_ReopensTheCompletedWrite()
     {
