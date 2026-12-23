@@ -16,6 +16,7 @@ using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 using NineKgTools.Core.Services.Tasks.MonitorTasks;
+using NineKgTools.Core.Services.Tasks.ScheduledTasks;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
@@ -788,6 +789,24 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         var kept = Assert.Single((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts);
         Assert.Equal(1, (await Batch.ApproveAsync([kept])).Succeeded);
         Assert.Equal([second.Source.FullPath, path], await PathsAsync());
+    }
+
+    [Theory]
+    [InlineData(true)] // 整个监视文件夹没有答复
+    [InlineData(false)] // 监视文件夹读得到，里面单独挂载的没有答复
+    public async Task CleanupCheck_SkipsAStorageThatDoesNotAnswer(bool root)
+    {
+        await ImportOnNasAsync(Path.Combine("社团", "作品.mp3"), "网络盘上的", Page);
+        await ImportOnNasAsync("还在.mp3", "也在网络盘上", new("https://works.example/item/2"));
+        await SaveAsync(Audio("本地.mp3", "本地的"));
+        Source("别的.mp3"); // 所在的目录还有内容，才看得出文件真的不在了
+        File.Delete(Path.Combine(Folder, "本地.mp3"));
+        Root.GetRequiredService<Config>().Source.WatchFolders = [Nas, Folder];
+        _storage.Hang(root ? Nas : Path.Combine(Nas, "社团"));
+        await using var scope = Root.CreateAsyncScope();
+        var result = await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(
+            scope.ServiceProvider.GetRequiredService<MediaCleanupTask>()).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Contains($"检查 3 条媒体，疑似缺失 1，跳过 {(root ? 2 : 1)}", result.Message);
     }
 
     [Fact]
