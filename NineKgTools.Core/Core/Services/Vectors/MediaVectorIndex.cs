@@ -22,6 +22,10 @@ public sealed class MediaVectorIndex(MediaDbContext db, Config config, VectorSer
     private IQueryable<MediaBase> Records => db.Medias.AsNoTracking().AsSingleQuery()
         .Include(m => m.Category).Include(m => m.Circle).Include(m => m.Tags);
 
+    /// <summary>批量同步之前先确认向量库能打开。否则要读完全部媒体，每部各失败一次。</summary>
+    internal Task OpenAsync(CancellationToken ct) =>
+        (store ?? throw new InvalidOperationException("媒体向量库不可用。")).InitializeAsync(ct);
+
     internal Task<List<MediaBase>> ReadBatchAsync(int afterId, int size, CancellationToken ct) =>
         Records.Where(m => m.Id > afterId).OrderBy(m => m.Id).Take(size).ToListAsync(ct);
 

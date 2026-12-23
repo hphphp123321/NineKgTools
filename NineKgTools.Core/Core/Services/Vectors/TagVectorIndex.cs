@@ -56,6 +56,8 @@ public sealed class TagVectorIndex(MediaDbContext db, Config config,
 
     internal async Task<(int Written, int Failed, int Changed)> SyncAllAsync(int size, bool force, CancellationToken ct)
     {
+        // 先确认向量库能打开。否则要读完全部标签，每个各失败一次。
+        await (store ?? throw new InvalidOperationException("标签向量库不可用。")).InitializeAsync(ct);
         int after = 0, written = 0, failed = 0, changed = 0;
         while (true)
         {

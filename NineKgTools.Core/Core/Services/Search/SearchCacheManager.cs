@@ -1,14 +1,16 @@
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Search;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Vectors;
 
 namespace NineKgTools.Core.Services.Search;
 
 internal readonly record struct SearchVersion(long Library, long? Vectors);
 
-public sealed class SearchCacheManager(IMemoryCache cache, Config config) : IDisposable
+public sealed class SearchCacheManager(IMemoryCache cache, Config config, IServiceProvider services) : IDisposable
 {
     private sealed record Entry(SearchVersion Version, GlobalSearchResult Result);
 
@@ -21,7 +23,9 @@ public sealed class SearchCacheManager(IMemoryCache cache, Config config) : IDis
         if (!config.Search.EnableSearchCache || config.Search.CacheExpirationMinutes <= 0) return null;
         if (_library.Read(config.Database.GetConnectionString()) is not long library) return null;
         if (request.Vectors == null) return new(library, null);
-        return _vectors.Read(config.Ai.Vector.Db.ConnectionString) is long vectors ? new(library, vectors) : null;
+        // 向量库不可用时只有关键词结果，本来就不缓存，也不能绕过向量服务去打开它。
+        if (services.GetService<VectorService>() is not { } store) return null;
+        return _vectors.Read(store.ConnectionString) is long vectors ? new(library, vectors) : null;
     }
 
     internal GlobalSearchResult? Find(SearchRequest request, out SearchVersion? version)

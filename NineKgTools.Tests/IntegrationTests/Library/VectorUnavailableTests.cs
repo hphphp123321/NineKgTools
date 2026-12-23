@@ -4,12 +4,14 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Search;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Progress;
+using NineKgTools.Core.Services.Search;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Core.Services.Tasks.Base;
 using NineKgTools.Core.Services.Tasks.ScheduledTasks;
@@ -31,7 +33,7 @@ public class VectorUnavailableTests : VectorLibraryFixture
         var albums = new[] { Audio("1.mp3", "One"), Audio("2.mp3", "Two"), Audio("3.mp3", "Three") };
         await using (await StartAsync((_, _) => Task.FromResult(Valid())))
         {
-            Root.GetRequiredService<Config>().Ai.Vector.Db.ConnectionString = "Unknown Keyword=1";
+            Root.GetRequiredService<Config>().Ai.Vector.Db.ConnectionString = "Data Source=vectors.db;Default Timeout=abc";
             foreach (var album in albums) await SaveAsync(album);
             var library = Root.GetRequiredService<ScopedOperation<MediaService>>();
             var edit = (await library.LoadEditAsync(albums[0].Id))!;
@@ -41,7 +43,15 @@ public class VectorUnavailableTests : VectorLibraryFixture
             var group = await tags.RunAsync(s => s.AddTopTagAsync(new TopTag { Name = "Group" }));
             foreach (var name in new[] { "A", "B", "C" })
                 await tags.RunAsync(s => s.AddTagAsync(new Tag { Name = name, TopTag = group }));
-            Assert.Equal("Changed", (await library.LoadEditAsync(albums[0].Id))!.Draft.Title);
+            var found = await Root.GetRequiredService<GlobalSearchService>().SearchAsync(new()
+            {
+                Query = "Changed",
+                EnableVectorSearch = true,
+                EntityTypes = SearchEntityTypes.Media
+            });
+            Assert.Null(found.ErrorMessage);
+            Assert.Equal(SearchMode.TextFallback, found.Mode); // 退回关键词搜索
+            Assert.Single(found.MediaResults);
 
             _queries.Clear();
             foreach (var result in new[] { await RunAsync<MediaVectorSyncTask>(), await RunAsync<TagVectorSyncTask>() })
@@ -71,6 +81,25 @@ public class VectorUnavailableTests : VectorLibraryFixture
         }
         var vector = await Root.GetRequiredService<VectorService>().GetMediaVectorByMediaIdAsync(albums[0].Id);
         Assert.Equal("Changed", vector!.MediaTitle);
+    }
+
+    // 向量服务创建成功，文件却打不开，例如已经损坏。同步要先发现这一点，不能读完全库再逐条失败。
+    [Fact]
+    public async Task DamagedStore_FailsOnceBeforeRecordsAreRead()
+    {
+        await using var server = await StartAsync((_, _) => Task.FromResult(Valid()));
+        await File.WriteAllTextAsync(Path.Combine(Folder, "vectors.db"), new string('x', 4096));
+        foreach (var name in new[] { "One", "Two", "Three" }) await SaveAsync(Audio($"{name}.mp3", name));
+
+        _queries.Clear();
+        await Root.GetRequiredService<ScopedOperation<TagVectorIndex>>().RunAsync(index => index.InitializeAsync());
+        foreach (var result in new[] { await RunAsync<MediaVectorSyncTask>(), await RunAsync<TagVectorSyncTask>() })
+        {
+            Assert.False(result.Success);
+            Assert.Equal(1, result.FailedItems);
+        }
+        Assert.Empty(_queries);
+        Assert.Equal(0, Requests);
     }
 
     private Task<TaskResult> RunAsync<T>() where T : ScheduledTaskBase =>
