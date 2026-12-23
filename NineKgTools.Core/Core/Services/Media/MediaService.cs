@@ -207,17 +207,23 @@ public partial class MediaService
         // 探测文件系统放在写事务之前，而且都有时限。路径可能在响应很慢甚至挂起的网络盘上，
         // 不能占着数据库写锁等它，也不能让整批入库停在这一项。
         var source = media.Source ?? throw new ArgumentException("媒体缺少来源", nameof(media));
-        var fileKey = await ReadFileAsync(source, () => FileIdentity.Read(source.FullPath), cancellationToken);
-        var movedCandidate = await FindMovedCandidateAsync(media, origin, fileKey, cancellationToken);
-        string? entryKey = null;
-        if (movedCandidate != null || source.IsFolder)
+        MovedCandidate? movedCandidate = null;
+        string? fileKey = null, entryKey = null;
+        // 已入库的作品只补资料，不用文件，存储没接上时也可以更新。
+        if (source.Revision?.MediaId == null)
         {
-            var entry = movedCandidate?.Entry ?? source.EntryFilePath;
-            (var currentKey, entryKey) = await ReadFileAsync(source, () =>
-                (FileIdentity.Read(source.FullPath), source.IsFolder ? FileIdentity.Read(entry) : null), cancellationToken);
-            if (movedCandidate is { Original: var original } && (fileKey != currentKey ||
-                (!original.IsFolder && source.IsFolder && original.FileKey != entryKey)))
-                throw new MediaConflictException("移动目标已变化，请重新识别。");
+            var file = await ReadFileAsync(source, () => _storage.Inspect(source.FullPath), cancellationToken);
+            EnsureFound(source, file);
+            fileKey = file.Identity;
+            movedCandidate = await FindMovedCandidateAsync(media, origin, fileKey, cancellationToken);
+            if (movedCandidate != null || source.IsFolder)
+            {
+                var entry = movedCandidate?.Entry ?? source.EntryFilePath;
+                (var current, entryKey) = await ReadFileAsync(source, () =>
+                    (_storage.Inspect(source.FullPath), source.IsFolder ? FileIdentity.Read(entry) : null), cancellationToken);
+                if (current != file || movedCandidate is { Original: { IsFolder: false } original } && source.IsFolder && original.FileKey != entryKey)
+                    throw new MediaConflictException("要入库的文件刚刚变化过，请重新识别。");
+            }
         }
         // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
         LibraryConflict? conflict = null;
@@ -293,6 +299,19 @@ public partial class MediaService
     {
         var (answered, value) = await _storage.ReadAsync(source.FullPath, read, ct);
         return answered ? value! : throw new MediaConflictException("这个作品所在的存储没有答复，没有入库。请恢复连接后重试。");
+    }
+
+    /// <summary>存储断开后挂载点往往还在，只是里面空了，系统会马上回答找不到。这时入库会留下一条打不开的记录，候选也没有了。</summary>
+    private static void EnsureFound(MediaSource source, FoundFile file)
+    {
+        if (file.State == PathState.Missing)
+            throw new MediaConflictException("找不到要入库的文件，没有入库。请先看看它所在的存储有没有接上；确实移走或删除了，就从待处理列表移除。");
+        if (file.State == PathState.Unknown)
+            throw new MediaConflictException("暂时读不到要入库的文件，没有入库。请检查它所在的存储有没有接上、有没有访问权限，再重试。");
+        if (file.IsFolder != source.IsFolder)
+            throw new MediaConflictException($"这个位置识别时是{Kind(source.IsFolder)}，现在是{Kind(file.IsFolder)}，没有入库。请重新识别。");
+
+        static string Kind(bool isFolder) => isFolder ? "文件夹" : "文件";
     }
 
     /// <summary>

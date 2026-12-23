@@ -23,6 +23,11 @@ internal sealed class HungStorage : StorageProbe
     /// <summary>卡住没有返回的访问有几个。</summary>
     public int Waiting => Volatile.Read(ref _waiting);
 
+    /// <summary>改写读到的结果，模拟系统报错、文件系统不提供标识。</summary>
+    public Func<string, FoundFile, FoundFile>? Alter { get; set; }
+
+    internal override FoundFile Inspect(string path) => Alter?.Invoke(path, base.Inspect(path)) ?? base.Inspect(path);
+
     public void Hang(string folder) => _folder = folder;
 
     /// <summary>强制卸载后重新挂载：新的访问正常，已经卡住的仍然不返回。</summary>
@@ -151,6 +156,65 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         Assert.True(again.Success, again.Message);
         Assert.Null(draft.MovedFrom);
         Assert.Equal([original, target], await PathsAsync());
+    }
+
+    [Theory]
+    [InlineData("empty", "找不到要入库的文件")] // 断开之后只剩一个空的挂载点，系统马上回答找不到
+    [InlineData("gone", "找不到要入库的文件")] // 连挂载点都没有了
+    [InlineData("error", "暂时读不到要入库的文件")] // 系统马上返回错误
+    [InlineData("link", "暂时读不到要入库的文件")] // 来源是链接，指向的存储断开了
+    [InlineData("folder", "这个位置识别时是文件，现在是文件夹")]
+    public async Task BatchImport_FileThatIsNotThere_StaysPendingUntilItIsBack(string kind, string reason)
+    {
+        if (kind == "link" && OperatingSystem.IsWindows()) return; // 创建符号链接可能需要管理员权限
+        var file = Path.Combine(Nas, "新作品.mp3");
+        await File.WriteAllTextAsync(file, "test");
+        var path = kind == "link" ? File.CreateSymbolicLink(Path.Combine(Folder, "链接.mp3"), file).FullName : file;
+        var first = await StageAsync(path, "新作品", Page);
+        var second = await StageAsync(Source("普通.mp3").FullPath, "另一部", new("https://works.example/item/2"));
+
+        var detached = Nas + "-detached";
+        if (kind == "error") _storage.Alter = (at, found) => at == path ? new FoundFile(PathState.Unknown, false, null) : found;
+        else if (kind == "folder") { File.Delete(file); await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(file).FullName, "a.mp3"), "test"); }
+        else Directory.Move(Nas, detached);
+        if (kind == "empty") Directory.CreateDirectory(Nas);
+
+        var result = await Batch.ApproveAsync([first, second]);
+        Assert.Equal([false, true], result.Items.Select(i => i.Success));
+        Assert.Contains(reason, result.Items[0].Message);
+        Assert.Equal([second.Source.FullPath], await PathsAsync());
+        var kept = Assert.Single((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts);
+        Assert.Equal(path, kept.Source.FullPath);
+
+        if (kind == "error") _storage.Alter = null;
+        else if (kind == "folder") { Directory.Delete(file, true); await File.WriteAllTextAsync(file, "test"); }
+        else { if (kind == "empty") Directory.Delete(Nas); Directory.Move(detached, Nas); }
+        Assert.Equal(1, (await Batch.ApproveAsync([kept])).Succeeded);
+        Assert.Equal([second.Source.FullPath, path], await PathsAsync());
+    }
+
+    [Fact]
+    public async Task FolderThatHasBecomeEmpty_StaysPendingUntilItsFilesAreBack()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Nas, "专辑")).FullName;
+        var track = Path.Combine(folder, "01.mp3");
+        await File.WriteAllTextAsync(track, "test");
+        var draft = await StageAsync(folder, "专辑", Page);
+        File.Delete(track);
+        Assert.Contains("暂时读不到要入库的文件", Assert.Single((await Batch.ApproveAsync([draft])).Items).Message);
+        Assert.Empty(await PathsAsync());
+        await File.WriteAllTextAsync(track, "test");
+        Assert.Equal(1, (await Batch.ApproveAsync([draft])).Succeeded);
+    }
+
+    [Fact]
+    public async Task FileOnAStorageWithoutFileIds_IsImported()
+    {
+        _storage.Alter = (_, found) => found with { Identity = null };
+        var draft = await StageAsync(Source("新作品.mp3").FullPath, "新作品", Page);
+        Assert.Equal(1, (await Batch.ApproveAsync([draft])).Succeeded);
+        var source = await Database.RunAsync(db => db.MediaSources.SingleAsync());
+        Assert.Equal((true, (string?)null), (source.InDatabase, source.FileKey));
     }
 
     [Fact]

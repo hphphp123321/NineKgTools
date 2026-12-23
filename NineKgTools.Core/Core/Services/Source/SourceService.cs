@@ -173,7 +173,7 @@ public class SourceService
     {
         var watchFolders = _config.Source.WatchFolders.ToArray();
         var (answered, location) = await _storage.ReadAsync(path, () =>
-            SourcePresence.Exists(path) ? SourceLocation.Present
+            SourcePresence.Inspect(path).State == PathState.Present ? SourceLocation.Present
             : SourcePresence.IsConfirmedMissing(path, watchFolders) ? SourceLocation.Missing : SourceLocation.Unavailable, ct);
         return answered ? location : SourceLocation.Unavailable;
     }

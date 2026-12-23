@@ -3,6 +3,9 @@ using Serilog;
 
 namespace NineKgTools.Core.Services.Files;
 
+/// <param name="Identity">见 <see cref="FileIdentity"/>。文件读得到，但文件系统不提供标识时为空。</param>
+internal sealed record FoundFile(PathState State, bool IsFolder, string? Identity);
+
 /// <summary>
 /// 限时访问文件系统。断开的网络盘可能让系统调用一直不返回，也没有办法中止，等几秒没有结果就当作没有答复。
 /// 没有返回的调用会一直占着一个线程，所以同一个目录上还有这样的调用时，隔一段时间才再试一次，其余的直接按没有答复处理。
@@ -47,6 +50,13 @@ public class StorageProbe
 
     /// <summary>访问一级目录或文件，存储没有答复时不会返回。测试用它模拟断开的网络盘。</summary>
     protected virtual void Touch(string path) => SourcePresence.Probe(path);
+
+    /// <summary>这个位置现在有什么。测试用它模拟读取出错、文件系统不提供标识。</summary>
+    internal virtual FoundFile Inspect(string path)
+    {
+        var (state, isFolder) = SourcePresence.Inspect(path);
+        return new FoundFile(state, isFolder, state == PathState.Present ? FileIdentity.Read(path) : null);
+    }
 
     private async Task<bool> ReturnsAsync(Task call, Func<string> current)
     {

@@ -25,11 +25,32 @@ internal static class SourcePresence
     /// File.Exists 和 Directory.Exists 在没有权限或 I/O 出错时同样返回 false，分不出“不在了”和“读不到”。
     /// 这里直接读取属性：只有系统回答没有这个名字才算缺失，其余失败一律是无法判断。
     /// </summary>
-    public static PathState Probe(string path)
+    public static PathState Probe(string path) => Read(path, out _);
+
+    /// <summary>
+    /// 这个位置现在能不能读到，是不是文件夹。链接还在、指向的位置却读不到，或者文件夹里是空的，都可能只是存储没有接上，无法判断。
+    /// </summary>
+    public static (PathState State, bool IsFolder) Inspect(string path)
     {
+        var state = Read(path, out var attributes);
+        var isFolder = attributes.HasFlag(FileAttributes.Directory);
         try
         {
-            File.GetAttributes(path);
+            if (state == PathState.Present && attributes.HasFlag(FileAttributes.ReparsePoint) &&
+                (isFolder ? Directory.ResolveLinkTarget(path, true) : File.ResolveLinkTarget(path, true)) is { Exists: false })
+                state = PathState.Unknown;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { state = PathState.Unknown; }
+        if (state == PathState.Present && isFolder && !CanInspect(path, out _)) state = PathState.Unknown;
+        return (state, isFolder);
+    }
+
+    private static PathState Read(string path, out FileAttributes attributes)
+    {
+        attributes = default;
+        try
+        {
+            attributes = File.GetAttributes(path);
             return PathState.Present;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
