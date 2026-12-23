@@ -58,8 +58,7 @@ public sealed class HardLinkedDatabaseTests : IDisposable
 
     public void Dispose()
     {
-        using var library = new SqliteConnection(_config.Database.GetConnectionString());
-        SqliteConnection.ClearPool(library);
+        ReleaseLibrary();
         Directory.Delete(_root, recursive: true);
     }
 
@@ -254,8 +253,15 @@ public sealed class HardLinkedDatabaseTests : IDisposable
         {
             if (readStatus != null) HardLinkedDatabase.GuardLibrary(services, readStatus);
         });
-        await using var scope = app.CreateAsyncScope();
-        await MediaDbContextMigrator.EnsureSchemaAsync(scope.ServiceProvider.GetRequiredService<MediaDbContext>());
+        await app.GetRequiredService<ScopedOperation<MediaDbContext>>().RunAsync(db => MediaDbContextMigrator.EnsureSchemaAsync(db));
+        ReleaseLibrary();
+    }
+
+    // 连接池还占着文件时，Windows 上删不掉测试目录。
+    private void ReleaseLibrary()
+    {
+        using var library = new SqliteConnection(_config.Database.GetConnectionString());
+        SqliteConnection.ClearPool(library);
     }
 
     private static Task<TaskResult> SyncAsync<T>(ServiceProvider app) where T : ScheduledTaskBase =>
