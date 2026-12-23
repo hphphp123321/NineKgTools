@@ -311,7 +311,8 @@ public class SourceService
 
     public async Task SetEntryFileAsync(MediaSource snapshot, string path)
     {
-        var entryKey = snapshot.IsFolder ? FileIdentity.Read(path) : null;
+        // 存储没有答复时照样保存用户的选择，只是以后认不出这个文件改过名。
+        var entryKey = snapshot.IsFolder ? (await _storage.ReadAsync(path, () => FileIdentity.Read(path))).Value : null;
         var changed = await _dbContext.MediaSources
             .Where(s => s.Id == snapshot.Id && s.FullPath == snapshot.FullPath && s.EntryFilePath == snapshot.EntryFilePath)
             .ExecuteUpdateAsync(set => set.SetProperty(s => s.EntryFilePath, path)

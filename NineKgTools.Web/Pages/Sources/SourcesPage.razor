@@ -96,12 +96,12 @@
                             <div class="sources-drive-bar">
                                 @foreach (var drive in _drives)
                                 {
-                                    <MudChip T="string" Color="@(drive.RootDirectory.FullName == _currentPathInfo?.Root?.FullName ? Color.Primary : Color.Default)"
+                                    <MudChip T="string" Color="@(drive.Root == _currentPathInfo?.Root.FullName ? Color.Primary : Color.Default)"
                                             Size="Size.Small"
-                                            OnClick="@(() => NavigateToDrive(drive))"
+                                            OnClick="@(() => NavigateToPath(drive.Root))"
                                             Icon="@Icons.Material.Filled.Storage"
                                             aria-label="@($"切换到驱动器 {drive.Name}")">
-                                        @drive.Name (@FormatDriveSize(drive.TotalSize - drive.TotalFreeSpace)/@FormatDriveSize(drive.TotalSize))
+                                        @drive.Name (@drive.Space)
                                     </MudChip>
                                 }
                             </div>
@@ -122,8 +122,15 @@
                             <MudDivider />
                         }
 
+                        @if (_isReading)
+                        {
+                            <div class="sources-error-state" role="status">
+                                <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                                <MudText Typo="Typo.body2">正在读取目录…</MudText>
+                            </div>
+                        }
                         <!-- 错误状态 -->
-                        @if (_directoryError != null)
+                        else if (_directoryError != null)
                         {
                             <div class="sources-error-state">
                                 <MudIcon Icon="@Icons.Material.Filled.ErrorOutline" Color="Color.Error" Size="Size.Large" />
@@ -313,13 +320,13 @@
                                 监控文件夹列表
                             </MudText>
                             <MudChip T="string" Color="Color.Default" Size="Size.Small" Class="sources-count-chip">
-                                共 @(_sourceConfig.WatchFolders.Count) 个
+                                共 @(WatchFolders.Count) 个
                             </MudChip>
                         </MudToolBar>
 
                         <!-- 监控文件夹列表 -->
                         <div class="sources-watch-content">
-                            @if (_sourceConfig.WatchFolders.Count == 0)
+                            @if (WatchFolders.Count == 0)
                             {
                                 <div class="sources-empty-state">
                                     <MudIcon Icon="@Icons.Material.Filled.CreateNewFolder" Color="Color.Success" Size="Size.Large" />
@@ -342,7 +349,7 @@
                             else
                             {
                                 <MudList T="string" Dense="true" DisablePadding="true" Class="mt-1">
-                                    @foreach (var folder in _sourceConfig.WatchFolders)
+                                    @foreach (var folder in WatchFolders)
                                     {
                                         <div class="sources-watch-item">
                                             <div class="d-flex align-center">
@@ -424,7 +431,7 @@
         }
     }
 
-    private string FormatDriveSize(long bytes)
+    private static string FormatDriveSize(long bytes)
     {
         var gb = (double)bytes / 1024 / 1024 / 1024;
         return gb >= 1000 ? $"{gb / 1024:F1}TB" : $"{gb:F1}GB";

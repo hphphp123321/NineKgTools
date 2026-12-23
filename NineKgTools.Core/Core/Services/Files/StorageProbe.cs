@@ -14,6 +14,9 @@ internal sealed record FoundFile(PathState State, bool IsFolder, string? Identit
 /// </summary>
 public class StorageProbe
 {
+    /// <summary>没有答复时给用户看的说明，前面接上发生了什么。</summary>
+    public const string NoAnswer = "它所在的存储没有答复，请恢复连接后重试";
+
     /// <summary>只是给用户看状态时等多久。</summary>
     internal TimeSpan Limit { get; init; } = TimeSpan.FromSeconds(5);
 
@@ -37,6 +40,10 @@ public class StorageProbe
     /// <returns>存储没有答复时 Answered 为 false。</returns>
     public Task<(bool Answered, T? Value)> ReadAsync<T>(string path, Func<T> read, CancellationToken ct = default, bool patient = false) =>
         ReadAsync(path, read, patient ? PatientLimit : Limit, ct);
+
+    /// <summary>读取时要列出文件夹里的内容，见 <see cref="ListLimit"/>。先确认它有答复，断开时不用等那么久。</summary>
+    public async Task<(bool Answered, T? Value)> ListAsync<T>(string path, Func<T> read, CancellationToken ct = default) =>
+        (await ReadAsync(path, () => true, ct, patient: true)).Answered ? await ReadAsync(path, read, ListLimit, ct) : (false, default);
 
     /// <summary>按磁盘上现在的样子描述这个来源。文件夹的分类要看里面的全部文件。</summary>
     internal Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct) =>

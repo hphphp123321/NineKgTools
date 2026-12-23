@@ -1,4 +1,5 @@
 using System.Net;
+using NineKgTools.Core.Services.Files;
 
 namespace NineKgTools.HostFiles;
 
@@ -10,12 +11,11 @@ internal static class FileExplorerRegistration
         services.AddScoped<IFileExplorerService>(provider =>
         {
             var request = provider.GetRequiredService<IHttpContextAccessor>().HttpContext;
-            if (!IsDirectLocalRequest(request)) return new RemoteFileExplorerService();
-
-            if (OperatingSystem.IsWindows()) return new WindowsFileExplorerService();
-            if (OperatingSystem.IsMacOS()) return new MacFileExplorerService();
-            if (OperatingSystem.IsLinux()) return new LinuxFileExplorerService();
-            return new RemoteFileExplorerService();
+            IFileExplorerService? local = !IsDirectLocalRequest(request) ? null
+                : OperatingSystem.IsWindows() ? new WindowsFileExplorerService()
+                : OperatingSystem.IsMacOS() ? new MacFileExplorerService()
+                : OperatingSystem.IsLinux() ? new LinuxFileExplorerService() : null;
+            return local == null ? new RemoteFileExplorerService() : new TimedFileExplorerService(local, provider.GetRequiredService<StorageProbe>());
         });
     }
 

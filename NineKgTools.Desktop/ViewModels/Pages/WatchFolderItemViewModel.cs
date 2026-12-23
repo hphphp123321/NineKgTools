@@ -17,12 +17,15 @@ public partial class WatchFolderItemViewModel : ObservableObject
     [NotifyPropertyChangedFor(nameof(StatusText))]
     [NotifyPropertyChangedFor(nameof(StatusIcon))]
     [NotifyPropertyChangedFor(nameof(StatusBrush))]
+    [NotifyPropertyChangedFor(nameof(StatsText))]
     private MonitorState _state = MonitorState.Pending;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StatsText))]
     private int _processedCount;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StatsText))]
     private int _failedCount;
 
     [ObservableProperty]
@@ -42,14 +45,18 @@ public partial class WatchFolderItemViewModel : ObservableObject
         }
     }
 
-    public bool DirectoryExists => System.IO.Directory.Exists(Path);
+    /// <summary>现在读得到。断开的网络盘可能一直没有答复，在后台限时检查，见 <see cref="RefreshAsync"/>。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StatusText))]
+    [NotifyPropertyChangedFor(nameof(StatsText))]
+    private bool _directoryExists;
 
     public string StatusText => State switch
     {
         MonitorState.Active => "监控中",
-        MonitorState.Recovering => "正在重连并补扫",
+        MonitorState.Recovering => DirectoryExists ? "正在重连并补扫" : "读不到，等它恢复",
         MonitorState.Stopped => "已停止",
-        MonitorState.Missing => "路径不存在",
+        MonitorState.Missing => "读不到",
         _ => "等待启动",
     };
 
@@ -84,7 +91,8 @@ public partial class WatchFolderItemViewModel : ObservableObject
     {
         get
         {
-            if (State == MonitorState.Missing) return "请检查路径是否被移动 / 删除";
+            if (State == MonitorState.Recovering && !DirectoryExists) return "请检查 NAS 或硬盘有没有接上，恢复后自动继续，漏掉的会补扫";
+            if (State == MonitorState.Missing) return "请检查路径有没有改过，NAS 或硬盘有没有接上";
             if (ProcessedCount == 0 && FailedCount == 0)
                 return State == MonitorState.Active ? "启动后尚未触发识别" : "暂无统计";
             return FailedCount == 0
@@ -93,11 +101,17 @@ public partial class WatchFolderItemViewModel : ObservableObject
         }
     }
 
+    private bool _refreshing;
+
     /// <summary>
     /// 用 MonitorService 的实时状态刷新本行。
     /// </summary>
-    public void RefreshFrom(MonitorService monitor)
+    public async Task RefreshAsync(MonitorService monitor, StorageProbe storage)
     {
+        if (_refreshing) return; // 每隔几秒刷新一次，断开时上一次可能还没有结果
+        _refreshing = true;
+        try { DirectoryExists = (await storage.ReadAsync(Path, () => System.IO.Directory.Exists(Path))).Value; }
+        finally { _refreshing = false; }
         var stats = monitor.GetStatus(Path);
         State = stats switch
         {

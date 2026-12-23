@@ -18,6 +18,7 @@ using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.AI;
 using NineKgTools.Core.Services.Favorites;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Desktop.Services;
@@ -52,6 +53,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     private readonly ScopedOperation<SourceService> _sources;
     private readonly WindowManager _windowManager;
     private readonly DesktopPreferences _preferences;
+    private readonly StorageProbe _storage;
     private MediaEdit? _edit;
     private MediaBase? _media => _edit?.Draft;
 
@@ -499,7 +501,8 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         IdentificationFlowService identificationFlow,
         ScopedOperation<SourceService> sources,
         WindowManager windowManager,
-        DesktopPreferences preferences)
+        DesktopPreferences preferences,
+        StorageProbe storage)
     {
         _mediaService = mediaService;
         _writer = writer;
@@ -513,6 +516,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         _sources = sources;
         _windowManager = windowManager;
         _preferences = preferences;
+        _storage = storage;
         UseGlassBackground = preferences.UseGlassBackground;
     }
 
@@ -770,7 +774,9 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     [RelayCommand]
     private async Task SetEntryFileAsync()
     {
-        if (_media?.Source is null) return;
+        if (_media?.Source is not { } source) return;
+        // 等网络盘答复、挑文件的时候，窗口可能已经换到另一部作品。选的是原来那一部的入口，不能写到现在这一部上。
+        bool IsCurrent() => _media?.Source?.Id == source.Id;
 
         var topLevel = GetTopLevel();
         if (topLevel?.StorageProvider is null)
@@ -786,22 +792,18 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             Avalonia.Platform.Storage.IStorageFolder? startLocation = null;
             try
             {
-                string? startDir = null;
-                if (!string.IsNullOrEmpty(FilePath))
-                {
-                    if (System.IO.Directory.Exists(FilePath))
-                        startDir = FilePath;
-                    else if (System.IO.File.Exists(FilePath))
-                        startDir = System.IO.Path.GetDirectoryName(FilePath);
-                }
-                if (!string.IsNullOrEmpty(startDir))
-                    startLocation = await topLevel.StorageProvider.TryGetFolderFromPathAsync(startDir);
+                var path = source.FullPath;
+                // 断开的网络盘可能一直没有答复，在后台限时检查
+                var (_, startDir) = await _storage.ReadAsync(path, () => System.IO.Directory.Exists(path) ? path
+                    : System.IO.File.Exists(path) ? System.IO.Path.GetDirectoryName(path) : null);
+                if (startDir != null) startLocation = await topLevel.StorageProvider.TryGetFolderFromPathAsync(startDir);
             }
             catch (Exception ex)
             {
                 // 起始路径解析失败不阻断流程，退回到 picker 默认目录
                 Log.Debug(ex, "SetEntryFileAsync: 解析起始目录失败，退回默认");
             }
+            if (!IsCurrent()) return;
 
             var picked = await topLevel.StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
             {
@@ -810,22 +812,33 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
                 SuggestedStartLocation = startLocation,
             });
             var file = picked.FirstOrDefault();
-            var path = file?.TryGetLocalPath();
-            if (string.IsNullOrEmpty(path))
+            var entry = file?.TryGetLocalPath();
+            if (string.IsNullOrEmpty(entry))
                 return;
 
-            await _sources.RunAsync(service => service.SetEntryFileAsync(_media.Source, path));
+            await _sources.RunAsync(service => service.SetEntryFileAsync(source, entry));
+            Log.Information("入口文件已设置：{Source}, Path={Path}", source.FullPath, entry);
+            if (!IsCurrent()) return;
 
             // 同步内存模型 + UI
-            _media.Source.EntryFilePath = path;
-            EntryFilePath = path;
-            Log.Information("入口文件已设置：MediaId={MediaId}, Path={Path}", _media.Id, path);
+            _media.Source!.EntryFilePath = entry;
+            EntryFilePath = entry;
+            ShowEntryProblem(null);
         }
         catch (Exception ex)
         {
-            SaveError = ex is MediaConflictException ? ex.Message : "保存入口文件失败。";
-            Log.Error(ex, "SetEntryFileAsync 失败 MediaId={MediaId}", _media?.Id);
+            Log.Error(ex, "SetEntryFileAsync 失败：{Source}", source.FullPath);
+            if (IsCurrent()) ShowEntryProblem(ex is MediaConflictException ? ex.Message : "保存入口文件失败。");
         }
+    }
+
+    // 和保存失败共用一处显示。重新打开或者换过入口之后收起来，但不能连别的说明一起收掉。
+    private string? _entryProblem;
+
+    private void ShowEntryProblem(string? reason)
+    {
+        if (reason != null || SaveError == _entryProblem) SaveError = reason;
+        _entryProblem = reason;
     }
 
     /// <summary>执行入口文件——用 OS shell 默认行为打开：游戏 exe 直接运行，视频 / 音频 / 图片
@@ -833,26 +846,32 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     /// （Web 走 IFileExplorerService.RunExecutableAsync / OpenFileWithDefaultAppAsync 区分
     /// 游戏类，桌面端直接 UseShellExecute=true 让 OS 自己判断——更简洁，行为一致）。</summary>
     [RelayCommand]
-    private void OpenEntryFile()
+    private async Task OpenEntryFileAsync()
     {
-        if (string.IsNullOrEmpty(EntryFilePath)) return;
-        if (!System.IO.File.Exists(EntryFilePath))
+        if (EntryFilePath is not { Length: > 0 } path) return;
+        ShowEntryProblem(null);
+        // 休眠的硬盘转起来要十秒左右，多等一会儿
+        var (answered, exists) = await _storage.ReadAsync(path, () => System.IO.File.Exists(path), patient: true);
+        if (path != EntryFilePath) return; // 等的时候换成了另一部作品
+        if (!exists)
         {
-            Log.Warning("入口文件不存在，无法打开：{Path}", EntryFilePath);
+            Log.Warning("读不到入口文件，无法打开：{Path}", path);
+            ShowEntryProblem(answered ? "没有打开：找不到入口文件，它可能改过名字或者移走了，请重新选择。" : $"没有打开：{StorageProbe.NoAnswer}。");
             return;
         }
         try
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
-                FileName = EntryFilePath,
+                FileName = path,
                 UseShellExecute = true,
-                WorkingDirectory = System.IO.Path.GetDirectoryName(EntryFilePath),
+                WorkingDirectory = System.IO.Path.GetDirectoryName(path),
             });
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "打开入口文件失败：{Path}", EntryFilePath);
+            Log.Error(ex, "打开入口文件失败：{Path}", path);
+            ShowEntryProblem("没有打开：系统没能启动它。");
         }
     }
 

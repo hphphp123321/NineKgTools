@@ -1,0 +1,204 @@
+using System.Collections.Concurrent;
+using System.Reflection;
+using Bunit;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging.Abstractions;
+using MudBlazor;
+using NineKgTools.Components.FileExplorer;
+using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Tasks;
+using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Tasks;
+using NineKgTools.HostFiles;
+using NineKgTools.Pages.Sources;
+using NineKgTools.Pages.Tasks;
+
+namespace NineKgTools.Web.Tests;
+
+/// <summary>来源所在的存储一直没有答复，像断开的网络盘那样。页面照常显示，等的时候还能做别的。</summary>
+public sealed class SilentStorageTests : WebTest
+{
+    private readonly SilentStorage _storage = new(patience: 1500);
+    private readonly Launcher _launcher = new();
+
+    /// <summary>不真的启动程序，只记下打开过什么。</summary>
+    private sealed class Launcher : IFileExplorerService
+    {
+        public List<string> Opened { get; } = [];
+        public bool IsLocalAccessSupported => true;
+
+        private Task<FileOperationResult> OpenAsync(string path)
+        {
+            Opened.Add(path);
+            return Task.FromResult(FileOperationResult.Ok());
+        }
+
+        public Task<FileOperationResult> ShowFileInExplorerAsync(string filePath) => OpenAsync(filePath);
+        public Task<FileOperationResult> OpenFolderInExplorerAsync(string folderPath) => OpenAsync(folderPath);
+        public Task<FileOperationResult> OpenFileWithDefaultAppAsync(string filePath) => OpenAsync(filePath);
+        public Task<FileOperationResult> RunExecutableAsync(string executablePath, string? arguments = null) => OpenAsync(executablePath);
+    }
+
+    protected override void ConfigureServices(IServiceCollection services)
+    {
+        services.RemoveAll<StorageProbe>();
+        services.AddSingleton<StorageProbe>(_storage);
+        services.AddScoped<IFileExplorerService>(sp => new TimedFileExplorerService(_launcher, sp.GetRequiredService<StorageProbe>()));
+    }
+
+    private Task<MediaDbContext> DbAsync() => Services.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync();
+
+    private void AssertToast(string message) => Assert.Equal([message], Toasts.ShownSnackbars.Select(s => s.Message));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SourceDetails_AreShownWithoutWaitingForTheFile(bool folder)
+    {
+        var nas = Folder("nas");
+        var path = folder ? Folder("nas", "专辑") : Path.Combine(nas, "作品.mp3");
+        await File.WriteAllTextAsync(folder ? Path.Combine(path, "01.mp3") : path, "12345");
+        await using (var db = await DbAsync())
+            await db.MediaSources.Where(s => s.Id == 1).ExecuteUpdateAsync(set => set
+                .SetProperty(s => s.FullPath, path).SetProperty(s => s.IsFolder, folder).SetProperty(s => s.EntryFilePath, path));
+
+        _storage.Folder = nas;
+        var page = Render<SourceDetailPage>(p => p.Add(x => x.Id, 1));
+        page.WaitForAssertion(() => Assert.Contains("正在读取…", page.Markup));
+        page.WaitForAssertion(() => Assert.Contains("存储没有答复", page.Markup));
+        Assert.Contains(path, page.Markup);
+        if (folder) page.WaitForAssertion(() => Assert.Contains("它所在的存储没有答复，请恢复连接后重试。", page.Markup)); // 目录树
+        else Assert.Contains("读不到文件", page.Markup);
+
+        _storage.Recover();
+        page = Render<SourceDetailPage>(p => p.Add(x => x.Id, 1));
+        page.WaitForAssertion(() => Assert.Contains("5 B", page.Markup));
+    }
+
+    [Fact]
+    public async Task EntryOnASilentStorage_IsExplainedAndNotStartedLater()
+    {
+        var nas = Folder("nas");
+        var (first, second) = (Path.Combine(nas, "1.exe"), Path.Combine(nas, "2.exe"));
+        await File.WriteAllTextAsync(first, "test");
+        await File.WriteAllTextAsync(second, "test");
+        await using (var db = await DbAsync())
+            await db.MediaSources.Where(s => s.Id == 1).ExecuteUpdateAsync(set => set
+                .SetProperty(s => s.FullPath, nas).SetProperty(s => s.IsFolder, true)
+                .SetProperty(s => s.PossibleTopCategory, TopCategory.Game).SetProperty(s => s.EntryFilePath, first));
+        var page = Render<SourceDetailPage>(p => p.Add(x => x.Id, 1));
+        page.WaitForAssertion(() => Assert.Contains(page.FindAll(".mud-treeview-item-content"), i => i.TextContent.Contains("2.exe")));
+
+        // 点“启动”，等的时候不能再点，等够了说明原因。恢复之后不会自己启动
+        _storage.Folder = nas;
+        AngleSharp.Dom.IElement Start() => page.FindAll("button").Single(b => b.TextContent.Trim() == "启动");
+        await page.InvokeAsync(() => Start().Click());
+        Assert.True(Start().HasAttribute("disabled"));
+        page.WaitForAssertion(() => AssertToast("没有打开：它所在的存储没有答复，请恢复连接后重试。"));
+        Toasts.Clear();
+
+        // 另选入口照样能保存，只是记不下标识
+        await page.InvokeAsync(() => page.FindAll(".mud-treeview-item-content").First(i => i.TextContent.Contains("2.exe")).Click());
+        page.WaitForAssertion(() => AssertToast("入口文件已保存"));
+        await using (var db = await DbAsync())
+            Assert.Equal((second, null), await db.MediaSources.Where(s => s.Id == 1).Select(s => new ValueTuple<string?, string?>(s.EntryFilePath, s.EntryFileKey)).SingleAsync());
+        _storage.Recover();
+        Assert.Empty(_launcher.Opened);
+        await page.InvokeAsync(() => Start().Click());
+        page.WaitForAssertion(() => Assert.Equal([second], _launcher.Opened));
+    }
+
+    [Fact]
+    public async Task IdentifyingAgainFromTheHistory_ExplainsTheSilentStorage()
+    {
+        var nas = Folder("nas");
+        var path = Path.Combine(nas, "作品.mp3");
+        await File.WriteAllTextAsync(path, "test");
+        var history = typeof(UnifiedTaskService).GetField("_executionHistory", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        ((ConcurrentDictionary<string, TaskExecutionInfo>)history.GetValue(Services.GetRequiredService<UnifiedTaskService>())!)["1"] = new TaskExecutionInfo
+        {
+            TaskId = "1",
+            TaskName = "识别 作品.mp3",
+            TaskType = TaskType.SingleSourceIdentification,
+            Status = TaskExecutionStatus.Failed,
+            SourcePath = path
+        };
+        var page = Render<TaskExecutionHistoryPage>();
+        page.WaitForAssertion(() => Assert.Contains("识别 作品.mp3", page.Markup));
+        _storage.Folder = nas;
+        await page.InvokeAsync(() => page.FindComponents<MudIconButton>().Single(b => b.Instance.Icon == Icons.Material.Filled.FindInPage).Find("button").Click());
+        page.WaitForAssertion(() => AssertToast("没有开始识别：它所在的存储没有答复，请恢复连接后重试。"));
+        Assert.Empty(Dialogs.FindAll(".mud-dialog"));
+    }
+
+    private static Task GoToAsync(IRenderedComponent<SourcesPage> page, string path) => page.InvokeAsync(() =>
+        (Task)typeof(SourcesPage).GetMethod("NavigateToPath", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page.Instance, [path])!);
+
+    [Fact]
+    public async Task WatchingASilentFolder_IsExplainedAndKeepsWhatOthersAdded()
+    {
+        var (nas, other) = (Folder("nas"), Folder("本机"));
+        var parent = Path.GetDirectoryName(nas)!;
+        var (first, second) = (Render<SourcesPage>(), Render<SourcesPage>()); // 两个窗口
+        foreach (var page in new[] { first, second })
+        {
+            await GoToAsync(page, parent);
+            page.WaitForAssertion(() => Assert.Contains(page.FindAll("button"), b => b.GetAttribute("aria-label") == "监控 nas"));
+        }
+        Task WatchAsync(IRenderedComponent<SourcesPage> page, string name) =>
+            page.InvokeAsync(() => page.FindAll("button").Single(b => b.GetAttribute("aria-label") == $"监控 {name}").Click());
+
+        _storage.Folder = nas;
+        await WatchAsync(first, "nas");
+        first.WaitForAssertion(() => AssertToast("没有添加监控：它所在的存储没有答复，请恢复连接后重试。"));
+        await WatchAsync(second, "本机");
+        second.WaitForAssertion(() => Assert.Equal([other], Settings.Current.Source.WatchFolders));
+        _storage.Recover();
+        await WatchAsync(first, "nas");
+        first.WaitForAssertion(() => Assert.Equal([other, nas], Settings.Current.Source.WatchFolders)); // 另一个窗口加的还在
+    }
+
+    /// <summary>第一次打开或者刷新页面时，服务器要等所有组件准备好才返回网页。</summary>
+    [Fact]
+    public async Task FirstResponse_DoesNotWaitForTheStorage()
+    {
+        _storage.Folder = Folder("nas");
+        await using var renderer = new HtmlRenderer(Services, NullLoggerFactory.Instance);
+        var html = await renderer.Dispatcher.InvokeAsync(async () => (await renderer.RenderComponentAsync<DirectoryTreeView>(
+            ParameterView.FromDictionary(new Dictionary<string, object?> { ["RootPath"] = _storage.Folder }))).ToHtmlString());
+        Assert.Contains("mud-progress", html); // 还在读，没有等到它没有答复为止
+    }
+
+    [Fact]
+    public async Task Browsing_CanGoElsewhereWhileOneFolderDoesNotAnswer()
+    {
+        var nas = Folder("nas");
+        Folder("nas", "里面的");
+        Folder("本机");
+        _storage.Folder = nas;
+        var page = Render<SourcesPage>();
+        page.WaitForAssertion(() => Assert.NotEmpty(page.FindAll(".sources-drive-bar .mud-chip"))); // 磁盘列表不等它
+        // 从主目录一级一级点过去要经过系统的临时目录，里面的内容太多，直接到要测试的位置
+        await GoToAsync(page, Path.GetDirectoryName(nas)!);
+        string[] Names() => [.. page.FindAll(".sources-item-name").Select(n => n.TextContent)];
+        Task OpenNasAsync() => page.InvokeAsync(() => page.FindAll(".sources-item-name").Single(n => n.TextContent == "nas").Click());
+
+        await OpenNasAsync();
+        page.WaitForAssertion(() => Assert.Contains("正在读取目录…", page.Markup));
+        await page.InvokeAsync(() => page.Find(".sources-parent-dir").Click()); // 不等它，回到上一级
+        page.WaitForAssertion(() => Assert.Equal(["nas", "本机"], Names().Order(StringComparer.Ordinal)));
+        await Task.Delay(700); // 刚才那次读取到了时限，不能把现在的目录换掉
+        Assert.Equal(["nas", "本机"], Names().Order(StringComparer.Ordinal));
+
+        await OpenNasAsync();
+        page.WaitForAssertion(() => Assert.Contains("它所在的存储没有答复，请恢复连接后重试。", page.Markup));
+        _storage.Recover();
+        await page.ClickAsync("button", "重新加载");
+        page.WaitForAssertion(() => Assert.Equal(["里面的"], Names()));
+    }
+}

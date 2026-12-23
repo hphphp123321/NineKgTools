@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Components.Medias;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media.Source;
@@ -19,15 +20,22 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
     [Inject] private ScopedOperation<SourceService> SourceService { get; set; } = default!;
     [Inject] private ISnackbar Snackbar { get; set; } = default!;
     [Inject] private IFileExplorerService FileExplorerService { get; set; } = default!;
+    [Inject] private StorageProbe Storage { get; set; } = default!;
 
     private MediaSource? _source;
     private bool _isLoading = true;
     private string? _errorMessage;
 
     // 入口文件相关
-    private List<string> _relevantFiles = new();
     private string? _selectedEntryFile;
-    private bool _fileExists;
+
+    // 磁盘上的内容，读完之前为空。断开的网络盘可能一直没有答复，页面先显示库里的资料
+    private SourceContent? _content;
+    private bool _isSilent;
+    private readonly CancellationTokenSource _leaving = new();
+
+    private int RelevantFiles => _source is not { IsFolder: true } ? 1 : _content?.Files.GetValueOrDefault(_source.PossibleTopCategory) ?? 0;
+    private string SizeText => _content != null ? FormatFileSize(_content.Size) : _isSilent ? "存储没有答复" : "正在读取…";
 
     // 远程访问检测
     private bool IsRemoteAccess => !FileExplorerService.IsLocalAccessSupported;
@@ -65,8 +73,7 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
             else
             {
                 _selectedEntryFile = _source.EntryFilePath;
-                _fileExists = !_source.IsFolder && File.Exists(_source.FullPath);
-                LoadRelevantFiles();
+                _ = ReadContentAsync(_source);
             }
         }
         catch (Exception ex)
@@ -81,38 +88,17 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
         }
     }
 
-    /// <summary>
-    /// 加载相关文件列表（根据类别筛选）
-    /// </summary>
-    private void LoadRelevantFiles()
+    private async Task ReadContentAsync(MediaSource source)
     {
-        if (_source == null) return;
-
+        (_content, _isSilent) = (null, false);
         try
         {
-            if (!_source.IsFolder)
-            {
-                _relevantFiles = new List<string> { _source.FullPath };
-                return;
-            }
-
-            if (!Directory.Exists(_source.FullPath))
-            {
-                _relevantFiles = new List<string>();
-                return;
-            }
-
-            var extensions = TopCategoryExtensions.GetExtensions(_source.PossibleTopCategory);
-            _relevantFiles = Directory.GetFiles(_source.FullPath, "*", SearchOption.AllDirectories)
-                .Where(f => extensions.Contains(Path.GetExtension(f).ToLower()))
-                .OrderBy(f => f)
-                .ToList();
+            var (answered, content) = await Storage.ListAsync(source.FullPath, () => SourceContent.Read(source.FullPath, source.IsFolder), _leaving.Token);
+            if (_source != source) return; // 已经换到另一个来源
+            (_content, _isSilent) = (content, !answered);
+            StateHasChanged();
         }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "加载相关文件失败: {Path}", _source.FullPath);
-            _relevantFiles = new List<string>();
-        }
+        catch (OperationCanceledException) { }
     }
 
     /// <summary>
@@ -126,9 +112,6 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
         {
             await SourceService.RunAsync(service => service.SetCategoryAsync(_source, newCategory));
             _source.PossibleTopCategory = newCategory;
-
-            // 刷新相关文件列表
-            LoadRelevantFiles();
 
             Snackbar.Add("类型已更新", Severity.Success);
         }
@@ -177,6 +160,7 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
             return;
         }
 
+        _isOpening = true;
         try
         {
             var result = _source.PossibleTopCategory == TopCategory.Game
@@ -193,7 +177,10 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
             Log.Error(ex, "打开入口文件失败: {Path}", _source.EntryFilePath);
             Snackbar.Add($"打开失败: {ex.Message}", Severity.Error);
         }
+        finally { _isOpening = false; }
     }
+
+    private bool _isOpening; // 网络盘没有答复时要等一会儿，这期间按钮不能再点
 
     /// <summary>
     /// 打开文件位置
@@ -346,6 +333,7 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
 
     public void Dispose()
     {
-        // 资源释放
+        _leaving.Cancel();
+        _leaving.Dispose();
     }
 }

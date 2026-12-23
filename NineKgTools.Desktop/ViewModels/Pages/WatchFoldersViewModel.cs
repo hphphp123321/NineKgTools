@@ -8,6 +8,7 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
 using Serilog;
@@ -29,6 +30,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
     private readonly ScopedOperation<FilesService> _filesService;
     private readonly MonitorService _monitorService;
     private readonly NavigationService _navigation;
+    private readonly StorageProbe _storage;
     private DispatcherTimer? _refreshTimer;
 
     public override string Title => "监视文件夹";
@@ -46,13 +48,14 @@ public partial class WatchFoldersViewModel : PageViewModelBase
     private string? _statusMessage;
 
     public WatchFoldersViewModel(ConfigStore store, ScopedOperation<FilesService> filesService,
-        MonitorService monitorService, NavigationService navigation)
+        MonitorService monitorService, NavigationService navigation, StorageProbe storage)
     {
         _store = store;
         _config = store.Current;
         _filesService = filesService;
         _monitorService = monitorService;
         _navigation = navigation;
+        _storage = storage;
     }
 
     public override Task OnEnterAsync()
@@ -97,7 +100,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
                     Folders.Add(new WatchFolderItemViewModel(path));
                 }
             }
-            foreach (var f in Folders) f.RefreshFrom(_monitorService);
+            RefreshStatesOnly();
 
             ShowEmpty = Folders.Count == 0;
         }
@@ -107,11 +110,12 @@ public partial class WatchFoldersViewModel : PageViewModelBase
         }
     }
 
-    private void RefreshStatesOnly()
+    // 每一行各自更新，读不到的那一个不会拖住别的
+    private async void RefreshStatesOnly()
     {
         try
         {
-            foreach (var f in Folders) f.RefreshFrom(_monitorService);
+            await Task.WhenAll(Folders.Select(f => f.RefreshAsync(_monitorService, _storage)));
         }
         catch (Exception ex)
         {
@@ -170,15 +174,14 @@ public partial class WatchFoldersViewModel : PageViewModelBase
             StatusMessage = $"已加入监视：{System.IO.Path.GetFileName(path.TrimEnd(System.IO.Path.DirectorySeparatorChar))}（任务 {taskId}）";
             Log.Information("WatchFoldersViewModel 加入监视：{Path}, TaskId={TaskId}", path, taskId);
 
-            var item = new WatchFolderItemViewModel(path);
-            item.RefreshFrom(_monitorService);
-            Folders.Add(item);
+            Folders.Add(new WatchFolderItemViewModel(path));
+            RefreshStatesOnly();
             ShowEmpty = false;
         }
         catch (Exception ex)
         {
             Log.Error(ex, "添加监视文件夹失败：{Path}", path);
-            StatusMessage = "添加失败，请稍后重试";
+            StatusMessage = ex is MediaConflictException ? ex.Message : "添加失败，请稍后重试";
         }
     }
 
@@ -230,7 +233,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "重新扫描失败：{Path}", item.Path);
-            StatusMessage = "重新扫描失败，请稍后重试";
+            StatusMessage = ex is MediaConflictException ? ex.Message : "重新扫描失败，请稍后重试";
         }
     }
 

@@ -122,7 +122,7 @@ public partial class FileExplorer : ComponentBase, IDisposable
     // 依次尝试上次选择的位置、已监控的文件夹、用户目录
     private string DefaultDirectory() => _recent
         .Concat(SettingsStore.Current.Source.WatchFolders)
-        .Append(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
+        .Append(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify))
         .FirstOrDefault(Directory.Exists) ?? Path.GetPathRoot(Directory.GetCurrentDirectory())!;
 
     // 用户去别的目录。上一个目录还没读完也可以去，以最后一次为准

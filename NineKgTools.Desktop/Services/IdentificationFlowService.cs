@@ -1,4 +1,5 @@
 using Avalonia;
+using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks.Diagnostics;
@@ -169,7 +170,7 @@ public class IdentificationFlowService
         var diagnostics = new IdentificationDiagnostics
         {
             SourcePath = path,
-            PossibleTopCategory = TryGetPossibleTopCategory(path),
+            PossibleTopCategory = (expectedSource?.PossibleTopCategory ?? TopCategory.Unknown).ToString(), // 读过磁盘之后会更新
             StartTime = DateTime.UtcNow,
         };
 
@@ -234,19 +235,6 @@ public class IdentificationFlowService
             return replace ? await ReplaceAsync(owner, draft) : await ReviewAsync(owner, draft);
         await PendingMediaPreviewDialog.ShowExistingAsync(owner, media);
         return IdentificationFlowResult.Existing;
-    }
-
-    private static string TryGetPossibleTopCategory(string path)
-    {
-        try
-        {
-            var src = MediaSourceFactory.Create(path);
-            return src.PossibleTopCategory.ToString();
-        }
-        catch
-        {
-            return "Unknown";
-        }
     }
 }
 

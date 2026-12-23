@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Services.Files;
 using Serilog;
 
 namespace NineKgTools.Components.FileExplorer;
@@ -8,6 +9,8 @@ namespace NineKgTools.Components.FileExplorer;
 // 只读目录树：展示文件夹结构并支持按媒体类别高亮
 public partial class DirectoryTreeView : ComponentBase
 {
+    [Inject] private StorageProbe Storage { get; set; } = null!;
+
     [Parameter] public string RootPath { get; set; } = "";
     [Parameter] public TopCategory? HighlightCategory { get; set; }
     [Parameter] public EventCallback<string> OnFileSelected { get; set; }
@@ -24,25 +27,18 @@ public partial class DirectoryTreeView : ComponentBase
     private List<TreeItemData<TreeNode>> _rootNodes = new();
     private bool _isLoading = true;
     private string? _errorMessage;
-    // 上一次成功加载的 RootPath；用它判等避免旧版 "_rootNodes.Count == 0" bug（RootPath 切换时无法重载）
+    // 已经读过或者正在读的 RootPath；用它判等避免旧版 "_rootNodes.Count == 0" bug（RootPath 切换时无法重载）
     private string? _lastLoadedRootPath;
     // SelectedFilePath 的内部镜像；父组件通过 OnFileSelected 回调得知变更
     private string? _selectedFilePath;
 
-    protected override async Task OnInitializedAsync()
-    {
-        await LoadDirectoryTreeAsync();
-    }
-
-    protected override async Task OnParametersSetAsync()
+    protected override void OnParametersSet()
     {
         // 同步 SelectedFilePath 到内部镜像；父组件更新时覆盖，组件内的临时变化不会被传回
         _selectedFilePath = SelectedFilePath;
 
-        if (!string.IsNullOrEmpty(RootPath) && RootPath != _lastLoadedRootPath)
-        {
-            await LoadDirectoryTreeAsync();
-        }
+        // 不等它读完：第一次打开页面时服务器要等组件都准备好才返回，网络盘断开的话就是一片空白
+        if (RootPath != _lastLoadedRootPath) _ = LoadDirectoryTreeAsync();
     }
 
     private async Task LoadDirectoryTreeAsync()
@@ -54,52 +50,47 @@ public partial class DirectoryTreeView : ComponentBase
             return;
         }
 
+        var root = _lastLoadedRootPath = RootPath;
         _isLoading = true;
         _errorMessage = null;
         StateHasChanged();
-
+        List<TreeItemData<TreeNode>>? nodes = null;
+        string? error;
         try
         {
-            await Task.Run(() =>
-            {
-                if (Directory.Exists(RootPath))
-                {
-                    _rootNodes = LoadChildren(RootPath, 0);
-                }
-                else if (File.Exists(RootPath))
-                {
-                    // 如果是文件，直接显示文件信息
-                    var fileInfo = new FileInfo(RootPath);
-                    var node = new TreeNode
-                    {
-                        Name = fileInfo.Name,
-                        FullPath = RootPath,
-                        IsDirectory = false,
-                        Extension = fileInfo.Extension.ToLowerInvariant(),
-                        Size = fileInfo.Length
-                    };
-                    _rootNodes = new List<TreeItemData<TreeNode>>
-                    {
-                        new TreeItemData<TreeNode> { Value = node }
-                    };
-                }
-                else
-                {
-                    _errorMessage = "路径不存在或已被移动";
-                }
-            });
-            _lastLoadedRootPath = RootPath;
+            (var answered, nodes) = await Storage.ListAsync(root, () => ReadRoot(root));
+            error = !answered ? StorageProbe.NoAnswer + "。" : nodes == null ? "路径不存在或已被移动" : null;
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "加载目录树失败: {Path}", RootPath);
-            _errorMessage = "加载目录失败，请检查路径是否可访问。";
+            Log.Error(ex, "加载目录树失败: {Path}", root);
+            error = "加载目录失败，请检查路径是否可访问。";
         }
-        finally
-        {
-            _isLoading = false;
-            StateHasChanged();
-        }
+        if (root != _lastLoadedRootPath) return; // 读完之前换了另一个位置
+        (_rootNodes, _errorMessage, _isLoading) = (nodes ?? [], error, false);
+        StateHasChanged();
+    }
+
+    private List<TreeItemData<TreeNode>>? ReadRoot(string root)
+    {
+        if (Directory.Exists(root)) return LoadChildren(root, 0);
+        if (!File.Exists(root)) return null;
+        // 如果是文件，直接显示文件信息
+        var fileInfo = new FileInfo(root);
+        return
+        [
+            new TreeItemData<TreeNode>
+            {
+                Value = new TreeNode
+                {
+                    Name = fileInfo.Name,
+                    FullPath = root,
+                    IsDirectory = false,
+                    Extension = fileInfo.Extension.ToLowerInvariant(),
+                    Size = fileInfo.Length
+                }
+            }
+        ];
     }
 
     private List<TreeItemData<TreeNode>> LoadChildren(string path, int currentDepth)

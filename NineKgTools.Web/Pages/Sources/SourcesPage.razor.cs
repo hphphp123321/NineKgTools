@@ -40,18 +40,25 @@ public partial class SourcesPage : ComponentBase
     [Inject] private IDialogService DialogService { get; set; }
     [Inject] private NavigationManager NavigationManager { get; set; } = null!;
     [Inject] private IJSRuntime JS { get; set; } = null!;
+    [Inject] private StorageProbe Storage { get; set; } = null!;
 
     /// <summary>空库引导的“导入文件夹”会带上这个参数，进来就打开选择框。</summary>
     [SupplyParameterFromQuery(Name = "add")] private bool AddOnOpen { get; set; }
 
-    private SourceConfig _sourceConfig = new();
+    // 直接看当前的设置，不留副本：别的窗口可能也在增删，用旧的副本保存会把它们改的盖掉
+    private List<string> WatchFolders => Config.Source.WatchFolders;
 
     // 文件浏览相关
     private DirectoryInfo? _currentPathInfo;
     private List<DirectoryInfo> _directories = new();
     private List<FileInfo> _files = new();
     private List<BreadcrumbItem> _breadcrumbs = new();
-    private List<DriveInfo> _drives = new();
+    private IReadOnlyList<Drive> _drives = [];
+    private bool _isReading;
+    private int _readId; // 每次读取加一，用来认出已经过期的结果
+
+    /// <param name="Space">已用和总容量。查询它要访问磁盘，读好之后才显示，渲染时不能再去读。</param>
+    private sealed record Drive(string Name, string Root, string Space);
 
     // 当前目录中已识别（数据库存在 MediaSource 记录）的路径 → MediaSource.Id 映射
     // RefreshCurrentDirectory 末尾 fire-and-forget 异步加载，加载完后通过 InvokeAsync(StateHasChanged) 重渲。
@@ -73,33 +80,47 @@ public partial class SourcesPage : ComponentBase
 
     protected override void OnInitialized()
     {
-        base.OnInitialized();
-        _sourceConfig = Config.Source.Copy();
+        LoadRecentIdentifiedMedia();
+        _ = OpenStartFolderAsync(); // 页面先显示出来，不等磁盘
+    }
 
-        // 获取所有驱动器（安全处理驱动器未就绪的情况）
+    private async Task OpenStartFolderAsync()
+    {
+        // 和媒体库无关的网络盘断开时也可能一直没有答复，逐个限时查询
+        var drives = LoadDrivesAsync();
+        // 优先从用户主目录开始，没有就从第一个磁盘开始。主目录也可能在网络盘上，取路径时不能去看它在不在
+        var start = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify);
+        if (start.Length == 0 || !(await Storage.ReadAsync(start, () => Directory.Exists(start))).Value)
+        {
+            await drives;
+            start = _drives.FirstOrDefault()?.Root ?? Environment.GetFolderPath(Environment.SpecialFolder.Desktop, Environment.SpecialFolderOption.DoNotVerify);
+        }
+        await NavigateToPath(start);
+        await drives;
+    }
+
+    private async Task LoadDrivesAsync()
+    {
         try
         {
-            _drives = DriveInfo.GetDrives().Where(d => d.IsReady).ToList();
+            var drives = await Task.WhenAll(DriveInfo.GetDrives().Select(async drive => (await Storage.ReadAsync(drive.Name, () => Describe(drive))).Value));
+            _drives = drives.OfType<Drive>().ToList();
+            StateHasChanged();
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "获取驱动器列表失败");
-            _drives = new List<DriveInfo>();
         }
+    }
 
-        // 初始化文件浏览器 — 优先使用用户主目录，回退到第一个可用驱动器
-        var startPath = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (string.IsNullOrEmpty(startPath) || !Directory.Exists(startPath))
+    private static Drive? Describe(DriveInfo drive)
+    {
+        try
         {
-            startPath = _drives.FirstOrDefault()?.RootDirectory.FullName
-                        ?? Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+            return !drive.IsReady ? null : new Drive(drive.Name, drive.RootDirectory.FullName,
+                $"{FormatDriveSize(drive.TotalSize - drive.TotalFreeSpace)}/{FormatDriveSize(drive.TotalSize)}");
         }
-
-        if (!string.IsNullOrEmpty(startPath))
-            NavigateToPath(startPath);
-
-        // 加载最近识别的媒体
-        LoadRecentIdentifiedMedia();
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -184,7 +205,6 @@ public partial class SourcesPage : ComponentBase
 
     private async Task _deleteSourceFolder(string folder)
     {
-        _sourceConfig.WatchFolders.Remove(folder);
         try
         {
             await MonitorService.StopAsync(folder);
@@ -194,7 +214,7 @@ public partial class SourcesPage : ComponentBase
             Log.Warning(ex, "停止监控文件夹失败: {Folder}", folder);
         }
 
-        Config.Source.WatchFolders = _sourceConfig.WatchFolders.ToList();
+        Config.Source.WatchFolders = [.. WatchFolders.Where(f => f != folder)];
         await SettingsStore.SaveAsync();
 
         Snackbar.Add("删除成功", Severity.Success);
@@ -203,19 +223,22 @@ public partial class SourcesPage : ComponentBase
     private async Task _addSourceFolder(string folder)
     {
         // 网络盘可能刚断开，页面上列出的文件夹也可能已经删除。先确认能读，再改监控列表
-        if (await Task.Run(() => FileExplorer.CheckFolder(folder)) is { } reason)
+        var (answered, reason) = folder.Length == 0 ? (true, "没有选择文件夹。")
+            : await Storage.ReadAsync(folder, () => FileExplorer.CheckFolder(folder), patient: true);
+        if (!answered) reason = StorageProbe.NoAnswer + "。";
+        if (reason != null)
         {
             Snackbar.Add($"没有添加监控：{reason}", Severity.Error);
             return;
         }
 
-        if (_sourceConfig.WatchFolders.Contains(folder))
+        if (WatchFolders.Contains(folder))
         {
             Snackbar.Add("目录已存在", Severity.Warning);
             return;
         }
 
-        _sourceConfig.WatchFolders.Add(folder);
+        Config.Source.WatchFolders = [.. WatchFolders, folder];
 
         try
         {
@@ -241,128 +264,75 @@ public partial class SourcesPage : ComponentBase
             Snackbar.Add($"目录已添加，但批量识别任务提交失败: {ex.Message}", Severity.Warning);
         }
 
-        Config.Source.WatchFolders = _sourceConfig.WatchFolders.ToList();
         await SettingsStore.SaveAsync();
     }
 
     private async Task _saveConfig()
     {
         Log.Debug("保存媒体源配置项");
-
-        Config.Source.WatchFolders = _sourceConfig.WatchFolders.ToList();
-
         await SettingsStore.SaveAsync();
         Snackbar.Add("保存媒体源成功", Severity.Success);
     }
 
     // 导航到指定路径
-    private void NavigateToPath(string? path)
+    private Task NavigateToPath(string? path)
     {
-        if (string.IsNullOrEmpty(path)) return;
-
-        try
-        {
-            _currentPathInfo = new DirectoryInfo(path);
-            _directoryError = null;
-
-            RefreshCurrentDirectory();
-            UpdateBreadcrumbs();
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "无法访问路径: {Path}", path);
-            Snackbar.Add($"无法访问路径: {ex.Message}", Severity.Error);
-        }
+        if (string.IsNullOrEmpty(path)) return Task.CompletedTask;
+        _currentPathInfo = new DirectoryInfo(path);
+        UpdateBreadcrumbs();
+        return RefreshCurrentDirectory();
     }
 
     // 导航到父级目录
-    private void NavigateToParent()
-    {
-        if (_currentPathInfo?.Parent != null)
-        {
-            NavigateToPath(_currentPathInfo.Parent.FullName);
-        }
-    }
+    private Task NavigateToParent() => NavigateToPath(_currentPathInfo?.Parent?.FullName);
 
-    // 导航到指定驱动器
-    private void NavigateToDrive(DriveInfo drive)
+    // 读取当前目录。断开的网络盘可能一直没有答复，所以有时限，期间还可以去别的目录
+    private async Task RefreshCurrentDirectory()
     {
-        // 驱动器可能在页面加载后断开
+        if (_currentPathInfo is not { } folder) return;
+        var id = ++_readId;
+        (_isReading, _directoryError) = (true, null);
+        StateHasChanged();
         try
         {
-            if (!drive.IsReady)
-            {
-                Snackbar.Add($"驱动器 {drive.Name} 当前不可用", Severity.Warning);
-                return;
-            }
-            NavigateToPath(drive.RootDirectory.FullName);
+            var (answered, found) = await Storage.ListAsync(folder.FullName, () => ReadDirectory(folder));
+            if (id != _readId) return; // 读完之前又去了别的目录
+            (_directories, _files, _directoryError) = answered ? found : ([], [], StorageProbe.NoAnswer + "。");
         }
         catch (Exception ex)
         {
-            Log.Warning(ex, "访问驱动器失败: {Drive}", drive.Name);
-            Snackbar.Add($"访问驱动器 {drive.Name} 失败", Severity.Error);
+            if (id != _readId) return;
+            Log.Error(ex, "读取目录失败: {Path}", folder.FullName);
+            (_directories, _files, _directoryError) = ([], [], $"读取目录失败: {ex.Message}");
         }
-    }
+        _isReading = false;
 
-    // 刷新当前目录
-    private void RefreshCurrentDirectory()
-    {
-        _directoryError = null;
-
-        try
+        // 部分成功：有数据但也有权限问题 — 只在 Snackbar 提示，不阻塞列表
+        if (_directoryError != null && (_directories.Count > 0 || _files.Count > 0))
         {
-            if (_currentPathInfo == null || !_currentPathInfo.Exists)
-            {
-                _directoryError = "目录不存在或已被删除";
-                _directories = new List<DirectoryInfo>();
-                _files = new List<FileInfo>();
-                return;
-            }
-
-            // 安全获取子目录 — 跳过无权访问的条目
-            var directories = new List<DirectoryInfo>();
-            try
-            {
-                directories.AddRange(_currentPathInfo.GetDirectories());
-            }
-            catch (UnauthorizedAccessException)
-            {
-                _directoryError = "没有权限读取此目录的子文件夹";
-            }
-
-            var files = new List<FileInfo>();
-            try
-            {
-                files.AddRange(_currentPathInfo.GetFiles());
-            }
-            catch (UnauthorizedAccessException)
-            {
-                _directoryError = _directoryError != null
-                    ? "没有权限读取此目录"
-                    : "没有权限读取此目录的文件";
-            }
-
-            _directories = SortDirectories(directories).ToList();
-            _files = SortFiles(files).ToList();
-
-            // 部分成功：有数据但也有权限问题 — 只在 Snackbar 提示，不阻塞列表
-            if (_directoryError != null && (_directories.Count > 0 || _files.Count > 0))
-            {
-                Snackbar.Add(_directoryError, Severity.Warning);
-                _directoryError = null; // 清除内联错误，因为有部分数据可显示
-            }
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "读取目录失败: {Path}", _currentPathInfo?.FullName);
-            _directoryError = $"读取目录失败: {ex.Message}";
-            _directories = new List<DirectoryInfo>();
-            _files = new List<FileInfo>();
+            Snackbar.Add(_directoryError, Severity.Warning);
+            _directoryError = null; // 清除内联错误，因为有部分数据可显示
         }
 
         // 切换/刷新目录时清空旧缓存，避免上一目录的按钮在新目录里错误显示
         _identifiedSourceIds = new Dictionary<string, int>();
-        _ = LoadIdentifiedSourceIdsAsync();
+        StateHasChanged();
+        await LoadIdentifiedSourceIdsAsync();
+    }
+
+    private (List<DirectoryInfo> Directories, List<FileInfo> Files, string? Error) ReadDirectory(DirectoryInfo folder)
+    {
+        folder.Refresh();
+        if (!folder.Exists) return ([], [], "目录不存在或已被删除");
+        List<DirectoryInfo> directories = [];
+        List<FileInfo> files = [];
+        string? error = null;
+        // 跳过无权访问的条目
+        try { directories.AddRange(SortDirectories(folder.GetDirectories())); }
+        catch (UnauthorizedAccessException) { error = "没有权限读取此目录的子文件夹"; }
+        try { files.AddRange(SortFiles(folder.GetFiles())); }
+        catch (UnauthorizedAccessException) { error = error != null ? "没有权限读取此目录" : "没有权限读取此目录的文件"; }
+        return (directories, files, error);
     }
 
     /// <summary>
@@ -441,7 +411,7 @@ public partial class SourcesPage : ComponentBase
     }
 
     // 设置排序字段
-    private void SetSortField(FileSortField field)
+    private Task SetSortField(FileSortField field)
     {
         if (_sortField == field)
         {
@@ -452,7 +422,7 @@ public partial class SourcesPage : ComponentBase
             _sortField = field;
             _sortAscending = true;
         }
-        RefreshCurrentDirectory();
+        return RefreshCurrentDirectory();
     }
 
     // 获取排序图标
@@ -514,7 +484,7 @@ public partial class SourcesPage : ComponentBase
     // 将文件夹添加到监视列表
     private async Task AddToWatchList(string folderPath)
     {
-        if (_sourceConfig.WatchFolders.Contains(folderPath))
+        if (WatchFolders.Contains(folderPath))
         {
             Snackbar.Add("此文件夹已在监视列表中", Severity.Warning);
             return;

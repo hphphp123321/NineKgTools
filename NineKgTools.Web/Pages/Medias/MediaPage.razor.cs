@@ -446,6 +446,7 @@ public partial class MediaPage : ComponentBase
             return;
         }
 
+        _isOpening = true;
         try
         {
             var result = _media.Category.TopCategory == TopCategory.Game
@@ -461,7 +462,10 @@ public partial class MediaPage : ComponentBase
         {
             Snackbar.Add($"打开失败: {ex.Message}", Severity.Error);
         }
+        finally { _isOpening = false; }
     }
+
+    private bool _isOpening; // 网络盘没有答复时要等一会儿，这期间按钮不能再点
 
     /// <summary>
     /// 打开媒体源所在目录

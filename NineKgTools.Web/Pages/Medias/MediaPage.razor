@@ -289,6 +289,7 @@ else
                                                        Size="Size.Small"
                                                        StartIcon="@(_media.Category.TopCategory == TopCategory.Game ? Icons.Material.Filled.PlayArrow : Icons.Material.Filled.OpenInNew)"
                                                        OnClick="OpenEntryFile"
+                                                       Disabled="@_isOpening"
                                                        FullWidth="true">
                                                 @(_media.Category.TopCategory == TopCategory.Game ? "启动游戏" : "打开文件")
                                             </MudButton>
