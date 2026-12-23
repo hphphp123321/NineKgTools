@@ -607,8 +607,6 @@ public class FilesService
     /// </summary>
     public async Task StartProcessConfiguredFolders()
     {
-        var scanned = new HashSet<string>(SourceDiscovery.PathComparer);
-        var missed = new List<string>();
         // 没有答复的网络盘要等一会儿，用户可能在这期间增删监视文件夹
         foreach (var folder in _config.Source.WatchFolders.ToArray())
         {
@@ -643,13 +641,11 @@ public class FilesService
             try
             {
                 await IdentifyBatchMediaAsync(folder, null, 0, startMonitoringAfterCompletion: false, automatic: true);
-                scanned.Add(SourceDiscovery.Normalize(folder));
             }
             catch (MediaConflictException ex)
             {
                 // 断开的网络盘可能一直没有答复，不能让后面的文件夹和失败的来源轮不到。
                 Log.Warning("{Folder}：{Reason}恢复后由监控补扫", folder, ex.Message);
-                missed.Add(folder);
                 ScanWhenReady(folder, null, automatic: true);
             }
             catch (Exception ex)
@@ -657,36 +653,32 @@ public class FilesService
                 Log.Warning(ex, "提交启动时批量识别失败: {Folder}", folder);
             }
         }
-        await RetryFailedSourcesAsync(scanned, path => !missed.Any(folder => SourcePresence.IsInside(folder, path)));
+        await RetryFailedSourcesAsync();
     }
 
     /// <summary>扫描因为存储断开没能进行，交给监控，等文件夹读得到了补上。</summary>
-    internal void ScanWhenReady(string folder, IdentificationOptions? options, bool automatic) =>
-        _monitorService.ScanWhenReady(folder, async files =>
-        {
-            await files.IdentifyBatchMediaAsync(folder, options, 0, startMonitoringAfterCompletion: false, automatic);
-            await files.RetryFailedSourcesAsync([SourceDiscovery.Normalize(folder)], path => SourcePresence.IsInside(folder, path));
-        });
+    /// <param name="afterRecovery">扫描进行过，只是什么都没有找到。文件夹断开再恢复之后才补。</param>
+    internal void ScanWhenReady(string folder, IdentificationOptions? options, bool automatic, bool afterRecovery = false)
+    {
+        if (afterRecovery && !WatchedPaths().Contains(SourceDiscovery.Normalize(folder), SourceDiscovery.PathComparer)) return; // 单次扫描的空文件夹没有什么可等的
+        _monitorService.ScanWhenReady(folder, files => files.IdentifyBatchMediaAsync(folder, options, 0, startMonitoringAfterCompletion: false, automatic), afterRecovery);
+    }
 
     /// <summary>
-    /// 上次因为站点没能答复而没识别成的来源，启动时再试一次。扫描会自己重试它收的来源，也就是监视文件夹第一层的文件和直接放着媒体文件的文件夹；
-    /// 其余的（例如单独加入队列的文件，或者媒体文件都在下一层的文件夹）在这里补上。
+    /// 上次因为站点没能答复，或者存储读不到，而没识别成的来源，启动时再试一次。监视文件夹里的由扫描自己带上，见 <see cref="FindFailedAsync"/>，
+    /// 这里只管其余的，例如单独加入队列的文件。
     /// </summary>
-    /// <param name="covers">这一次管不管这个位置上的来源。</param>
-    private async Task RetryFailedSourcesAsync(HashSet<string> scanned, Func<string, bool> covers)
+    private async Task RetryFailedSourcesAsync()
     {
         try
         {
+            var folders = WatchedPaths();
             foreach (var source in await _sourceService.GetFailedAsync(CancellationToken.None))
             {
-                if (!covers(source.FullPath)) continue;
-                var inFirstLevel = scanned.Contains(Path.GetDirectoryName(source.FullPath) ?? "");
+                if (folders.Any(folder => SourcePresence.IsInside(folder, source.FullPath)) || !await IsThereAsync(source.FullPath, CancellationToken.None)) continue;
                 try
                 {
-                    // 登记时存储可能没有接上，记下的类型不准，按磁盘上现在的样子判断扫描收不收它。
-                    var (answered, retry) = await _storage.ReadAsync(source.FullPath, () => SourcePresence.Exists(source.FullPath) &&
-                        !(inFirstLevel && (!Directory.Exists(source.FullPath) || BatchSourceIdentificationTask.IsWorkFolder(source.FullPath))), patient: true);
-                    if (answered && retry) await QueueUnidentifiedAsync(source, CancellationToken.None);
+                    await QueueUnidentifiedAsync(source, CancellationToken.None);
                 }
                 catch (Exception ex)
                 {
@@ -698,5 +690,41 @@ public class FilesService
         {
             Log.Warning(ex, "读取上次识别失败的来源时出错");
         }
+    }
+
+    private string[] WatchedPaths() => _config.Source.WatchFolders.Where(folder => !string.IsNullOrWhiteSpace(folder)).Select(SourceDiscovery.Normalize).ToArray();
+
+    private async Task<bool> IsThereAsync(string path, CancellationToken ct) =>
+        (await _storage.ReadAsync(path, () => SourcePresence.Exists(path), ct, patient: true)).Value;
+
+    /// <summary>扫描一个文件夹时要一起再试的：里面上次没识别成、现在读得到，而扫描自己没有收的来源。</summary>
+    /// <param name="known">扫描已经收了的路径。</param>
+    internal async Task<IReadOnlyList<string>> FindFailedAsync(string folder, IReadOnlySet<string> known, CancellationToken ct)
+    {
+        folder = SourceDiscovery.Normalize(folder);
+        // 里面还有别的监视文件夹时，由那一个的扫描去管
+        var nested = WatchedPaths().Where(other => !SourceDiscovery.PathComparer.Equals(other, folder) && SourcePresence.IsInside(folder, other)).ToArray();
+        var found = new List<string>();
+        foreach (var source in await _sourceService.GetFailedAsync(ct))
+            if (SourcePresence.IsInside(folder, source.FullPath) && !known.Contains(source.FullPath) &&
+                !nested.Any(other => SourcePresence.IsInside(other, source.FullPath)) && await IsThereAsync(source.FullPath, ct)) found.Add(source.FullPath);
+        return found;
+    }
+
+    /// <summary>扫描时读不到的文件夹，轮到它时再看一次是不是作品。</summary>
+    /// <returns>是作品，或者已经登记过、有没有结论要看库里的，为空，接着识别。不是作品或者仍然读不到时是这次的结论。</returns>
+    internal async Task<IdentificationOutcome?> CheckWorkFolderAsync(string path, CancellationToken ct)
+    {
+        if ((await ReadBaselineAsync(path, ct)).SourceId != 0) return null;
+        try
+        {
+            var (answered, isWork) = await _storage.ReadAsync(path, () => BatchSourceIdentificationTask.IsWorkFolder(path), ct, patient: true);
+            if (answered) return isWork ? null : new IdentificationOutcome.Skipped("里面没有直接放着媒体文件，没有识别");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Debug(ex, "仍然读不到文件夹: {Path}", path);
+        }
+        return new IdentificationOutcome.SitesFailed(path, 0, [SiteFailure.Storage]);
     }
 }

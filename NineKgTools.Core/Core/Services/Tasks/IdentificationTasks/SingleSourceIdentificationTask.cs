@@ -46,6 +46,9 @@ public class SingleSourceIdentificationTask : IExecutableTask
     /// </summary>
     internal SourceBaseline? Baseline { get; set; }
 
+    /// <summary>扫描时读不到这个文件夹，还不知道里面有没有媒体文件。读得到之后先看一眼，不是作品的不识别，仍然读不到的也不登记。</summary>
+    internal bool IsUnchecked { get; init; }
+
     /// <summary>
     /// 见 <see cref="SourceBaseline.Dismissals"/>。扫描一次派发很多任务，不逐个查库，只在派发时记下这一项（只看内存）。
     /// 轮到之前用户移除或丢弃过的不再识别，否则过几分钟又会回来。
@@ -119,6 +122,10 @@ public class SingleSourceIdentificationTask : IExecutableTask
                 {
                     data["sourceId"] = known.SourceId;
                     message = "此前未匹配到结果，例行扫描不再重复查询。可在待识别列表中手动识别，或对文件夹重新扫描";
+                }
+                else if (outcome is IdentificationOutcome.Skipped skipped)
+                {
+                    message = skipped.Reason;
                 }
                 else if (outcome is IdentificationOutcome.Pending pending)
                 {
@@ -206,6 +213,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
 
     private async Task<IdentificationOutcome> IdentifyAndSaveAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)
     {
+        if (IsUnchecked && await files.CheckWorkFolderAsync(_filePath, ct) is { } conclusion) return conclusion;
         if (Baseline == null)
         {
             Baseline = await files.ReadBaselineAsync(_filePath, ct);

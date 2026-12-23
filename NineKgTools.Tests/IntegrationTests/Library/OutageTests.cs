@@ -112,31 +112,116 @@ public sealed class OutageTests : LibraryFixture, IDisposable
     }
 
     [Theory]
-    [InlineData(false)] // 对照：开机时已经接好
-    [InlineData(true)] // 开机时晚一点才接上
-    public async Task ScanAfterALateStart_IsTheSameAsTheOneAtStartup(bool late)
+    [InlineData("ready")] // 对照：开机时已经接好
+    [InlineData("missing")] // 开机时还没有接上，文件夹不存在
+    [InlineData("empty")] // 开机时还没有接上，只有一个空的挂载点
+    public async Task ScanAfterALateStart_IsTheSameAsTheOneAtStartup(string start)
     {
         // 上次站点连不上的要再试，群晖的缩略图文件夹和只装着子文件夹的不收
         var failed = new MediaSource(await AddAsync("上次连不上站点", "01.mp3")) { SiteFailures = [new SiteFailure("Test", SiteProblem.Unreachable)] };
         var nested = new MediaSource(await AddAsync("分成两碟", Path.Combine("Disc 1", "01.mp3"))) { SiteFailures = [new SiteFailure("Test", SiteProblem.Timeout)] };
         var unmatched = new MediaSource(await AddAsync("没有匹配", "01.mp3"));
         foreach (var source in new[] { failed, nested, unmatched }) await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(source));
+        // 已经有候选和已经入库的不用再查
+        var (pending, saved) = (await AddAsync("待确认", "01.mp3"), await AddAsync("已入库", "01.mp3"));
+        await Use<FilesService>().RunAsync(async s => await s.SavePendingAsync((await s.BeginManualAddAsync(pending)).CreateDraft("候选", TopCategory.Audio)));
+        await Use<FilesService>().RunAsync(async s => await s.CommitAsync((await s.BeginManualAddAsync(saved)).CreateDraft("作品", TopCategory.Audio)));
         await AddAsync("按年份整理", Path.Combine("2024", "某张专辑", "01.mp3"));
         await AddAsync("@eaDir", Path.Combine("别的作品.mp3", "SYNOAUDIO_01APIC_03.jpg"));
 
-        if (late) Directory.Move(Nas, Nas + "-detached");
+        if (start != "ready") Directory.Move(Nas, Nas + "-detached");
+        if (start == "empty") Directory.CreateDirectory(Nas);
         await StartUpAsync();
         await Tasks.ExecuteTaskAsync(Assert.Single(Queued<FolderMonitorTask>()).TaskId, null);
-        Assert.Equal(late ? 0 : 1, Queued<BatchSourceIdentificationTask>().Length);
-        if (late) Directory.Move(Nas + "-detached", Nas);
+        Assert.Equal(start == "missing" ? 0 : 1, Queued<BatchSourceIdentificationTask>().Length);
+        if (start == "empty")
+        {
+            await Tasks.ExecuteParentTaskAsync(Queued<BatchSourceIdentificationTask>()[0].TaskId, null);
+            Assert.Empty(QueuedNames());
+            Directory.Delete(Nas);
+        }
+        if (start != "ready") Directory.Move(Nas + "-detached", Nas);
         await UntilAsync(() => Queued<BatchSourceIdentificationTask>().Length == 1);
         await Tasks.ExecuteParentTaskAsync(Queued<BatchSourceIdentificationTask>()[0].TaskId, null);
-        await UntilAsync(() => Monitor.GetStatus(Nas) is { IsRecovering: false } && Queued<SingleSourceIdentificationTask>().Length >= 4);
+        await UntilAsync(() => Monitor.GetStatus(Nas) is { IsRecovering: false } && Queued<SingleSourceIdentificationTask>().Length >= 6);
         await Task.Delay(1000);
         await Monitor.StopAsync(Nas);
-        Assert.Equal(["识别: 上次连不上站点", "识别: 分成两碟", "识别: 别的作品.mp3", "识别: 没有匹配"], QueuedNames());
+        Assert.Equal(["识别: 上次连不上站点", "识别: 分成两碟", "识别: 别的作品.mp3", "识别: 已入库", "识别: 待确认", "识别: 没有匹配"], QueuedNames()); // 每个只有一次
+        Assert.Single(Queued<BatchSourceIdentificationTask>()); // 只扫描了这一遍
         foreach (var task in Queued<SingleSourceIdentificationTask>()) await Tasks.ExecuteTaskAsync(task.TaskId, null);
         Assert.Equal(3, Website.Calls); // 例行扫描不再查已经知道没有匹配的
+    }
+
+    [Theory]
+    [InlineData("silent", true)] // 一直没有答复
+    [InlineData("error", true)] // 马上报错
+    [InlineData("silent", false)] // 里面只有子文件夹，不是作品
+    public async Task ScanWithASubfolderThatCannotBeRead_ContinuesWithTheRest(string kind, bool isWork)
+    {
+        // 监视文件夹里单独挂载着另一块存储，扫描时正好断开
+        await AddAsync("专辑", "01.mp3");
+        var mount = await AddAsync("另一块盘", isWork ? "01.mp3" : Path.Combine("某张专辑", "01.mp3"));
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork(query.Name));
+        if (kind == "silent") _storage.Hang(mount);
+        else _storage.Failing = path => SourcePresence.IsInside(mount, path) ? new IOException("Transport endpoint is not connected") : null;
+        var scan = await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas, new IdentificationOptions { AutoAddToDatabase = true }, startMonitoringAfterCompletion: false));
+        await Tasks.ExecuteParentTaskAsync(scan, null).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(["识别: 专辑", "识别: 别的作品.mp3", "识别: 另一块盘"], QueuedNames());
+        foreach (var task in Queued<SingleSourceIdentificationTask>()) await Tasks.ExecuteTaskAsync(task.TaskId, null).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(["专辑", "别的作品"], await Use<MediaDbContext>().RunAsync(db => db.Medias.Select(m => m.Title).OrderBy(t => t).ToArrayAsync()));
+        var waiting = Assert.Single(Queued<SingleSourceIdentificationTask>()); // 读不到的等着再试，原因写在任务里
+        var progress = Root.GetRequiredService<TaskProgressService>();
+        Assert.Contains("存储", progress.GetProgress(waiting.TaskId)!.CurrentMessage);
+        Assert.Equal(2, (await SourcesAsync()).Count); // 还不知道是不是作品，不登记
+
+        // 恢复之后只识别一次，不是作品的不识别也不登记
+        _storage.Failing = null;
+        _storage.Recover();
+        await Tasks.ExecuteTaskAsync(waiting.TaskId, null);
+        Assert.Equal(isWork ? 3 : 2, (await SourcesAsync()).Count);
+        Assert.Equal(isWork ? 3 : 2, Website.Calls);
+        if (!isWork) Assert.Contains("里面没有直接放着媒体文件，没有识别", progress.GetProgress(waiting.TaskId)!.CurrentMessage);
+        Assert.Equal("批次结束，成功 3，失败 0，取消 0", Tasks.GetExecutionHistory().Single(h => h.TaskId == scan).Message);
+        Assert.Empty(Metadata.GetActiveTaskIds());
+        Assert.Empty(Monitor.GetStatuses()); // 单次扫描不会顺便开始监视
+    }
+
+    [Fact]
+    public async Task FoldersThatAreAlreadyRegistered_KeepTheirStateWhenTheyCannotBeRead()
+    {
+        // 已经入库的不用再看磁盘，也不能算成失败。上次没识别成的两碟专辑读得到之后接着再试，不管扫描的规则收不收
+        var saved = await AddAsync("已入库", "01.mp3");
+        await Use<FilesService>().RunAsync(async s => await s.CommitAsync((await s.BeginManualAddAsync(saved)).CreateDraft("作品", TopCategory.Audio)));
+        var failed = new MediaSource(await AddAsync("分成两碟", Path.Combine("Disc 1", "01.mp3"))) { SiteFailures = [new SiteFailure("Test", SiteProblem.Timeout)] };
+        await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(failed));
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork(query.Name));
+        _storage.Failing = path => new[] { saved, failed.FullPath }.Any(folder => SourcePresence.IsInside(folder, path)) ? new IOException("Input/output error") : null;
+        await Tasks.ExecuteParentTaskAsync(await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas, startMonitoringAfterCompletion: false)), null);
+        Assert.Equal(["识别: 分成两碟", "识别: 别的作品.mp3", "识别: 已入库"], QueuedNames());
+        foreach (var task in Queued<SingleSourceIdentificationTask>()) await Tasks.ExecuteTaskAsync(task.TaskId, null);
+        Assert.Equal("识别: 分成两碟", Assert.Single(Queued<SingleSourceIdentificationTask>()).TaskName);
+        _storage.Failing = null;
+        await Tasks.ExecuteTaskAsync(Queued<SingleSourceIdentificationTask>()[0].TaskId, null);
+        Assert.True((await SourcesAsync()).Single(s => s.FullPath == failed.FullPath).Identified);
+        Assert.Empty(Metadata.GetActiveTaskIds());
+    }
+
+    [Fact]
+    public async Task ScanOfAFolderThatStaysUnreadable_SaysSoAndSkipsWhatItMayNotRead()
+    {
+        // 重试用完了还是读不到的，算在失败里。系统自己用的文件夹没有权限，不用每次都报错
+        var (mount, system) = (await AddAsync("另一块盘", "01.mp3"), await AddAsync("System Volume Information", "tracking.log"));
+        _storage.Failing = path => SourcePresence.IsInside(mount, path) ? new IOException("Input/output error")
+            : SourcePresence.IsInside(system, path) ? new UnauthorizedAccessException() : null;
+        var scan = await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas, startMonitoringAfterCompletion: false));
+        await Tasks.ExecuteParentTaskAsync(scan, null);
+        Assert.Equal(["识别: 别的作品.mp3", "识别: 另一块盘"], QueuedNames());
+        while (Queued<SingleSourceIdentificationTask>() is [var next, ..]) await Tasks.ExecuteTaskAsync(next.TaskId, null);
+        var history = Tasks.GetExecutionHistory();
+        Assert.Contains("失败 1", history.Single(h => h.TaskId == scan).Message);
+        Assert.Contains("存储", history.Single(h => h.TaskName == "识别: 另一块盘").Message);
+        Assert.Equal(mount, history.Single(h => h.TaskName == "识别: 另一块盘").SourcePath); // 执行历史里可以重新识别
+        Assert.DoesNotContain(await SourcesAsync(), s => s.FullPath == mount);
     }
 
     [Theory]

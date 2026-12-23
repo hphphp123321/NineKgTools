@@ -25,6 +25,8 @@ public abstract record IdentificationOutcome
     public sealed record CacheMiss : IdentificationOutcome;
     // 有站点没能答复，或者来源所在的存储读不到，不能当成没有匹配。来源同样留在待识别列表，下次扫描照常再试。
     public sealed record SitesFailed(string Path, int SourceId, IReadOnlyList<SiteFailure> Failures) : IdentificationOutcome;
+    /// <summary>扫描时读不到，读得到之后发现不是作品，不用识别。</summary>
+    internal sealed record Skipped(string Reason) : IdentificationOutcome;
     /// <summary>来源状态或识别参数不允许这次识别，重试也不会有结果。</summary>
     public sealed record Unavailable(string Reason) : IdentificationOutcome;
 

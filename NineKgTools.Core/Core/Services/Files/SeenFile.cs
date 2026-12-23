@@ -49,9 +49,10 @@ internal sealed record SeenFile(string Identity, long Size, DateTime Modified, s
             case PathState.Present:
                 isNew |= FileIdentity.WasCreatedAtAnotherTime(before.MainIdentity, found.Identity);
                 return isNew && !before.HasSameContent(file) ? $"文件夹里的“{before.Name}”在识别之后换过" : null;
-            // 里面单独挂载的存储断开之后，挂载点是空的，或者链接指向的位置不在了，不能说成换过
-            case PathState.Missing when !before.IsNested || inspect(Path.GetDirectoryName(file)!).State != PathState.Unknown:
-                return before.FindRenamed(path, inspect) ? null : $"文件夹里的“{before.Name}”在识别之后不见了";
+            case PathState.Missing when before.FindRenamed(path, inspect):
+                return null;
+            case PathState.Missing when !before.IsOnADisconnectedStorage(path, inspect):
+                return $"文件夹里的“{before.Name}”在识别之后不见了";
             default:
                 throw new IOException($"读不到识别时看到的文件: {file}");
         }
@@ -60,7 +61,13 @@ internal sealed record SeenFile(string Identity, long Size, DateTime Modified, s
     /// <summary>还是不是刚才看到的那个文件，一点都没有变。用户核对过的就是它。</summary>
     public static bool IsUnchanged(string seen, string path) => Parse(seen) is { } before && before.HasSameContent(Path.Combine(path, before.Name));
 
-    private bool IsNested => Path.GetDirectoryName(Name) is { Length: > 0 };
+    /// <summary>文件夹里单独挂载的存储断开之后，挂载点是空的，或者链接指向的位置不在了，不能说成里面的文件换过。</summary>
+    private bool IsOnADisconnectedStorage(string source, Func<string, FoundFile> inspect)
+    {
+        for (var folder = Path.GetDirectoryName(Name); !string.IsNullOrEmpty(folder); folder = Path.GetDirectoryName(folder))
+            if (inspect(Path.Combine(source, folder)).State is var state and not PathState.Missing) return state == PathState.Unknown;
+        return false;
+    }
 
     private bool HasSameContent(string path) => SourceContent.Follow(new FileInfo(path)) is { Exists: true } file &&
         file.Length == Size && IsSameTime(file.LastWriteTimeUtc, Modified);

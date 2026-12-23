@@ -458,8 +458,9 @@ public class SiteFailureTests : LibraryFixture
         await AlbumAsync("扫描会收的", "01.mp3");
         await AlbumAsync("分了两张碟的", Path.Combine("Disc 1", "01.mp3"));
         await Use<FilesService>().RunAsync(s => s.StartProcessConfiguredFolders());
-        var queued = Metadata.GetActiveTaskIds().Select(id => Metadata.Find(id)!.Task).OfType<SingleSourceIdentificationTask>();
-        Assert.Equal("识别: 分了两张碟的", Assert.Single(queued).TaskName);
+        T[] Queued<T>() => Metadata.GetActiveTaskIds().Select(id => Metadata.Find(id)!.Task).OfType<T>().ToArray();
+        await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
+        Assert.Equal(["识别: 分了两张碟的", "识别: 扫描会收的"], Queued<SingleSourceIdentificationTask>().Select(t => t.TaskName).Order(StringComparer.Ordinal)); // 各一次
     }
 
     [Fact]

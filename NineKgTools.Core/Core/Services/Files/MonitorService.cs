@@ -14,7 +14,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 {
     private readonly ConcurrentDictionary<string, FolderMonitor> _activeMonitors = new(SourceDiscovery.PathComparer);
     private readonly object _lifecycle = new();
-    private readonly Dictionary<string, Func<FilesService, Task>> _missed = new(SourceDiscovery.PathComparer); // 没能进行的扫描，等文件夹读得到了补上
+    // 没能进行的扫描，等文件夹读得到了补上。AfterRecovery 的进行过，但是什么都没有找到，断开再恢复之后才补
+    private readonly Dictionary<string, (Func<FilesService, Task> Scan, bool AfterRecovery)> _missed = new(SourceDiscovery.PathComparer);
     private bool _shutdown;
 
     /// <summary>登记并开始监控一个文件夹，等到已经在监听，或者现在还读不到、转为等它恢复时返回。</summary>
@@ -37,7 +38,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 path => OnFileCreatedAsync(path, context),
                 path => OnFileDeletedAsync(path, context),
                 (oldPath, newPath) => OnFileRenamedAsync(oldPath, newPath, context),
-                () => ReconcileCoreAsync(context), isReady);
+                () => ReconcileCoreAsync(context, recovered: true), isReady);
 
             Log.Information(context.Status.IsRecovering ? "文件夹恢复后开始监控: {FolderPath}, TaskId: {TaskId}" : "文件夹监控已启动: {FolderPath}, TaskId: {TaskId}", folderPath, taskId);
             return true;
@@ -197,7 +198,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     }
 
     // 仅补交没有来源记录的新文件，以及上次因为存储读不到而没识别的。沿用创建事件的稳定性检测，避免和正常回调重复提交。
-    public Task ReconcileAsync(string folderPath) => ScanAsync(folderPath, ReconcileCoreAsync);
+    public Task ReconcileAsync(string folderPath) => ScanAsync(folderPath, context => ReconcileCoreAsync(context, recovered: false));
 
     private Task ScanAsync(string folderPath, Func<FolderMonitor, Task> scan) =>
         _activeMonitors.TryGetValue(SourceDiscovery.Normalize(folderPath), out var context)
@@ -207,35 +208,43 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// <summary>
     /// 扫描因为存储断开没能进行，等文件夹读得到了由监控补上。还没有开始监控的先记着，开始时再补：那时存储可能已经恢复，看不出漏过一次扫描。
     /// </summary>
-    internal void ScanWhenReady(string folderPath, Func<FilesService, Task> scan)
+    /// <param name="afterRecovery">
+    /// 刚刚扫描过，什么都没有找到。监视的可能是还没有接上存储的空挂载点，等文件夹断开再恢复，也就是换成了真正的内容之后再扫描一遍。
+    /// </param>
+    internal void ScanWhenReady(string folderPath, Func<FilesService, Task> scan, bool afterRecovery = false)
     {
-        lock (_lifecycle) _missed[SourceDiscovery.Normalize(folderPath)] = scan;
-        if (GetStatus(folderPath) is { IsRecovering: false }) _ = ScanMissedAsync(folderPath); // 正在等它恢复的，恢复之后自己会补
+        lock (_lifecycle) _missed[SourceDiscovery.Normalize(folderPath)] = (scan, afterRecovery);
+        if (!afterRecovery && GetStatus(folderPath) is { IsRecovering: false }) _ = ScanMissedAsync(folderPath); // 正在等它恢复的，恢复之后自己会补
     }
 
     /// <summary>有没能进行的扫描时补上，没有时什么都不做。</summary>
-    internal Task ScanMissedAsync(string folderPath) => ScanAsync(folderPath, ScanMissedCoreAsync);
+    internal Task ScanMissedAsync(string folderPath) => ScanAsync(folderPath, context => ScanMissedCoreAsync(context, recovered: false));
 
-    private async Task<bool> ScanMissedCoreAsync(FolderMonitor context)
+    /// <param name="recovered">文件夹刚刚恢复。</param>
+    private async Task<bool> ScanMissedCoreAsync(FolderMonitor context, bool recovered)
     {
-        Func<FilesService, Task>? scan;
-        lock (_lifecycle) if (!_missed.Remove(context.FolderPath, out scan)) return false;
+        (Func<FilesService, Task> Scan, bool AfterRecovery) missed;
+        lock (_lifecycle)
+        {
+            if (!_missed.TryGetValue(context.FolderPath, out missed) || missed.AfterRecovery && !recovered) return false;
+            _missed.Remove(context.FolderPath);
+        }
         try
         {
             using var scope = scopes.CreateScope();
-            await scan(scope.ServiceProvider.GetRequiredService<FilesService>());
+            await missed.Scan(scope.ServiceProvider.GetRequiredService<FilesService>());
             return true;
         }
         catch
         {
-            lock (_lifecycle) _missed.TryAdd(context.FolderPath, scan); // 又断开了，下次恢复时再补
+            lock (_lifecycle) _missed.TryAdd(context.FolderPath, missed); // 又断开了，下次恢复时再补
             throw;
         }
     }
 
-    private async Task ReconcileCoreAsync(FolderMonitor context)
+    private async Task ReconcileCoreAsync(FolderMonitor context, bool recovered)
     {
-        if (await ScanMissedCoreAsync(context)) return; // 扫描会收下现有的全部内容，不用再逐个补交
+        if (await ScanMissedCoreAsync(context, recovered)) return; // 扫描会收下现有的全部内容，不用再逐个补交
         var ct = context.Token;
         using var scope = scopes.CreateScope();
         var sources = scope.ServiceProvider.GetRequiredService<SourceService>();

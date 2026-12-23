@@ -30,6 +30,9 @@ internal sealed class HungStorage : StorageProbe
     /// <summary>卡住没有返回的访问有几个。</summary>
     public int Waiting => Volatile.Read(ref _waiting);
 
+    /// <summary>访问一个位置时直接报错，为空时正常。</summary>
+    public Func<string, Exception?>? Failing { get; set; }
+
     /// <summary>改写读到的结果，模拟系统报错、文件系统不提供标识。</summary>
     public Func<string, FoundFile, FoundFile>? Alter { get; set; }
 
@@ -66,6 +69,7 @@ internal sealed class HungStorage : StorageProbe
             _answer.Wait();
             Interlocked.Decrement(ref _waiting);
         }
+        if (Failing?.Invoke(path) is { } error) throw error;
         base.Touch(path);
     }
 }
@@ -369,6 +373,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     [InlineData("renamed", null)]
     [InlineData("renamed and tags edited", null)]
     [InlineData("moved into a subfolder", null)]
+    [InlineData("moved out of a subfolder", null)]
     [InlineData("gone and back", null)]
     public async Task FolderWithOtherContent_IsNotImportedAsTheOldWork(string change, string? reason)
     {
@@ -377,6 +382,8 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         var (track, cover, away) = (Path.Combine(album, "01.mp3"), Path.Combine(album, "cover.jpg"), Path.Combine(Folder, "移走的.mp3"));
         await File.WriteAllTextAsync(track, "第一张专辑");
         await File.WriteAllTextAsync(cover, new string('封', 100));
+        if (change == "moved out of a subfolder") // 这张专辑里最大的在子文件夹里
+            await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(album, "Disc 1")).FullName, "02.mp3"), "最长的一首在第二张碟里");
         var next = Source("普通.mp3").FullPath;
         var drafts = new[] { await StageAsync(album, "专辑", Page), await StageAsync(next, "另一部", new("https://works.example/item/2")) };
         switch (change)
@@ -398,6 +405,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
                 File.Move(track, Path.Combine(album, "01 第一首.mp3"));
                 await File.AppendAllTextAsync(Path.Combine(album, "01 第一首.mp3"), "，补上了标签");
                 break;
+            case "moved out of a subfolder": File.Move(Path.Combine(album, "Disc 1", "02.mp3"), Path.Combine(album, "02.mp3")); break; // 原来的子文件夹空了，还留着
             case "moved into a subfolder": File.Move(track, Path.Combine(Directory.CreateDirectory(Path.Combine(album, "Disc 1")).FullName, "01.mp3")); break;
             case "gone and back":
                 File.Move(track, away);
@@ -420,14 +428,15 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     }
 
     [Theory]
-    [InlineData(false)] // 里面单独挂载的存储断开了，挂载点是空的
-    [InlineData(true)] // 文件系统不提供标识，例如有的网络盘
-    public async Task FolderWhoseMainFileCannotBeFound_SaysWhetherItIsAnOutage(bool withoutIds)
+    [InlineData(false, "Disc 1")] // 里面单独挂载的存储断开了，挂载点是空的
+    [InlineData(false, "另一块盘/Disc 1")]
+    [InlineData(true, "Disc 1")] // 文件系统不提供标识，例如有的网络盘
+    public async Task FolderWhoseMainFileCannotBeFound_SaysWhetherItIsAnOutage(bool withoutIds, string inside)
     {
         if (withoutIds) _storage.Alter = (_, found) => found with { Identity = null };
         var album = Directory.CreateDirectory(Path.Combine(Folder, "专辑")).FullName;
-        var disc = Directory.CreateDirectory(Path.Combine(album, "Disc 1")).FullName;
-        await File.WriteAllTextAsync(Path.Combine(disc, "01.mp3"), "第一张专辑");
+        var disc = Path.Combine(album, inside.Split('/')[0]);
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(album, inside)).FullName, "01.mp3"), "第一张专辑");
         await File.WriteAllTextAsync(Path.Combine(album, "cover.jpg"), "封面");
         var draft = await StageAsync(album, "专辑", Page);
         Directory.Move(disc, Path.Combine(Folder, "拆下来的"));
@@ -935,9 +944,9 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
 
         Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork(query.Name));
         await Use<FilesService>().RunAsync(s => s.StartProcessConfiguredFolders());
-        var queued = Assert.Single(Queued<SingleSourceIdentificationTask>());
-        Assert.Equal("识别: 专辑", queued.TaskName);
-        await Tasks.ExecuteTaskAsync(queued.TaskId, null);
+        await Tasks.ExecuteParentTaskAsync(Queued<BatchSourceIdentificationTask>().Single(t => t.TaskName.EndsWith(Path.GetFileName(Nas))).TaskId, null);
+        Assert.Equal(["识别: 专辑", "识别: 别的作品.mp3"], Queued<SingleSourceIdentificationTask>().Select(t => t.TaskName).Order(StringComparer.Ordinal));
+        await Tasks.ExecuteTaskAsync(Queued<SingleSourceIdentificationTask>().Single(t => t.TaskName == "识别: 专辑").TaskId, null);
         var saved = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
         Assert.Equal((registered.Id, true, true), (saved.Id, saved.IsFolder, saved.Identified));
         Assert.Null(saved.SiteFailures);

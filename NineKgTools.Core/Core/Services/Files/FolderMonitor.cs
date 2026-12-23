@@ -16,7 +16,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private readonly DateTime _startTime = DateTime.UtcNow;
     private readonly SemaphoreSlim _scan = new(1, 1);
     private volatile TaskCompletionSource<Exception> _fault = NewSignal();
-    private volatile bool _recovering;
+    private volatile bool _recovering = true; // 第一次开始监听之前也算
     private WatchRoot _root;
     private int _processedCount, _failedCount;
     private long _lastActivity;
@@ -98,7 +98,6 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             }
         }
 
-        _recovering = true;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await Task.WhenAny(started.Task, TrackAsync(() => Task.Run(() => WatchAsync(Subscribe, reconcile, isReady, started))));
     }
