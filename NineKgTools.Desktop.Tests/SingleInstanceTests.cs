@@ -209,25 +209,33 @@ public sealed class SingleInstanceTests : IDisposable
 
     // 用硬链接复制的数据目录有自己的锁，数据库却还是同一个文件，不能让它打开。
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)] // 配置里改过数据库的位置
-    public async Task HardLinkedDatabase_IsRefusedBeforeItIsOpened(bool customPath)
+    [InlineData("default")]
+    [InlineData("custom path")]
+    [InlineData("relative uri")] // SQLite 也接受 file: 形式，指向的还是磁盘文件
+    [InlineData("escaped uri")]
+    public async Task HardLinkedDatabase_IsRefusedBeforeItIsOpened(string kind)
     {
         if (OperatingSystem.IsWindows()) return;
         var copyHome = Path.Combine(_home, "copy");
         var copyDir = DataDirIn(copyHome);
         var original = Path.Combine(DataDir, "Database", "database.db");
-        var linked = customPath ? Path.Combine(_home, "elsewhere", "media.db") : Path.Combine(copyDir, "Database", "database.db");
+        var elsewhere = Path.Combine(_home, "else where", "媒体.db");
+        var (setting, linked) = kind switch
+        {
+            "custom path" => (elsewhere, elsewhere),
+            "relative uri" => ("file:Database/database.db", Path.Combine(copyDir, "Database", "database.db")),
+            "escaped uri" => ($"file://localhost{_home}/else%20where/%E5%AA%92%E4%BD%93.db?cache=private#x", elsewhere),
+            _ => ("Database/database.db", Path.Combine(copyDir, "Database", "database.db"))
+        };
         Directory.CreateDirectory(Path.GetDirectoryName(original)!);
         Directory.CreateDirectory(Path.GetDirectoryName(linked)!);
         File.Copy(Path.Combine(AppContext.BaseDirectory, "seed", "demo.db"), original);
         Assert.Equal(0, await RunAsync("ln", original, linked));
-        if (customPath)
-        {
-            var store = await ConfigStore.OpenAsync(Path.Combine(copyDir, "Config"));
-            store.Current.Database.Path = linked;
-            await store.SaveAsync();
-        }
+        var store = await ConfigStore.OpenAsync(Path.Combine(copyDir, "Config"));
+        store.Current.Database.Path = setting;
+        // 没有启用向量功能，写错的连接串不能影响启动。
+        store.Current.Ai.Vector.Db.ConnectionString = "Data Source=Database/vectors.db;Default Timeout=abc";
+        await store.SaveAsync();
         var content = await File.ReadAllBytesAsync(original);
 
         using var running = new RunningInstance(DataDir);
@@ -243,7 +251,7 @@ public sealed class SingleInstanceTests : IDisposable
 
         // 换成普通复制的文件后，能和原来的那份同时运行。
         // 只在 Linux 上验证：没有显示器时它会在打开数据库之后停下，不会真的弹出窗口。
-        if (OperatingSystem.IsLinux())
+        if (OperatingSystem.IsLinux() && (kind is "default" or "relative uri"))
         {
             File.Delete(linked);
             File.Copy(original, linked);

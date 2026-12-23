@@ -30,6 +30,15 @@ internal static class UnixFile
             : null;
     }
 
+    /// <summary>按路径读取，会跟随符号链接。文件不存在时返回 null，其他原因读不到时抛出 <see cref="IOException"/>。</summary>
+    public static Status? ReadStatus(string path)
+    {
+        using var file = Open(path);
+        if (!file.IsInvalid && GetStatus(file) is { } status) return status;
+        var error = Marshal.GetLastPInvokeError();
+        return error == NotFound ? null : throw new IOException(Marshal.GetPInvokeErrorMessage(error));
+    }
+
     /// <summary>独占锁住，不等待。所有指向它的句柄关闭后由系统释放。</summary>
     public static bool TryLock(SafeFileHandle file) => Retry(() => FLock(file, LockExclusive | LockNonBlocking)) == 0;
 
@@ -37,7 +46,7 @@ internal static class UnixFile
     public static bool IsLockedElsewhere => Marshal.GetLastPInvokeError() == (OperatingSystem.IsMacOS() ? 35 : 11); // EAGAIN
 
     // 以下常量在 Linux 和 macOS 上相同，标明的除外。
-    private const int LockExclusive = 2, LockNonBlocking = 4, Interrupted = 4;
+    private const int LockExclusive = 2, LockNonBlocking = 4, NotFound = 2, Interrupted = 4;
     private static readonly int CloseOnExec = OperatingSystem.IsMacOS() ? 0x1000000 : 0x80000; // O_CLOEXEC
 
     // 系统调用可能被运行时自己的信号打断。

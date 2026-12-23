@@ -24,6 +24,9 @@ public sealed partial class VectorService : IDisposable
     private readonly SemaphoreSlim _initLock = new(1, 1);
     private volatile bool _isInitialized;
 
+    /// <summary>打开向量库时实际使用的连接串，相对路径已经转成绝对路径。</summary>
+    public string ConnectionString { get; }
+
     public VectorService(VectorDbConfig config)
     {
         var options = new SqliteConnectionStringBuilder(config.ConnectionString);
@@ -33,7 +36,8 @@ public sealed partial class VectorService : IDisposable
             options.DataSource = Path.GetFullPath(options.DataSource);
             Directory.CreateDirectory(Path.GetDirectoryName(options.DataSource)!);
         }
-        _vectorStore = new SqliteVectorStore(options.ToString());
+        ConnectionString = options.ToString();
+        _vectorStore = new SqliteVectorStore(ConnectionString);
     }
 
     /// <summary>
