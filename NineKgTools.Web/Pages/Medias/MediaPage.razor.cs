@@ -110,7 +110,6 @@ public partial class MediaPage : ComponentBase
         _currentId = Id;
         _isLoading = true;
         await LoadMedia();
-        _isLoading = false;
 
         // 若通过 ?edit=true 进入（如手动添加媒体后的跳转），自动进入编辑模式
         if (Edit == true && _media != null)
@@ -136,22 +135,26 @@ public partial class MediaPage : ComponentBase
             _saveError = null;
             StateHasChanged();
             await LoadMedia();
-            _isLoading = false;
             StateHasChanged();
         }
     }
 
     private async Task LoadMedia()
     {
+        var id = Id;
         try
         {
-            _edit = await MediaService.LoadEditAsync(Id);
+            var edit = await MediaService.LoadEditAsync(id);
+            if (id != Id) return; // 读取期间又换成了另一部，由那一次读取来显示
+            _edit = edit;
             _previews.Clear();
         }
         catch (Exception ex)
         {
+            if (id != Id) return;
             Snackbar.Add($"载入媒体信息时出错: {ex.Message}", Severity.Error);
         }
+        _isLoading = false;
     }
 
     private async Task ConvertTypeAsync()

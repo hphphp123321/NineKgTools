@@ -232,7 +232,7 @@ public class MediaConversionTests : LibraryFixture
             await db.SaveChangesAsync();
         });
         await Root.GetRequiredService<ScopedOperation<CreatorService>>()
-            .RunAsync(s => s.UpdateCreatorMediasAsync(direct.Id, [original.Draft.Id]));
+            .RunAsync(s => s.UpdateCreatorMediasAsync(direct.Id, [original.Draft.Id], []));
         var files = Root.GetRequiredService<ScopedOperation<FilesService>>();
         var match = await files.RunAsync(s => s.IdentifyForPreviewAsync(original.Draft.Source!.FullPath,
                 new IdentificationOptions
@@ -301,7 +301,7 @@ public class MediaConversionTests : LibraryFixture
             await db.SaveChangesAsync();
         });
         await Root.GetRequiredService<ScopedOperation<CreatorService>>()
-            .RunAsync(s => s.UpdateCreatorMediasAsync(direct.Id, [id]));
+            .RunAsync(s => s.UpdateCreatorMediasAsync(direct.Id, [id], []));
         var fresh = (await Media.LoadEditAsync(id))!;
         var preview = (await Media.BeginConversionAsync(fresh)).Preview(StaticCategories.OtherText.Id);
         var time = new DateTime(2025, 1, 2, 3, 4, 5);

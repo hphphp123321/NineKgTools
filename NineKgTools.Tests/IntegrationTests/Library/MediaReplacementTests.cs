@@ -243,7 +243,7 @@ public class MediaReplacementTests : LibraryFixture
         var id = await ImportWrongWorkAsync();
         var creators = Use<CreatorService>();
         var guest = await creators.RunAsync(s => s.CreateCreatorAsync("客串"));
-        await creators.RunAsync(s => s.UpdateCreatorMediasAsync(guest.Id, [id]));
+        await creators.RunAsync(s => s.UpdateCreatorMediasAsync(guest.Id, [id], []));
         // 给社团改名不是修改这部作品。
         await Database.RunAsync(db => db.Circles.ExecuteUpdateAsync(set => set.SetProperty(c => c.Name, "改过名的社团")));
         var changes = (await Media.BeginReplacementAsync(await IdentifyAgainAsync())).Changes;

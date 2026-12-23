@@ -44,7 +44,8 @@ else if (string.IsNullOrEmpty(_name))
 else
 {
     <UnsavedChangesGuard Unsaved="@(() => _saved.Differs(GetContent()) ? "人物资料" : null)" Saving="@(() => _saved.Saving)"/>
-    <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4 fade-in">
+    @* 换成另一个时整个重建。光标还在输入框里时，它不会跟着显示新的内容 *@
+    <MudContainer @key="_shownId" MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4 fade-in">
         <!-- 页面标题 -->
         <MudGrid>
             <MudItem xs="12">

@@ -37,13 +37,16 @@ public partial class TagPage : ComponentBase
     /// </summary>
     private async Task LoadTagData()
     {
+        var id = TagId;
         try
         {
             _isLoading = true;
             StateHasChanged();
 
             // 使用 Task.Run 避免阻塞 UI 线程
-            _tag = await Task.Run(() => TagService.Run(service => service.GetTagById(TagId)));
+            var tag = await Task.Run(() => TagService.Run(service => service.GetTagById(id)));
+            if (id != TagId) return; // 读取期间又换成了另一个，由那一次读取来显示
+            _tag = tag;
 
             if (_tag == null)
             {
@@ -68,7 +71,7 @@ public partial class TagPage : ComponentBase
         }
         finally
         {
-            _isLoading = false;
+            if (id == TagId) _isLoading = false;
             StateHasChanged();
         }
     }

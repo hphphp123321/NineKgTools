@@ -269,9 +269,10 @@ public class CreatorService
     }
 
     /// <summary>
-    /// 更新Creator关联的媒体作品列表（直接管理多对多关联表，不触发SyncCreators拦截器）
+    /// 更新Creator关联的媒体作品列表（直接管理多对多关联表，不触发SyncCreators拦截器）。
+    /// 只改这次加入和移除的，别处刚建立的关联不受影响。
     /// </summary>
-    public async Task UpdateCreatorMediasAsync(int creatorId, List<int> mediaIds)
+    public async Task UpdateCreatorMediasAsync(int creatorId, IReadOnlyCollection<int> add, IReadOnlyCollection<int> remove)
     {
         var creator = await _dbContext.Creators
             .Include(c => c.Medias)
@@ -279,20 +280,9 @@ public class CreatorService
 
         if (creator == null) return;
 
-        var toAdd = mediaIds.Where(id => creator.Medias.All(m => m.Id != id)).ToList();
-        var toRemove = creator.Medias.Where(m => !mediaIds.Contains(m.Id)).ToList();
-
-        foreach (var id in toAdd)
-        {
-            var media = await _dbContext.Medias.FindAsync(id);
-            if (media != null)
-                creator.Medias.Add(media);
-        }
-
-        foreach (var media in toRemove)
-        {
-            creator.Medias.Remove(media);
-        }
+        var added = await _dbContext.Medias.Where(m => add.Contains(m.Id)).ToListAsync();
+        creator.Medias.AddRange(added.Except(creator.Medias));
+        creator.Medias.RemoveAll(m => remove.Contains(m.Id));
 
         await SaveChangesAsync();
     }
@@ -532,9 +522,9 @@ public class CreatorService
     }
 
     /// <summary>
-    /// 更新 Circle 关联媒体作品列表
+    /// 更新 Circle 关联媒体作品列表。只改这次加入和移除的，别处刚建立的关联不受影响。
     /// </summary>
-    public async Task UpdateCircleMediasAsync(int circleId, List<int> mediaIds)
+    public async Task UpdateCircleMediasAsync(int circleId, IReadOnlyCollection<int> add, IReadOnlyCollection<int> remove)
     {
         var circle = await _dbContext.Circles
             .Include(c => c.Medias)
@@ -542,20 +532,9 @@ public class CreatorService
 
         if (circle == null) return;
 
-        var toAdd = mediaIds.Where(id => circle.Medias.All(m => m.Id != id)).ToList();
-        var toRemove = circle.Medias.Where(m => !mediaIds.Contains(m.Id)).ToList();
-
-        foreach (var id in toAdd)
-        {
-            var media = await _dbContext.Medias.FindAsync(id);
-            if (media != null)
-                circle.Medias.Add(media);
-        }
-
-        foreach (var media in toRemove)
-        {
-            circle.Medias.Remove(media);
-        }
+        var added = await _dbContext.Medias.Where(m => add.Contains(m.Id)).ToListAsync();
+        circle.Medias.AddRange(added.Except(circle.Medias));
+        circle.Medias.RemoveAll(m => remove.Contains(m.Id));
 
         await SaveChangesAsync();
     }
