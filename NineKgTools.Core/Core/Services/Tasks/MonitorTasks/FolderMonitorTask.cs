@@ -31,6 +31,9 @@ public class FolderMonitorTask : IBackgroundTask
     /// <summary>还要不要监控。启动前要等存储答复，用户可能在这期间把它移出了监视列表。</summary>
     internal Func<bool>? IsWanted { get; init; }
 
+    /// <summary>刚加进监视列表，不是启动时接着监视。</summary>
+    internal bool IsNew { get; init; }
+
     // IBackgroundTask properties
     public bool IsRunning { get; private set; }
     public DateTime? StartedAt { get; private set; }
@@ -75,7 +78,7 @@ public class FolderMonitorTask : IBackgroundTask
 
             // 还没挂载好、正在休眠的网络盘先登记，恢复后自动开始。
             var obstacle = await scope.ServiceProvider.GetRequiredService<FilesService>().FindFolderObstacleAsync(_folderPath, cancellationToken);
-            var success = await monitorService.StartAsync(_folderPath, TaskId, _options, isReady: obstacle == null);
+            var success = await monitorService.StartAsync(_folderPath, TaskId, _options, isReady: obstacle == null, IsNew);
 
             if (success && IsWanted?.Invoke() == false)
             {

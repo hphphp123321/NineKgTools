@@ -432,12 +432,12 @@ public class SourceService
     /// <summary>作品连同来源被用户移出媒体库之后调用，排队的旧任务不会再把它加回来。</summary>
     internal void RecordDismissal(string path) => _discovery.RecordDismissal(path);
 
-    /// <summary>补扫时不用再识别的路径：已经登记过的。上次因为存储读不到而没识别的除外，补扫就是因为存储恢复了。</summary>
-    internal async Task<HashSet<string>> FindSettledAsync(IReadOnlyCollection<string> paths, CancellationToken ct)
+    /// <summary>补扫时查登记过的路径，值是不用再识别。上次因为存储读不到而没识别的还要识别，补扫就是因为存储恢复了。</summary>
+    internal async Task<Dictionary<string, bool>> FindSettledAsync(IReadOnlyCollection<string> paths, CancellationToken ct)
     {
         var known = await _dbContext.MediaSources.AsNoTracking().Where(s => paths.Contains(s.FullPath))
             .Select(s => new { s.FullPath, s.SiteFailures }).ToListAsync(ct);
-        return known.Where(s => s.SiteFailures?.Any(f => f.Problem == SiteProblem.Storage) != true).Select(s => s.FullPath).ToHashSet(SourceDiscovery.PathComparer);
+        return known.ToDictionary(s => s.FullPath, s => s.SiteFailures?.Any(f => f.Problem == SiteProblem.Storage) != true, SourceDiscovery.PathComparer);
     }
 
     public async Task RemoveMediaSourceAsync(MediaSource mediaSource)

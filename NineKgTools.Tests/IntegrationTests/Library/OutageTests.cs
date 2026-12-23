@@ -379,6 +379,73 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         await Monitor.StopAsync(Nas);
     }
 
+    [Theory]
+    [InlineData("added")] // 用户刚加进监视列表
+    [InlineData("startup")] // 启动时接着监视
+    [InlineData("outage")] // 监视期间断开过，这些是断开的时候放进去的
+    [InlineData("outage, empty before")] // 收件文件夹平时是空的
+    [InlineData("late mount")] // 监视的一直是空的挂载点，后来才接上存储
+    public async Task WorksWithMediaOnlyInSubfolders_AreTakenWhenTheyAreNew(string when)
+    {
+        // 分成几张碟、几季的作品，媒体文件都在下一层。早就在那里的，多半是按年份、社团整理的架子，扫描和补扫都不收
+        async Task PutAsync(string folder)
+        {
+            foreach (var file in new[] { "专辑/01.mp3", "两碟专辑/Disc 1/01.mp3", "@eaDir/别的作品.mp3/SYNOAUDIO_01APIC_03.jpg", "#recycle/删掉的.mp3" })
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(folder, file))!);
+                await File.WriteAllTextAsync(Path.Combine(folder, file), "test");
+            }
+        }
+        var isOutage = when.StartsWith("outage");
+        if (when is "outage, empty before" or "late mount") File.Delete(Path.Combine(Nas, "别的作品.mp3"));
+        if (when == "outage") await AddAsync("按年份整理", Path.Combine("2024", "某张专辑", "01.mp3"));
+        if (when is "added" or "startup") await PutAsync(Nas);
+        if (when == "added")
+        {
+            Directory.CreateDirectory(Path.Combine(Nas, "正在拷的专辑")); // 文件夹已经建好，音轨还没有拷过来
+            await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas));
+        }
+        else if (when == "startup") await StartUpAsync();
+        else Assert.True(await Monitor.StartAsync(Nas, "watch", new IdentificationOptions()));
+        foreach (var scan in Queued<BatchSourceIdentificationTask>()) await Tasks.ExecuteParentTaskAsync(scan.TaskId, null);
+        if (when == "added") await AddAsync("正在拷的专辑", "01.mp3");
+        if (isOutage || when == "late mount")
+        {
+            Directory.Move(Nas, Nas + "-detached");
+            await UntilAsync(() => Monitor.GetStatus(Nas)!.IsRecovering);
+            if (isOutage) Directory.Move(Nas + "-detached", Nas + "-tidied");
+            await PutAsync(Nas + "-tidied");
+            Directory.Move(Nas + "-tidied", Nas);
+        }
+        await UntilAsync(() => QueuedNames().Contains("识别: 专辑"));
+        var isNew = isOutage || when == "added";
+        if (isNew) await UntilAsync(() => QueuedNames().Contains("识别: 两碟专辑"));
+        await Task.Delay(isNew ? 1000 : 9000); // 早就在那里的，等写入完成也要好几秒
+        string[] expected = ["识别: 专辑", .. isNew ? ["识别: 两碟专辑"] : Array.Empty<string>(), .. when == "added" ? ["识别: 正在拷的专辑"] : Array.Empty<string>(),
+            .. File.Exists(Path.Combine(Nas, "别的作品.mp3")) ? ["识别: 别的作品.mp3"] : Array.Empty<string>()];
+        Assert.Equal(expected.Order(), QueuedNames());
+        await Monitor.StopAsync(Nas);
+    }
+
+    [Fact]
+    public async Task RegisteredWorkThatFailedDuringTheOutage_IsTriedAgainWhateverItLooksLike()
+    {
+        // 用户单独加进来的两碟专辑，识别时存储断开，说明里写着恢复之后自己再试。扫描的规则不收它，补扫时也不能漏掉
+        var album = await AddAsync("两碟专辑", Path.Combine("Disc 1", "01.mp3"));
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork(query.Name));
+        await StartUpAsync();
+        await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
+        foreach (var other in Queued<SingleSourceIdentificationTask>()) await Tasks.ExecuteTaskAsync(other.TaskId, null);
+        var task = await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(album, new IdentificationOptions()));
+        _storage.Hang(Nas);
+        for (var i = 0; i < 2; i++) await Tasks.ExecuteTaskAsync(task, null); // 重试也用完了
+        Assert.Equal(SiteProblem.Storage, Assert.Single((await SourcesAsync()).Single(s => s.FullPath == album).SiteFailures!).Problem);
+        await UntilAsync(() => Monitor.GetStatus(Nas)!.IsRecovering);
+        _storage.Recover();
+        await UntilAsync(() => QueuedNames().SequenceEqual(["识别: 两碟专辑"]));
+        await Monitor.StopAsync(Nas);
+    }
+
     [Fact]
     public async Task UnexpectedErrorWhileWatching_StartsOver()
     {

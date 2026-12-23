@@ -77,7 +77,10 @@ public class BatchSourceIdentificationTask : IParentTask
         var discovery = scope.ServiceProvider.GetRequiredService<SourceDiscovery>();
         var requestedAt = RequestedAt ?? discovery.Now;
         var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
-        var found = await FindSourcesAsync(filesService, scope.ServiceProvider.GetRequiredService<StorageProbe>(), cancellationToken);
+        var monitor = scope.ServiceProvider.GetRequiredService<MonitorService>();
+        var others = new List<string>();
+        var found = await FindSourcesAsync(filesService, scope.ServiceProvider.GetRequiredService<StorageProbe>(), others, cancellationToken);
+        monitor.CheckUnseen(_folderPath, others);
 
         if (found.Count == 0)
         {
@@ -120,7 +123,8 @@ public class BatchSourceIdentificationTask : IParentTask
 
     #region 辅助方法
 
-    private async Task<List<Found>> FindSourcesAsync(FilesService filesService, StorageProbe storage, CancellationToken cancellationToken)
+    /// <param name="others">收下不像作品的文件夹，见 <see cref="IsWorkFolder"/>。</param>
+    private async Task<List<Found>> FindSourcesAsync(FilesService filesService, StorageProbe storage, List<string> others, CancellationToken cancellationToken)
     {
         // 排队期间网络盘可能断开了
         if (await filesService.FindFolderObstacleAsync(_folderPath, cancellationToken) is { } obstacle)
@@ -133,7 +137,7 @@ public class BatchSourceIdentificationTask : IParentTask
         {
             try
             {
-                await ScanDirectoryAsync(_folderPath, 0, filesService, storage, found, cancellationToken);
+                await ScanDirectoryAsync(_folderPath, 0, filesService, storage, found, others, cancellationToken);
                 break;
             }
             catch (IOException ex)
@@ -144,6 +148,7 @@ public class BatchSourceIdentificationTask : IParentTask
                 {
                     Log.Warning(ex, "没能列出文件夹里的内容，再试一次: {FolderPath}", _folderPath);
                     found.Clear();
+                    others.Clear();
                     await Task.Delay(TimeSpan.FromSeconds(attempt), cancellationToken);
                     continue;
                 }
@@ -152,14 +157,16 @@ public class BatchSourceIdentificationTask : IParentTask
         }
         // 上次没识别成的，扫描的规则不收（例如用户单独加进来的、媒体文件都在下一层的专辑），也一起再试
         var known = found.Select(f => f.Path).ToHashSet(SourceDiscovery.PathComparer);
-        found.AddRange((await filesService.FindFailedAsync(_folderPath, known, cancellationToken)).Select(path => new Found(path)));
+        var failed = await filesService.FindFailedAsync(_folderPath, known, cancellationToken);
+        found.AddRange(failed.Select(path => new Found(path)));
+        others.RemoveAll(failed.Contains);
         return found;
 
         void ScanLater() => filesService.ScanWhenReady(_folderPath, _options, SkipKnownUnmatched);
     }
 
     // 未能枚举的目录必须报告失败，不能当作一次成功的空扫描。
-    private async Task ScanDirectoryAsync(string path, int depth, FilesService filesService, StorageProbe storage, List<Found> results, CancellationToken cancellationToken)
+    private async Task ScanDirectoryAsync(string path, int depth, FilesService filesService, StorageProbe storage, List<Found> results, List<string> others, CancellationToken cancellationToken)
     {
         var (answered, entries) = await storage.ListAsync(path, () => (Files: StorageProbe.Reporting(Directory.EnumerateFiles(path)).Where(filesService.IsValidMediaSource).ToArray(),
             Folders: StorageProbe.Reporting(Directory.EnumerateDirectories(path)).ToArray()), cancellationToken);
@@ -170,12 +177,12 @@ public class BatchSourceIdentificationTask : IParentTask
         var folders = new Found?[entries.Folders.Length];
         await Parallel.ForEachAsync(Enumerable.Range(0, folders.Length), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
             async (i, ct) => folders[i] = await CheckFolderAsync(entries.Folders[i], storage, ct));
-        foreach (var folder in folders)
-            if (folder != null) results.Add(folder);
+        results.AddRange(folders.OfType<Found>());
+        if (depth == 0) others.AddRange(entries.Folders.Where((_, i) => folders[i] == null));
 
         if (_maxDepth != -1 && depth >= _maxDepth) return;
         foreach (var folder in entries.Folders.Where((_, i) => folders[i] is not { IsUnchecked: true }))
-            await ScanDirectoryAsync(folder, depth + 1, filesService, storage, results, cancellationToken);
+            await ScanDirectoryAsync(folder, depth + 1, filesService, storage, results, others, cancellationToken);
     }
 
     /// <returns>不是作品时为空。</returns>
@@ -211,6 +218,7 @@ public class BatchSourceIdentificationTask : IParentTask
     internal static bool IsWorkFolder(string dirPath)
     {
         var dirName = Path.GetFileName(dirPath);
+        if (FilesService.IsReserved(dirPath)) return false;
 
         // 检查是否包含典型的媒体标识符（如RJ号等）
         if (dirName.Contains("RJ", StringComparison.OrdinalIgnoreCase) ||

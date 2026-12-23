@@ -70,7 +70,7 @@ public class FilesService
         var requestedAt = _discovery.Now; // 先记下时刻，再去看磁盘
         // 先开始监视再扫描，扫描期间放进去的文件不会漏掉。两边碰到同一个文件时只识别一次
         startMonitoring &= IsWatched(directoryPath);
-        if (startMonitoring) await StartMonitoringAsync(directoryPath, options);
+        if (startMonitoring) await StartMonitoringAsync(directoryPath, options, isNew: !automatic);
         if (await FindFolderObstacleAsync(directoryPath) is { } obstacle)
         {
             if (!startMonitoring) throw new MediaConflictException($"没有开始扫描：{obstacle}。");
@@ -100,13 +100,13 @@ public class FilesService
     }
 
     /// <summary>开始监视列表里的一个文件夹，等到已经在监听时返回。现在读不到的也登记，恢复后自动开始并补扫。</summary>
-    private async Task StartMonitoringAsync(string folder, IdentificationOptions? options)
+    private async Task StartMonitoringAsync(string folder, IdentificationOptions? options, bool isNew)
     {
         if (_monitorService.GetStatus(folder) is not null) return;
         try
         {
             await _taskService.ExecuteTaskImmediatelyAsync(new FolderMonitorTask(_serviceScopeFactory, folder,
-                options ?? _config.Identification.ToIdentificationOptions()) { IsWanted = () => IsWatched(folder) });
+                options ?? _config.Identification.ToIdentificationOptions()) { IsWanted = () => IsWatched(folder), IsNew = isNew });
         }
         catch (Exception ex)
         {
@@ -455,6 +455,14 @@ public class FilesService
 
     #region 私有方法
     
+    private static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "@eaDir", "@Recycle", "@Recently-Snapshot", "#recycle", "#snapshot", "$RECYCLE.BIN", "System Volume Information", "lost+found"
+    };
+
+    /// <summary>NAS 和系统自己用的文件夹，例如缩略图、回收站和快照。</summary>
+    internal static bool IsReserved(string path) => ReservedNames.Contains(Path.GetFileName(Path.TrimEndingDirectorySeparator(path)));
+
     /// <summary>
     /// 验证文件是否为有效的媒体文件（根据配置过滤）
     /// </summary>
@@ -462,6 +470,8 @@ public class FilesService
     /// <returns>如果文件有效返回true，否则返回false</returns>
     public bool IsValidMediaSource(string pathOrFileName)
     {
+        if (IsReserved(pathOrFileName)) return false;
+
         // 获取文件名
         string fileName = Path.GetFileName(pathOrFileName);
         

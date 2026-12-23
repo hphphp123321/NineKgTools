@@ -5,7 +5,8 @@ using Serilog;
 namespace NineKgTools.Core.Services.Files;
 
 /// <summary>一个目录从启动到停止的完整生命周期。重连只替换系统监听器，保留任务编号、计数和正在处理的路径。</summary>
-internal sealed class FolderMonitor(string folderPath, string taskId, IdentificationOptions? options, StorageProbe storage)
+/// <param name="isNew">刚加进监视列表，里面的都还没有看过。</param>
+internal sealed class FolderMonitor(string folderPath, string taskId, IdentificationOptions? options, StorageProbe storage, bool isNew)
 {
     public string FolderPath { get; } = folderPath;
     public string TaskId { get; } = taskId;
@@ -19,6 +20,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private volatile bool _recovering = true; // 第一次开始监听之前也算
     private volatile bool _hasContent; // 监听以来里面有过东西
     private volatile string? _problem;
+    private HashSet<string>? _seen; // 第一层里看过的。还没有列出来过时为空
+    private string? _identity; // 列的时候是哪个文件夹
     private WatchRoot _root;
     private int _processedCount, _failedCount;
     private long _lastActivity;
@@ -50,6 +53,28 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     /// </summary>
     public bool IsIntact => _hasContent && !Status.IsRecovering && _root != default && WatchRoot.Read(FolderPath) == _root;
 
+    /// <summary>
+    /// 第一层里的这个文件夹早就看过，不是后来放进来的。分不清的也算看过。
+    /// 早就在那里又不像作品的，多半是按年份、社团整理的架子。后来放进来的一般就是一部作品，媒体文件都在下一层的（分成几张碟、几季）也要收。
+    /// </summary>
+    public bool HasSeen(string path) { lock (_gate) return _seen?.Contains(path) != false; }
+
+    /// <summary>看过了，收下了或者决定不收。</summary>
+    public void MarkSeen(string path) { lock (_gate) _seen?.Add(path); }
+
+    /// <summary>
+    /// 重新监听之后和上次列出来的比较，断开期间放进来的就是没有看过的。换成了另一个文件夹的（例如上次是没有接上存储的空挂载点）分不出来。
+    /// </summary>
+    private void Compare(Subscription found)
+    {
+        lock (_gate)
+        {
+            if (_seen != null && (FileIdentity.IsSame(_identity, found.Identity) || found.Entries.Overlaps(_seen))) _seen.IntersectWith(found.Entries);
+            else _seen = isNew && _seen is not { Count: > 0 } ? [] : found.Entries;
+            _identity = found.Identity;
+        }
+    }
+
     private static TaskCompletionSource<Exception> NewSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -66,17 +91,18 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             {
                 NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName
             };
-            void Dispatch(Func<string, Task> callback, string path)
+            void Dispatch(Func<string, Task> callback, string path, string? gone = null)
             {
                 if (fault.Task.IsCompleted) return;
                 _hasContent = true;
+                if (gone != null) lock (_gate) _seen?.Remove(gone);
                 // FSEvents 按路径投递。根目录被快速替换时，旧订阅可能先收到新卷的文件事件，
                 // 早于后台轮询。此时只能重新订阅并补扫，不能把原有来源当成新增或改名。
                 if (OperatingSystem.IsMacOS() && !CheckRoot(root, fault)) return;
                 _ = TrackAsync(() => callback(path));
             }
             watcher.Created += (_, e) => Dispatch(created, e.FullPath);
-            watcher.Deleted += (_, e) => Dispatch(deleted, e.FullPath);
+            watcher.Deleted += (_, e) => Dispatch(deleted, e.FullPath, gone: e.FullPath);
             // 改名作为一个事件处理，库记录才能跟随到新路径。拆成删除加新增会把原记录留在失效路径上。
             watcher.Renamed += (_, e) =>
             {
@@ -84,15 +110,16 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 // 缺的那一侧路径就是监控目录本身。这种事件只能按单独的缺失或新增处理。
                 var hasOld = !string.IsNullOrEmpty(e.OldName);
                 var hasNew = !string.IsNullOrEmpty(e.Name);
-                if (hasOld && hasNew) Dispatch(_ => renamed(e.OldFullPath, e.FullPath), e.FullPath);
-                else if (hasOld) Dispatch(deleted, e.OldFullPath);
+                if (hasOld && hasNew) Dispatch(_ => renamed(e.OldFullPath, e.FullPath), e.FullPath, gone: e.OldFullPath);
+                else if (hasOld) Dispatch(deleted, e.OldFullPath, gone: e.OldFullPath);
                 else if (hasNew) Dispatch(created, e.FullPath);
             };
             watcher.Error += (_, e) => fault.TrySetResult(e.GetException());
             try
             {
                 watcher.EnableRaisingEvents = true;
-                return new(watcher, root, Directory.EnumerateFileSystemEntries(FolderPath).Any());
+                var entries = StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(FolderPath)).ToHashSet(SourceDiscovery.PathComparer);
+                return new(watcher, root, entries, FileIdentity.Read(FolderPath));
             }
             catch
             {
@@ -105,7 +132,9 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         await Task.WhenAny(started.Task, TrackAsync(() => Task.Run(() => WatchAsync(Subscribe, reconcile, isReady, started))));
     }
 
-    private sealed record Subscription(FileSystemWatcher Watcher, WatchRoot Root, bool HasContent);
+    /// <param name="Entries">第一层的内容。</param>
+    /// <param name="Identity">是哪个文件夹，见 <see cref="FileIdentity"/>。</param>
+    private sealed record Subscription(FileSystemWatcher Watcher, WatchRoot Root, HashSet<string> Entries, string? Identity);
 
     /// <summary>
     /// 开始监听。它要访问文件夹，断开的网络盘可能一直不返回，所以有时限。超时或者停止监控之后才返回的监听器没有人要了，马上释放。
@@ -152,7 +181,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             return null;
         }
         (_root, _fault, _problem) = (found.Root, fault, null);
-        _hasContent |= found.HasContent;
+        _hasContent |= found.Entries.Count > 0;
+        Compare(found);
         return found.Watcher;
     }
 

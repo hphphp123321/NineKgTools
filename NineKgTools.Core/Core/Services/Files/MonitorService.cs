@@ -22,13 +22,14 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
     /// <summary>登记并开始监控一个文件夹，等到已经在监听，或者现在还读不到、转为等它恢复时返回。</summary>
     /// <param name="isReady">文件夹现在读得到。读不到时先登记，状态是正在重连，恢复后自动开始监听并补扫。</param>
+    /// <param name="isNew">刚加进监视列表，里面的都还没有看过，见 <see cref="CheckUnseen"/>。</param>
     /// <returns>已经登记。同一个文件夹不能重复登记。</returns>
-    public async Task<bool> StartAsync(string folderPath, string taskId, IdentificationOptions? options, bool isReady = true)
+    public async Task<bool> StartAsync(string folderPath, string taskId, IdentificationOptions? options, bool isReady = true, bool isNew = false)
     {
         try
         {
             folderPath = SourceDiscovery.Normalize(folderPath);
-            var context = new FolderMonitor(folderPath, taskId, options, storage);
+            var context = new FolderMonitor(folderPath, taskId, options, storage, isNew);
 
             // 注册和应用停机共用一个入口，避免补扫任务在停机后重新启动监控。锁里只登记：开始监听要访问磁盘，
             // 断开的网络盘可能一直不返回，这时别的文件夹还要能启动和停止，程序也要能退出。
@@ -129,9 +130,10 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// <summary>
     /// 文件创建事件处理
     /// </summary>
-    /// <param name="isExisting">补扫时看到的，不是刚放进来的。和扫描用同样的规则：没有直接放着媒体文件的文件夹（例如按年份整理的架子、群晖的 @eaDir）不是作品。</param>
+    /// <param name="isExisting">早就在那里，不是刚放进来的，见 <see cref="FolderMonitor.HasSeen"/>。和扫描用同样的规则：没有直接放着媒体文件的文件夹（例如按年份整理的架子）不是作品。</param>
     private async Task OnFileCreatedAsync(string filePath, FolderMonitor context, bool isExisting = false)
     {
+        if (FilesService.IsReserved(filePath)) return;
         try
         {
             Log.Debug("检测到新文件/文件夹: {FilePath}，等待写入完成...", filePath);
@@ -154,6 +156,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                     (!isExisting || !Directory.Exists(filePath) || BatchSourceIdentificationTask.IsWorkFolder(filePath)), context.Token) is (true, false))
             {
                 Log.Debug("文件不符合媒体源要求，跳过: {FilePath}", filePath);
+                context.MarkSeen(filePath);
                 return;
             }
 
@@ -165,6 +168,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
             // 更新统计（线程安全）
             context.RecordSubmission();
+            context.MarkSeen(filePath);
 
             // 更新任务进度
             var reporter = progress.CreateProgressReporter(context.TaskId, context.TaskId, taskType: TaskType.FolderMonitor);
@@ -260,9 +264,10 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         foreach (var paths in entries!.Where(path => !queued.Contains(path)).Chunk(256))
         {
             ct.ThrowIfCancellationRequested();
-            var settled = await sources.FindSettledAsync(paths, ct);
+            var known = await sources.FindSettledAsync(paths, ct);
             foreach (var path in paths)
-                if (!settled.Contains(path)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, isExisting: true));
+                if (!known.TryGetValue(path, out var isSettled)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, isExisting: context.HasSeen(path)));
+                else if (!isSettled) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context)); // 登记过的，不用再看像不像作品
         }
     }
 
@@ -345,6 +350,15 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             await Task.Delay(wait, context.Token);
             wait = next;
         }
+    }
+
+    /// <summary>
+    /// 扫描觉得不像作品的文件夹里，还没有看过的也要识别：刚加进监视列表的文件夹里的，断开期间放进来的。没有在监视的不管。
+    /// </summary>
+    internal void CheckUnseen(string folder, IEnumerable<string> paths)
+    {
+        if (!_activeMonitors.TryGetValue(SourceDiscovery.Normalize(folder), out var context)) return;
+        foreach (var path in paths.Where(path => !context.HasSeen(path))) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context));
     }
 
     private async Task OnFileDeletedAsync(string filePath, FolderMonitor context)
