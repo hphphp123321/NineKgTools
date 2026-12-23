@@ -1434,12 +1434,30 @@ SourcesPage 是监视文件夹**唯一**编辑入口——Settings 不再有"媒
 
 **`IStorageItem.TryGetLocalPath()`** 是 Avalonia.Platform.Storage 命名空间的扩展方法——容易漏 using，导致编译报"未包含定义"。
 
-### 命令行 + IPC 单实例（IpcService）
+### 命令行 + IPC 单实例（SingleInstance / IpcService）
 
-**单实例**：Program.Main 用 `Mutex(initiallyOwned: true, name: "Local\\NineKgTools.Desktop.{user}")` 检查；Mutex 已存在 → 转发命令到现有进程后退出。
+**单实例**：`Program.Main` 在读写数据目录之前先取 `SingleInstance` 锁。取不到说明已有实例，转发命令后退出，不读配置，也不打开数据库。
+
+| 平台 | 锁 | IPC 通道 | 范围 |
+|---|---|---|---|
+| Windows | 命名互斥量 `Local\NineKgTools.Desktop.{username}` | 命名管道 `NineKgTools.Desktop.IPC.{username}` | 每个用户一个实例，不区分数据目录。互斥量只在同一个登录会话内有效 |
+| macOS / Linux | 独占打开 `<数据目录>/.instance.lock` | 套接字 `/tmp/nkg-{摘要}` | 每个数据目录一个实例，不区分会话 |
+
+- **锁和通道的范围要一致**，否则命令会送错实例。摘要取用户名和数据目录真实路径（解开符号链接）的 SHA-256 前 16 位十六进制字符。
+- **两份便携版**：macOS / Linux 上各用各的数据目录时可以同时运行。Windows 上仍会互相挡住，后启动的一份把命令交给先启动的那份，`--identify` 也会进先启动那份的媒体库。
+- **异常结束**：两种锁都由系统在进程结束时释放，不需要清理。`.instance.lock` 会一直留在数据目录里，代码不能在退出时删除它，否则两个进程可能各自锁住一个同名文件。
+- **不支持文件锁的文件系统**：.NET 会忽略这类错误，照常打开文件，锁不起作用。取锁后会再开一次文件来确认，没有生效时写一条警告日志，应用照常运行。
+
+**退出码**：命令已送达、没有带命令或 `--autostart` 时为 0。带了命令但没有送达时为 2。数据目录不可用等启动失败为 1。
+
+**macOS / Linux 不用命名互斥量的原因**（按 .NET 10.0.16 核实）：
+- `Local\` 只在同一个会话（`getsid`）内可见。从另一个终端启动，或桌面环境给每次启动分配独立会话时，看不到已有实例。后来的进程会打开同一个数据库，还会删掉并重建已有实例的套接字，让它收不到命令。
+- `Global\` 跨会话有效，但文件放在 `$HOME/.dotnet/corefx/Runtime/SharedMemory` 下。两边的 `HOME` 不同就互相看不见，目录不可用时直接抛异常。
+- 锁文件用 `FileShare.None` 打开，对应 `flock(LOCK_EX | LOCK_NB)`。它与会话和 `HOME` 无关，也不会被子进程继承。文件被占用时抛 `IOException`，`HResult` 是 `EAGAIN`（Linux 为 11，macOS 为 35）。其他错误按启动失败处理，不能当成已有实例。
 
 **IPC 通道**：NamedPipe（跨平台 .NET 抽象，Win / Mac / Linux 都能用）：
-- Windows 使用 `NineKgTools.Desktop.IPC.{username}`。Unix 使用 `nkg-` 和用户名 SHA-256 的前 16 位十六进制字符，为套接字目录留出空间。两端均限制当前用户访问。
+- 各平台都只允许当前用户连接。
+- 套接字固定放在 `/tmp`。.NET 默认放在 `TMPDIR` 下，不同会话的 `TMPDIR` 可能不同。也不能放进数据目录，exFAT 一类的 U 盘不支持套接字，路径也可能超过 macOS 的 103 字节上限。
 - 协议：JSON-Lines，`IpcCommand { Cmd, Path }`
 - Server 在 UI 调度器、退出处理和主窗就绪后启动。后台 `Task` loop，`NamedPipeServerStream.WaitForConnectionAsync` → 读一行 → 反序列化 → 调 handler
 - 命令行转发通过 `NamedPipeClientStream` 等待启动中的实例，最长 30 秒。普通连通性检查默认等待 2 秒。
