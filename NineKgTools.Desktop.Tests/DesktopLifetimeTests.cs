@@ -385,8 +385,17 @@ public partial class DesktopLifetimeTests(DesktopSession desktop) : IClassFixtur
             finally
             {
                 using var connection = new SqliteConnection($"Data Source={Path.Combine(temp.FullName, "library.db")}");
-                SqliteConnection.ClearPool(connection);
-                temp.Delete(true);
+                // Windows 上还开着的文件删不掉。刚放开的后台更新、测试里启动的脚本，都要过一会儿才结束
+                for (var attempt = 1; ; attempt++)
+                {
+                    try
+                    {
+                        SqliteConnection.ClearPool(connection);
+                        temp.Delete(true);
+                        break;
+                    }
+                    catch (IOException) when (attempt < 50) { await Task.Delay(100); }
+                }
             }
             return true;
         }, timeout.Token);
