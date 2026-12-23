@@ -297,6 +297,30 @@ public partial class DesktopLifetimeTests
         return request.Cancel;
     }
 
+    /// <summary>只是打开看看，什么都没有改。离开时选择框先失去数据，不能把空值当成用户的选择写进配置。</summary>
+    [Fact]
+    public Task VisitingTheSettingsAndWebsites_ChangesNothing() =>
+        RunDesktopAsync((root, _, ct) => InMainWindowAsync(root, async (window, navigation) =>
+        {
+            var store = root.GetRequiredService<ConfigStore>();
+            Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
+            await store.SaveAsync(ct);
+            var before = File.ReadAllText(store.ConfigPath);
+            foreach (var page in new[] { typeof(SettingsViewModel), typeof(WebsitesViewModel), typeof(FavoritesViewModel) })
+            {
+                await navigation.NavigateToAsync(page);
+                await Task.Delay(400, ct); // 切换页面有动画
+            }
+            await Task.Delay(1000, ct); // 停手半秒才写
+            Assert.Equal(before, File.ReadAllText(store.ConfigPath));
+
+            await navigation.NavigateBackAsync(); // 还是刚才的页面，选过的还在
+            await Task.Delay(400, ct);
+            var chosen = window.GetVisualDescendants().OfType<ComboBox>().Select(box => box.SelectedItem).ToArray();
+            Assert.Contains(chosen, item => item is SteamLanguageOption { Code: "schinese" });
+            Assert.Contains(chosen, item => item is SteamCountryOption { Code: "us" });
+        }));
+
     /// <summary>只记下谁在等退出的通知。</summary>
     public class LifetimeStub : DispatchProxy
     {

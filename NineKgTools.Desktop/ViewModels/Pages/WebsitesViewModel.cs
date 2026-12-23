@@ -44,11 +44,20 @@ public partial class WebsitesViewModel : PageViewModelBase
         : "未配置 ApiKey";
 
     // ========== Steam ==========
-    [ObservableProperty]
+    // 离开页面时，选择框会先失去选项，把空值写回来。那不是用户选的，不能收下
     private string _steamLanguage = "schinese";
+    public string SteamLanguage
+    {
+        get => _steamLanguage;
+        set { if (!string.IsNullOrEmpty(value) && SetProperty(ref _steamLanguage, value)) OnSteamLanguageChanged(value); }
+    }
 
-    [ObservableProperty]
     private string _steamCountryCode = "us";
+    public string SteamCountryCode
+    {
+        get => _steamCountryCode;
+        set { if (!string.IsNullOrEmpty(value) && SetProperty(ref _steamCountryCode, value)) OnSteamCountryCodeChanged(value); }
+    }
 
     public ObservableCollection<SteamLanguageOption> SteamLanguages { get; } = new()
     {
@@ -164,14 +173,14 @@ public partial class WebsitesViewModel : PageViewModelBase
         DebouncedSave();
     }
 
-    partial void OnSteamLanguageChanged(string value)
+    private void OnSteamLanguageChanged(string value)
     {
         if (_suppressSave || _config.Website?.Steam is null) return;
         _config.Website.Steam.Language = value;
         DebouncedSave();
     }
 
-    partial void OnSteamCountryCodeChanged(string value)
+    private void OnSteamCountryCodeChanged(string value)
     {
         if (_suppressSave || _config.Website?.Steam is null) return;
         if (string.Equals(value, "cn", StringComparison.OrdinalIgnoreCase))
