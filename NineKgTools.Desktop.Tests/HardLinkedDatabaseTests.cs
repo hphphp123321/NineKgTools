@@ -109,6 +109,10 @@ public sealed class HardLinkedDatabaseTests : IDisposable
         Assert.Throws<IOException>(() => UnixFile.ReadStatus(Path.Combine(_root, "missing")));
     }
 
+    // 有些网络盘不知道链接数，报告为 0，不能当成还有其他链接。
+    [Fact]
+    public Task Library_IsUsedWhenTheLinkCountIsUnknown() => OpenLibraryAsync(_ => new(1, 1, Links: 0));
+
     // 运行期间数据目录被硬链接复制时，不能启动的是那份副本，正在运行的这份照常工作。
     [Fact]
     public async Task Library_KeepsWorkingWhenItIsLinkedWhileInUse()

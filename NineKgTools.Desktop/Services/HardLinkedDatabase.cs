@@ -17,7 +17,7 @@ namespace NineKgTools.Desktop.Services;
 /// </summary>
 /// <remarks>
 /// 检查放在打开以后、执行第一条语句之前。这时 SQLite 能报告实际打开的是哪个文件，
-/// file: 形式、".." 和符号链接都不用自己解释。它也还没有读写数据和 WAL，关闭后不留痕迹。
+/// file: 形式、".." 和符号链接都不用自己解释。它也只读过文件头，还没有加锁或碰 WAL，关闭后不留痕迹。
 /// </remarks>
 internal static class HardLinkedDatabase
 {
@@ -76,7 +76,7 @@ internal static class HardLinkedDatabase
         {
             try
             {
-                if (readStatus(path).Links == 1) return null;
+                if (readStatus(path).Links <= 1) return null; // 有些网络盘不知道链接数，报告为 0
                 return $"{path} 还有其他硬链接。另一个目录里的副本（例如用 cp -al 复制的数据目录）" +
                        "和它是同一个文件，两份同时使用会损坏数据库。请先退出所有实例并备份，再删除不需要的副本，" +
                        "或用普通复制重新做一份。";
