@@ -7,6 +7,7 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.Interfaces;
+using NineKgTools.Core.Services.Websites.Search;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Websites;
@@ -137,6 +138,9 @@ public sealed class WebsiteService
             work = result?.Work;
             // 用户给出的编号总是可靠的，不由站点决定。
             match = id != null || result == null ? WorkMatch.ById(site.Name, id) : result.Match;
+            if (result != null && match.Kind == WorkMatchKind.SameTitle &&
+                TitleMatch.FindUnexplained(query.Name, query.Category, result.Work) is { } doubt)
+                match = match with { Kind = WorkMatchKind.SimilarTitle, Doubt = doubt };
             if (work != null)
             {
                 var actual = site.NormalizeId(work.ExternalId);

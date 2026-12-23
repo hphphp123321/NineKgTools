@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Websites;
 using NineKgTools.Core.Services.Websites.Search;
 using NineKgTools.Utils;
@@ -9,7 +11,7 @@ namespace NineKgTools.Tests.Core.Services.Websites.Search;
 public class TitleMatchTests
 {
     private static bool IsSame(string name, string title, TopCategory category = TopCategory.Game) =>
-        TitleMatch.FromFileName(name, category) == TitleMatch.Normalize(title);
+        TitleMatch.FromFileName(name, category).IsSame(TitleMatch.Normalize(title));
 
     [Theory]
     [InlineData("月下旅馆", "月下旅馆")]
@@ -64,8 +66,100 @@ public class TitleMatchTests
     [InlineData("云端列车.S02E03.1080p.WEB-DL.H264", "云端列车")]
     [InlineData("[某某字幕组][云端列车 第二季][01][1080p]", "云端列车")]
     [InlineData("[某某字幕组][云端列车][外传][01][1080p]", "云端列车")]
+    [InlineData("【第二季】云端列车 - 01", "云端列车")]
+    [InlineData("[S2] 云端列车 [01][1080p]", "云端列车")]
+    [InlineData("【第二季中字】云端列车 - 01", "云端列车")]
+    [InlineData("[某某字幕组][第二季] 云端列车 - 01 [1080p]", "云端列车")]
+    [InlineData("[第二季][云端列车][01][1080p]", "云端列车")]
+    [InlineData("[外传][云端列车][01][1080p]", "云端列车")]
+    [InlineData("[海边篇][云端列车][01][1080p]", "云端列车")]
+    [InlineData("云端列车 - 01 [第二季中字]", "云端列车")]
     public void LaterSeasons_AreDifferentEvenForVideo(string name, string title) =>
         Assert.False(IsSame(name, title, TopCategory.Video));
+
+    [Theory]
+    [InlineData("【重制版】月下旅馆")]
+    [InlineData("【外传】月下旅馆")]
+    [InlineData("(体验版) 月下旅馆")]
+    [InlineData("[Remastered] 月下旅馆")]
+    [InlineData("[月光社] [完全版] 月下旅馆 v1.2")]
+    [InlineData("【月光社】【重制版】月下旅馆")]
+    [InlineData("[汉化] [DLC] 月下旅馆")]
+    [InlineData("【夏日篇】月下旅馆")]
+    public void EditionsInLeadingBrackets_BelongToTheName(string name)
+    {
+        Assert.False(IsSame(name, "月下旅馆"));
+        // 本来就不一致，不必再说明括号的问题。
+        Assert.Null(Doubt(name, "月下旅馆", circle: "月光社"));
+    }
+
+    [Theory]
+    [InlineData("【重制版】月下旅馆", "【重制版】月下旅馆")]
+    [InlineData("【催眠音声】月下旅馆", "【催眠音声】月下旅馆")]
+    [InlineData("[RJ01234567]【海滨】月下旅馆 v1.1", "【海滨】月下旅馆")]
+    [InlineData("【海滨】【完全版】月下旅馆", "【海滨】【完全版】月下旅馆")]
+    public void BracketsTheSiteTitleAlsoHas_AreTheSameName(string name, string title)
+    {
+        Assert.True(IsSame(name, title));
+        Assert.Null(Doubt(name, title));
+    }
+
+    private static string? Doubt(string name, string title, TopCategory category = TopCategory.Game, string? circle = null,
+        params string[] authors)
+    {
+        WorkCreator Person(string person) => new(person, [], [], null, null, null);
+        var work = new WorkMetadata("Example", "1", title, new WorkDetails.Game([], [.. authors.Select(Person)], [], [], [], []))
+        {
+            CategoryId = 1,
+            CategoryName = "",
+            Category = category,
+            Summary = "",
+            Description = "",
+            Circle = circle == null ? null : new WorkCircle(circle, ["別名の会"], null, null, null),
+            Infos = ImmutableDictionary<string, string>.Empty.Add("Publishers", "发行甲, 发行乙")
+        };
+        return TitleMatch.FindUnexplained(name, category, work);
+    }
+
+    [Theory]
+    [InlineData("[月光社] 月下旅馆 v1.2")]
+    [InlineData("【別名の会】月下旅馆")]
+    [InlineData("(C99) [月光社 (某作者)] 月下旅馆 [中国翻訳]")]
+    [InlineData("[某作者] 月下旅馆")]
+    [InlineData("[别的画师×某作者] 月下旅馆")]
+    [InlineData("[发行乙] 月下旅馆")]
+    [InlineData("[某某汉化组] 月下旅馆 [中文]")]
+    [InlineData("[SLG/官中/PC] 月下旅馆")]
+    [InlineData("[240101][RJ01234567] 月下旅馆")]
+    [InlineData("月下旅馆")]
+    [InlineData("(例大祭18) [月光社] 月下旅馆 [DL版]")]
+    [InlineData("【PC】【某某汉化组】月下旅馆")]
+    public void LeadingBrackets_WithAKnownMeaning_NeedNoCheck(string name) =>
+        Assert.Null(Doubt(name, "月下旅馆", circle: "月光社", authors: "某作者"));
+
+    [Theory]
+    [InlineData("[别的社团] 月下旅馆", "别的社团")]
+    [InlineData("【月光社】【海滨】月下旅馆", "海滨")]
+    [InlineData("(C99) [Another] 月下旅馆", "Another")]
+    [InlineData("[Draws] 月下旅馆", "Draws")]
+    [InlineData("[全年龄] 月下旅馆", "全年龄")]
+    public void LeadingBracket_NothingAccountsFor_IsReported(string name, string text)
+    {
+        Assert.True(IsSame(name, "月下旅馆"));
+        Assert.Equal(text, Doubt(name, "月下旅馆", circle: "月光社"));
+    }
+
+    [Theory]
+    [InlineData("[Night-Raws] 云端列车 - 01 (BD 1920x1080 x264).mkv", null)]
+    [InlineData("[Moonlit kissaten][云端列车][01][1080p]", null)]
+    [InlineData("[某某字幕组] 云端列车 [03][1080p][CHS]", null)]
+    [InlineData("[某某&另一个] 云端列车.S01E03.1080p.WEB-DL", null)]
+    [InlineData("[SweetSub] 云端列车", null)]
+    [InlineData("[Moonlit] 云端列车", "Moonlit")]
+    [InlineData("[Moonlit][云端列车]", "Moonlit")]
+    [InlineData("[某某字幕组][Moonlit] 云端列车 - 01", "Moonlit")]
+    public void FirstBracketOfAReleaseName_IsTheGroup(string name, string? doubt) =>
+        Assert.Equal(doubt, Doubt(name, "云端列车", TopCategory.Video));
 
     private static IReadOnlyList<RankedCandidate> Rank(string name, double minimum, params (string Id, string Title, string? Alt)[] works) =>
         RelevanceScorer.RankById(works.Select(w => new MediaSearchResult { Id = w.Id, Title = w.Title, AltTitle = w.Alt, SearchKey = name }),

@@ -12,7 +12,7 @@ public enum WorkMatchKind
     /// <summary>站点上的名称和文件名一致。</summary>
     SameTitle,
 
-    /// <summary>名称相近，但有续作编号、副标题等差别，要由用户确认。</summary>
+    /// <summary>名称相近，但有续作编号、副标题等差别，或者说不清是不是同一个版本，要由用户确认。</summary>
     SimilarTitle
 }
 
@@ -24,18 +24,26 @@ public sealed record WorkMatch(string Site, string? Id, WorkMatchKind Kind, doub
     /// <summary>站点给出的标题。用户可以在确认前改掉入库标题，核对时仍要看到原来的。</summary>
     public string? Title { get; init; }
 
+    /// <summary>名称一致，但文件名开头括号里的这段内容说不清是什么，可能是另一个版本。没有这种情况时为空。</summary>
+    public string? Doubt { get; init; }
+
     /// <summary>可以不经用户确认直接入库。</summary>
     [JsonIgnore]
     public bool IsCertain => Kind != WorkMatchKind.SimilarTitle;
 
     public static WorkMatch ById(string site, string? id) => new(site, id, WorkMatchKind.ById, 1, []);
 
+    /// <summary>要用户确认的原因。</summary>
+    [JsonIgnore]
+    public string UncertainReason => Doubt == null ? "名称不完全一致" : $"名称一致，但不能确定“{Doubt}”是不是另一个版本";
+
     /// <summary>站点和匹配依据，供用户核对。</summary>
     public string Describe() => Kind switch
     {
         WorkMatchKind.ById => $"{Site} · 按编号{(string.IsNullOrEmpty(Id) ? "" : $" {Id} ")}找到",
         WorkMatchKind.SameTitle => $"{Site} · 名称一致",
-        _ => $"{Site} · 匹配度 {Score * 100:0}% · 名称不完全一致"
+        _ when Doubt != null => $"{Site} · {UncertainReason}",
+        _ => $"{Site} · 匹配度 {Score * 100:0}% · {UncertainReason}"
     };
 }
 

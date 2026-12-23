@@ -132,7 +132,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
                     data["outcome"] = draft.MovedFrom != null ? "Relinked" : draft.Source.InDatabase ? "Imported" : "Pending";
                     message = draft.MovedFrom != null ? $"来源已移动，原记录已跟随到新路径: {preview.Title}"
                         : draft.Source.InDatabase ? $"已入库: {preview.Title}"
-                        : draft.Match is { IsCertain: false } ? $"名称不完全一致，已放进待入库等你确认: {preview.Title}"
+                        : draft.Match is { IsCertain: false } match ? $"{match.UncertainReason}，已放进待入库等你确认: {preview.Title}"
                         : $"已暂存待确认: {preview.Title}";
                 }
                 await progressReporter.CompleteAsync(message, 1, 0);

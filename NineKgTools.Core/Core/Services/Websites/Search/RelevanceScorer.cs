@@ -18,7 +18,7 @@ internal sealed class RelevanceScorer
     /// <param name="fileTitle">文件名里的作品名，见 <see cref="TitleMatch.FromFileName"/>。</param>
     /// <param name="minSimilarity">自动识别时的最低相似度。用户自己挑选时为 null，不筛掉任何结果，只排序。</param>
     internal static IReadOnlyList<RankedCandidate> RankById(
-        IEnumerable<MediaSearchResult> results, MediaKeywords keywords, string fileTitle, double? minSimilarity)
+        IEnumerable<MediaSearchResult> results, MediaKeywords keywords, FileTitle fileTitle, double? minSimilarity)
     {
         var scorer = new RelevanceScorer();
         var unique = results.DistinctBy(item => item.Id).ToArray();
@@ -31,17 +31,17 @@ internal sealed class RelevanceScorer
 
     // 只包含文件名的长标题原本也能得满分，续作会和本作并列，甚至排在前面。
     // 名称不一致时按长度差距略减，满分只留给名称一致的候选。是否达到最低相似度仍按减分前判断。
-    private RankedCandidate? Rate(MediaSearchResult item, MediaKeywords keywords, string fileTitle, double minSimilarity)
+    private RankedCandidate? Rate(MediaSearchResult item, MediaKeywords keywords, FileTitle fileTitle, double minSimilarity)
     {
         RankedCandidate? best = null;
         foreach (var title in new[] { item.Title, item.AltTitle })
         {
             if (string.IsNullOrWhiteSpace(title)) continue;
             var normalized = TitleMatch.Normalize(title);
-            var same = fileTitle.Length > 0 && normalized == fileTitle;
+            var same = fileTitle.IsSame(normalized);
             var relevance = same ? 1 : CalculateRelevance(item with { Title = title }, keywords);
             if (relevance < minSimilarity) continue;
-            var score = same ? 1 : relevance * (0.85 + 0.14 * TitleMatch.LengthRatio(normalized, fileTitle));
+            var score = same ? 1 : relevance * (0.85 + 0.14 * TitleMatch.LengthRatio(normalized, fileTitle.Core));
             if (best is not { } current || score > current.Score) best = new RankedCandidate(item, score, same);
         }
         return best;

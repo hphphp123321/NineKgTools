@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
@@ -8,6 +9,7 @@ using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Http;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
@@ -23,6 +25,7 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 public class WorkMatchTests : LibraryFixture
 {
     private readonly Shop _shop = new();
+    private readonly WebsiteResponses _steam = new() { Reply = (_, _) => throw new InvalidOperationException("没有准备回答") };
     private ScopedOperation<T> Use<T>() where T : notnull => Root.GetRequiredService<ScopedOperation<T>>();
     private ScopedOperation<MediaDbContext> Database => Use<MediaDbContext>();
     private ScopedOperation<FilesService> Files => Use<FilesService>();
@@ -59,6 +62,12 @@ public class WorkMatchTests : LibraryFixture
     {
         services.AddSingleton<IWebsite>(_shop);
         config.Website.Priority.Audio = ["Shop"];
+        config.Website.Priority.Game = ["Steam"];
+        config.TagMatching.EnableFuzzyMatching = false;
+        services.RemoveAll<HttpService>();
+        services.AddSingleton<HttpService>(_ => new OfflineWebsiteHttp(config, _steam));
+        services.AddScoped<IWebsite, SteamService>();
+        SteamService.Site.SetEnabled(config.Website, false);
     }
 
     private Task<TaskResult> RunAsync(string path) => Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(
@@ -88,6 +97,62 @@ public class WorkMatchTests : LibraryFixture
         var match = Assert.Single(drafts).Match!;
         Assert.Equal(("Shop", "2", WorkMatchKind.SimilarTitle, 0.93), (match.Site, match.Id, match.Kind, match.Score));
         Assert.Equal([Shop.Sequel, Shop.Original], match.Candidates.ToArray());
+    }
+
+    /// <summary>真实的 Steam 识别流程，只有网络请求换成固定的回答。</summary>
+    private async Task<TaskResult> RunOnSteamAsync(string name, IdentificationOptions? options = null)
+    {
+        SteamService.Site.SetEnabled(Root.GetRequiredService<Config>().Website, true);
+        _steam.Reply = (url, _) => Task.FromResult(url.Host == "steamcommunity.com"
+            ? """[{"appid":"900001","name":"月下旅馆"}]"""
+            : """
+              {"900001":{"success":true,"data":{"type":"game","steam_appid":900001,"name":"月下旅馆",
+               "developers":["月光社","另一个工作室"],"publishers":["夜行发行"],"short_description":"简介","detailed_description":"描述"}}}
+              """);
+        var folder = Directory.CreateDirectory(Path.Combine(Folder, name));
+        await File.WriteAllTextAsync(Path.Combine(folder.FullName, "Game.exe"), "test");
+        return await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(
+            new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), folder.FullName,
+                options ?? new IdentificationOptions { AutoAddToDatabase = true })
+            { IsDiscovery = true });
+    }
+
+    [Theory]
+    [InlineData("【重制版】月下旅馆", "名称不完全一致")]
+    [InlineData("【外传】月下旅馆", "名称不完全一致")]
+    [InlineData("【月光社】【重制版】月下旅馆", "名称不完全一致")]
+    [InlineData("【海滨】月下旅馆", "“海滨”")]
+    [InlineData("【月光社】月下旅馆", null)]
+    [InlineData("[夜行发行] 月下旅馆 v1.2", null)]
+    [InlineData("[某某汉化组] 月下旅馆", null)]
+    [InlineData("月下旅馆", null)]
+    public async Task LeadingBracket_DecidesWhetherTheRealSiteResultIsImported(string name, string? reason)
+    {
+        var result = await RunOnSteamAsync(name);
+        Assert.True(result.Success, result.ErrorMessage);
+        var pending = await Use<PendingIdentificationService>().RunAsync(s => s.GetDraftsAsync());
+        if (reason == null)
+        {
+            Assert.Equal("Imported", result.ResultData!["outcome"]);
+            Assert.Equal("月下旅馆", await Database.RunAsync(db => db.Medias.Select(m => m.Title).SingleAsync()));
+            Assert.Empty(pending);
+            return;
+        }
+        Assert.Equal("Pending", result.ResultData!["outcome"]);
+        Assert.Contains(reason, result.Message);
+        Assert.False(await Database.RunAsync(db => db.Medias.AnyAsync()));
+        var match = Assert.Single(pending).Match!;
+        Assert.Equal((false, "900001"), (match.IsCertain, match.Id));
+        Assert.Contains(reason, match.Describe());
+    }
+
+    [Fact]
+    public async Task ExplicitNumber_IsImportedWhateverTheBracketsSay()
+    {
+        var options = new IdentificationOptions { AutoAddToDatabase = true, PreferredWebsite = "Steam", WebsiteSpecificId = "900001" };
+        var result = await RunOnSteamAsync("【重制版】月下旅馆", options);
+        Assert.Equal("Imported", result.ResultData!["outcome"]);
+        Assert.Equal(1, await Database.RunAsync(db => db.Medias.CountAsync()));
     }
 
     [Fact]
