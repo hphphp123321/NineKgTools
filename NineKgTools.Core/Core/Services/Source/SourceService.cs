@@ -224,10 +224,12 @@ public class SourceService
     /// </summary>
     /// <param name="isCertain">那里的就是改名的那一个，或者在它里面。</param>
     /// <param name="wasThere">改名的时候已经在那里了。</param>
-    private static bool IsRenamed(SeenSource source, string? identity, string path, bool isCertain, bool wasThere)
+    /// <param name="isInside">改名的是它上面的文件夹，系统的通知没有提到它。</param>
+    private static bool IsRenamed(SeenSource source, string? identity, string path, bool isCertain, bool wasThere, bool isInside = false)
     {
-        // 没有标识可以比较的相信系统的通知
-        if (SeenFile.ReadIdentity(source.FileKey) is not { } before || identity == null) return isCertain || SeenFile.HasSameContent(source.FileKey, path);
+        // 没有标识可以比较时，改名的那一个相信系统的通知。里面的要么那时已经在那里，要么内容没有变，不然可能是之后换上去的
+        if (SeenFile.ReadIdentity(source.FileKey) is not { } before || identity == null)
+            return isCertain && (wasThere || !isInside) || SeenFile.HasSameContent(source.FileKey, path);
         if (FileIdentity.IsSame(before, identity)) return true;
         return isCertain && (wasThere || !source.IsImported && SeenFile.HasSameContent(source.FileKey, path));
     }
@@ -260,16 +262,19 @@ public class SourceService
         {
             var now = _storage.Inspect(place);
             state = now.State;
+            var before = SeenFile.ReadIdentity(source.FileKey);
+            var isSeparate = before == null || folderKey == null || FileIdentity.IsOnAnotherDevice(before, folderKey);
             if (state == PathState.Missing)
             {
-                var before = SeenFile.ReadIdentity(source.FileKey);
-                var isSeparate = before == null || folderKey == null || FileIdentity.IsOnAnotherDevice(before, folderKey);
                 if (SourcePresence.IsDisconnected(place, folder, isSeparate, _storage.Inspect)) state = PathState.Unknown;
                 return null;
             }
-            if (source.FileKey != null && now.IsFolder != source.IsFolder) return null;
+            // 读不到的等恢复之后再看。同一块存储上的空文件夹不是读不到，里面真的空了
+            if (state == PathState.Unknown && now.IsFolder && !isSeparate && SourcePresence.IsEmpty(place))
+                now = new FoundFile(state = PathState.Present, IsFolder: true, FileIdentity.Read(place));
+            if (state == PathState.Unknown || source.FileKey != null && now.IsFolder != source.IsFolder) return null;
             var wasThere = isSameFolder && IsUntouched(Path.GetDirectoryName(place)!);
-            return (wasThere || state == PathState.Present) && IsRenamed(source, now.Identity, place, isSameFolder, wasThere) ? now : null;
+            return IsRenamed(source, now.Identity, place, isSameFolder, wasThere, isInside: true) ? now : null;
         }
 
         var found = new FoundFile?[sources.Length];

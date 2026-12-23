@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks;
@@ -678,6 +679,67 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
             var result = await Batch.ApproveAsync(drafts);
             Assert.Equal(["也没有变.mp3", "没有变.mp3"], result.Items.Where(i => i.Success).Select(i => i.Name).Order());
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // 改名之后，文件夹里没有动过
+    public async Task RenamedFolderWithoutIdentities_OnlyTakesAlongWhatIsKnownToBeTheSame(bool touched)
+    {
+        // 有的网络盘不提供创建时间。通知只说文件夹改了名，里面的文件可能是之后换上去的，不能让收藏指到它上面
+        var (before, after) = (Path.Combine(Nas, "before"), Path.Combine(Nas, "after"));
+        string[] names = ["没有变.mp3", "换掉了.mp3", "读不到.mp3"];
+        foreach (var (name, i) in names.Select((name, i) => (name, i))) await ImportOnNasAsync(Path.Combine("before", name), name, new Uri($"https://works.example/item/{i + 1}"));
+        await Database.RunAsync(async db =>
+        {
+            foreach (var media in await db.Medias.ToListAsync()) media.Favorites = [new Favorite { Name = "收藏 " + media.Title }];
+            await db.SaveChangesAsync();
+        });
+        Task<string[]> RowsAsync() => Database.RunAsync(async db => (await db.Medias.AsNoTracking().Include(m => m.Source).Include(m => m.Favorites).OrderBy(m => m.Id).ToListAsync())
+            .Select(m => $"{m.Title} {Path.GetRelativePath(Nas, m.Source!.FullPath)} {m.Source.EntryFilePath == m.Source.FullPath} {Assert.Single(m.Favorites).Name}").ToArray());
+        string Row(int i, bool moved) => $"{names[i]} {Path.Combine(moved ? "after" : "before", names[i])} True 收藏 {names[i]}";
+
+        Directory.Move(before, after);
+        var (replaced, unreadable) = (Path.Combine(after, names[1]), Path.Combine(after, names[2]));
+        if (touched)
+        {
+            File.Move(replaced, Path.Combine(Nas, "移走的.mp3"));
+            await File.WriteAllTextAsync(replaced, "同名的另一部作品");
+            File.SetLastWriteTimeUtc(replaced, DateTime.UtcNow.AddHours(-1));
+        }
+        else Directory.SetLastWriteTimeUtc(after, DateTime.UtcNow.AddHours(-1));
+        FoundFile WithoutIdentity(string at, FoundFile found) => SourcePresence.IsInside(after, at) && at != after ? found with { Identity = null } : found;
+        _storage.Alter = (at, found) => at == unreadable ? new FoundFile(PathState.Unknown, false, null) : WithoutIdentity(at, found);
+        var renaming = new Renaming(before, after);
+        async Task<string[]> MoveAsync()
+        {
+            var look = renaming.LookNow();
+            await Use<SourceService>().RunAsync(s => s.MoveAsync(before, after, default, look));
+            renaming.Conclude(null);
+            return [.. look.Unread];
+        }
+        Assert.Equal([unreadable], await MoveAsync());
+        Assert.Equal([Row(0, true), Row(1, !touched), Row(2, false)], await RowsAsync());
+        _storage.Alter = WithoutIdentity; // 恢复之后再看一次
+        Assert.Empty(await MoveAsync());
+        Assert.Equal([Row(0, true), Row(1, !touched), Row(2, true)], await RowsAsync());
+    }
+
+    [Fact]
+    public async Task EmptiedAlbumInsideARenamedFolder_GoesAlong()
+    {
+        // 里面的音轨都拿走了，文件夹还在。同一块存储上的空文件夹就是空的，不能一直当作读不到
+        var (before, after) = (Path.Combine(Nas, "before"), Path.Combine(Nas, "after"));
+        var track = Path.Combine(Directory.CreateDirectory(Path.Combine(before, "专辑")).FullName, "01.mp3");
+        await File.WriteAllTextAsync(track, "音轨");
+        var draft = await StageAsync(Path.GetDirectoryName(track)!, "作品", Page);
+        await Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
+        File.Delete(track);
+        Directory.Move(before, after);
+        var look = new Renaming(before, after).LookNow();
+        await Use<SourceService>().RunAsync(s => s.MoveAsync(before, after, default, look));
+        Assert.Empty(look.Unread);
+        Assert.Equal([Path.Combine(after, "专辑")], await PathsAsync());
     }
 
     [Fact]
