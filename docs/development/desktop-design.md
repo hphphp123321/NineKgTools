@@ -257,27 +257,16 @@ partial void OnMaxConcurrentIdentificationTasksChanged(int value)
     DebouncedSave();
 }
 
-private void DebouncedSave()
-{
-    _saveDebounceCts?.Cancel();
-    _saveDebounceCts = new CancellationTokenSource();
-    var token = _saveDebounceCts.Token;
-    _ = Task.Run(async () => {
-        try {
-            await Task.Delay(500, token);
-            if (token.IsCancellationRequested) return;
-            await Dispatcher.UIThread.InvokeAsync(async () => {
-                await _config.SaveConfig();
-                SaveStatusText = $"已保存 · {DateTime.Now:HH:mm:ss}";
-            });
-        } catch (TaskCanceledException) { /* 期望中：用户继续输入触发取消 */ }
-    }, token);
-}
+private void DebouncedSave() => AutoSave.Request(text => SaveStatusText = text);
 ```
+
+写入由 [AutoSave](../../NineKgTools.Desktop/Services/AutoSave.cs) 完成，从改动开始就算正在保存，这时退出程序会先等它写完。整个应用共用一份：每次导航都会新建页面对象，有没有写进去不能记在页面上。
 
 **`_suppressSave` 标志**：构造函数 LoadFromConfig 时设 true 避免初次加载触发保存。
 
-**SaveStatusText**：在左侧导航顶部紧贴"设置"标题下显示，给用户即时反馈"已保存 · 14:23:45"或"保存失败"。
+**SaveStatusText**：在左侧导航顶部紧贴"设置"标题下显示，给用户即时反馈"已保存 · 14:23:45"。
+
+**AutoSave.Problem**：有改动没能写进文件时说明原因，旁边出现"再保存一次"，界面偏好写不进去时也一样。离开页面再回来还在，写好了才消失，从别处一起写好的也算，例如添加了一个监视文件夹。退出程序之前会再写一遍。
 
 ### 任务行卡片（Phase 1.4 · 2026-06 重做）
 
@@ -1377,7 +1366,9 @@ return new WindowIcon(ms);
 
 询问框用 `ShowInAsync` 打开。FluentAvalonia 不会在所在的窗口关闭时结束等待，直接用 `ShowAsync` 会让退出流程一直等下去，之后再也退不出。
 
-系统注销、关机或者 macOS 从菜单退出时，没有写入在进行就直接退出，只把刚改过、还没写盘的界面偏好写完。进程被强制终止和后台识别任务不在此等待范围内。
+没有保存按钮的设置和界面偏好，退出之前把还没有写好的再写一遍。仍然写不进去时不直接退出，由 `ConfirmLosingSettings` 询问放弃修改还是留在应用里，否则用户来不及看到说明，下次启动又变回原来的。窗口的位置和大小不算，写不进去只记日志。
+
+系统注销、关机或者 macOS 从菜单退出时，没有写入在进行就只把还没写好的设置写完，然后直接退出。写不进去的和平时退出一样先询问，两秒还没有结果的不再等。进程被强制终止和后台识别任务不在此等待范围内。
 
 ### 媒体源页（SourcesPage，Phase 3）
 
@@ -1581,11 +1572,11 @@ public class DesktopPreferences
     public string? Theme { get; set; }
     public bool TrayHintShown { get; set; }
     public bool ShellIntegrationRegistered { get; set; }
-    public Dictionary<string, WindowState> WindowStates { get; set; } = new();
+    public ConcurrentDictionary<string, WindowState> WindowStates { get; set; } = new();
 }
 ```
 
-500ms 防抖落盘（`RequestSave()`），错误吞掉只 Log.Warning——保存失败不该阻塞 UI。
+500ms 防抖落盘（`RequestSave()`）。保存失败不阻塞 UI，先记日志，用户自己选的由 `AutoSave` 在设置页上说明。退出之前再写一次，仍然写不进去时才询问。窗口的位置、检查更新的时间、注册表的镜像用 `RequestSave(isChoice: false)`，丢了也不用告诉用户。
 
 ### 平台能力对照表（Phase 3）
 
