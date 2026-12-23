@@ -148,7 +148,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
 
     [Theory]
     [InlineData(false)] // 先被告知冲突，再改标题
-    [InlineData(true)] // 只是自己起了个名字，还不知道库里有这个文件
+    [InlineData(true)] // 先自己起了个名字，那时还不知道库里有这个文件
     public async Task SavingTheSameFileAgain_NeedsAChangedTitleAfterBeingTold(bool renamedFirst)
     {
         // 原来的存储可能永远不会恢复，所以用户明确要求时可以另存一份。
@@ -157,8 +157,8 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         File.Move(original, target);
         var draft = await StageAsync(target, "站点上的名字", Page);
         _storage.Hang(Nas);
-        if (renamedFirst) draft.Preview.Title = "另存的一份";
-        for (var i = 0; i < (renamedFirst ? 1 : 2); i++) // 标题没有改过时，再点多少次都不会另存
+        if (renamedFirst) draft.Preview.Title = "自己起的名字";
+        for (var i = 0; i < 3; i++) // 知道冲突之后没有再改标题，原样点多少次都不会另存
         {
             var refused = Assert.Single((await Batch.ApproveAsync([draft]).WaitAsync(TimeSpan.FromSeconds(30))).Items);
             Assert.Contains("“我起的名字”登记的就是这个文件，但原位置暂不可访问", refused.Message);

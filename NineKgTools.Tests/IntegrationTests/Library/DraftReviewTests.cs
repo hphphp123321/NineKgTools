@@ -2,7 +2,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
@@ -71,6 +73,33 @@ public class DraftReviewTests : LibraryFixture
         Assert.True(review.CanImport);
         Assert.True(await review.ImportAsync(CommitAsync));
         Assert.Equal(["同名", "同名（另一份）"], await Use<MediaDbContext>().RunAsync(db => db.Medias.Select(m => m.Title).OrderBy(t => t).ToArrayAsync()));
+    }
+
+    [Fact]
+    public async Task SameFileOnAnUnreachableStorage_IsOnlySavedAgainAfterTheTitleChanges()
+    {
+        // 库里那一部改过名字，文件从断开的存储上移了过来。用户在核对窗口里先起了个名字，被拒绝之后连着点。
+        var work = AudioWork("站点上的名字", "1") with { Links = [new("https://works.example/item/1")] };
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(work);
+        var storage = Directory.CreateDirectory(Folder + "-offline").FullName;
+        Root.GetRequiredService<Config>().Source.WatchFolders.Add(storage);
+        var original = Audio("unused.mp3", "我起的名字");
+        await File.WriteAllTextAsync(Path.Combine(storage, "作品.mp3"), "test");
+        (original.Source, original.Links) = (new MediaSource(Path.Combine(storage, "作品.mp3")), [new("https://works.example/item/1")]);
+        await SaveAsync(original);
+        File.Move(original.Source.FullPath, Path.Combine(Folder, "作品.mp3"));
+
+        var found = Assert.IsType<IdentificationOutcome.Matched>(await Use<FilesService>().RunAsync(s => s.IdentifyAsync(Path.Combine(Folder, "作品.mp3"))));
+        var review = new DraftReview(found.Draft, Use<FilesService>(), Use<MediaService>(), Use<SourceService>()) { Title = "先起的名字" };
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.False(await review.ImportAsync(CommitAsync));
+            Assert.Contains("登记的就是这个文件，但原位置暂不可访问", review.Error);
+        }
+        Assert.Equal(["我起的名字"], await Use<MediaDbContext>().RunAsync(db => db.Medias.Select(m => m.Title).ToArrayAsync()));
+        review.Title = "另存的一份";
+        Assert.True(await review.ImportAsync(CommitAsync));
+        Assert.Equal(["另存的一份", "我起的名字"], await Use<MediaDbContext>().RunAsync(db => db.Medias.Select(m => m.Title).OrderBy(t => t).ToArrayAsync()));
     }
 
     [Fact]

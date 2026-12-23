@@ -27,14 +27,13 @@ public sealed class MediaDraft
     /// <summary>提交后不为空时，本次没有新建记录：库里已有的同一作品从这个旧路径跟随到了当前来源。</summary>
     public string? MovedFrom { get; private set; }
 
-    private string _title; // 识别得到的标题
-    private readonly HashSet<int> _knownConflicts = [];
+    private readonly Dictionary<int, string> _told = []; // 和库里哪一部冲突 → 告诉用户时的标题
 
     /// <summary>告诉用户这份草稿和库里的哪一部冲突之后记下来。</summary>
-    internal void ReportConflict(int mediaId) => _knownConflicts.Add(mediaId);
+    internal void ReportConflict(int mediaId) => _told[mediaId] = Preview.Title.Trim();
 
-    /// <summary>用户已经知道和库里的那一部冲突，仍然改了标题来入库，是明确要另存一份。只是改过标题不算，他可能还不知道。</summary>
-    internal bool IsSeparateFrom(int mediaId) => _knownConflicts.Contains(mediaId) && Preview.Title.Trim() != _title.Trim();
+    /// <summary>用户知道和库里的那一部冲突之后又改了标题来入库，才是明确要另存一份。原样再点一次不算，之前就改过的也不算，那时他还不知道。</summary>
+    internal bool IsSeparateFrom(int mediaId) => _told.TryGetValue(mediaId, out var title) && Preview.Title.Trim() != title;
 
     public string? OriginalTitle => _source.Revision?.Title;
     public string? SuggestedTitle { get; private set; }
@@ -59,7 +58,6 @@ public sealed class MediaDraft
         SuggestedTitle = Preview.Title;
         if (!string.IsNullOrWhiteSpace(customTitle)) Preview.Title = customTitle.Trim();
         else if (OriginalTitle != null) Preview.Title = OriginalTitle;
-        _title = Preview.Title;
     }
 
     internal MediaDraft(MediaBase preview, WorkMatch? match = null)
@@ -69,7 +67,6 @@ public sealed class MediaDraft
         _source = preview.Source.Copy();
         CacheOnly = preview.CacheOnly;
         Preview = preview;
-        _title = preview.Title;
     }
 
     // 预览组件可修改标题等资料，但不能把待确认版本指向另一个来源或改变联网策略。
