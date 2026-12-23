@@ -1,6 +1,7 @@
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Tasks.Interfaces;
+using Serilog;
 
 namespace NineKgTools.Core.Services.Websites;
 
@@ -10,6 +11,22 @@ public sealed record WebsiteQuery(string FileName, TopCategory Category, string?
 {
     /// <summary>不含扩展名的名字，用来搜索和比较。</summary>
     public string Name => IsFolder ? FileName : Path.GetFileNameWithoutExtension(FileName);
+
+    /// <summary>只用来核对的一页最多等多久。整个站点有时限，在这里一直等下去，已经读到的作品也会跟着丢掉。</summary>
+    public TimeSpan CrossCheckLimit { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>读一页只用来核对的内容，例如同名的另一部、另一种语言的名字。没有读到时返回 <paramref name="otherwise"/>，不影响已经读到的作品。</summary>
+    internal async Task<T> CrossCheckAsync<T>(string page, Func<CancellationToken, Task<T>> read, T otherwise, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(CrossCheckLimit);
+        try { return await read(limit.Token); }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            Log.Warning(ex, "没有读到 {Page}", page);
+            return otherwise;
+        }
+    }
 }
 
 /// <summary>站点找到的作品，以及它是凭什么找到的。</summary>

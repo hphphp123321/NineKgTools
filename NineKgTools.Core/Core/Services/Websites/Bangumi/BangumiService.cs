@@ -80,18 +80,19 @@ public partial class BangumiService(Config config, HttpService http, TagService 
         var candidates = await search.SearchCandidatesAsync(query.Name, query.Category, config.Identification.MinSimilarity, ct);
         foreach (var candidate in candidates)
         {
-            if (await ReadAsync(candidate) is not { } subject) continue;
+            if (await ReadAsync(candidate, ct) is not { } subject) continue;
             IdentificationDiagnosticsContext.MarkChosen(candidate.Item.Id, candidate.Score);
-            return (subject, await RankedCandidate.MatchAsync(Site.Name, candidate, candidates, async other => await ReadAsync(other) != null));
+            return (subject, await RankedCandidate.MatchAsync(Site.Name, query, candidate, candidates,
+                async (other, token) => await ReadAsync(other, token) != null, ct));
         }
         return null;
 
         // 类型不符的返回空。漫画和小说在搜索列表里分不出来，要看详情。
-        async Task<SubjectInfo?> ReadAsync(RankedCandidate candidate)
+        async Task<SubjectInfo?> ReadAsync(RankedCandidate candidate, CancellationToken token)
         {
-            ct.ThrowIfCancellationRequested();
+            token.ThrowIfCancellationRequested();
             if (!PositiveWebsiteId.TryParse(candidate.Item.Id, out var id)) return null;
-            var subject = await api.SubjectAsync(id, ct);
+            var subject = await api.SubjectAsync(id, token);
             if (subject == null || CategoryOf(subject) is not { } category) return null;
             if (query.Category == TopCategory.Unknown || category.TopCategory == query.Category) return subject;
             await IdentificationDiagnosticsContext.DebugAsync($"[Bangumi] 跳过 {id}，详情分类为 {category.Name}");

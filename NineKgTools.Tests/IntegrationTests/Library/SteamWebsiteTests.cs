@@ -1,3 +1,4 @@
+using System.Net;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.DependencyInjection;
@@ -98,6 +99,23 @@ public sealed class SteamWebsiteTests : LibraryFixture
         Assert.Equal(aliases, found.Metadata.AliasTitles);
         Assert.Equal(lookups, _responses.Requests.Count(r => r.AbsolutePath == "/api/appdetails"));
         if (kind == WorkMatchKind.SimilarTitle) Assert.Contains("作品页上写的却是“轨道 重制版”", found.Draft.Match.Describe());
+    }
+
+    /// <summary>作品已经读到，只是核对时要多看的一页没有答复。Steam 每五分钟只允许两百次请求，扫描整个库时很容易遇到。</summary>
+    [Theory]
+    [InlineData("l=english", false, false)] // 用来核对名称的英文页
+    [InlineData("appids=99", true, false)] // 另一部同名的作品
+    [InlineData("l=english", false, true)] // 不是拒绝，而是一直没有答复
+    [InlineData("appids=99", true, true)]
+    public async Task FailedCrossCheck_KeepsTheWorkAndLetsTheUserDecide(string failing, bool namesake, bool silent)
+    {
+        _responses.Reply = (url, ct) => url.Host == "steamcommunity.com" ? Task.FromResult("""[{"appid":"730","name":"Orbit"},{"appid":"99","name":"Orbit"}]""")
+            : url.Query.Contains(failing) ? silent ? Task.Delay(Timeout.Infinite, ct).ContinueWith<string>(_ => throw new OperationCanceledException(ct), TaskScheduler.Default)
+                : throw new HttpRequestException("Too Many Requests", null, HttpStatusCode.TooManyRequests)
+            : Task.FromResult(url.Query.Contains("appids=99") ? """{"99":{"success":false}}"""
+                : url.Query.Contains("l=english") ? Game : Game.Replace("\"name\":\"Orbit\"", "\"name\":\"轨道\""));
+        var found = Assert.IsType<IdentificationOutcome.Matched>(await Identify("Orbit.exe", new() { PreferredWebsite = "Steam", Timeout = TimeSpan.FromSeconds(3) }));
+        Assert.Equal(("轨道", WorkMatchKind.SimilarTitle, namesake), (found.Metadata.Title, found.Draft.Match!.Kind, found.Draft.Match.HasNamesake));
     }
 
     [Theory]

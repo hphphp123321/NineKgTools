@@ -68,14 +68,15 @@ public partial class SteamService(Config config, HttpService http, TagService ta
             return null;
         }
         if (candidates.Count > 0)
-            match = await RankedCandidate.MatchAsync(Site.Name, candidates[0], candidates, async other =>
-                await FetchAppDetailsAsync(int.Parse(other.Item.Id, CultureInfo.InvariantCulture), locale, cancellationToken) != null);
+            match = await RankedCandidate.MatchAsync(Site.Name, query, candidates[0], candidates, async (other, token) =>
+                await FetchAppDetailsAsync(int.Parse(other.Item.Id, CultureInfo.InvariantCulture), locale, token) != null, cancellationToken);
 
         var work = await CreateGameAsync(data, locale, progressReporter, cancellationToken);
         // 搜索列表多半给出英文名，作品页给出的是设置里那种语言的名字。对不上时再看一眼英文名，两个都留着，都能搜到。
         if (match.Kind == WorkMatchKind.SameTitle && locale.Language != English && !TitleMatch.IsNamed(query.Name, TopCategory.Game, work) &&
-            await FetchAppDetailsAsync(appId, locale with { Language = English }, cancellationToken) is { } english && english.Name != data.Name)
-            work = work with { AliasTitles = [english.Name!.Trim()] };
+            await query.CrossCheckAsync("Steam 英文名", async token => (await FetchAppDetailsAsync(appId, locale with { Language = English }, token))?.Name?.Trim(),
+                otherwise: null, cancellationToken) is { } english && english != data.Name)
+            work = work with { AliasTitles = [english] };
         return new WebsiteResult(work, match);
     }
 

@@ -133,6 +133,7 @@ public sealed class WebsiteService
             var query = string.IsNullOrEmpty(name)
                 ? new WebsiteQuery(source.GetFileName(), source.PossibleTopCategory, id, source.IsFolder)
                 : new WebsiteQuery(name, source.PossibleTopCategory, id, IsFolder: true);
+            query = query with { CrossCheckLimit = options.Timeout / 3 };
             var result = await _providers[site.Name].GetWorkAsync(query, reporter, siteToken);
             siteToken.ThrowIfCancellationRequested();
             work = result?.Work;

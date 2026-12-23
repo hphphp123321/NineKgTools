@@ -72,18 +72,18 @@ public class DLsiteService : IWebsite
 
         foreach (var candidate in candidates)
         {
-            if (await ReadAsync(candidate) is not { } page) continue;
+            if (await ReadAsync(candidate, ct) is not { } page) continue;
             IdentificationDiagnosticsContext.MarkChosen(page.Id, candidate.Score);
             // 文件名里写着编号，和用户直接指定编号一样可靠。
             return (page, code != null ? WorkMatch.ById(Site.Name, page.Id)
-                : await RankedCandidate.MatchAsync(Site.Name, candidate, candidates, async other => await ReadAsync(other) != null));
+                : await RankedCandidate.MatchAsync(Site.Name, query, candidate, candidates, async (other, token) => await ReadAsync(other, token) != null, ct));
         }
         return null;
 
-        async Task<DLsiteWorkPage?> ReadAsync(RankedCandidate candidate)
+        async Task<DLsiteWorkPage?> ReadAsync(RankedCandidate candidate, CancellationToken token)
         {
-            ct.ThrowIfCancellationRequested();
-            var page = await ReadPageAsync(candidate.Item.Id, candidate.Item.Url!, ct);
+            token.ThrowIfCancellationRequested();
+            var page = await ReadPageAsync(candidate.Item.Id, candidate.Item.Url!, token);
             if (page == null || code != null || query.Category == TopCategory.Unknown || query.Category == page.Category.TopCategory) return page;
             await IdentificationDiagnosticsContext.DebugAsync($"[DLsite] 跳过 {page.Id}，详情分类为 {page.Category.Name}");
             return null;
