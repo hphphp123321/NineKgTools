@@ -103,15 +103,23 @@ public sealed class SingleInstanceTests : IDisposable
         });
         server.StartServer();
 
-        // --autostart 遇到已有实例时不发命令。放在最前面，误发的命令会打乱后面的顺序。
+        // --autostart 遇到已有实例时不发命令。放在最前面，误发的命令会让后面对不上。
         Assert.Equal(0, await RunDesktopAsync("--autostart"));
-        Assert.Equal(0, await RunDesktopAsync("--show-main"));
-        Assert.Equal(0, await RunDesktopAsync("--identify", "/媒体/新 作品"));
-        Assert.Equal(0, await RunDesktopAsync());
-        Assert.Equal(0, await RunDesktopAsync("--quit"));
-
-        await IpcServiceTests.UntilAsync(() => received.Count >= 4);
-        Assert.Equal(["show-main:", "identify:/媒体/新 作品", "show-main:", "quit:"], received);
+        (string[] Args, string Command)[] launches =
+        [
+            (["--show-main"], "show-main:"),
+            (["--identify", "/媒体/新 作品"], "identify:/媒体/新 作品"),
+            ([], "show-main:"),
+            (["--quit"], "quit:")
+        ];
+        foreach (var (args, expected) in launches)
+        {
+            Assert.Equal(0, await RunDesktopAsync(args));
+            string? command = null;
+            await IpcServiceTests.UntilAsync(() => received.TryDequeue(out command));
+            Assert.Equal(expected, command);
+        }
+        Assert.Empty(received);
         AssertDataDirectoryUntouched();
     }
 
