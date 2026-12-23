@@ -29,15 +29,18 @@ public sealed class MediaReplacement
     /// <summary>为 false 时这条记录是旧版本入库的，没有记下站点原值，分不出哪些是手工改过的。</summary>
     public bool KnowsEdits { get; }
     internal string Version { get; }
+    /// <summary>预览时写入后的样子：分类、社团、创作者和标签各对应到库里的哪一条。</summary>
+    internal string Written { get; }
 
-    internal MediaReplacement(MediaBase current, MediaBase work, WorkMatch? match, IReadOnlyList<ReplacedField> changes, string version)
+    internal MediaReplacement(MediaBase current, MediaBase work, MediaBase written, WorkMatch? match, string version)
     {
         MediaId = current.Id;
         CurrentTitle = current.Title;
         Work = work;
         Title = work.Title;
         Match = match;
-        Changes = changes;
+        Changes = MediaFields.Compare(current, written);
+        Written = MediaFields.Fingerprint(written);
         KnowsEdits = current.SiteValues != null;
         Version = version;
     }
@@ -65,7 +68,7 @@ public partial class MediaService
         var version = ReadReplacementVersion(current);
         var work = MediaDraft.ForImport(draft.Preview);
         work.Title = draft.SuggestedTitle ?? draft.Preview.Title;
-        return new MediaReplacement(current, work, draft.Match, MediaFields.Compare(current, await AsWrittenAsync(work)), version);
+        return new MediaReplacement(current, work, await AsWrittenAsync(work), draft.Match, version);
     }
 
     // 写入时社团和创作者按名称、别名沿用库里已有的记录，标签和分类也取库里的。比较之前照样对应一遍，只读取，不写入。
@@ -105,6 +108,9 @@ public partial class MediaService
             .OrderBy(f => f.FavoriteId).Select(f => new { f.FavoriteId, f.CreatedTime }).ToListAsync(ct)
     });
 
+    // 确认框里的清单已经过时，再点一次确认也不会成功。
+    private const string LookAgain = "请取消后重新选择作品，再核对一次。";
+
     internal async Task<MediaEdit> ReplaceAsync(MediaReplacement replacement, CancellationToken ct)
     {
         var id = replacement.MediaId;
@@ -118,7 +124,10 @@ public partial class MediaService
             {
                 current = await ReadConversionMediaAsync(id, ct);
                 if (ReadReplacementVersion(current) != replacement.Version)
-                    throw new MediaConflictException("作品在核对期间被修改过，没有替换。请重新核对。");
+                    throw new MediaConflictException("作品在核对期间被修改过，没有替换。" + LookAgain);
+                // 社团、创作者和标签按名称查找。核对期间改过名的会查不到，或者查到另一条，写入的就不是用户看过的内容。
+                if (MediaFields.Fingerprint(await AsWrittenAsync(work)) != replacement.Written)
+                    throw new MediaConflictException("新作品用到的标签、社团或创作者在核对期间改过，没有替换。" + LookAgain);
                 await CheckTitleAsync(title, id);
                 var kept = await ReadKeptDataAsync(current, ct);
 

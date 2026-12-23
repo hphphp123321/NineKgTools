@@ -347,6 +347,51 @@ public class MediaReplacementTests : LibraryFixture
         Assert.Equal("月下旅馆（本作）", (await Media.ConfirmReplacementAsync(replacement)).Draft.Title);
     }
 
+    [Theory]
+    [InlineData("tag")]
+    [InlineData("circle")]
+    [InlineData("creator")]
+    public async Task RenamedWhileConfirming_IsCheckedAgainInsteadOfSilentlyDropped(string what)
+    {
+        await Database.RunAsync(async db =>
+        {
+            db.Add(new Tag { Name = "甲", TopTag = new TopTag { Name = "分类" } });
+            await db.SaveChangesAsync();
+        });
+        var id = await ImportWrongWorkAsync();
+        await EditAsync(id, m => m.Summary = "我写的感想");
+        // 两部作品的标签、社团和作者相同，预览里不会列出它们。
+        var same = Original with { Circle = Sequel.Circle, Details = Sequel.Details, Tags = [new("甲", null, null)] };
+        await Database.RunAsync(async db =>
+        {
+            (await db.Medias.Include(m => m.Tags).SingleAsync(m => m.Id == id)).Tags.Add(await db.Tags.SingleAsync());
+            await db.SaveChangesAsync();
+        });
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(same);
+        var replacement = await Media.BeginReplacementAsync(await IdentifyAgainAsync());
+        Assert.DoesNotContain(replacement.Changes, c => c.Name is "标签" or "社团" or "创作者");
+        var before = await ReadAsync(id);
+
+        await Database.RunAsync(db => what switch
+        {
+            "tag" => db.Tags.ExecuteUpdateAsync(set => set.SetProperty(t => t.Name, "乙")),
+            "circle" => db.Circles.ExecuteUpdateAsync(set => set.SetProperty(c => c.Name, "改过名的社团")),
+            _ => db.Creators.Where(c => c.Name == "旧作者").ExecuteUpdateAsync(set => set.SetProperty(c => c.Name, "改过名的作者"))
+        });
+        var error = await Assert.ThrowsAsync<MediaConflictException>(() => Media.ConfirmReplacementAsync(replacement));
+        Assert.Contains("再核对一次", error.Message);
+        var after = await ReadAsync(id);
+        Assert.Equal(("我写的感想", before.Title), (after.Summary, after.Title));
+        Assert.Equal(before.Tags.Select(t => t.Id), after.Tags.Select(t => t.Id));
+        Assert.Equal((before.Circle!.Id, 1), (after.Circle!.Id, await Database.RunAsync(db => db.Circles.CountAsync())));
+        Assert.Equal(before.Creators.Select(c => c.Id).Order(), after.Creators.Select(c => c.Id).Order());
+
+        // 重新核对时会列出真正的变化，看过之后才能继续。
+        var again = await Media.BeginReplacementAsync(await IdentifyAgainAsync());
+        Assert.Contains(again.Changes, c => c.Name == what switch { "tag" => "标签", "circle" => "社团", _ => "创作者" });
+        await Media.ConfirmReplacementAsync(again);
+    }
+
     [Fact]
     public async Task FavoritesChangedWhileConfirming_AreKeptNotReported()
     {
