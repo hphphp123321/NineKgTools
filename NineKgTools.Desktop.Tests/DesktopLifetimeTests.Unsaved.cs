@@ -1,3 +1,4 @@
+using Avalonia.Controls;
 using Avalonia.VisualTree;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -75,6 +76,58 @@ public partial class DesktopLifetimeTests
                     Assert.Equal(("改过的标题", true), (page.MediaTitle, page.IsEditMode));
                 }
                 Assert.Equal(original, (await root.GetRequiredService<ScopedOperation<MediaService>>().LoadEditAsync(samples[0]))!.Draft.Title);
+            }
+            finally { manager.CloseAll(); }
+        });
+
+    [Fact]
+    public Task OpeningARelatedWorkInTheSameWindow_AsksBeforeTheDraftIsDropped() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            const int id = 1, other = 2;
+            var media = root.GetRequiredService<ScopedOperation<MediaService>>();
+            await media.RunAsync(s => s.UpdateRelatedMediasAsync(id, [other], []));
+            var before = (await media.LoadEditAsync(id))!.Draft;
+            var otherTitle = (await media.LoadEditAsync(other))!.Draft.Title;
+
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var manager = root.GetRequiredService<WindowManager>();
+            try
+            {
+                var window = manager.OpenMediaDetail(id);
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                await WaitUntilAsync(() => page.RelatedMedias.Count == 1 && !page.IsLoading, ct);
+                page.EnterEditCommand.Execute(null);
+                (page.MediaTitle, page.Summary) = ("改过的标题", "改过的简介");
+
+                // 从界面上的关联作品卡片点，走用户实际会走的入口
+                var card = window.GetVisualDescendants().OfType<Button>()
+                    .Single(b => b.Command == page.OpenRelatedMediaCommand && b.CommandParameter is RelatedMediaItemViewModel { Id: other });
+                Assert.True(card.IsEffectivelyEnabled);
+                foreach (var leave in new[] { false, true })
+                {
+                    card.Command!.Execute(card.CommandParameter);
+                    window.Close(); // 正在问的时候又点了关闭，不能问两遍，也不能直接关掉
+                    var asking = window.GetVisualDescendants().OfType<FluentAvalonia.UI.Controls.FAContentDialog>();
+                    await WaitUntilAsync(() => asking.Any(d => d.IsHitTestVisible), ct);
+                    var dialog = Assert.Single(asking, d => d.IsHitTestVisible);
+                    Assert.Contains("“改过的标题”", Assert.IsType<NineKgTools.Desktop.ViewModels.Dialogs.NineKgConfirmDialogContext>(
+                        Assert.IsType<NineKgConfirmDialog>(dialog.Content).DataContext).Message);
+                    dialog.Hide(leave ? FluentAvalonia.UI.Controls.FAContentDialogResult.Primary : FluentAvalonia.UI.Controls.FAContentDialogResult.None);
+                    await WaitUntilAsync(() => !asking.Any() && !page.IsLoading && (page.MediaTitle == otherTitle) == leave, ct);
+                    Assert.True(window.IsVisible);
+                    if (!leave) Assert.Equal(("改过的标题", "改过的简介", true), (page.MediaTitle, page.Summary, page.IsEditMode));
+                }
+                Assert.False(page.IsEditMode);
+
+                // 没有修改时直接换过去，不多问
+                await WaitUntilAsync(() => page.RelatedMedias.Any(r => r.Id == id), ct);
+                page.EnterEditCommand.Execute(null);
+                await page.OpenRelatedMediaCommand.ExecuteAsync(page.RelatedMedias.Single(r => r.Id == id));
+                Assert.Equal(before.Title, page.MediaTitle);
+
+                var saved = (await media.LoadEditAsync(id))!.Draft;
+                Assert.Equal((before.Title, before.Summary), (saved.Title, saved.Summary));
             }
             finally { manager.CloseAll(); }
         });

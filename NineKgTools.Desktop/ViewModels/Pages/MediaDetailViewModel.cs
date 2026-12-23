@@ -945,6 +945,10 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         }
     }
 
+    /// <summary>独立窗口里要换成另一部作品、但还有没保存的修改时询问，返回是否放弃。由所在的窗口设置。</summary>
+    internal Func<IReadOnlyList<string>, Task<bool>> ConfirmDiscard { get; set; } =
+        titles => UnsavedChangesDialog.ConfirmAsync(null, titles);
+
     /// <summary>点关联媒体卡片整体触发——按 <see cref="Mode"/> 分支：
     /// - EmbeddedPage：NavigationService 主窗内导航替换（历史栈支持 ← 返回）
     /// - IndependentWindow：当前 VM 同窗 LoadAsync 替换（保持独立环境，不污染主窗）
@@ -957,7 +961,9 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         {
             if (Mode == MediaDetailMode.IndependentWindow)
             {
-                // 独立窗内点关联：同窗替换显示新 media（保持独立环境，不污染主窗导航栈）
+                // 独立窗内点关联：同窗替换显示新 media（保持独立环境，不污染主窗导航栈）。
+                // 换过去之后这一部的草稿就没有了，和关闭窗口一样先问。
+                if (UnsavedChanges is { } title && !await ConfirmDiscard([title])) return;
                 await LoadAsync(item.Id);
             }
             else

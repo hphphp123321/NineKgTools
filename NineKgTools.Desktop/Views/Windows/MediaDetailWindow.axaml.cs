@@ -51,6 +51,7 @@ public partial class MediaDetailWindow : Window
             vm.PropertyChanged += OnVmPropertyChanged;
             // 标记为独立窗模式——让 UserControl 内的图钉等元素可见
             vm.Mode = MediaDetailMode.IndependentWindow;
+            vm.ConfirmDiscard = ConfirmDiscardAsync;
             // 初始同步：Window 当前 Topmost → VM
             vm.IsTopmost = Topmost;
             _subscribedVm = vm;
@@ -84,7 +85,7 @@ public partial class MediaDetailWindow : Window
     }
 
     private bool _discard;
-    private Task<bool>? _asking;
+    private bool _asking;
 
     internal string? UnsavedChanges => _subscribedVm?.UnsavedChanges;
 
@@ -101,20 +102,23 @@ public partial class MediaDetailWindow : Window
         // 退出程序时由退出流程统一询问，见 App。
         if (e.Cancel || _discard || e.CloseReason != WindowCloseReason.WindowClosing || UnsavedChanges is not { } title) return;
         e.Cancel = true;
-        if (_asking != null) return; // 询问期间又点了一次关闭
         try
         {
-            _asking = UnsavedChangesDialog.ConfirmAsync(this, [title]);
-            if (await _asking) CloseNow();
+            if (await ConfirmDiscardAsync([title])) CloseNow();
         }
         catch (System.Exception ex)
         {
             Serilog.Log.Error(ex, "关闭详情窗口前的询问失败");
         }
-        finally
-        {
-            _asking = null;
-        }
+    }
+
+    /// <summary>关闭窗口、换成另一部作品都会丢掉草稿，由同一处询问。正在问的时候又点了别的，以正在问的这次为准。</summary>
+    private async Task<bool> ConfirmDiscardAsync(IReadOnlyList<string> titles)
+    {
+        if (_asking) return false;
+        _asking = true;
+        try { return await UnsavedChangesDialog.ConfirmAsync(this, titles); }
+        finally { _asking = false; }
     }
 
     /// <summary>Window 关闭时显式调 VM.OnLeaveAsync 让它取消 Singleton 服务订阅
