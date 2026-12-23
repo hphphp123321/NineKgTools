@@ -52,7 +52,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         if (found.State == PathState.Unknown || now.IsPartial) throw new IOException($"读不到识别时看到的文件: {file}");
         if (before.HasMostOf(now.MainFiles) || before.HasRenamedLargest(path, now.MainFiles, inspect)) return null;
         if (found.State == PathState.Present) return $"文件夹里的“{before.Name}”和识别时不一样了";
-        return before.IsOnADisconnectedStorage(path, inspect) ? throw new IOException($"识别时看到的文件所在的存储没有接上: {file}") : $"文件夹里的“{before.Name}”在识别之后不见了";
+        return SourcePresence.IsDisconnected(file, path, FileIdentity.IsOnAnotherDevice(before.Identity, before.MainIdentity), inspect) ? throw new IOException($"识别时看到的文件所在的存储没有接上: {file}") : $"文件夹里的“{before.Name}”在识别之后不见了";
     }
 
     /// <summary>看到的最大的那个文件还在原来的相对位置上，大小和修改时间都没有变。</summary>
@@ -67,25 +67,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         return kept > 0 && (kept * 2 >= Files.Sum(file => file.Size) || kept * 2 >= now.Sum(file => file.Stamp.Size));
     }
 
-    // 在文件夹里改了名、挪了位置，同时还编辑过标签的，从创建时间认出来。其余的文件没有变过的不算：一起拷进来的小文件，创建时间可能一模一样。
-    private bool HasRenamedLargest(string path, IReadOnlyList<MainFile> now, Func<string, FoundFile> inspect) => MainIdentity.Length > 0 &&
-        now.Where(file => !Files.Skip(1).Any(other => file.Stamp.Matches(other)))
-            .Any(file => FileIdentity.IsSame(MainIdentity, inspect(Path.Combine(path, file.Path)).Identity));
-
-    /// <summary>
-    /// 它在文件夹里单独挂载的另一块存储上，那块存储现在没有接上：链接指向的位置不在了，或者挂载点是空的。
-    /// 和来源在同一块存储上的，空文件夹就是真的空了，不能一直说读不到。
-    /// </summary>
-    private bool IsOnADisconnectedStorage(string source, Func<string, FoundFile> inspect)
-    {
-        for (var name = Path.GetDirectoryName(Name); !string.IsNullOrEmpty(name); name = Path.GetDirectoryName(name))
-        {
-            var folder = Path.Combine(source, name);
-            if (inspect(folder).State is var state and not PathState.Missing)
-                return state == PathState.Unknown && (!SourcePresence.IsEmpty(folder) || FileIdentity.IsOnAnotherDevice(Identity, MainIdentity));
-        }
-        return false;
-    }
+    // 在文件夹里改了名、挪了位置，同时还编辑过标签的，从标识认出来。一起拷进来的小文件创建时间可能一模一样，所以文件编号也要一样。
+    private bool HasRenamedLargest(string path, IReadOnlyList<MainFile> now, Func<string, FoundFile> inspect) =>
+        now.Any(file => FileIdentity.IsSame(MainIdentity, inspect(Path.Combine(path, file.Path)).Identity));
 }
 
 /// <summary>一个文件的大小和修改时间。</summary>

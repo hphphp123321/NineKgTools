@@ -98,58 +98,69 @@ public class SourceService
     /// 只在旧路径确认已不存在、新路径存在时处理；目标路径已有记录的那一条保持原样，不会被覆盖。
     /// 改名的是文件夹时，里面单独登记过的来源一并跟随，不论文件夹自己有没有记录，见 <see cref="FindInsideAsync"/>。
     /// </summary>
-    /// <param name="unread">新位置暂时读不到，还没有结论时调用，参数是哪个位置。它和里面其余的来源互不影响，恢复之后可以再调用一次。</param>
+    /// <param name="look">
+    /// 这次改名的情况，见 <see cref="Renaming"/>。它之后可能又改过名，要到 <see cref="Renaming.Look.Path"/> 去核对。
+    /// 暂时读不到的位置记在 <see cref="Renaming.Look.Unread"/> 里，和里面其余的来源互不影响，恢复之后可以再调用一次。
+    /// </param>
     /// <returns>
     /// 原路径上那条记录移动后所处的状态。原路径没有记录、或新路径已被占用时返回 null，
     /// 由调用方把这个路径交回新增和缺失流程（文件夹内的来源此时已经跟随完毕）。
     /// </returns>
-    internal async Task<SourceState?> MoveAsync(string oldPath, string newPath, CancellationToken ct, Action<string>? unread = null)
+    internal async Task<SourceState?> MoveAsync(string oldPath, string newPath, CancellationToken ct, Renaming.Look? look = null)
     {
+        look ??= new Renaming(oldPath, newPath).LookNow();
         oldPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(oldPath));
         newPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(newPath));
+        var place = Path.TrimEndingDirectorySeparator(Path.GetFullPath(look.Path));
         // 一个路径不可能被改名成自己的上级或下级目录。系统通知不完整时会给出这样的路径
         //（例如新名字缺失时得到的是监控目录本身），照着改会把记录指到整个目录上。
         // 只改大小写时，不区分大小写的磁盘上新旧路径指向同一个对象：旧路径“仍存在”是正常的，两个路径也谈不上谁包含谁。
-        var onlyCase = string.Equals(oldPath, newPath, StringComparison.OrdinalIgnoreCase);
-        if (oldPath == newPath || !onlyCase && (SourcePresence.IsInside(newPath, oldPath) || SourcePresence.IsInside(oldPath, newPath))) return null;
-        var seen = await ReadSeen(_dbContext.MediaSources.Where(s => s.FullPath == oldPath)).SingleOrDefaultAsync(ct);
+        var onlyCase = string.Equals(oldPath, place, StringComparison.OrdinalIgnoreCase);
+        if (oldPath == place || !onlyCase && (SourcePresence.IsInside(place, oldPath) || SourcePresence.IsInside(oldPath, place))) return null;
+        var seen = look.IsConcluded ? null : await ReadSeen(_dbContext.MediaSources.Where(s => s.FullPath == oldPath)).SingleOrDefaultAsync(ct);
         // 文件系统的探测都在写事务开始之前完成，存储没有答复时不当成改名。
         // 旧路径读不到（没有权限、I/O 出错）时无法判断它是否真的被改走了，同样不能当成改名。
         var state = PathState.Unknown;
-        var (answered, moved) = await _storage.ReadAsync(newPath, () =>
+        var (answered, moved) = await _storage.ReadAsync(place, () =>
         {
-            if ((state = SourcePresence.Probe(newPath)) != PathState.Present) return null;
-            var key = _storage.Inspect(newPath).Identity ?? FileIdentity.Read(newPath);
-            var isSamePlace = onlyCase && (SourceDiscovery.PathComparer.Equals(oldPath, newPath) || key != null && key == FileIdentity.Read(oldPath));
-            if (!isSamePlace && SourcePresence.Probe(oldPath) != PathState.Missing) return null;
-            // 改名会更新上一级文件夹的修改时间。它和里面各级文件夹、文件的时间来自同一个文件系统，可以比较
-            var renamedAt = Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(newPath)!);
+            if ((state = SourcePresence.Probe(place)) != PathState.Present) return null;
+            var key = _storage.Inspect(place).Identity ?? FileIdentity.Read(place);
+            var renamedAt = look.GetTime(Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(place)!));
+            var isSamePlace = onlyCase && (SourceDiscovery.PathComparer.Equals(oldPath, place) || key != null && key == FileIdentity.Read(oldPath));
+            if (!isSamePlace && !IsVacated(oldPath, seen, renamedAt)) return null;
+            // Windows 上的 FAT 和 exFAT 改名之后文件编号可能会变，创建时间不变
+            var wasThere = IsBefore(FileIdentity.ReadCreated(key), renamedAt) || FileIdentity.HasSameCreationTime(SeenFile.ReadIdentity(seen?.FileKey), key);
             return new
             {
-                IsFolder = Directory.Exists(newPath), Key = key, IsSame = seen == null || CanBeRenamed(seen, key, newPath, renamedAt), RenamedAt = renamedAt
+                IsFolder = Directory.Exists(place), Key = key, RenamedAt = renamedAt, IsSame = seen == null ? look.IsCertain : IsRenamed(seen, key, place, look.IsCertain, wasThere)
             };
         }, ct, patient: true);
-        if (!answered || state == PathState.Unknown) unread?.Invoke(newPath);
+        if (!answered || state == PathState.Unknown) look.Unread.Add(look.Path);
+        look.IsMissing = answered && state == PathState.Missing;
         if (moved == null) return null;
-        var (isFolder, newKey, isSame) = (moved.IsFolder, moved.Key, moved.IsSame);
-        var inside = isFolder ? await FindInsideAsync(oldPath, newPath, moved.RenamedAt, isSame, unread, ct) : [];
+        var (isSame, newKey) = (moved.IsSame, moved.Key);
+        var (inside, left) = moved.IsFolder ? await FindInsideAsync(oldPath, place, newKey, moved.RenamedAt, isSame, look, ct) : ([], []);
+        if (!look.TryFinish(left)) return null;
 
+        // 直接改到现在的名字。那里还被别的记录占着时（几个文件夹互换名字，要等轮到后面那次改名，占着的才会让开），先改到这一次的新名字，后面那次再接着改
+        string[] targets = look.IsConcluded || newPath == place ? [place] : [place, newPath];
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         SourceState? result = null;
         var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
             .SingleOrDefaultAsync(s => s.FullPath == oldPath, ct);
         // 拒绝迟到的改名事件：新位置上已经是另一个文件。核对之后记录又变过的、刚登记的，看到的也不算数。
-        if (source != null && isSame && seen?.Matches(source) == true && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == newPath, ct))
+        if (source != null && isSame && seen?.Matches(source) == true &&
+            targets.Except(await _dbContext.MediaSources.Where(s => targets.Contains(s.FullPath)).Select(s => s.FullPath).ToListAsync(ct)).FirstOrDefault() is { } target)
         {
             var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
-            source.EntryFilePath = SourcePresence.Rebase(source.EntryFilePath, oldPath, newPath);
-            source.FullPath = newPath;
+            source.EntryFilePath = SourcePresence.Rebase(source.EntryFilePath, oldPath, target);
+            source.FullPath = target;
             source.FileKey = SeenFile.Follow(source.FileKey, newKey);
             // 还没识别成功的单个文件：分类是按扩展名猜的，换了扩展名就要重新猜，接下来的识别才会去找对的站点。
             // 用户手动改过分类的（与按旧名字猜的不一致）保持不动。已入库和待确认的来源不改。
             if (!source.IsFolder && source.MediaBase == null && !hasPending &&
                 source.PossibleTopCategory == MediaSourceExtensions.GetMediaTopCategory(oldPath))
-                source.PossibleTopCategory = MediaSourceExtensions.GetMediaTopCategory(newPath);
+                source.PossibleTopCategory = MediaSourceExtensions.GetMediaTopCategory(target);
             result = source.Classify(source.MediaBase != null, hasPending);
         }
 
@@ -160,12 +171,14 @@ public class SourceService
         if (inside.Count > 0)
         {
             var children = await Inside(oldPath).Include(s => s.MediaBase).ToDictionaryAsync(s => s.Id, ct);
-            var taken = (await Inside(newPath).Select(s => s.FullPath).ToListAsync(ct)).ToHashSet();
-            foreach (var (before, target, key) in inside)
+            var taken = new HashSet<string>();
+            foreach (var folder in targets) taken.UnionWith(await Inside(folder).Select(s => s.FullPath).ToListAsync(ct));
+            foreach (var (before, key) in inside)
             {
-                if (!children.TryGetValue(before.Id, out var child) || !before.Matches(child) || !taken.Add(target)) continue;
-                child.EntryFilePath = SourcePresence.Rebase(child.EntryFilePath, oldPath, newPath);
-                child.FullPath = target;
+                if (!children.TryGetValue(before.Id, out var child) || !before.Matches(child) ||
+                    targets.FirstOrDefault(folder => taken.Add(SourcePresence.Rebase(before.FullPath, oldPath, folder)!)) is not { } folder) continue;
+                child.EntryFilePath = SourcePresence.Rebase(child.EntryFilePath, oldPath, folder);
+                child.FullPath = SourcePresence.Rebase(before.FullPath, oldPath, folder)!;
                 child.FileKey = SeenFile.Follow(child.FileKey, key);
                 nested++;
             }
@@ -176,7 +189,7 @@ public class SourceService
         await transaction.CommitAsync(ct);
         if (nested > 0)
             Log.Information("文件夹改名，其中 {Count} 条来源记录跟随到新路径: {OldPath} -> {NewPath}",
-                nested, oldPath, newPath);
+                nested, oldPath, place);
         return result;
     }
 
@@ -190,16 +203,36 @@ public class SourceService
     private static IQueryable<SeenSource> ReadSeen(IQueryable<MediaSource> sources) => sources.AsNoTracking()
         .Select(s => new SeenSource(s.Id, s.FullPath, s.EntryFilePath, s.IsFolder, s.FileKey, s.MediaBase != null));
 
-    // 改名之前很久就是这样了，不是改名之后才放进去的。读不到时间的不算。
-    private static bool IsLongBefore(DateTime time, DateTime renamedAt) => time.Year > 1601 && time.AddMinutes(10) < renamedAt;
+    // 改名的时候已经是这样了，不是之后才放进去的。留三秒，有的文件系统只精确到两秒，通知也可能晚到。读不到时间的不算。
+    private static bool IsBefore(DateTime? time, DateTime renamedAt) => time is { Year: > 1601 } at && at.AddSeconds(3) < renamedAt;
 
     /// <summary>
-    /// 系统说来源改了名，新位置上的是不是它。知道是另一个才说不是，没有标识可以比较的相信系统的通知。
-    /// 整个库搬到新硬盘之后，创建时间全变了，内容没有变，改名之前很久就在那里了，也是它。已入库的只有内容一样还不够，刚拷出来的另一份不能接管原来的记录。
+    /// 原来的名字空出来了，或者又给了别的（几个文件夹接连换名字）。是文件的话，十分钟以前就有的另一个才算：
+    /// 改标签、存文档的软件常常先把原文件改名留作备份，再把刚写好的改成原来的名字，这时记录要留在原处。Windows 上刚写好的会沿用原来的创建时间。
     /// </summary>
-    private static bool CanBeRenamed(SeenSource source, string? identity, string path, DateTime renamedAt) =>
-        SeenFile.ReadIdentity(source.FileKey) is not { } before || identity == null || FileIdentity.IsSame(before, identity) ||
-        SeenFile.HasSameContent(source.FileKey, path) && (!source.IsImported || IsLongBefore(File.GetCreationTimeUtc(path), renamedAt));
+    private bool IsVacated(string path, SeenSource? source, DateTime renamedAt)
+    {
+        if (SourcePresence.Probe(path) is var state and not PathState.Present) return state == PathState.Missing;
+        if (Directory.Exists(path)) return true;
+        var now = _storage.Inspect(path).Identity;
+        return IsBefore(FileIdentity.ReadCreated(now)?.AddMinutes(10), renamedAt) && !FileIdentity.HasSameCreationTime(SeenFile.ReadIdentity(source?.FileKey), now);
+    }
+
+    /// <summary>
+    /// 新位置上的是不是记录原来指着的那一个。
+    /// 系统说改了名，之后又没有别的东西放到这个名字上，改名时已经在那里的就是它，不管识别之后重新保存过没有、换过更好的版本没有。
+    /// 分不清是不是改名之后才换上的，要认得出来才算：就是那个文件，或者内容没有变（整个库搬到新硬盘之后，标识全变了）。
+    /// 已入库的只有内容一样还不够，刚拷出来的另一份不能接管原来的记录。
+    /// </summary>
+    /// <param name="isCertain">那里的就是改名的那一个，或者在它里面。</param>
+    /// <param name="wasThere">改名的时候已经在那里了。</param>
+    private static bool IsRenamed(SeenSource source, string? identity, string path, bool isCertain, bool wasThere)
+    {
+        // 没有标识可以比较的相信系统的通知
+        if (SeenFile.ReadIdentity(source.FileKey) is not { } before || identity == null) return isCertain || SeenFile.HasSameContent(source.FileKey, path);
+        if (FileIdentity.IsSame(before, identity)) return true;
+        return isCertain && (wasThere || SeenFile.HasSameContent(source.FileKey, path) && (!source.IsImported || FileIdentity.HasSameCreationTime(before, identity)));
+    }
 
     private IQueryable<MediaSource> Inside(string folder)
     {
@@ -208,43 +241,57 @@ public class SourceService
     }
 
     /// <summary>
-    /// 改名的文件夹里单独登记过的来源，以及它们的新位置。逐个限时核对，互不影响：
-    /// 换成了别的文件、不在了或者暂时读不到的不在返回里，记录留在原处，等恢复之后再核对或者由用户处理。
+    /// 改名的文件夹里单独登记过的来源，以及它们现在的标识。逐个限时核对，互不影响：
+    /// 换成了别的文件、不在了的，记录留在原处，由用户处理。暂时读不到的在 Left 里，等恢复之后再核对。
     /// </summary>
-    /// <param name="isSameFolder">新位置上还是那个文件夹。不是的话，只有能认出来的才算跟着移动过去了。</param>
-    private async Task<List<(SeenSource Source, string Target, string? Key)>> FindInsideAsync(string oldPath, string newPath, DateTime renamedAt, bool isSameFolder,
-        Action<string>? unread, CancellationToken ct)
+    /// <param name="folder">改名的文件夹现在的位置。</param>
+    /// <param name="folderKey">它的标识。</param>
+    /// <param name="isSameFolder">那里还是改名的那个文件夹。不是的话，只有能认出来的才算跟着移动过去了。</param>
+    private async Task<(List<(SeenSource Source, string? Key)> Moved, List<int> Left)> FindInsideAsync(string oldPath, string folder, string? folderKey,
+        DateTime renamedAt, bool isSameFolder, Renaming.Look look, CancellationToken ct)
     {
-        var sources = (await ReadSeen(Inside(oldPath)).ToListAsync(ct)).Select(source => (Source: source, Target: SourcePresence.Rebase(source.FullPath, oldPath, newPath)!))
-            .Where(s => s.Target != s.Source.FullPath).ToArray();
+        var sources = (await ReadSeen(Inside(oldPath)).ToListAsync(ct)).Where(source => look.IsLeft(source.Id))
+            .Select(source => (Source: source, Place: SourcePresence.Rebase(source.FullPath, oldPath, folder)!)).ToArray();
 
-        // 往文件夹里放、从里面拿走东西，它的修改时间一定会变。改名之前很久就没有动过的，里面还是原来登记的那些。
-        // 登记之后重新保存过、换过更好的版本的，标识和内容都对不上，不能当成改名之后才换掉的。
+        // 往文件夹里放、从里面拿走东西，它的修改时间一定会变。改名之后没有动过的，里面还是改名时的那些
         var untouched = new ConcurrentDictionary<string, bool>();
-        bool IsUntouched(string folder) => untouched.GetOrAdd(folder, _ => IsLongBefore(Directory.GetLastWriteTimeUtc(folder), renamedAt) &&
-            (folder == newPath || IsUntouched(Path.GetDirectoryName(folder)!)));
+        bool IsUntouched(string path) => untouched.GetOrAdd(path, _ => IsBefore(Directory.GetLastWriteTimeUtc(path), renamedAt) &&
+            (path == folder || IsUntouched(Path.GetDirectoryName(path)!)));
 
-        FoundFile? Look(SeenSource source, string target, out PathState state)
+        FoundFile? LookAt(SeenSource source, string place, out PathState state)
         {
-            var now = _storage.Inspect(target);
+            var now = _storage.Inspect(place);
             state = now.State;
-            if (now.State == PathState.Missing || source.FileKey != null && now.IsFolder != source.IsFolder) return null;
-            if (IsUntouched(Path.GetDirectoryName(target)!)) return now;
-            return now.State == PathState.Present && (source.FileKey != null || isSameFolder) && CanBeRenamed(source, now.Identity, target, renamedAt) ? now : null;
+            if (state == PathState.Missing)
+            {
+                var before = SeenFile.ReadIdentity(source.FileKey);
+                var isSeparate = before == null || folderKey == null || FileIdentity.IsOnAnotherDevice(before, folderKey);
+                if (SourcePresence.IsDisconnected(place, folder, isSeparate, _storage.Inspect)) state = PathState.Unknown;
+                return null;
+            }
+            if (source.FileKey != null && now.IsFolder != source.IsFolder) return null;
+            var wasThere = isSameFolder && IsUntouched(Path.GetDirectoryName(place)!);
+            return (wasThere || state == PathState.Present) && IsRenamed(source, now.Identity, place, isSameFolder, wasThere) ? now : null;
         }
 
         var found = new FoundFile?[sources.Length];
+        var left = new ConcurrentBag<int>();
         await Parallel.ForEachAsync(Enumerable.Range(0, sources.Length), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (i, token) =>
         {
-            var (source, target) = sources[i];
+            var (source, place) = sources[i];
             var (answered, state) = (false, PathState.Unknown);
-            try { (answered, found[i]) = await _storage.ReadAsync(target, () => Look(source, target, out state), token, patient: true); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对改名之后的来源: {Path}", target); }
+            try { (answered, found[i]) = await _storage.ReadAsync(place, () => LookAt(source, place, out state), token, patient: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对改名之后的来源: {Path}", place); }
             if (found[i] != null) return;
-            if (!answered || state == PathState.Unknown) unread?.Invoke(target);
-            else Log.Warning("文件夹改名后，新位置上不是原来的文件，记录留在原处: {Path}", source.FullPath);
+            if (answered && state != PathState.Unknown)
+            {
+                Log.Warning("文件夹改名后，新位置上不是原来的文件，记录留在原处: {Path}", source.FullPath);
+                return;
+            }
+            left.Add(source.Id);
+            look.Unread.Add(place);
         });
-        return sources.Select((s, i) => (s.Source, s.Target, File: found[i])).Where(s => s.File != null).Select(s => (s.Source, s.Target, s.File!.Identity)).ToList();
+        return (sources.Select((s, i) => (s.Source, File: found[i])).Where(s => s.File != null).Select(s => (s.Source, s.File!.Identity)).ToList(), [.. left]);
     }
 
     /// <summary>

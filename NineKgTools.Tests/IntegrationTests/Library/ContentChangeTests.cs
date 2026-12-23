@@ -5,6 +5,7 @@ using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
@@ -143,6 +144,13 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         Assert.Contains(reason, review.Error);
         await Task.Delay(1100);
         Assert.Equal(kind != "nested storage", await ImportAsync()); // 看过说明之后可以认定，不会一直卡在这里
+    }
+
+    private static string CreatedAt(string identity, DateTime time)
+    {
+        var parts = identity.Split(':');
+        parts[3] = (parts[0] == "win" ? time.ToFileTimeUtc() : new DateTimeOffset(time).ToUnixTimeSeconds()).ToString("x");
+        return string.Join(':', parts);
     }
 
     // 换掉标识里的一部分
@@ -286,17 +294,18 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         var (path, renamed) = (Path.Combine(Folder, "专辑"), Path.Combine(Folder, "改过名的专辑"));
         Write(Path.Combine(path, "01.mp3"), 10);
         await ImportAsync(path, "专辑");
-        _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Change(identity, created: true) } : found;
+        var copiedAt = DateTime.UtcNow.AddSeconds(longAgo ? -60 : 1);
+        _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = CreatedAt(identity, copiedAt) } : found;
         Directory.Move(path, renamed);
-        if (longAgo) Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow.AddDays(7));
         Assert.Equal(longAgo ? SourceState.Imported : null, await Sources.RunAsync(s => s.MoveAsync(path, renamed, default)));
         Assert.Equal([longAgo ? renamed : path], await PathsAsync());
     }
 
     [Theory]
     [InlineData("")] // 改名的文件夹自己就没有答复
+    [InlineData("", true)] // 之后网络盘掉线了，系统对里面的东西回答的是没有这个名字
     [InlineData("慢的")] // 只是里面单独挂载的一块存储
-    public async Task RenameWhileTheStorageIsSilent_IsFinishedOnceItAnswers(string silent)
+    public async Task RenameWhileTheStorageIsSilent_IsFinishedOnceItAnswers(string silent, bool thenUnmounted = false)
     {
         // 系统的改名通知只有一次。这时读不到的，恢复之后要接着核对，不能让记录一直留在旧路径上。
         var (before, after) = (Path.Combine(Folder, "社团"), Path.Combine(Folder, "社团 (2024)"));
@@ -314,9 +323,51 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         else while (_storage.Waiting == 0) await Task.Delay(50, timeout.Token);
         await Task.Delay(4000, timeout.Token); // 等够了，当作没有答复
         Assert.Equal(Path.Combine(before, names[1]), (await PathsAsync())[1]);
+        if (thenUnmounted)
+        {
+            Directory.Move(Folder, Folder + "-detached");
+            _storage.Recover();
+            await Task.Delay(1500, timeout.Token);
+            Directory.Move(Folder + "-detached", Folder);
+        }
+        else if (silent.Length == 0)
+        {
+            // 这时用户让它扫描。新的名字不能先被当成读不到的新作品登记，那样原来的记录就跟不过去了
+            var scan = await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Folder, startMonitoring: false));
+            await Tasks.ExecuteParentTaskAsync(scan, null).WaitAsync(timeout.Token);
+            var tasks = Root.GetRequiredService<TaskMetadataStore>();
+            Assert.DoesNotContain("识别: 社团 (2024)", tasks.GetActiveTaskIds().Select(id => tasks.Find(id)!.Task.TaskName));
+        }
         _storage.Recover();
         await UntilAsync(paths => paths.SequenceEqual(names.Select(name => Path.Combine(after, name))));
         await Monitor.StopAsync(Folder).WaitAsync(timeout.Token);
+    }
+
+    [Theory]
+    [InlineData(false)] // 原件在程序没有运行时改了名，先扫描到备份
+    [InlineData(true)] // 原件好好的，只是它所在的网络盘没有接上，挂载点里还有别的残留文件
+    public async Task BackupThatKeptItsTimes_DoesNotTakeOverTheRecord(bool offline)
+    {
+        // 访达、robocopy 和 rsync -N 拷出来的另一份，创建时间、修改时间和大小都一样，只有文件编号不同
+        var (original, backup) = (Write(Path.Combine(Folder, "网盘", "作品.mp3"), 10), Write(Path.Combine(Folder, "备份", "作品.mp3"), 10));
+        File.SetLastWriteTimeUtc(backup, File.GetLastWriteTimeUtc(original));
+        _storage.Alter = (at, found) => found.Identity is null || found.IsFolder ? found : found with { Identity = $"mac:1:{(at == backup ? "14" : "a")}:5f000000:0" };
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork("作品") with { Links = [Page] });
+        Task<TaskResult> IdentifyAsync(string path) => Tasks.ExecuteTaskImmediatelyAsync(
+            new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), path, new IdentificationOptions { AutoAddToDatabase = true }));
+        Assert.True((await IdentifyAsync(original)).Success);
+        var (nas, renamed) = (Path.GetDirectoryName(original)!, Path.Combine(Folder, "网盘", "新名字.mp3"));
+        Write(Path.Combine(nas, "残留.txt"), 1);
+        if (offline) Directory.Move(nas, nas + "-detached");
+        else File.Move(original, renamed);
+        if (offline) Write(Path.Combine(nas, "残留.txt"), 1);
+
+        await IdentifyAsync(backup);
+        Task<string> LibraryPathAsync() => Database.RunAsync(db => db.Medias.Select(m => m.Source!.FullPath).SingleAsync());
+        Assert.Equal(original, await LibraryPathAsync());
+        if (offline) return;
+        Assert.True((await IdentifyAsync(renamed)).Success); // 就是原来那个文件，只是改了名
+        Assert.Equal(renamed, await LibraryPathAsync());
     }
 
     [Fact]

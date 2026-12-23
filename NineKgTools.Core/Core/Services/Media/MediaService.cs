@@ -375,7 +375,6 @@ public partial class MediaService
                 {
                     (false, true) => SeenFile.ReadIdentity(old.FileKey) is { } original && original == FileIdentity.Read(found),
                     (true, false) => old.EntryFileKey == identity,
-                    // 网络盘重新挂载之后设备号会变。创建时间、大小和修改时间都一样的，也是同一个文件
                     _ => SeenFile.ReadIdentity(old.FileKey) == identity || FileIdentity.IsSame(SeenFile.ReadIdentity(old.FileKey), identity) && SeenFile.HasSameContent(old.FileKey, source.FullPath)
                 });
             }, ct);

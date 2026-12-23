@@ -264,7 +264,7 @@ public class SourceMoveTests : LibraryFixture
 
     [Theory]
     [InlineData(false)]
-    [InlineData(true)] // 期间网络盘重新挂载过，设备号和文件编号都变了
+    [InlineData(true)] // 期间网络盘重新挂载过，设备号变了
     public async Task OfflineMove_SameWorkFollowsToTheNewPathInsteadOfTitleConflict(bool remounted)
     {
         Respond("Online", Page, OfficialSite);
@@ -273,7 +273,7 @@ public class SourceMoveTests : LibraryFixture
         if (remounted)
         {
             var seen = (await Database.RunAsync(db => db.MediaSources.Select(s => s.FileKey).SingleAsync()))!.Split(':', 4);
-            var changed = string.Join(':', seen[0], "7f", "7f", seen[3]);
+            var changed = string.Join(':', seen[0], "7f", seen[2], seen[3]);
             await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, changed)));
         }
         var newPath = Move("A.mp3", "B.mp3");

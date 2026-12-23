@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -50,11 +51,21 @@ internal static class FileIdentity
     }
 
     /// <summary>
-    /// 能证明是同一个文件：创建时间一样。设备号和文件编号在网络盘重新挂载后都可能变，单独变了不算。
-    /// Windows 上刚删掉的名字马上再用，新文件会沿用原来的创建时间，所以同一个卷里文件编号不一样的是另一个。
+    /// 能证明是同一个文件：文件编号和创建时间都一样。设备号在网络盘重新挂载后会变，不比较。
+    /// 只有创建时间一样还不够：访达、robocopy 和 rsync -N 拷出来的另一份会保留它，Windows 上刚空出来的名字马上再用时新文件会沿用它，Samba 还可能拿修改时间代替。
     /// </summary>
-    public static bool IsSame(string? before, string? now) => Split(before) is { } a && Split(now) is { } b && a.System == b.System && a.Created == b.Created &&
-        !(a.System == "win" && a.Device == b.Device && a.Index != b.Index);
+    public static bool IsSame(string? before, string? now) => HasSameCreationTime(before, now) && Split(before)?.Index == Split(now)?.Index;
+
+    public static bool HasSameCreationTime(string? before, string? now) =>
+        Split(before) is { } a && Split(now) is { } b && (a.System, a.Created) == (b.System, b.Created);
+
+    /// <summary>创建时间，不知道时为空。.NET 在 Linux 上给出的其实是修改时间，拷贝时保留下来的话会很早，看不出文件是刚出现的。</summary>
+    public static DateTime? ReadCreated(string? key)
+    {
+        if (Split(key) is not { } file || !long.TryParse(file.Created.Split(':')[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var time) || time <= 0) return null;
+        try { return file.System == "win" ? DateTime.FromFileTimeUtc(time) : DateTime.UnixEpoch.AddSeconds(time); }
+        catch (ArgumentOutOfRangeException) { return null; }
+    }
 
     /// <summary>都知道所在的设备，而且不是同一个。</summary>
     public static bool IsOnAnotherDevice(string? one, string? other) => Split(one) is { } a && Split(other) is { } b && a.Device != b.Device;

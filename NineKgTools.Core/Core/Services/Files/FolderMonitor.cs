@@ -20,6 +20,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private volatile bool _recovering = true; // 第一次开始监听之前也算
     private volatile bool _hasContent; // 监听以来里面有过东西
     private volatile string? _problem;
+    private readonly List<Renaming> _renamings = []; // 按收到通知的先后，还没有处理完的
     private HashSet<string>? _seen; // 第一层里看过的。还没有列出来过时为空
     private string? _identity; // 列的时候是哪个文件夹
     private WatchRoot _root;
@@ -75,12 +76,17 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         }
     }
 
+    /// <summary>还没有处理完的改名。</summary>
+    public Renaming[] Renamings { get { lock (_gate) return [.. _renamings]; } }
+
+    public void Forget(Renaming renaming) { lock (_gate) _renamings.Remove(renaming); }
+
     private static TaskCompletionSource<Exception> NewSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <param name="isReady">文件夹现在读得到。读不到时先登记，等它恢复后再监听和补扫。</param>
     /// <returns>已经在监听，或者现在还不能监听、转为等它恢复时完成。</returns>
-    public async Task StartAsync(Func<string, Task> created, Func<string, Task> deleted, Func<string, string, Task> renamed,
+    public async Task StartAsync(Func<string, Task> created, Func<string, Task> deleted, Func<Renaming, Task> renamed,
         Func<Task> reconcile, bool isReady)
     {
         // 每次订阅独占一个信号。旧监听器迟到的事件不能影响新监听器。
@@ -91,18 +97,23 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             {
                 NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName
             };
-            void Dispatch(Func<string, Task> callback, string path, string? gone = null)
+            // gone 是没有了的名字，arrived 是出现的名字，两个都有就是改名
+            void Dispatch(string? gone, string? arrived)
             {
                 if (fault.Task.IsCompleted) return;
                 _hasContent = true;
-                if (gone != null) lock (_gate) _seen?.Remove(gone);
                 // FSEvents 按路径投递。根目录被快速替换时，旧订阅可能先收到新卷的文件事件，
                 // 早于后台轮询。此时只能重新订阅并补扫，不能把原有来源当成新增或改名。
                 if (OperatingSystem.IsMacOS() && !CheckRoot(root, fault)) return;
-                _ = TrackAsync(() => callback(path));
+                var (earlier, renaming) = Notice(gone, arrived, fault);
+                _ = TrackAsync(async () =>
+                {
+                    if (earlier.Length > 0) await Task.WhenAll(earlier).WaitAsync(renaming != null ? CancellationToken.None : Token); // 停止时，收到了通知的改名都要做完
+                    await (renaming != null ? renamed(renaming) : arrived != null ? created(arrived) : deleted(gone!));
+                });
             }
-            watcher.Created += (_, e) => Dispatch(created, e.FullPath);
-            watcher.Deleted += (_, e) => Dispatch(deleted, e.FullPath, gone: e.FullPath);
+            watcher.Created += (_, e) => Dispatch(null, e.FullPath);
+            watcher.Deleted += (_, e) => Dispatch(e.FullPath, null);
             // 改名作为一个事件处理，库记录才能跟随到新路径。拆成删除加新增会把原记录留在失效路径上。
             watcher.Renamed += (_, e) =>
             {
@@ -110,9 +121,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 // 缺的那一侧路径就是监控目录本身。这种事件只能按单独的缺失或新增处理。
                 var hasOld = !string.IsNullOrEmpty(e.OldName);
                 var hasNew = !string.IsNullOrEmpty(e.Name);
-                if (hasOld && hasNew) Dispatch(_ => renamed(e.OldFullPath, e.FullPath), e.FullPath, gone: e.OldFullPath);
-                else if (hasOld) Dispatch(deleted, e.OldFullPath, gone: e.OldFullPath);
-                else if (hasNew) Dispatch(created, e.FullPath);
+                if (hasOld || hasNew) Dispatch(hasOld ? e.OldFullPath : null, hasNew ? e.FullPath : null);
             };
             watcher.Error += (_, e) => fault.TrySetResult(e.GetException());
             try
@@ -130,6 +139,26 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await Task.WhenAny(started.Task, TrackAsync(() => Task.Run(() => WatchAsync(Subscribe, reconcile, isReady, started))));
+    }
+
+    /// <summary>把一条通知告诉还没有处理完的改名，在系统投递通知的线程上按先后调用。</summary>
+    /// <returns>
+    /// 和同一个名字有关、还没有结论的改名，要等它们有了结论再处理这一条：几个文件夹接连换名字时，先后颠倒的话记录会跟到别的文件夹上。
+    /// 这一条自己是改名时，也返回它。
+    /// </returns>
+    private (Task[] Earlier, Renaming? Renaming) Notice(string? gone, string? arrived, TaskCompletionSource<Exception> fault)
+    {
+        lock (_gate)
+        {
+            var earlier = _renamings.Where(r => r.IsOpen && (r.Concerns(gone) || r.Concerns(arrived))).Select(r => (Task)r.Conclusion).ToArray();
+            foreach (var other in _renamings) other.Note(gone, arrived);
+            if (gone != null) _seen?.Remove(gone);
+            if (gone == null || arrived == null) return (earlier, null);
+            var renaming = new Renaming(gone, arrived);
+            _renamings.Add(renaming);
+            if (fault.Task.IsCompleted) renaming.Miss();
+            return (earlier, renaming);
+        }
     }
 
     /// <param name="Entries">第一层的内容。</param>
@@ -239,6 +268,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                     }
 
                     (_recovering, _hasContent) = (true, false);
+                    foreach (var renaming in Renamings) renaming.Miss(); // 从现在起收不到通知了
                     Log.Warning(await fault.Task, "文件监控中断，将重试并补扫，保留库记录: {Path}", FolderPath);
                     watcher.Dispose();
                     watcher = null;
@@ -284,14 +314,28 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private Task? _stop;
 
     // 同一监控周期内登记事件和补扫。即使停止后立刻重开，旧回调也不会进入新周期。
-    public async Task TrackAsync(Func<Task> callback)
+    public Task TrackAsync(Func<Task> callback) => TryEnter() ? RunAsync(callback) : Task.CompletedTask;
+
+    /// <returns>正在停止时为 false，没有执行。</returns>
+    public bool TryTrack(Func<Task> callback)
+    {
+        if (!TryEnter()) return false;
+        _ = RunAsync(callback);
+        return true;
+    }
+
+    private bool TryEnter()
     {
         lock (_gate)
         {
-            if (_stop != null) return;
+            if (_stop != null) return false;
             _callbacks++;
+            return true;
         }
+    }
 
+    private async Task RunAsync(Func<Task> callback)
+    {
         try { await callback().ConfigureAwait(false); }
         catch (OperationCanceledException) when (_cts.IsCancellationRequested) { }
         catch (Exception ex) { Log.Error(ex, "监控回调失败: {FolderPath}", FolderPath); }

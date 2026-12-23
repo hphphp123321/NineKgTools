@@ -293,13 +293,14 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     [Theory]
     [InlineData("linux:1:2:a:b", "linux:1:2:a:b", true)]
     [InlineData("linux:1:2:a:b", "linux:1:2:a:c", false)]
-    [InlineData("linux:1:2:a:b", "linux:9:8:a:b", true)] // 重新挂载之后，设备号和文件编号都可能变
-    [InlineData("win:1:2:a", "win:9:8:a", true)]
+    [InlineData("linux:1:2:a:b", "linux:9:2:a:b", true)] // 重新挂载之后，设备号会变
+    [InlineData("win:1:2:a", "win:9:2:a", true)]
     [InlineData("win:1:2:a", "win:1:3:a", false)] // 刚删掉的名字马上再用，新文件沿用原来的创建时间
+    [InlineData("mac:1:2:a:b", "mac:1:3:a:b", false)] // 访达拷出来的另一份也沿用原来的创建时间
     [InlineData("win:1:2:a", "linux:1:2:a", false)] // 数据库换了系统，没法比
     [InlineData(null, "linux:1:2:a:b", false)]
     [InlineData("无效", "无效", false)]
-    public void SameFile_IsRecognizedByItsCreationTime(string? before, string? now, bool same) => Assert.Equal(same, FileIdentity.IsSame(before, now));
+    public void SameFile_IsRecognizedByItsNumberAndCreationTime(string? before, string? now, bool same) => Assert.Equal(same, FileIdentity.IsSame(before, now));
 
     [Theory]
     [InlineData("remounted")] // 网络盘重新挂载之后，设备号和文件编号都可能变，创建时间不变

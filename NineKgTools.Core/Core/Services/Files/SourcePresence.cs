@@ -100,6 +100,18 @@ internal static class SourcePresence
     }
 
     /// <summary>
+    /// 系统说没有这个名字，其实是它所在的那块存储没有接上：往上找到还在的那一级文件夹，它是一个指向的位置不在了的链接，或者是空的挂载点。
+    /// </summary>
+    /// <param name="root">最多往上找到这一级。</param>
+    /// <param name="isSeparate">它和 <paramref name="root"/> 不在同一块存储上。在同一块存储上的，空文件夹就是真的空了，不能一直说读不到。</param>
+    public static bool IsDisconnected(string path, string root, bool isSeparate, Func<string, FoundFile> inspect)
+    {
+        for (var folder = Path.GetDirectoryName(path); folder != null && IsInside(root, folder); folder = Path.GetDirectoryName(folder))
+            if (inspect(folder).State is var state and not PathState.Missing) return state == PathState.Unknown && (isSeparate || !IsEmpty(folder));
+        return false;
+    }
+
+    /// <summary>
     /// 来源所在的那一级目录当前读得到，并且里面还有别的内容。
     /// 监控目录本身可读时，里面单独挂载的存储仍可能离线：挂载点只剩一个空目录，或者是一个目标暂时不可达的目录链接。
     /// 这时系统对来源路径的回答同样是“没有这个名字”，只有看它的上一级目录才分辨得出来。
