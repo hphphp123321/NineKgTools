@@ -65,7 +65,7 @@ internal static class HardLinkedDatabase
                 // 目录本来就有多个链接。位置写成目录这种错误，留给打开数据库时报告。
                 if (SqliteFile.Resolve(options) is not { } path || Directory.Exists(path) ||
                     readStatus(path) is not { Links: > 1 }) return null;
-                return $"{Path.GetFullPath(path)} 还有其他硬链接。另一个目录里的副本（例如用 cp -al 复制的数据目录）" +
+                return $"{path} 还有其他硬链接。另一个目录里的副本（例如用 cp -al 复制的数据目录）" +
                        "和它是同一个文件，两份同时使用会损坏数据库。请先退出所有实例并备份，再删除不需要的副本，" +
                        "或用普通复制重新做一份。";
             }

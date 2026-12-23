@@ -48,6 +48,10 @@ public sealed class HardLinkedDatabaseTests : IDisposable
     [Theory]
     [InlineData("{0}/a.db")]
     [InlineData("{0}/a.db?mode=memory")] // 不是 file: 开头，问号也是文件名
+    [InlineData("{0}/missing/../a.db")] // 前一段不存在，SQLite 也能打开
+    [InlineData("{0}/link/../a.db")] // 先换成链接的目标，再回到上一级
+    [InlineData("{0}//link/./a.db/")]
+    [InlineData("file:{0}/missing/%2E%2E/link/../a.db")]
     [InlineData("file:{0}/a.db")]
     [InlineData("file://{0}/a.db?mode=rwc&cache=shared")]
     [InlineData("file://localhost{0}/a.db#?mode=memory")]
@@ -69,6 +73,8 @@ public sealed class HardLinkedDatabaseTests : IDisposable
     public void ResolvesTheFileSqliteReallyOpens(string source, SqliteOpenMode mode = SqliteOpenMode.ReadWriteCreate)
     {
         if (OperatingSystem.IsWindows()) return;
+        Directory.CreateDirectory(Path.Combine(_root, "real", "dir"));
+        File.CreateSymbolicLink(Path.Combine(_root, "link"), "real/dir");
         var options = new SqliteConnectionStringBuilder
         {
             DataSource = source.Replace("{0}", _root),
@@ -110,7 +116,10 @@ public sealed class HardLinkedDatabaseTests : IDisposable
         File.WriteAllText(Library, "");
         Link(Library, Path.Combine(_root, "copy.db"));
         File.CreateSymbolicLink(Path.Combine(_root, "symlink.db"), Library);
-        foreach (var path in new[] { Library, Path.Combine(_root, "symlink.db"), $"file:{Library}?mode=rw" })
+        foreach (var path in new[]
+                 {
+                     Library, Path.Combine(_root, "symlink.db"), $"{_root}/missing/../library.db", $"file:{Library}?mode=rw"
+                 })
         {
             _config.Database.Path = path;
             var error = Assert.Throws<InvalidOperationException>(() => HardLinkedDatabase.ThrowIfLibraryIsUnsafe(_config));
@@ -149,6 +158,25 @@ public sealed class HardLinkedDatabaseTests : IDisposable
         var error = Assert.Throws<InvalidOperationException>(() => HardLinkedDatabase.ThrowIfLibraryIsUnsafe(_config, Read));
         Assert.Contains(expected, error.Message);
         Assert.InRange(calls, 2, 5);
+    }
+
+    // 关闭数据库文件的任意一个句柄，都会释放 SQLite 在本进程里对它持有的锁，所以检查时不能打开文件。
+    // 向量库和主库配成同一个文件时，检查向量库的时候主库正在使用。
+    [Fact]
+    public async Task Vectors_CheckKeepsTheLocksOfALibraryInTheSameFile()
+    {
+        if (!OperatingSystem.IsLinux()) return; // 只有 Linux 能直接看到进程持有的锁
+        await using var connection = new SqliteConnection($"Data Source={Library};Pooling=False");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA journal_mode=wal; CREATE TABLE t (x);";
+        command.ExecuteNonQuery();
+        var held = $":{UnixFile.ReadStatus(Library)!.Value.Inode} "; // 每一行里写作“设备号:inode ”
+        _config.Ai.Vector.Db.ConnectionString = $"Data Source={Library}";
+
+        await using var app = BuildApp(useAi: true);
+        Assert.True(CanUseVectors(app));
+        Assert.Contains(held, File.ReadAllText("/proc/locks"));
     }
 
     // 向量库有问题时只停用向量功能，和它出其他错误时一样。

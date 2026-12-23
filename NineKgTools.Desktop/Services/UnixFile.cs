@@ -18,23 +18,24 @@ internal static class UnixFile
     /// <summary>读不到时返回 null。</summary>
     public static Status? GetStatus(SafeFileHandle file)
     {
-        var x64 = RuntimeInformation.ProcessArchitecture == Architecture.X64;
-        if (OperatingSystem.IsMacOS())
-        {
-            var result = x64 ? FStatIntel(file, out var mac) : FStatArm(file, out mac);
-            return result == 0 ? new Status(mac.MacDevice, mac.Inode, mac.MacLinks) : null;
-        }
-        // glibc 2.33 以前没有导出 fstat，直接发系统调用，各版本都能用。
-        return Syscall(x64 ? 5 : 80, file, out var linux) == 0
-            ? new Status(linux.Device, linux.Inode, x64 ? linux.LinuxX64Links : linux.LinuxArmLinks)
-            : null;
+        NativeStat stat;
+        var result = OperatingSystem.IsMacOS()
+            ? X64 ? FStatIntel(file, out stat) : FStatArm(file, out stat)
+            : Syscall(X64 ? 5 : 80, file, out stat); // SYS_fstat
+        return result == 0 ? stat.ToStatus() : null;
     }
 
-    /// <summary>按路径读取，会跟随符号链接。文件不存在时返回 null，其他原因读不到时抛出 <see cref="IOException"/>。</summary>
+    /// <summary>
+    /// 按路径读取，会跟随符号链接。文件不存在时返回 null，其他原因读不到时抛出 <see cref="IOException"/>。
+    /// 不能改成打开文件再读：关闭数据库文件的任意一个句柄，都会释放 SQLite 在本进程里对它持有的锁。
+    /// </summary>
     public static Status? ReadStatus(string path)
     {
-        using var file = Open(path);
-        if (!file.IsInvalid && GetStatus(file) is { } status) return status;
+        NativeStat stat;
+        var result = OperatingSystem.IsMacOS()
+            ? X64 ? StatIntel(path, out stat) : StatArm(path, out stat)
+            : Syscall(X64 ? 262 : 79, CurrentDirectory, path, out stat, 0); // SYS_newfstatat
+        if (result == 0) return stat.ToStatus();
         var error = Marshal.GetLastPInvokeError();
         return error == NotFound ? null : throw new IOException(Marshal.GetPInvokeErrorMessage(error));
     }
@@ -47,7 +48,10 @@ internal static class UnixFile
 
     // 以下常量在 Linux 和 macOS 上相同，标明的除外。
     private const int LockExclusive = 2, LockNonBlocking = 4, NotFound = 2, Interrupted = 4;
+    private const int CurrentDirectory = -100; // AT_FDCWD，只用于 Linux
     private static readonly int CloseOnExec = OperatingSystem.IsMacOS() ? 0x1000000 : 0x80000; // O_CLOEXEC
+
+    private static readonly bool X64 = RuntimeInformation.ProcessArchitecture == Architecture.X64;
 
     // 系统调用可能被运行时自己的信号打断。
     private static int Retry(Func<int> call)
@@ -68,6 +72,10 @@ internal static class UnixFile
         [FieldOffset(8)] public ulong Inode;
         [FieldOffset(16)] public ulong LinuxX64Links;
         [FieldOffset(20)] public uint LinuxArmLinks;
+
+        public readonly Status ToStatus() => OperatingSystem.IsMacOS()
+            ? new(MacDevice, Inode, MacLinks)
+            : new(Device, Inode, X64 ? LinuxX64Links : LinuxArmLinks);
     }
 
     [DllImport("libc", EntryPoint = "open", SetLastError = true)]
@@ -76,8 +84,13 @@ internal static class UnixFile
     [DllImport("libc", EntryPoint = "flock", SetLastError = true)]
     private static extern int FLock(SafeFileHandle file, int operation);
 
+    // glibc 2.33 以前没有导出 stat 和 fstat，直接发系统调用，各版本都能用。
     [DllImport("libc", EntryPoint = "syscall", SetLastError = true)]
     private static extern nint Syscall(nint number, SafeFileHandle file, out NativeStat stat);
+
+    [DllImport("libc", EntryPoint = "syscall", SetLastError = true)]
+    private static extern nint Syscall(nint number, nint directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        out NativeStat stat, nint flags);
 
     // macOS x64 和 arm64 的导出符号不同。
     [DllImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)]
@@ -85,4 +98,10 @@ internal static class UnixFile
 
     [DllImport("libc", EntryPoint = "fstat", SetLastError = true)]
     private static extern int FStatArm(SafeFileHandle file, out NativeStat stat);
+
+    [DllImport("libc", EntryPoint = "stat$INODE64", SetLastError = true)]
+    private static extern int StatIntel([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out NativeStat stat);
+
+    [DllImport("libc", EntryPoint = "stat", SetLastError = true)]
+    private static extern int StatArm([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out NativeStat stat);
 }
