@@ -117,9 +117,16 @@ public class DesktopPreferences
         return result;
     }
 
+    [JsonIgnore]
+    private volatile bool _isSaveRequested;
+
+    /// <summary>退出之前调用：刚改过、还没有写盘的马上写。</summary>
+    internal Task FlushAsync() => _isSaveRequested ? SaveAsync() : Task.CompletedTask;
+
     /// <summary>500ms 防抖落盘。</summary>
     public void RequestSave()
     {
+        _isSaveRequested = true;
         _saveDebounceCts?.Cancel();
         _saveDebounceCts = new CancellationTokenSource();
         var token = _saveDebounceCts.Token;
@@ -139,6 +146,7 @@ public class DesktopPreferences
     /// <summary>立即落盘（用于退出前等场景）。</summary>
     public async Task SaveAsync()
     {
+        _isSaveRequested = false;
         if (string.IsNullOrEmpty(_filePath))
         {
             Log.Warning("DesktopPreferences._filePath 未初始化，跳过落盘（应通过 Load 获取实例）");

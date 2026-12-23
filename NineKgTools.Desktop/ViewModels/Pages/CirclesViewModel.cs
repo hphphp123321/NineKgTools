@@ -101,6 +101,7 @@ public partial class CirclesViewModel : PageViewModelBase
     /// <summary>头像 draft（用户选了新图后存这里，Save 时构造 Image 传给 service）</summary>
     private byte[]? _editingAvatarBytes;
     private string? _editingAvatarExt;
+    private PickedImages _pickedImages;
 
     public bool ShowDetailReadActions => ShowDetail && !IsDetailEditMode;
     public bool ShowDetailEditActions => ShowDetail && IsDetailEditMode;
@@ -123,6 +124,7 @@ public partial class CirclesViewModel : PageViewModelBase
         _creatorService = creatorService;
         _imageCache = imageCache;
         _storage = storage;
+        _pickedImages = new PickedImages(storage);
     }
 
     /// <summary>跨页跳转 pending（同 CreatorsViewModel）——MediaDetailWindow 社团 chip 跳转用。</summary>
@@ -292,7 +294,7 @@ public partial class CirclesViewModel : PageViewModelBase
 
     /// <summary>编辑后还没有保存时是社团的名字。</summary>
     public override string? UnsavedChanges => IsDetailEditMode && SelectedCircle is { } current &&
-        (_editingAvatarBytes != null || !EditingAliases.SequenceEqual(current.AliasNames) ||
+        (_editingAvatarBytes != null || _pickedImages.IsReading || !EditingAliases.SequenceEqual(current.AliasNames) ||
          EditingDescription.Trim() != (current.Description ?? "").Trim()) ? current.Name : null;
 
     [RelayCommand]
@@ -321,6 +323,7 @@ public partial class CirclesViewModel : PageViewModelBase
         EditingDescription = SelectedCircle.Description ?? "";
         _editingAvatarBytes = null;
         _editingAvatarExt = null;
+        _pickedImages = new PickedImages(_storage);
         DetailSaveError = null;
         IsDetailEditMode = true;
     }
@@ -338,14 +341,18 @@ public partial class CirclesViewModel : PageViewModelBase
 
         // 还原头像 Bitmap（用户可能选过新图）
         DetailAvatar = null;
-        if (SelectedCircle?.Avatar?.Name is { } name)
+        if (SelectedCircle is { Avatar.Name: { } name } current)
         {
             _ = Task.Run(async () =>
             {
                 try
                 {
                     var bm = await _imageCache.GetOrLoadAsync(name);
-                    await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => DetailAvatar = bm);
+                    await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        // 这时可能已经打开了另一个，或者又选了新图
+                        if (SelectedCircle == current && _editingAvatarBytes is null) DetailAvatar = bm;
+                    });
                 }
                 catch { /* 失败保持 null */ }
             });
@@ -355,9 +362,10 @@ public partial class CirclesViewModel : PageViewModelBase
     [RelayCommand]
     private async Task ChangeAvatarAsync()
     {
-        if (!IsDetailEditMode || SelectedCircle is not { } editing) return;
-        // 图片在很慢的网络盘上时要等一会儿，用户这时可能已经保存、取消或者打开了另一个。
-        bool IsStillEditing() => IsDetailEditMode && SelectedCircle == editing;
+        if (!IsDetailEditMode || SelectedCircle is null) return;
+        // 图片在很慢的网络盘上时要等一会儿，用户这时可能已经保存、取消或者打开了另一个，也可能取消之后又重新编辑。
+        var editing = _pickedImages;
+        bool IsStillEditing() => IsDetailEditMode && _pickedImages == editing;
 
         var topLevel = GetTopLevel();
         if (topLevel?.StorageProvider is null) return;
@@ -380,14 +388,18 @@ public partial class CirclesViewModel : PageViewModelBase
             var path = file?.TryGetLocalPath();
             if (string.IsNullOrEmpty(path)) return;
 
-            var bytes = await PickedImage.ReadAsync(_storage, path);
-            if (!IsStillEditing()) return;
-            _editingAvatarBytes = bytes;
-            _editingAvatarExt = Path.GetExtension(path);
+            await editing.ReadAsync(async () =>
+            {
+                var bytes = await editing.ReadFileAsync(path);
+                if (!IsStillEditing()) return;
 
-            using var ms = new MemoryStream(bytes);
-            DetailAvatar = new Bitmap(ms);
-            Log.Information("Circle ChangeAvatarAsync: 已加载新头像 {Path} ({Size} bytes)", path, bytes.Length);
+                // 解码成功后再更新草稿
+                using var ms = new MemoryStream(bytes);
+                DetailAvatar = new Bitmap(ms);
+                _editingAvatarBytes = bytes;
+                _editingAvatarExt = Path.GetExtension(path);
+                Log.Information("Circle ChangeAvatarAsync: 已加载新头像 {Path} ({Size} bytes)", path, bytes.Length);
+            });
         }
         catch (Exception ex)
         {
@@ -405,6 +417,7 @@ public partial class CirclesViewModel : PageViewModelBase
 
         try
         {
+            if (!await _pickedImages.WaitAsync()) return;
             var updated = new Circle
             {
                 Id = SelectedCircle.Id,

@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Security.Cryptography;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -145,6 +146,40 @@ public partial class DesktopLifetimeTests
                 });
                 Assert.Equal(several ? [(shelf, DropTaskKind.BatchFolder), (song, DropTaskKind.SingleFile)] : [], submitted.OrderBy(s => s.Kind == DropTaskKind.SingleFile));
                 Assert.DoesNotContain(shelf, config.Source.WatchFolders);
+            }
+            finally { storage.Recover(); }
+        }, services =>
+        {
+            services.RemoveAll<StorageProbe>();
+            services.AddSingleton<StorageProbe>(storage);
+        });
+    }
+
+    [Fact]
+    public Task DroppingManyFilesFromASilentStorage_DoesNotOccupyAThreadForEach()
+    {
+        var storage = new SilentStorage(patience: 3000);
+        return RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var nas = storage.Folder = Directory.CreateDirectory(Path.Combine(folder, "nas")).FullName;
+            var paths = Enumerable.Range(0, 1000).Select(i => Path.Combine(nas, $"{i}.mp3")).ToArray();
+            static int CountThreads()
+            {
+                using var process = System.Diagnostics.Process.GetCurrentProcess();
+                return process.Threads.Count;
+            }
+            var window = new Window { Width = 1140, Height = 840 };
+            try
+            {
+                await WithActiveWindowAsync(window, async () =>
+                {
+                    var before = CountThreads();
+                    var handling = root.GetRequiredService<DragDropDispatcher>().HandleDropAsync(paths);
+                    var (asking, _) = await WaitForAsync<NineKgConfirmDialog>(window, handling, ct);
+                    Assert.InRange(CountThreads() - before, -100, 100);
+                    asking.Hide();
+                    await handling.WaitAsync(ct);
+                });
             }
             finally { storage.Recover(); }
         }, services =>
@@ -339,7 +374,7 @@ public partial class DesktopLifetimeTests
         return RunWithEntriesAsync(storage, async (root, window, page, nas, ct) =>
         {
             var path = Path.Combine(nas, "封面.png");
-            await File.WriteAllBytesAsync(path, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), ct);
+            await File.WriteAllBytesAsync(path, TinyPicture, ct);
             Picker.Install(window, path);
             page.EnterEditCommand.Execute(null);
             Assert.True(page.IsEditMode);
@@ -352,6 +387,103 @@ public partial class DesktopLifetimeTests
             await changing.WaitAsync(ct);
             Assert.Equal(kind == "silent" ? "封面更换失败，请稍后重试。" : null, page.SaveError);
             Assert.Equal(kind == "slow", page.Cover?.PixelSize == new PixelSize(1, 1)); // 选的是一张 1×1 的图片
+        });
+    }
+
+    /// <summary>1×1 的图片。</summary>
+    private static readonly byte[] TinyPicture = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
+
+    /// <summary>创作者和社团的详情页，编辑的做法相同。</summary>
+    private static async Task<(dynamic Page, int Id)> OpenPersonAsync(ServiceProvider root, bool isCreator, CancellationToken ct)
+    {
+        await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
+        var id = await (isCreator ? db.Creators.Select(c => c.Id) : db.Circles.Select(c => c.Id)).FirstAsync(ct);
+        dynamic page = isCreator ? root.GetRequiredService<CreatorsViewModel>() : root.GetRequiredService<CirclesViewModel>();
+        await (Task)page.OpenDetailByIdAsync(id);
+        return (page, id);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task AvatarPickedInACancelledEdit_IsNotPutIntoTheNextOne(bool isCreator)
+    {
+        var storage = new SilentStorage(patience: 8000);
+        return RunWithEntriesAsync(storage, async (root, window, _, nas, ct) =>
+        {
+            await File.WriteAllBytesAsync(Path.Combine(nas, "头像.png"), TinyPicture, ct);
+            Picker.Install(window, Path.Combine(nas, "头像.png"));
+            var (page, _) = await OpenPersonAsync(root, isCreator, ct);
+            storage.Folder = nas;
+            page.EnterDetailEditCommand.Execute(null);
+            Task changing = page.ChangeAvatarCommand.ExecuteAsync(null);
+            Assert.NotNull((string?)page.UnsavedChanges); // 还没有读完，这时离开同样要问
+            page.CancelDetailEditCommand.Execute(null);
+            page.EnterDetailEditCommand.Execute(null);
+            Assert.Null((string?)page.UnsavedChanges);
+            storage.Recover();
+            await changing.WaitAsync(ct);
+            Assert.Null((string?)page.UnsavedChanges);
+        });
+    }
+
+    /// <summary>用户选完图片不等它读完就保存：读到的一起保存，读不到的先说明，不能悄悄丢掉。</summary>
+    [Theory]
+    [InlineData("creator", true)]
+    [InlineData("creator", false)]
+    [InlineData("circle", true)]
+    [InlineData("circle", false)]
+    [InlineData("poster", true)]
+    [InlineData("poster", false)]
+    [InlineData("pictures", true)]
+    [InlineData("pictures", false)]
+    public Task PictureStillBeingReadWhenSaving_IsSavedTooOrExplained(string kind, bool arrives)
+    {
+        var storage = new SilentStorage(patience: 2000);
+        return RunWithEntriesAsync(storage, async (root, window, media, nas, ct) =>
+        {
+            await File.WriteAllBytesAsync(Path.Combine(nas, "图.png"), TinyPicture, ct);
+            Picker.Install(window, Path.Combine(nas, "图.png"));
+            var isPerson = kind is "creator" or "circle";
+            var (page, id) = isPerson ? await OpenPersonAsync(root, kind == "creator", ct) : (media, 1);
+            var hash = Convert.ToBase64String(SHA256.HashData(TinyPicture));
+            async Task<bool> IsSavedAsync()
+            {
+                await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
+                var contents = kind switch
+                {
+                    "creator" => db.Creators.Where(c => c.Id == (int)id).Select(c => c.Avatar!),
+                    "circle" => db.Circles.Where(c => c.Id == (int)id).Select(c => c.Avatar!),
+                    "poster" => db.Medias.Where(m => m.Id == (int)id).Select(m => m.Poster!),
+                    _ => db.Medias.Where(m => m.Id == (int)id).SelectMany(m => m.Pictures)
+                };
+                return await contents.AnyAsync(image => image.Hash == hash, ct);
+            }
+            string? Error() => isPerson ? page.DetailSaveError : page.SaveError;
+            bool IsEditing() => isPerson ? page.IsDetailEditMode : page.IsEditMode;
+            Task SaveAsync() => isPerson ? page.SaveDetailCommand.ExecuteAsync(null) : page.SaveCommand.ExecuteAsync(null);
+
+            if (isPerson) page.EnterDetailEditCommand.Execute(null); else page.EnterEditCommand.Execute(null);
+            Assert.False(await IsSavedAsync());
+            storage.Folder = nas;
+            Task picking = isPerson ? page.ChangeAvatarCommand.ExecuteAsync(null)
+                : kind == "poster" ? page.ChangePosterCommand.ExecuteAsync(null) : page.AddPictureCommand.ExecuteAsync(null);
+            var saving = SaveAsync();
+            await Task.Delay(200, ct);
+            Assert.False(saving.IsCompleted);
+            if (arrives) storage.Recover();
+            await Task.WhenAll(picking, saving).WaitAsync(ct);
+            Assert.Equal(arrives, await IsSavedAsync());
+            Assert.Equal(!arrives, IsEditing());
+            Assert.Equal(arrives ? null : kind switch
+            {
+                "poster" => "封面更换失败，请稍后重试。",
+                "pictures" => "没有添加 图.png：读不到图片，请检查它所在的存储后重新选择。",
+                _ => "头像加载失败，请稍后重试。"
+            }, Error());
+            if (arrives) return;
+            await SaveAsync().WaitAsync(ct); // 不换了，直接保存
+            Assert.Equal((false, null), (IsEditing(), Error()));
         });
     }
 

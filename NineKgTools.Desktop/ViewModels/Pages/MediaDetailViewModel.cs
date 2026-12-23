@@ -68,6 +68,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     /// 2) AddPicture 命令新建（id=0、带 Content byte[]）。
     /// </summary>
     private List<Core.Models.Media.Image> _editingPictures = new();
+    private PickedImages _pickedImages;
 
     /// <summary>别名 draft——直接绑给 EditableAliasList.Aliases，用户增删立即反映</summary>
     [ObservableProperty]
@@ -517,6 +518,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         _windowManager = windowManager;
         _preferences = preferences;
         _storage = storage;
+        _pickedImages = new PickedImages(storage);
         UseGlassBackground = preferences.UseGlassBackground;
     }
 
@@ -1049,6 +1051,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         // Pictures draft：拷贝 db 实体引用，AddPicture 时往这个 list append 新建 Image，
         // RemoveSelectedPicture 时从这里删；Save 时 diff 出删/增量调 ImageService 处理。
         _editingPictures = _media.Pictures?.ToList() ?? new List<Core.Models.Media.Image>();
+        _pickedImages = new PickedImages(_storage);
         EditingAliases = new ObservableCollection<string>(_media.AliasTitles ?? new List<string>());
         EditingSummaryTranslated = _media.SummaryTranslated ?? "";
         EditingReleaseDate = _media.ReleaseDate.HasValue
@@ -1343,7 +1346,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             if (Saving != null || _edit is not { } edit) return null;
             if (!IsEditMode) return _favoritesFailed ? edit.Draft.Title : null;
             WriteDraft(edit.Draft);
-            var changed = _sent == null ? edit.HasChanges || edit.FavoritesChanged : edit.Content != _sent;
+            var changed = _pickedImages.IsReading || (_sent == null ? edit.HasChanges || edit.FavoritesChanged : edit.Content != _sent);
             return changed ? edit.Draft.Title : null;
         }
     }
@@ -1405,6 +1408,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
         try
         {
+            if (!await _pickedImages.WaitAsync()) return;
             WriteDraft(edit.Draft);
             _sent = edit.Content;
             var saved = await _writer.SaveEditAsync(edit);
@@ -1679,7 +1683,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     private async Task AddPictureAsync()
     {
         if (!IsEditMode || _media is null) return;
-        var editing = _editingPictures;
+        var editing = _pickedImages;
 
         var topLevel = GetTopLevel();
         if (topLevel?.StorageProvider is null)
@@ -1703,44 +1707,52 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
                 },
             });
             if (picked.Count == 0) return;
-
-            int addedCount = 0;
-            foreach (var file in picked)
-            {
-                var path = file?.TryGetLocalPath();
-                if (string.IsNullOrEmpty(path)) continue;
-                try
-                {
-                    var bytes = await PickedImage.ReadAsync(_storage, path);
-                    if (!IsStillEditing(editing)) return;
-                    var ext = Path.GetExtension(path);
-                    if (string.IsNullOrEmpty(ext)) ext = ".jpg";
-                    // Image(byte[], string) ctor 自动算 hash——保存时按内容去重
-                    var image = new Core.Models.Media.Image(bytes, $"picture_{Guid.NewGuid():N}{ext}");
-
-                    _editingPictures.Add(image);
-                    Pictures.Add(new MediaPictureItemViewModel(image, bytes));
-                    addedCount++;
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning(ex, "AddPictureAsync 单文件读取失败：{Path}", path);
-                }
-            }
-            if (addedCount > 0)
-            {
-                // 跳到新加的最后一张让用户立刻看到
-                SelectedPictureIndex = Pictures.Count - 1;
-                // 集合操作不会触发 Pictures setter 的 PropertyChanged——手动通知派生属性重算
-                NotifyPicturesDerivedChanged();
-                Log.Information("AddPictureAsync: 加入 {N} 张图片到 draft（mediaId={Id}）", addedCount, _media.Id);
-            }
+            await editing.ReadAsync(() => ReadPicturesAsync(editing, picked));
         }
         catch (Exception ex)
         {
             Log.Error(ex, "AddPictureAsync 失败");
-            SaveError = "添加图片失败，请稍后重试。";
+            if (IsStillEditing(editing)) SaveError = ex is MediaConflictException ? ex.Message : "添加图片失败，请稍后重试。";
         }
+    }
+
+    private async Task ReadPicturesAsync(PickedImages editing, IReadOnlyList<IStorageFile> picked)
+    {
+        int addedCount = 0;
+        var unread = new List<string>();
+        foreach (var file in picked)
+        {
+            var path = file?.TryGetLocalPath();
+            if (string.IsNullOrEmpty(path)) continue;
+            try
+            {
+                var bytes = await editing.ReadFileAsync(path);
+                if (!IsStillEditing(editing)) return;
+                var ext = Path.GetExtension(path);
+                if (string.IsNullOrEmpty(ext)) ext = ".jpg";
+                // Image(byte[], string) ctor 自动算 hash——保存时按内容去重
+                var image = new Core.Models.Media.Image(bytes, $"picture_{Guid.NewGuid():N}{ext}");
+
+                _editingPictures.Add(image);
+                Pictures.Add(new MediaPictureItemViewModel(image, bytes));
+                addedCount++;
+            }
+            catch (Exception ex)
+            {
+                Log.Warning(ex, "AddPictureAsync 单文件读取失败：{Path}", path);
+                unread.Add(Path.GetFileName(path));
+            }
+        }
+        if (addedCount > 0)
+        {
+            // 跳到新加的最后一张让用户立刻看到
+            SelectedPictureIndex = Pictures.Count - 1;
+            // 集合操作不会触发 Pictures setter 的 PropertyChanged——手动通知派生属性重算
+            NotifyPicturesDerivedChanged();
+            Log.Information("AddPictureAsync: 加入 {N} 张图片到 draft（mediaId={Id}）", addedCount, _media?.Id);
+        }
+        if (unread.Count > 0)
+            throw new MediaConflictException($"没有添加 {string.Join("、", unread)}：读不到图片，请检查它所在的存储后重新选择。");
     }
 
     /// <summary>删除指定图片（缩略图 / 主图右上 × 按钮触发）。弹 NineKgConfirmDialog 确认后从
@@ -1812,14 +1824,13 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     /// <summary>
     /// 还是开始选图片时的那次编辑。图片在很慢的网络盘上时要等一会儿，用户这时可能已经保存、取消，或者换到另一部作品，读到的不能再放进去。
     /// </summary>
-    /// <param name="pictures">开始时的 <see cref="_editingPictures"/>，每次编辑各有一份。</param>
-    private bool IsStillEditing(List<Core.Models.Media.Image> pictures) => IsEditMode && _editingPictures == pictures;
+    private bool IsStillEditing(PickedImages pictures) => IsEditMode && _pickedImages == pictures;
 
     [RelayCommand]
     private async Task ChangePosterAsync()
     {
         if (!IsEditMode || _media is null) return;
-        var editing = _editingPictures;
+        var editing = _pickedImages;
 
         var topLevel = GetTopLevel();
         if (topLevel?.StorageProvider is null)
@@ -1846,18 +1857,21 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             var path = file?.TryGetLocalPath();
             if (string.IsNullOrEmpty(path)) return;
 
-            var bytes = await PickedImage.ReadAsync(_storage, path);
-            if (!IsStillEditing(editing)) return;
-            var ext = Path.GetExtension(path);
-            var newName = $"poster_{Guid.NewGuid():N}{ext}";
+            await editing.ReadAsync(async () =>
+            {
+                var bytes = await editing.ReadFileAsync(path);
+                if (!IsStillEditing(editing)) return;
+                var ext = Path.GetExtension(path);
+                var newName = $"poster_{Guid.NewGuid():N}{ext}";
 
-            // 解码成功后再更新草稿。保存前没有可供背景缓存读取的入库名称。
-            using var ms = new MemoryStream(bytes);
-            var preview = new Bitmap(ms);
-            _media.Poster = new Image(bytes, newName);
-            BlurredPoster = null;
-            Cover = preview;
-            Log.Information("ChangePosterAsync: 已加载新封面 {Path} ({Size} bytes)", path, bytes.Length);
+                // 解码成功后再更新草稿。保存前没有可供背景缓存读取的入库名称。
+                using var ms = new MemoryStream(bytes);
+                var preview = new Bitmap(ms);
+                _media.Poster = new Image(bytes, newName);
+                BlurredPoster = null;
+                Cover = preview;
+                Log.Information("ChangePosterAsync: 已加载新封面 {Path} ({Size} bytes)", path, bytes.Length);
+            });
         }
         catch (Exception ex)
         {

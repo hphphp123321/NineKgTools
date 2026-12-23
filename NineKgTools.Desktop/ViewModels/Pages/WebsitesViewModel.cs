@@ -9,6 +9,7 @@ using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Websites;
+using NineKgTools.Desktop.Services;
 using Serilog;
 
 namespace NineKgTools.Desktop.ViewModels.Pages;
@@ -22,7 +23,7 @@ public partial class WebsitesViewModel : PageViewModelBase
     private readonly Config _config;
     public IReadOnlyList<WebsiteCardViewModel> Sites { get; }
     private bool _suppressSave;
-    private CancellationTokenSource? _saveDebounceCts;
+    private readonly DelayedSave _delayedSave;
 
     public override string Title => "网站";
 
@@ -80,8 +81,9 @@ public partial class WebsitesViewModel : PageViewModelBase
     /// <summary>6 行分类（视频/音频/游戏/图片/文字/未知）。每行独立持 Chips 集合，CollectionChanged 自动回写 Config + 防抖保存。</summary>
     public IReadOnlyList<PriorityRowViewModel> PriorityRows { get; }
 
-    public WebsitesViewModel(ConfigStore store, ScopedOperation<WebsiteService> websiteService)
+    public WebsitesViewModel(ConfigStore store, ScopedOperation<WebsiteService> websiteService, DesktopShutdown shutdown)
     {
+        _delayedSave = new DelayedSave(shutdown, SaveConfigAsync);
         _store = store;
         _config = store.Current;
         var catalog = websiteService.Run(service => service.Catalog);
@@ -182,33 +184,20 @@ public partial class WebsitesViewModel : PageViewModelBase
         DebouncedSave();
     }
 
-    private void DebouncedSave()
+    private void DebouncedSave() => _delayedSave.Request();
+
+    private async Task SaveConfigAsync()
     {
-        _saveDebounceCts?.Cancel();
-        _saveDebounceCts = new CancellationTokenSource();
-        var token = _saveDebounceCts.Token;
-        _ = Task.Run(async () =>
+        try
         {
-            try
-            {
-                await Task.Delay(500, token);
-                if (token.IsCancellationRequested) return;
-                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(async () =>
-                {
-                    try
-                    {
-                        await _store.SaveAsync();
-                        SaveStatusText = $"已保存 · {DateTime.Now:HH:mm:ss}";
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error(ex, "Websites 保存失败");
-                        SaveStatusText = "保存失败";
-                    }
-                });
-            }
-            catch (TaskCanceledException) { }
-        }, token);
+            await _store.SaveAsync();
+            SaveStatusText = $"已保存 · {DateTime.Now:HH:mm:ss}";
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Websites 保存失败");
+            SaveStatusText = "保存失败";
+        }
     }
 
     [RelayCommand]

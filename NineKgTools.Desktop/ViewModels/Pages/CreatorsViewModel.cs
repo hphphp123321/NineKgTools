@@ -103,6 +103,7 @@ public partial class CreatorsViewModel : PageViewModelBase
     /// <summary>头像 draft：用户选了新图后存这里，Save 时构造 Image 实例传给 service</summary>
     private byte[]? _editingAvatarBytes;
     private string? _editingAvatarExt;
+    private PickedImages _pickedImages;
 
     /// <summary>类型 toggle 列表（§4.2 P2）——编辑模式下 chip 多选；Save 时 collect IsSelected=true</summary>
     public ObservableCollection<CreatorTypeToggleVm> EditingCreatorTypes { get; } = new();
@@ -132,6 +133,7 @@ public partial class CreatorsViewModel : PageViewModelBase
         _creatorService = creatorService;
         _imageCache = imageCache;
         _storage = storage;
+        _pickedImages = new PickedImages(storage);
     }
 
     /// <summary>跨页跳转 pending：configureBeforeEnter 阶段写入；OnEnterAsync 检测到则进入详情。
@@ -299,7 +301,7 @@ public partial class CreatorsViewModel : PageViewModelBase
 
     /// <summary>编辑后还没有保存时是创作者的名字。</summary>
     public override string? UnsavedChanges => IsDetailEditMode && SelectedCreator is { } current &&
-        (_editingAvatarBytes != null || !EditingAliases.SequenceEqual(current.AliasNames) ||
+        (_editingAvatarBytes != null || _pickedImages.IsReading || !EditingAliases.SequenceEqual(current.AliasNames) ||
          EditingDescription.Trim() != (current.Description ?? "").Trim() ||
          !EditingCreatorTypes.Where(t => t.IsSelected).Select(t => t.Type).ToHashSet().SetEquals(current.Types)) ? current.Name : null;
 
@@ -329,6 +331,7 @@ public partial class CreatorsViewModel : PageViewModelBase
         EditingDescription = SelectedCreator.Description ?? "";
         _editingAvatarBytes = null;
         _editingAvatarExt = null;
+        _pickedImages = new PickedImages(_storage);
 
         // 重建 7 项类型 toggle，按当前 SelectedCreator.Types 标 IsSelected
         EditingCreatorTypes.Clear();
@@ -360,14 +363,18 @@ public partial class CreatorsViewModel : PageViewModelBase
 
         // 还原头像 Bitmap（用户可能选过新图）
         DetailAvatar = null;
-        if (SelectedCreator?.Avatar?.Name is { } name)
+        if (SelectedCreator is { Avatar.Name: { } name } current)
         {
             _ = Task.Run(async () =>
             {
                 try
                 {
                     var bm = await _imageCache.GetOrLoadAsync(name);
-                    await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => DetailAvatar = bm);
+                    await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        // 这时可能已经打开了另一个，或者又选了新图
+                        if (SelectedCreator == current && _editingAvatarBytes is null) DetailAvatar = bm;
+                    });
                 }
                 catch { /* 失败保持 null */ }
             });
@@ -377,9 +384,10 @@ public partial class CreatorsViewModel : PageViewModelBase
     [RelayCommand]
     private async Task ChangeAvatarAsync()
     {
-        if (!IsDetailEditMode || SelectedCreator is not { } editing) return;
-        // 图片在很慢的网络盘上时要等一会儿，用户这时可能已经保存、取消或者打开了另一个。
-        bool IsStillEditing() => IsDetailEditMode && SelectedCreator == editing;
+        if (!IsDetailEditMode || SelectedCreator is null) return;
+        // 图片在很慢的网络盘上时要等一会儿，用户这时可能已经保存、取消或者打开了另一个，也可能取消之后又重新编辑。
+        var editing = _pickedImages;
+        bool IsStillEditing() => IsDetailEditMode && _pickedImages == editing;
 
         var topLevel = GetTopLevel();
         if (topLevel?.StorageProvider is null) return;
@@ -402,15 +410,18 @@ public partial class CreatorsViewModel : PageViewModelBase
             var path = file?.TryGetLocalPath();
             if (string.IsNullOrEmpty(path)) return;
 
-            var bytes = await PickedImage.ReadAsync(_storage, path);
-            if (!IsStillEditing()) return;
-            _editingAvatarBytes = bytes;
-            _editingAvatarExt = Path.GetExtension(path);
+            await editing.ReadAsync(async () =>
+            {
+                var bytes = await editing.ReadFileAsync(path);
+                if (!IsStillEditing()) return;
 
-            // UI 即时反馈
-            using var ms = new MemoryStream(bytes);
-            DetailAvatar = new Bitmap(ms);
-            Log.Information("ChangeAvatarAsync: 已加载新头像 {Path} ({Size} bytes)", path, bytes.Length);
+                // 解码成功后再更新草稿
+                using var ms = new MemoryStream(bytes);
+                DetailAvatar = new Bitmap(ms);
+                _editingAvatarBytes = bytes;
+                _editingAvatarExt = Path.GetExtension(path);
+                Log.Information("ChangeAvatarAsync: 已加载新头像 {Path} ({Size} bytes)", path, bytes.Length);
+            });
         }
         catch (Exception ex)
         {
@@ -428,6 +439,7 @@ public partial class CreatorsViewModel : PageViewModelBase
 
         try
         {
+            if (!await _pickedImages.WaitAsync()) return;
             // 用 draft 字段构造 Creator 实例传给 FindAndUpdateCreatorAsync
             // Types 来自 EditingCreatorTypes 中 IsSelected=true 的项
             var pickedTypes = EditingCreatorTypes

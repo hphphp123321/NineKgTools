@@ -24,7 +24,7 @@ public partial class SettingsViewModel : PageViewModelBase
     private readonly ImageCacheService _imageCache;
     private readonly DesktopPreferences _preferences;
     private bool _suppressSave;
-    private CancellationTokenSource? _saveDebounceCts;
+    private readonly DelayedSave _delayedSave;
 
     public override string Title => "设置";
 
@@ -180,8 +180,9 @@ public partial class SettingsViewModel : PageViewModelBase
     private readonly UpdateService _updateService;
 
     public SettingsViewModel(ConfigStore store, ImageCacheService imageCache, DesktopPreferences preferences,
-        ShellIntegrationService shellIntegration, AutoStartService autoStart, UpdateService updateService)
+        ShellIntegrationService shellIntegration, AutoStartService autoStart, UpdateService updateService, DesktopShutdown shutdown)
     {
+        _delayedSave = new DelayedSave(shutdown, SaveConfigAsync);
         _store = store;
         _config = store.Current;
         _imageCache = imageCache;
@@ -819,35 +820,20 @@ public partial class SettingsViewModel : PageViewModelBase
         return null;
     }
 
-    /// <summary>500ms 防抖保存到 config.yaml</summary>
-    private void DebouncedSave()
-    {
-        _saveDebounceCts?.Cancel();
-        _saveDebounceCts = new CancellationTokenSource();
-        var token = _saveDebounceCts.Token;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(500, token);
-                if (token.IsCancellationRequested) return;
+    private void DebouncedSave() => _delayedSave.Request();
 
-                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(async () =>
-                {
-                    try
-                    {
-                        await _store.SaveAsync();
-                        SaveStatusText = $"已保存 · {DateTime.Now:HH:mm:ss}";
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error(ex, "Settings 保存失败");
-                        SaveStatusText = "保存失败";
-                    }
-                });
-            }
-            catch (TaskCanceledException) { }
-        }, token);
+    private async Task SaveConfigAsync()
+    {
+        try
+        {
+            await _store.SaveAsync();
+            SaveStatusText = $"已保存 · {DateTime.Now:HH:mm:ss}";
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Settings 保存失败");
+            SaveStatusText = "保存失败";
+        }
     }
 
     // ========== 危险操作 ==========

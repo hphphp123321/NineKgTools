@@ -1,9 +1,12 @@
+using System.Reflection;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.VisualTree;
 using FluentAvalonia.UI.Controls;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Pages;
 using Xunit;
@@ -74,6 +77,69 @@ public partial class DesktopLifetimeTests
             }
         }, services => services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(pause),
             ServiceLifetime.Singleton));
+    }
+
+    /// <summary>这些设置没有保存按钮，停手半秒才写盘。</summary>
+    [Theory]
+    [InlineData("settings")]
+    [InlineData("websites")]
+    [InlineData("preferences")]
+    public Task SettingChangedRightBeforeExit_IsWritten(string kind) =>
+        RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var store = root.GetRequiredService<ConfigStore>();
+            Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
+            await store.SaveAsync(ct);
+            var preferences = DesktopPreferences.Load(folder);
+            var shutdown = root.GetRequiredService<DesktopShutdown>();
+            shutdown.BeforeExit = preferences.FlushAsync;
+            var (file, expected) = (store.ConfigPath, "retry_count: 9");
+            if (kind == "settings")
+            {
+                var page = root.GetRequiredService<SettingsViewModel>();
+                (page.RetryCount, page.RetryCount) = (8, 9);
+            }
+            else if (kind == "websites")
+            {
+                root.GetRequiredService<WebsitesViewModel>().BangumiApiKey = "虚构的密钥";
+                expected = "虚构的密钥";
+            }
+            else
+            {
+                preferences.SetUseGlassBackground(true);
+                (file, expected) = (Path.Combine(folder, "desktop-preferences.json"), "\"UseGlassBackground\": true");
+            }
+            var atExit = "";
+            Assert.True(await shutdown.ExitAsync(() => atExit = File.ReadAllText(file)).WaitAsync(ct));
+            Assert.Contains(expected, atExit);
+        });
+
+    [Fact]
+    public Task PreferenceChangedRightBeforeTheSystemAsksToExit_IsWritten() =>
+        RunDesktopAsync((_, folder, _) =>
+        {
+            var preferences = DesktopPreferences.Load(folder);
+            var shutdown = new DesktopShutdown { BeforeExit = preferences.FlushAsync };
+            var lifetime = DispatchProxy.Create<IClassicDesktopStyleApplicationLifetime, LifetimeStub>();
+            shutdown.Attach(lifetime);
+            preferences.SetUseGlassBackground(true);
+            var request = new ShutdownRequestedEventArgs();
+            ((LifetimeStub)(object)lifetime).Requested!(lifetime, request);
+            Assert.False(request.Cancel); // 没有别的在保存，不拖住注销和关机
+            Assert.Contains("\"UseGlassBackground\": true", File.ReadAllText(Path.Combine(folder, "desktop-preferences.json")));
+            return Task.CompletedTask;
+        });
+
+    /// <summary>只记下谁在等退出的通知。</summary>
+    public class LifetimeStub : DispatchProxy
+    {
+        public EventHandler<ShutdownRequestedEventArgs>? Requested { get; private set; }
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args)
+        {
+            if (method?.Name == "add_ShutdownRequested") Requested += (EventHandler<ShutdownRequestedEventArgs>)args![0]!;
+            return null;
+        }
     }
 
     [Fact]

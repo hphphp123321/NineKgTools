@@ -121,6 +121,7 @@ public partial class App : Application
             var shutdown = Program.Services.GetRequiredService<DesktopShutdown>();
             shutdown.Attach(desktop);
             shutdown.ConfirmExit = () => Program.Services.GetRequiredService<WindowManager>().CanExitAsync(window);
+            shutdown.BeforeExit = prefs.FlushAsync;
             window.Closing += (_, e) =>
             {
                 if (e.CloseReason == WindowCloseReason.ApplicationShutdown || e.Cancel) return;

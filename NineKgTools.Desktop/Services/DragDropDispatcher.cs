@@ -168,8 +168,14 @@ public class DragDropDispatcher
 
     private async Task<bool> HandleMultipleAsync(IReadOnlyList<string> paths)
     {
-        // 每一项各看各的，用户看说明的时候就开始。没有答复的那几项不能拖住其余的
-        var looks = paths.Distinct().Select(async path => (Path: path, Kind: await LookAsync(path))).ToArray();
+        // 每一项各看各的，用户看说明的时候就开始，没有答复的那几项不能拖住其余的。同时最多看 8 个，拖进来几千个文件时不会各占一个线程
+        var slots = new SemaphoreSlim(8);
+        var looks = paths.Distinct().Select(async path =>
+        {
+            await slots.WaitAsync();
+            try { return (Path: path, Kind: await LookAsync(path)); }
+            finally { slots.Release(); }
+        }).ToArray();
 
         var confirmed = await NineKgConfirmDialog.ShowAsync(null,
             title: "批量识别",

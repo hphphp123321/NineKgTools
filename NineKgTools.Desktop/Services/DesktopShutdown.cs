@@ -15,12 +15,21 @@ public sealed class DesktopShutdown
     /// <summary>退出前先问的问题，返回 false 时留在应用里。</summary>
     internal Func<Task<bool>> ConfirmExit { get; set; } = () => Task.FromResult(true);
 
+    /// <summary>决定退出之后、真正退出之前要写完的。</summary>
+    internal Func<Task> BeforeExit { get; set; } = () => Task.CompletedTask;
+
     internal void Attach(IClassicDesktopStyleApplicationLifetime lifetime)
     {
         _lifetime = lifetime;
         lifetime.ShutdownRequested += (_, e) =>
         {
-            if (_saving == 0 || e.Cancel) return;
+            if (e.Cancel) return;
+            if (_saving == 0)
+            {
+                // 注销、关机或者 macOS 的退出菜单，不用拖住它，只把刚改过的写完
+                Task.Run(BeforeExit).Wait(TimeSpan.FromSeconds(2));
+                return;
+            }
             e.Cancel = true;
             RequestExit();
         };
@@ -48,6 +57,7 @@ public sealed class DesktopShutdown
             while (true)
             {
                 if (!await WaitForSavesAsync() || !await ConfirmExit()) return false;
+                await BeforeExit();
                 // 脱离 Closing / ShutdownRequested 的调用栈，先让保存命令处理返回结果。这时又开始了一次保存的话，重新来过。
                 if (await Dispatcher.UIThread.InvokeAsync(TryExit, DispatcherPriority.Background)) return true;
             }
