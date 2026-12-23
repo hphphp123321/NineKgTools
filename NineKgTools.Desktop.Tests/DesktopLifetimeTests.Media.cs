@@ -408,7 +408,7 @@ public partial class DesktopLifetimeTests
                 var others = page.FavoritePills.Count - (added ? 0 : 1);
                 page.EnterEditCommand.Execute(null);
                 page.MediaTitle = "第一次的标题";
-                if (here) page.ShowEditedFavorites([.. (await media.LoadEditAsync(1))!.Draft.Favorites.Where(f => f.Id != 1)]); // 选择框的结果
+                if (here) await page.ApplyFavoritesAsync([.. (await media.LoadEditAsync(1))!.Draft.Favorites.Where(f => f.Id != 1)]); // 选择框的结果
                 else await favorites.RunAsync(s => added ? s.AddMediaToFavoriteAsync(1, 1) : s.RemoveMediaFromFavoriteAsync(1, 1));
 
                 pause.Armed = true;

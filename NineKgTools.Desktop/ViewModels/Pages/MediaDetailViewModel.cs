@@ -588,6 +588,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         LoadError = null;
         IsEditMode = false;
         SaveError = null;
+        _favoritesFailed = false;
 
         try
         {
@@ -1034,6 +1035,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             ? new DateTimeOffset(_media.ReleaseDate.Value)
             : null;
         SaveError = null;
+        _favoritesFailed = false;
 
         IsEditMode = true;
     }
@@ -1309,6 +1311,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
     private TaskCompletionSource? _saving;
     private string? _sent; // 正在保存的内容
+    private bool _favoritesFailed; // 不进编辑模式直接改收藏，上一次没有写成功
 
     public override Task? Saving => _saving is { Task.IsCompleted: false } saving ? saving.Task : null;
 
@@ -1317,7 +1320,8 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     {
         get
         {
-            if (!IsEditMode || Saving != null || _edit is not { } edit) return null;
+            if (Saving != null || _edit is not { } edit) return null;
+            if (!IsEditMode) return _favoritesFailed ? edit.Draft.Title : null;
             WriteDraft(edit.Draft);
             var changed = _sent == null ? edit.HasChanges || edit.FavoritesChanged : edit.Content != _sent;
             return changed ? edit.Draft.Title : null;
@@ -1405,8 +1409,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         catch (Exception ex)
         {
             Log.Error(ex, "MediaDetail 保存失败：mediaId={Id}", edit.Draft.Id);
-            var reason = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
-            SaveError = _media?.Id == edit.Draft.Id ? reason : $"“{edit.Draft.Title}”没有保存。{reason}";
+            SaveError = DescribeFailure(edit, ex);
         }
         finally
         {
@@ -1414,6 +1417,13 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             IsSaving = false;
             saving.TrySetResult();
         }
+    }
+
+    // 等保存时窗口可能已经换成另一部作品，要写明是哪一部没有保存。
+    private string DescribeFailure(MediaEdit edit, Exception ex)
+    {
+        var reason = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
+        return _media?.Id == edit.Draft.Id ? reason : $"“{edit.Draft.Title}”没有保存。{reason}";
     }
 
     [RelayCommand]
@@ -1441,7 +1451,12 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
 
             await _mediaService.ConfirmRemovalAsync(removal);
             Log.Information("MediaDetail 已删除：mediaId={Id}", removal.MediaId);
-            DeleteCompleted?.Invoke(this, EventArgs.Empty);
+            // 作品已经没有了，不用再问没保存的修改。
+            IsEditMode = false;
+            _edit = null;
+            // 独立窗口由窗口自己关闭，主窗口里回到上一页。
+            if (IsIndependentWindow) DeleteCompleted?.Invoke(this, EventArgs.Empty);
+            else if (_navigationService.CurrentPage == this) await _navigationService.NavigateBackAsync();
         }
         catch (Exception ex)
         {
@@ -1528,40 +1543,48 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
                 current,
                 allowMultiSelect: true,
                 _favoriteService);
-            if (result is null || _edit != edit) return;
-
-            if (IsEditMode)
-            {
-                // 编辑模式：只改 draft，等 SaveAsync 一起 commit
-                ShowEditedFavorites(result);
-            }
-            else
-            {
-                // 非编辑模式：立即写回 _media + SaveEditAsync 持久化
-                var original = edit.Draft.Favorites;
-                try
-                {
-                    edit.Draft.Favorites = result;
-                    _edit = await _writer.SaveEditAsync(edit);
-                }
-                catch
-                {
-                    edit.Draft.Favorites = original;
-                    throw;
-                }
-                FavoritePills = new ObservableCollection<FavoritePillViewModel>(
-                    result.Select(f => new FavoritePillViewModel(f.Name)));
-                Log.Information("收藏夹更新（非编辑模式）：mediaId={Id}, count={N}", edit.Draft.Id, result.Count);
-            }
+            if (result is not null && _edit == edit) await ApplyFavoritesAsync(result);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "EditFavoritesAsync 失败");
-            SaveError = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
+            SaveError = DescribeFailure(edit, ex);
         }
     }
 
-    internal void ShowEditedFavorites(List<Favorite> favorites)
+    /// <summary>用上选择框的结果。编辑模式只改草稿，等 SaveAsync 一起写入，非编辑模式立即写入。</summary>
+    internal async Task ApplyFavoritesAsync(List<Favorite> result)
+    {
+        if (IsEditMode)
+        {
+            ShowEditedFavorites(result);
+            return;
+        }
+        if (_edit is not { } edit) return;
+        var original = edit.Draft.Favorites;
+        _favoritesFailed = false;
+        // 写好之前换作品、关窗口都要等它。
+        var saving = _saving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            edit.Draft.Favorites = result;
+            var saved = await _writer.SaveEditAsync(edit, () => saving.TrySetResult());
+            Log.Information("收藏夹更新（非编辑模式）：mediaId={Id}, count={N}", edit.Draft.Id, result.Count);
+            // 写好之后还要更新搜索索引，这期间可能已经换成了另一部作品，不能把它换回来。
+            if (_edit != edit) return;
+            _edit = saved;
+            ShowEditedFavorites(result);
+        }
+        catch
+        {
+            edit.Draft.Favorites = original;
+            _favoritesFailed = _edit == edit;
+            throw;
+        }
+        finally { saving.TrySetResult(); }
+    }
+
+    private void ShowEditedFavorites(List<Favorite> favorites)
     {
         _editingFavorites = [.. favorites];
         FavoritePills = new ObservableCollection<FavoritePillViewModel>(favorites.Select(f => new FavoritePillViewModel(f.Name)));
