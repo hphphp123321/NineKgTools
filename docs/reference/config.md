@@ -736,7 +736,7 @@ Steam 网站配置。只用于游戏。
 
 - **类型**: `List<string>`
 - **默认值**: `["Thumbs.db", ".DS_Store", "desktop.ini", ".gitkeep", ".gitignore"]`
-- **说明**: 忽略的文件名列表（精确匹配，不区分大小写）
+- **说明**: 忽略的文件名列表（精确匹配，不区分大小写）。NAS 和系统自己用的文件夹总是忽略，不用写在这里：`@eaDir`、`@Recycle`、`@Recently-Snapshot`、`#recycle`、`#snapshot`、`$RECYCLE.BIN`、`System Volume Information`、`lost+found`
 - **使用位置**: 文件扫描服务
 - **示例**:
   ```yaml

@@ -1377,7 +1377,7 @@ return new WindowIcon(ms);
 
 询问框用 `ShowInAsync` 打开。FluentAvalonia 不会在所在的窗口关闭时结束等待，直接用 `ShowAsync` 会让退出流程一直等下去，之后再也退不出。
 
-系统注销或关机、进程被强制终止和后台识别任务不在此等待范围内。
+系统注销、关机或者 macOS 从菜单退出时，没有写入在进行就直接退出，只把刚改过、还没写盘的界面偏好写完。进程被强制终止和后台识别任务不在此等待范围内。
 
 ### 媒体源页（SourcesPage，Phase 3）
 
@@ -1408,12 +1408,12 @@ return new WindowIcon(ms);
 
 **实现要点**：
 
-- 配置目录来自 `Config.Source.WatchFolders`，实时状态来自 `MonitorService.GetStatus`。状态包含等待启动、监控中、正在重连并补扫、读不到等它恢复、已停止、读不到。文件夹读不读得到由 `StorageProbe` 在后台限时检查，每一行各自更新，断开的那一个不拖住别的。恢复期间保留统计，首页仅计入当前处于正常监听的目录。详见[监控恢复](../architecture/task-management-system.md#文件监控中断与恢复)。
+- 配置目录来自 `Config.Source.WatchFolders`，实时状态来自 `MonitorService.GetStatus`。状态包含等待启动、监控中、正在重连并补扫、读不到等它恢复、现在不能监听（写明系统给出的原因）、已停止、读不到。文件夹读不读得到由 `StorageProbe` 在后台限时检查，每一行各自更新，断开的那一个不拖住别的。恢复期间保留统计，首页仅计入当前处于正常监听的目录。详见[监控恢复](../architecture/task-management-system.md#文件监控中断与恢复)。
 - **5s 轮询**：进入页面起 `DispatcherTimer`，离开 `OnLeaveAsync` 停。状态变化（启动 / 暂停 / 断盘）跟手刷新；配置变化（用户在 Settings 加监视）需手动点"刷新"重读
 - **差量更新**：`Refresh()` 保留现有 `WatchFolderItemViewModel` 实例（按 Path 去重），只增减；防止 ItemsControl 全量重渲闪屏
-- **添加流程**：FolderPicker → 加入 `WatchFolders` → `SaveConfig` → `IdentifyBatchMedia(path, startMonitoringAfterCompletion: true)` —— 与 `DragDropDispatcher.AddToWatchAsync` 一致路径
-- **移除流程**：`NineKgConfirmDialog Destructive` → `MonitorService.StopAsync(path)` → `WatchFolders.RemoveAll` → `SaveConfig`。文案明示"已识别入库的媒体不会被删除"
-- **重新扫描**：`IdentifyBatchMedia(path, options{SkipCache=true}, startMonitoringAfterCompletion: false)` 触发一次性识别，**不影响**当前监视状态——纯补扫。未入库和此前未匹配的来源忽略识别缓存重新查询站点；已入库的作品不查询站点、资料不变，只把丢失的图片缓存按原地址重新下载；待确认的结果保持原样
+- **添加流程**：FolderPicker → 加入 `WatchFolders` → `SaveConfig` → `IdentifyBatchMedia(path)`，先开始监控再扫描 —— 与 `DragDropDispatcher.AddToWatchAsync` 一致路径。文件夹这时读不到也会加入，恢复后自动开始监控并扫描
+- **移除流程**：`NineKgConfirmDialog Destructive` → 移出 `WatchFolders` → `MonitorService.StopAsync(path)` → `SaveConfig`。先移出列表，还在等存储答复的监控就不会再开始。文案明示"已识别入库的媒体不会被删除"
+- **重新扫描**：`IdentifyBatchMedia(path, options{SkipCache=true}, startMonitoring: false)` 触发一次性识别，**不影响**当前监视状态——纯补扫。未入库和此前未匹配的来源忽略识别缓存重新查询站点；已入库的作品不查询站点、资料不变，只把丢失的图片缓存按原地址重新下载；待确认的结果保持原样
 - **拖拽快捷方式 InfoBar**：明示"拖拽到主窗任意位置即可加入监视"，避免用户找不到拖入位置（拖到 SourcesPage 内也可，因为 MainWindow 全局接受）
 
 **与 BackgroundTasksPage 的分工**：

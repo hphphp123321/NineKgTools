@@ -131,25 +131,27 @@ sequenceDiagram
     B->>B: 派发已结束且全部 ID 均有结果，汇总一次
 ```
 
-子任务可在派发结束前完成。[BatchState](../../NineKgTools.Core/Core/Services/Tasks/BatchState.cs) 在同一把锁内按子任务 ID 去重、更新计数并判断是否可以汇总。已结束的批次拒绝迟到的更新。合法空目录直接结算，按请求启动监控。目录无法枚举时记录失败。
+子任务可在派发结束前完成。[BatchState](../../NineKgTools.Core/Core/Services/Tasks/BatchState.cs) 在同一把锁内按子任务 ID 去重、更新计数并判断是否可以汇总。已结束的批次拒绝迟到的更新。合法空目录直接结算。目录无法枚举时记录失败。
 
-单次尝试中的 `CompleteAsync` 和 `FailAsync` 不发布终态。执行器在保存结束、确认无需重试后统一更新进度、观察者和历史。批次统计中 `ProcessedItems` 表示成功数，`FailedItems` 表示失败数，`CancelledItems` 表示取消数。任意最终失败都会使整批失败。无失败但有取消时整批取消。用户取消整个批次后跳过启动监控的回调，已提交数据保留。
+单次尝试中的 `CompleteAsync` 和 `FailAsync` 不发布终态。执行器在保存结束、确认无需重试后统一更新进度、观察者和历史。批次统计中 `ProcessedItems` 表示成功数，`FailedItems` 表示失败数，`CancelledItems` 表示取消数。任意最终失败都会使整批失败。无失败但有取消时整批取消。用户取消整个批次后，已提交的数据保留。监控在扫描之前就已经开始，不受批次的结果影响。
 
 ## 文件监控中断与恢复
 
-[MonitorService](../../NineKgTools.Core/Core/Services/Files/MonitorService.cs) 通过 `TryStart` 注册目录，按规范化路径去重。暂时读不到的目录也可以注册（`isReady: false`），例如开机时还没有接上的 NAS，恢复后再建立监听并补扫，任务从头到尾是同一个。`GetStatus` 查询单个目录，`GetStatuses` 返回所有注册项的不可变快照。未注册时返回空值。`IsRecovering` 为真时仍保留任务编号、起始时间和计数，Web 与桌面端将其显示为“正在重连并补扫”，桌面端在文件夹还读不到时写明等它恢复。读得到但建立监听失败时（例如没有权限）注册不成功，需要处理后重新启动监控。
+监控和扫描互不依赖。添加监视文件夹和启动程序时，先开始监控，等到已经在监听再提交扫描，这样中间放进来的文件不会漏掉。刚加进监视列表的文件夹，扫描不收的第一层文件夹也由监控等它写完之后识别，和平时放进来的一样：媒体文件可能都在下一层，或者正在往里拷。启动时接着监视的不收，那些多半是按年份、社团整理的架子。扫描没有找到作品、失败、被取消，或者存储没有答复而没能开始，都照样监视。用户移除监视文件夹时先移出列表再停止，还没有开始的监控看到它不在列表里就不再开始。
+
+[MonitorService](../../NineKgTools.Core/Core/Services/Files/MonitorService.cs) 通过 `StartAsync` 注册目录，按规范化路径去重。锁里只登记，建立监听要访问磁盘，在锁外限时进行，断开的存储不会挡住别的目录启动、停止和程序退出。超时之后才返回的监听器马上释放。暂时读不到的目录也可以注册（`isReady: false`），例如开机时还没有接上的 NAS，恢复后再建立监听并补扫，任务从头到尾是同一个。`GetStatus` 查询单个目录，`GetStatuses` 返回所有注册项的不可变快照。未注册时返回空值。`IsRecovering` 为真时仍保留任务编号、起始时间和计数，Web 与桌面端将其显示为“正在重连并补扫”，桌面端在文件夹还读不到时写明等它恢复。读得到、建立监听时却失败的，例如系统的监听数量到了上限，同样不断重试，原因记在 `Problem` 里，两端都显示出来。
 
 每个 [FolderMonitor](../../NineKgTools.Core/Core/Services/Files/FolderMonitor.cs) 管理一个目录。系统报告错误时立即通知恢复任务，同一次订阅的多个错误只触发一次恢复。每 5 秒检查目录是否仍可用、系统监听是否已停止、路径是否换了目标，检查[有时限](media-identification-flow.md#限时访问存储)，没有答复按不可用处理。正常检查不遍历目录。Linux 通过 `statx` 比较设备、inode 和可用的挂载 ID，缺少该调用时只能检查路径可用性和监听器状态。其他平台比较目录创建时间。
 
-恢复时按 1、2、4、8、16、30 秒退避，之后每 30 秒重试。先建立新订阅，再分批查询已有来源，只有还没有结论的路径会进入稳定性检查，包括上次因为存储断开没能识别的。手动补扫和恢复补扫串行执行。枚举或查询失败会再次安排恢复。删除、断开和空目录均不触发自动删库。
+恢复时按 1、2、4、8、16、30 秒退避，之后每 30 秒重试。先建立新订阅，再分批查询已有来源，只有还没有结论的路径会进入稳定性检查，包括上次因为存储断开没能识别的。断开期间放进来的和平时放进来的一样处理，早就在那里的和扫描用同样的规则，没有直接放着媒体文件的文件夹不当作作品。两者靠和上次列出来的第一层比较来区分。换成了另一个文件夹的分不出来，例如上次是没有接上存储的空挂载点，都算早就在那里。已经在排队的不再提交，还没有结论的改名先处理完。手动补扫和恢复补扫串行执行。枚举或查询失败会再次安排恢复。删除、断开和空目录均不触发自动删库。
 
-启动时的扫描、用户让它做的扫描因为存储断开没能进行时，由 `ScanWhenReady` 记下来，文件夹读得到之后先补上这次扫描。它和原来的扫描规则相同，上次没能识别、扫描又不会收的来源也再试一次。补上之后不再逐个补交新路径。
+启动时的扫描、用户让它做的扫描因为存储断开没能进行时，由 `ScanWhenReady` 记下来，文件夹读得到之后先补上这次扫描。它和原来的扫描规则相同，上次没能识别、扫描又不会收的来源也再试一次。补上之后不再逐个补交新路径。扫描进行过、但什么都没有找到的（`afterRecovery: true`），等文件夹断开再恢复之后才补，这样空的挂载点接上存储之后还会按完整的规则扫描一遍。
 
 监控的回调访问磁盘同样经过 `StorageProbe`。等文件写完时同时检查的最多 8 个，存储断开时不会占满后台线程，其他页面和退出程序不受影响。
 
 `StopAsync` 停止指定目录的监控，取消重试并等待已登记的回调结束。回调卡在没有答复的存储上时最多等 10 秒，不让停止监控和退出程序跟着卡住。按任务编号取消时直接停止匹配的实例，旧任务无法借同一路径停止新注册。已经交给后台队列的识别任务继续按队列规则执行。
 
-监控目录内的改名由 `OnFileRenamedAsync` 作为一个事件处理，库记录跟随到新路径，详见[来源改名与移动](media-identification-flow.md#来源改名与移动)。
+监控目录内的改名由 `OnFileRenamedAsync` 作为一个事件处理，库记录跟随到新路径。接连几次改名、处理之前存储断开，也能跟到对的位置，详见[来源改名与移动](media-identification-flow.md#来源改名与移动)。
 
 ## 进度报告系统
 
@@ -218,8 +220,7 @@ tasks:
 在已有 `IServiceScopeFactory`、`UnifiedTaskService` 和 `TaskMetadataStore` 的调用方中，可以这样提交批次并等待最终结果。普通页面提交后即可按业务 ID 显示进度，只有需要等待结果才能退出的调用方才需要等待。
 
 ```csharp
-var batch = new BatchSourceIdentificationTask(scopeFactory, folderPath,
-    startMonitoringAfterCompletion: false);
+var batch = new BatchSourceIdentificationTask(scopeFactory, folderPath);
 var jobId = await taskService.SubmitParentTaskAsync(batch, cancellationToken);
 await metadata.WaitForCompletionAsync(batch.TaskId, TimeSpan.FromMinutes(15));
 var status = progressService.GetProgress(batch.TaskId)?.Status;
