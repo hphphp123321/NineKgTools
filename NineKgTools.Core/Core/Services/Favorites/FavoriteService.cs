@@ -1,6 +1,7 @@
 ﻿using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services.Media;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
 
@@ -202,12 +203,8 @@ public class FavoriteService(MediaDbContext dbContext)
     {
         try
         {
-            var dbFavorite = await dbContext.Favorites.FindAsync(favorite.Id);
-            if (dbFavorite == null)
-            {
-                Log.Warning("收藏夹 {FavoriteId} 不存在，无法更新", favorite.Id);
-                return;
-            }
+            var dbFavorite = await dbContext.Favorites.FindAsync(favorite.Id)
+                ?? throw new MediaConflictException("这个收藏夹已经被删除，没有保存。");
 
             // 检查是否为默认收藏夹
             if (favorite.Id == StaticFavorites.DefaultFavoriteId)

@@ -146,6 +146,14 @@ public sealed class PageReuseTests : WebTest
             page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "关联作品已更新"));
             await using var after = await DbAsync();
             Assert.Equal(before, await WorksOfAsync(after, id));
+
+            // 选择作品期间另一个窗口把它删除了，不能说成功，也不能让整个页面出错。
+            await page.InvokeAsync(() => open.Find("button").Click());
+            Dialogs.WaitForAssertion(() => Assert.Contains(Dialogs.FindAll(".mud-dialog button"), b => b.TextContent.Trim().StartsWith("确定（")));
+            await Services.GetRequiredService<ScopedOperation<CreatorService>>().RunAsync(s => kind == "人物" ? s.DeleteCreatorAsync(id) : s.DeleteCircleAsync(id));
+            await Dialogs.InvokeAsync(() => Dialogs.FindAll(".mud-dialog button").Single(b => b.TextContent.Trim().StartsWith("确定（")).Click());
+            page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Severity == Severity.Error && s.Message.Contains("已经被删除")));
+            Assert.Single(Toasts.ShownSnackbars, s => s.Message == "关联作品已更新");
         }
     }
 }

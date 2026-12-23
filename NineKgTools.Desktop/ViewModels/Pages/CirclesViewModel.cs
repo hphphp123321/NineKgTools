@@ -443,7 +443,7 @@ public partial class CirclesViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "CircleDetail 保存失败：Id={Id}", SelectedCircle?.Id);
-            DetailSaveError = "保存失败，请稍后重试。";
+            DetailSaveError = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
         }
         finally
         {

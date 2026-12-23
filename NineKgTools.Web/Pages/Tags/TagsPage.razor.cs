@@ -201,8 +201,22 @@ public partial class TagsPage : ComponentBase
         if (result is not { Canceled: false, Data: TopTag topTag })
             return;
 
-        await TagService.RunAsync(service => service.AddTopTagAsync(topTag));
-        SnackBar.Add("添加成功", Severity.Success);
+        await SaveAsync(service => service.AddTopTagAsync(topTag), "添加成功");
+    }
+
+    /// <summary>写入之后重新读取列表。没有成功时说明原因，例如它已经在另一个窗口被删除。</summary>
+    private async Task SaveAsync(Func<TagService, Task> save, string done)
+    {
+        try
+        {
+            await TagService.RunAsync(save);
+            SnackBar.Add(done, Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "修改标签分组失败");
+            SnackBar.Add(ex is MediaConflictException ? ex.Message : "没有保存成功，请稍后重试。", Severity.Error);
+        }
         await LoadTopTags();
     }
 
@@ -220,9 +234,7 @@ public partial class TagsPage : ComponentBase
 
         if (!confirmed) return;
 
-        await TagService.RunAsync(service => service.RemoveTopTagAsync(topTag));
-        SnackBar.Add($"删除顶层标签{topTag.Name}成功", Severity.Success);
-        await LoadTopTags();
+        await SaveAsync(service => service.RemoveTopTagAsync(topTag), $"删除顶层标签{topTag.Name}成功");
     }
 
     private async Task EditTopTag(TopTag topTag)
@@ -237,9 +249,7 @@ public partial class TagsPage : ComponentBase
 
         if (result is null or { Canceled: true }) return;
 
-        await TagService.RunAsync(service => service.UpdateTopTagAsync(topTag));
-        SnackBar.Add("编辑成功", Severity.Success);
-        await LoadTopTags();
+        await SaveAsync(service => service.UpdateTopTagAsync(topTag), "编辑成功");
     }
 
     private async Task AddTag(TopTag topTag)
@@ -256,9 +266,7 @@ public partial class TagsPage : ComponentBase
         if (result is not { Canceled: false, Data: Tag tag })
             return;
 
-        await TagService.RunAsync(service => service.AddTagAsync(tag));
-        SnackBar.Add("添加成功", Severity.Success);
-        await LoadTopTags();
+        await SaveAsync(service => service.AddTagAsync(tag), "添加成功");
     }
 
     private async Task RemoveTag(Tag tag)

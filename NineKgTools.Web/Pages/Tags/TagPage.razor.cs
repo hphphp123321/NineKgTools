@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Core.Models.Media;
@@ -110,7 +111,7 @@ public partial class TagPage : ComponentBase
         catch (Exception ex)
         {
             Log.Error(ex, "保存标签 {TagId} 时发生错误", _tag.Id);
-            Snackbar.Add("保存标签失败", Severity.Error);
+            Snackbar.Add(ex is MediaConflictException ? ex.Message : "保存标签失败", Severity.Error);
         }
         finally
         {

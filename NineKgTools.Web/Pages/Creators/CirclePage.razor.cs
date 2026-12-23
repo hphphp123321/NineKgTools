@@ -185,7 +185,7 @@ public partial class CirclePage : ComponentBase
         catch (Exception ex)
         {
             Log.Error(ex, "保存社团资料失败，编号 {Id}", Id);
-            Snackbar.Add("保存失败，请稍后重试。", Severity.Error);
+            Snackbar.Add(ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。", Severity.Error);
         }
         finally
         {
@@ -213,15 +213,23 @@ public partial class CirclePage : ComponentBase
 
         if (id == _shownId && !result.Canceled && result.Data is List<MediaBase> selectedMedias)
         {
-            // 只提交这次加入和移除的。打开页面之后新入库的作品不在名单里，不能跟着去掉。
-            var after = selectedMedias.Select(m => m.Id).ToArray();
-            await CreatorService.RunAsync(service => service.UpdateCircleMediasAsync(id, [.. after.Except(before)], [.. before.Except(after)]));
-            var medias = await CreatorService.RunAsync(service => service.GetCircleMediasAsync(id));
-            if (id != _shownId) return;
-            _associatedMedias = medias;
-            Snackbar.Add("关联作品已更新", Severity.Success);
-            if (_mediaShownView != null)
-                await _mediaShownView.Refresh();
+            try
+            {
+                // 只提交这次加入和移除的。打开页面之后新入库的作品不在名单里，不能跟着去掉。
+                var after = selectedMedias.Select(m => m.Id).ToArray();
+                await CreatorService.RunAsync(service => service.UpdateCircleMediasAsync(id, [.. after.Except(before)], [.. before.Except(after)]));
+                var medias = await CreatorService.RunAsync(service => service.GetCircleMediasAsync(id));
+                if (id != _shownId) return;
+                _associatedMedias = medias;
+                Snackbar.Add("关联作品已更新", Severity.Success);
+                if (_mediaShownView != null)
+                    await _mediaShownView.Refresh();
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "更新社团的关联作品失败，编号 {Id}", id);
+                Snackbar.Add(ex is MediaConflictException ? ex.Message : "关联作品没有更新成功，请稍后重试。", Severity.Error);
+            }
         }
     }
 

@@ -70,14 +70,12 @@ public class CreatorService
             .FirstOrDefaultAsync(c => c.Id == circleId);
     }
 
+    // 另一个窗口可能已经把它删除或合并。不能当作保存成功，用户填写的内容还要留着。
+    private const string CircleGone = "这个社团已经被删除，没有保存。", CreatorGone = "这个创作者已经被删除或合并，没有保存。";
+
     public async Task FindAndUpdateCircleAsync(Circle circle)
     {
-        var dbCircle = await _dbContext.Circles.FindAsync(circle.Id);
-        if (dbCircle == null)
-        {
-            return;
-        }
-
+        var dbCircle = await _dbContext.Circles.FindAsync(circle.Id) ?? throw new MediaConflictException(CircleGone);
         circle.Avatar = await _imageService.ResolveSharedAsync(circle.Avatar);
         dbCircle.Update(circle);
         await SaveChangesAsync();
@@ -169,12 +167,7 @@ public class CreatorService
     /// <param name="creator">要更新的Creator信息</param>
     public async Task FindAndUpdateCreatorAsync(Creator creator)
     {
-        var dbCreator = await _dbContext.Creators.FindAsync(creator.Id);
-        if (dbCreator == null)
-        {
-            return;
-        }
-
+        var dbCreator = await _dbContext.Creators.FindAsync(creator.Id) ?? throw new MediaConflictException(CreatorGone);
         creator.Avatar = await _imageService.ResolveSharedAsync(creator.Avatar);
         dbCreator.Update(creator);
         await SaveChangesAsync();
@@ -278,7 +271,7 @@ public class CreatorService
             .Include(c => c.Medias)
             .FirstOrDefaultAsync(c => c.Id == creatorId);
 
-        if (creator == null) return;
+        if (creator == null) throw new MediaConflictException(CreatorGone);
 
         var added = await _dbContext.Medias.Where(m => add.Contains(m.Id)).ToListAsync();
         creator.Medias.AddRange(added.Except(creator.Medias));
@@ -539,7 +532,7 @@ public class CreatorService
             .Include(c => c.Medias)
             .FirstOrDefaultAsync(c => c.Id == circleId);
 
-        if (circle == null) return;
+        if (circle == null) throw new MediaConflictException(CircleGone);
 
         var added = await _dbContext.Medias.Where(m => add.Contains(m.Id)).ToListAsync();
         circle.Medias.AddRange(added.Except(circle.Medias));

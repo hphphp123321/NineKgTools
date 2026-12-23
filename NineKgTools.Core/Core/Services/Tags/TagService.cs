@@ -3,6 +3,7 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Tags;
 using Microsoft.EntityFrameworkCore;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Vectors;
 using Serilog;
 
@@ -85,13 +86,8 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
     /// </summary>
     public async Task UpdateTopTagAsync(TopTag topTag)
     {
-        var dbTopTag = await context.TopTags.FindAsync(topTag.Id);
-        if (dbTopTag == null)
-        {
-            Log.Warning("更新顶层标签失败，未找到对应标签：{TopTagName}", topTag.Name);
-            return;
-        }
-
+        var dbTopTag = await context.TopTags.FindAsync(topTag.Id)
+            ?? throw new MediaConflictException("这个分组已经被删除，没有保存。");
         dbTopTag.Name = topTag.Name;
 
         await context.SaveChangesAsync();
@@ -106,13 +102,8 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
     public async Task<Tag> AddTagAsync(Tag tag)
     {
         // 找到对应的数据库顶层标签
-        var dbTopTag = await context.TopTags.FindAsync(tag.TopTag.Id);
-        if (dbTopTag == null)
-        {
-            Log.Warning("添加标签失败，未找到对应的顶层标签：{TopTagName}", tag.TopTag.Name);
-            return tag;
-        }
-
+        var dbTopTag = await context.TopTags.FindAsync(tag.TopTag.Id)
+            ?? throw new MediaConflictException($"分组“{tag.TopTag.Name}”已经被删除，没有添加标签。");
         tag.TopTag = dbTopTag;
 
         await context.Tags.AddAsync(tag);
@@ -146,15 +137,10 @@ public sealed class TagService(MediaDbContext context, TagMatchingService matchi
     /// <param name="written">写进数据库后调用。之后还要更新搜索索引，可能要等网络。</param>
     public async Task UpdateTagAsync(Tag tag, Action? written = null)
     {
-        var dbTag = await context.Tags.FindAsync(tag.Id);
-        if (dbTag == null)
-        {
-            Log.Warning("更新标签失败，未找到对应标签：{TagName}", tag.Name);
-            return;
-        }
-
+        var dbTag = await context.Tags.FindAsync(tag.Id)
+            ?? throw new MediaConflictException("这个标签已经被删除，没有保存。");
         var parent = await context.TopTags.FindAsync(tag.TopTag.Id)
-            ?? throw new InvalidOperationException("顶层标签已被删除，请刷新后重试。");
+            ?? throw new MediaConflictException("标签所在的分组已经被删除，没有保存。");
         dbTag.Name = tag.Name;
         dbTag.Description = tag.Description;
         dbTag.TopTag = parent;

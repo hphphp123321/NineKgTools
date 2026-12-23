@@ -463,7 +463,7 @@ public partial class CreatorsViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "CreatorDetail 保存失败：Id={Id}", SelectedCreator?.Id);
-            DetailSaveError = "保存失败，请稍后重试。";
+            DetailSaveError = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
         }
         finally
         {

@@ -10,6 +10,7 @@ using NineKgTools.Auth;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Search;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Services.Tags;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Auth;
 using NineKgTools.Core.Models.Search;
@@ -455,6 +456,30 @@ public class UnsavedChangesTests : WebTest
         await BrowserPromptAsync(false);
         Assert.True(await editor.IsStored());
         await LeavesQuietlyAsync();
+    }
+
+    /// <summary>编辑期间另一个窗口把它删除了，这次保存没有写到任何地方。</summary>
+    [Theory]
+    [InlineData("标签", "这个标签已经被删除，没有保存。")]
+    [InlineData("人物", "这个创作者已经被删除或合并，没有保存。")]
+    [InlineData("社团", "这个社团已经被删除，没有保存。")]
+    public async Task RecordDeletedMeanwhile_IsNotReportedAsSaved(string kind, string reason)
+    {
+        var editor = await OpenAsync(kind);
+        await editor.Change();
+        await using (var db = await Services.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync())
+        {
+            var people = Services.GetRequiredService<ScopedOperation<CreatorService>>();
+            if (kind == "标签") await Services.GetRequiredService<ScopedOperation<TagService>>().RunAsync(async s => await s.RemoveTagAsync(await db.Tags.FirstAsync()));
+            else if (kind == "人物") await people.RunAsync(async s => await s.DeleteCreatorAsync(await db.Creators.Select(c => c.Id).FirstAsync()));
+            else await people.RunAsync(async s => await s.DeleteCircleAsync(await db.Circles.Select(c => c.Id).FirstAsync()));
+        }
+        await editor.Page.ClickAsync("button", editor.Button);
+        await EventuallyAsync(() => Toasts.ShownSnackbars.Any());
+        Assert.Equal([(reason, Severity.Error)], Toasts.ShownSnackbars.Select(s => (s.Message, s.Severity)));
+        Assert.Contains("新的内容", editor.Page.Markup); // 填写的还在，可以复制出来
+        await BrowserPromptAsync(true);
+        await AsksAsync();
     }
 
     [Theory]

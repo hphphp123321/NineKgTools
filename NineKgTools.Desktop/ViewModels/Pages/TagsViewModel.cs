@@ -396,6 +396,8 @@ public partial class TagsViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "重命名顶级标签失败：{Id}", item.Id);
+            await FailureDialog.ShowAsync("分组没有重命名", ex);
+            await LoadTopTagsAsync();
         }
     }
 
@@ -464,6 +466,7 @@ public partial class TagsViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "新建子标签失败：{Name}", result.Name);
+            await FailureDialog.ShowAsync("标签没有添加", ex);
         }
     }
 
@@ -499,6 +502,8 @@ public partial class TagsViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "编辑子标签失败：{Id}", item.Id);
+            await FailureDialog.ShowAsync("标签没有保存", ex);
+            if (SelectedTopTag is not null) await SelectTopTagAsync(SelectedTopTag);
         }
     }
 

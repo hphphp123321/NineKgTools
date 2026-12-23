@@ -125,6 +125,46 @@ public partial class DesktopLifetimeTests
         });
 
     [Theory]
+    [InlineData("创作者", "这个创作者已经被删除或合并，没有保存。")]
+    [InlineData("社团", "这个社团已经被删除，没有保存。")]
+    public Task CreatorOrCircleDeletedMeanwhile_KeepsTheDraft(string kind, string reason) =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            int id;
+            await using (var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct))
+                id = kind == "社团" ? await db.Circles.Select(c => c.Id).FirstAsync(ct) : await db.Creators.Select(c => c.Id).FirstAsync(ct);
+            Task DeleteAsync() => root.GetRequiredService<ScopedOperation<CreatorService>>()
+                .RunAsync(s => kind == "社团" ? s.DeleteCircleAsync(id) : s.DeleteCreatorAsync(id));
+            const string text = "写了很久的介绍";
+            if (kind == "社团")
+            {
+                var page = root.GetRequiredService<CirclesViewModel>();
+                page.RequestOpenDetail(id);
+                await page.OnEnterAsync();
+                await WaitUntilAsync(() => page.ShowDetail && !page.DetailLoading, ct);
+                page.EnterDetailEditCommand.Execute(null);
+                page.EditingDescription = text;
+                await DeleteAsync();
+                await page.SaveDetailCommand.ExecuteAsync(null);
+                Assert.Equal((reason, true, text), (page.DetailSaveError, page.IsDetailEditMode, page.EditingDescription));
+                Assert.NotNull(page.UnsavedChanges);
+            }
+            else
+            {
+                var page = root.GetRequiredService<CreatorsViewModel>();
+                page.RequestOpenDetail(id);
+                await page.OnEnterAsync();
+                await WaitUntilAsync(() => page.ShowDetail && !page.DetailLoading, ct);
+                page.EnterDetailEditCommand.Execute(null);
+                page.EditingDescription = text;
+                await DeleteAsync();
+                await page.SaveDetailCommand.ExecuteAsync(null);
+                Assert.Equal((reason, true, text), (page.DetailSaveError, page.IsDetailEditMode, page.EditingDescription));
+                Assert.NotNull(page.UnsavedChanges);
+            }
+        });
+
+    [Theory]
     [InlineData(true)] // 停在提交之前，换作品要等
     [InlineData(false)] // 停在更新搜索索引，已经写好了，可以先换
     public Task FavoritesStillBeingWritten_AreNotMixedIntoTheNextWork(bool beforeCommit)
