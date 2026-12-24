@@ -274,7 +274,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
                 var third = await FindThirdAsync(other, other.FileKey);
                 if (third.State == Home.Swapped || third.State == Home.Replaced && resident != Resident.LikeIts) return Home.Passed;
             }
-            return resident == Resident.LikeIts ? Home.Kept : resident == Resident.LikeMine || there == Match.Like ? Home.Swapped : home;
+            return resident == Resident.LikeIts ? Home.Kept : resident == Resident.LikeMine || there is Match.Like or Match.Part ? Home.Swapped : home;
         }
 
         // 没有记过是哪些文件的，从一共多大看得出来
@@ -460,7 +460,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
 
             // 没有记过的，大小不一样也可能是它改过，只有刚改了名、又认得出标识的才算
             bool IsLikeSibling(Known other) => other.FileKey == null ? Compare(other, here) == Match.Exact || other.Size == 0 && place != source.FullPath && !isEdited
-                : Compare(other, here) != Match.None && (source.FileKey == null || SeenFile.IsNearer(other.FileKey, source.FileKey, here));
+                : Compare(other, here) is var its && its != Match.None && (source.FileKey == null || its == Match.Part && mine == Match.None || SeenFile.IsNearer(other.FileKey, source.FileKey, here));
 
             // 里面登记的位置不一样，例如两张专辑各登记了一首，不是同一首
             bool IsLikeInside(Known other, string at) => other.IsFolder ? stamps.Count > 0 && !Paths.Equals(at, now) && Directory.Exists(at) && Compare(other, new(at, isFolder: true)) != Match.None
@@ -486,8 +486,8 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
             if (source.FileKey == null || other.FileKey == null) // 只知道一共多大的，两边都要一点不差才算
                 (its, mine) = (its < Match.Exact ? Match.None : its, mine < Match.Exact ? Match.None : mine);
             var isExchanged = its == Match.None ? other is { FileKey: null, Size: 0 } && mine == Match.Same
-                : mine != Match.None && (its >= Match.Mostly || mine >= Match.Mostly) && !await IsAtHomeAsync(other, source, there, mine, ct);
-            if (isExchanged && (mine != Match.Mostly || !await IsThirdAsync(other, there))) return new(other, Place: there);
+                : mine != Match.None && (its >= Match.Mostly || mine >= Match.Mostly || (its, mine) == (Match.Part, Match.Part)) && !await IsAtHomeAsync(other, source, there, mine, ct);
+            if (isExchanged && (mine is not (Match.Part or Match.Mostly) || !await IsThirdAsync(other, there))) return new(other, Place: there);
         }
         return null;
 
@@ -509,7 +509,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     private async Task<bool> IsAtHomeAsync(Known other, Known source, string there, Match mine, CancellationToken ct) => await MatchAsync(other, other.FullPath, ct) switch
     {
         Match.Same => true,
-        Match.Mostly or Match.Exact => !Paths.Equals(there, other.FullPath) || !(await storage.ListAsync(there, () => SeenFile.IsMoreAlike(source.FileKey, other.FileKey, new(there, source.IsFolder)), ct)).Value,
+        Match.Part or Match.Mostly or Match.Exact => !Paths.Equals(there, other.FullPath) || !(await storage.ListAsync(there, () => SeenFile.IsMoreAlike(source.FileKey, other.FileKey, new(there, source.IsFolder)), ct)).Value,
         Match.Like => mine < Match.Mostly && Paths.Equals(there, other.FullPath) && !(await storage.ListAsync(there, () => SeenFile.IsNearer(source.FileKey, other.FileKey, new(there, source.IsFolder)), ct)).Value, // 它自己也改过
         _ => false
     };
@@ -527,7 +527,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         if (!(source.IsFolder ? Directory.Exists(path) : File.Exists(path))) return Match.None;
         if (IsSameAt(source.FileKey, path)) return Match.Same;
         var match = Compare(source, new PresentFiles(path, source.IsFolder));
-        return match >= Match.Mostly && SeenFile.ReadLargest(source.FileKey) is var (name, largest) && Compare(largest, FileMark.Read(Path.Combine(path, name), storage.Inspect)) == Likeness.Copy ? Match.None : match;
+        return match >= Match.Part && SeenFile.ReadLargest(source.FileKey) is var (name, largest) && Compare(largest, FileMark.Read(Path.Combine(path, name), storage.Inspect)) == Likeness.Copy ? Match.None : match;
     }
 
     /// <summary>从标识看得出这里的就是登记的那一个，之后改过也算。标识说不准的，内容也要没有变。在限时的读取里调用。</summary>

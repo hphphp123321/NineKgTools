@@ -51,6 +51,8 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
         if (change == "old record") await ForgetRecordAsync(i + 1);
         else if (change == "retagged") foreach (var file in kind == "file" ? [unit] : Directory.GetFiles(unit)) Retag(file);
         else if (change == "updated") foreach (var file in new[] { "game.data", "Game.exe" }) Retag(Path.Combine(unit, file)); // 运行库没有变
+        else if (change == "grown") foreach (var number in new[] { 4, 5, 6, 7 }) Put(Path.Combine(unit, $"0{number}.mp3"), 5000 * (i + 1) + 100 * number); // 只有开头几集时就入库了，之后每周加一集
+        else if (change == "shrunk") foreach (var number in new[] { 1, 3 }) File.Delete(Path.Combine(unit, $"0{number}.mp3")); // 听完的删了
         MakeOld();
     }
 
@@ -60,9 +62,9 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
 
     public static IEnumerable<object[]> Swaps() =>
         from kind in new[] { "file", "folder", "song" }
-        from changed in new[] { "", "none", "creation time", "number", "reused name", "reused place" }
-        where changed != "number" || !IsMac // macOS 上编号变了的当作拷出来的另一份，访达拷出来的会保留创建时间
-        from change in new[] { "nothing", "retagged", "old record" }
+        from changed in Mounts
+        from change in new[] { "nothing", "retagged", "old record", "grown", "shrunk" }
+        where kind == "folder" || change is not ("grown" or "shrunk")
         select new object[] { kind, changed, change };
 
     /// <param name="changed">重新挂载之后标识里什么变了，见 <see cref="RenameFixture.Mount"/>。</param>
@@ -82,13 +84,32 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
             Assert.Equal((null, new Occupant("乙").Describe()), await CheckEntryAsync(1));
             // 甲改过的，乙的位置上的和甲登记的不一样了，但是大小差不多，乙的那些又在甲的位置上。文件夹的标识没有变的，里面改过也认得出来。
             // 升级之前入库的甲没有记过是哪些文件，但是知道一共多大
-            var isKnown = change == "nothing" || (kind, changed, change) == ("folder", "", "retagged") && FileIdentity.IsProof(FileIdentity.Read(Folder));
+            var isKnown = change == "nothing" || (kind, changed) == ("folder", "") && change != "old record" && FileIdentity.IsProof(FileIdentity.Read(Folder));
             Assert.Equal(isKnown ? new Occupant("甲") : new Occupant("甲", Place: SourceOf(kind, "甲")), await Use<SourceService>().RunAsync(s => s.FindOccupantAsync(2)));
 
             await RenameAsync(isQuick, (one, away), (other, one), (away, other));
             Assert.Equal(RowsOf(kind, "甲", "乙"), await RowsAsync());
             Assert.Equal((null, null), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
         }
+    }
+
+    /// <summary>两部都是只有第一集时就入库了，之后各自加了很多集，现在比登记的大得多。</summary>
+    [Theory]
+    [InlineData("none")]
+    [InlineData("creation time")]
+    public async Task SeriesThatBothGrew_AreExplainedAndCanBeRenamedBack(string changed)
+    {
+        Mount(changed);
+        await ImportAsync("folder", 3);
+        foreach (var i in new[] { 0, 1 }) await ChangeAsync("grown", "folder", i);
+        Assert.Equal((null, null), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
+        Mount(changed, again: true);
+        Swap(At("甲"), At("乙"));
+        MakeOld();
+        Assert.Equal(("乙", "甲"), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
+        await RenameAsync(isQuick: false, (At("乙"), At("临时")), (At("甲"), At("乙")), (At("临时"), At("甲")));
+        Assert.Equal(RowsOf("folder", "甲", "乙", "丙"), await RowsAsync());
+        Assert.Equal((null, null), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
     }
 
     /// <summary>三部差不多大的轮换过名字，内容都没有变。大小只差一点的不都是自己改过的，也可能是另一部的。</summary>

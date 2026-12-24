@@ -129,10 +129,15 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         var (itsOnly, mineOnly) = (Except(other.Files, expected), Except(expected, other.Files));
         var (now, then) = (here.Of(other.Category), home.Of(other.Category));
         if (GetKept(itsOnly, then) is > 0 and var stayed && (stayed * 2 >= SizeOf(itsOnly) || stayed >= GetKept(itsOnly, now))) return Resident.Its;
-        if (own != null && IsMostlyIn(mineOnly, home.Of(own.Category), than: GetKept(mineOnly, here.Of(own.Category)))) return Resident.Mine;
+        var shared = Except(other.Files, itsOnly);
+        if (own != null)
+        {
+            var (there, elsewhere) = (home.Of(own.Category), GetKept(mineOnly, here.Of(own.Category)));
+            // 大部分都在那里，或者那里剩下的全是它的
+            if (IsMostlyIn(mineOnly, there, than: elsewhere) || GetKept(mineOnly, there) is var kept && kept > elsewhere && kept == SizeOf(Except(there, shared))) return Resident.Mine;
+        }
 
         // 都对不上的，是登记之后改过，或者换成了别的。改过标签、更新过一版的，名字还是那些，大小只差一点
-        var shared = Except(other.Files, itsOnly);
         var (left, original) = (Except(then, shared), Except(now, shared));
         var size = SizeOf(left);
         var isLikeIts = then.Count > 0 && SizeOf(left.Where(file => original.Any(one => SourceDiscovery.PathComparer.Equals(one.Path, file.Path) && IsClose(one.Stamp.Size, file.Stamp.Size)))) * 2 >= size;
@@ -148,7 +153,8 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>一个位置上现在的，和看到的是不是同一份。只看大小和修改时间。</summary>
     public static Match Compare(string? seen, PresentFiles now) => Parse(seen) is not { } before ? Match.None
         : before.IsSameAs(now.Of(before.Category)) ? HasAll(seen, now) ? Match.Exact : Match.Mostly
-        : IsLike(before.Files, now.Of(before.Category)) ? Match.Like : Match.None;
+        : before.HasOnlyGrownOrShrunk(now.Of(before.Category)) ? Match.Part
+        : IsLike(before.Files, now.Of(before.Category)) && before.HasLargestOfAboutTheSameSize(now.Of(before.Category)) ? Match.Like : Match.None;
 
     /// <summary>一个位置上现在的，<paramref name="seen"/> 看到的那些比 <paramref name="other"/> 看到的多。</summary>
     public static bool IsMoreAlike(string? seen, string? other, PresentFiles now) => Parse(seen) is { } before && Parse(other) is { } its &&
@@ -199,6 +205,12 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         return kept >= SizeOf(Files) && kept >= SizeOf(now);
     }
 
+    // 改过标签、更新过一版的，名字还是那个。不看名字的话，大小碰巧差不多的别的文件也算进来了
+    private bool HasLargestOfAboutTheSameSize(IReadOnlyList<MainFile> now) => now.Any(file => SourceDiscovery.PathComparer.Equals(file.Path, Name) && IsClose(file.Stamp.Size, Files[0].Size));
+
+    // 登记之后又放进来很多，例如只有第一集时就入库的；或者删掉了一大半，剩下的都是登记过的
+    private bool HasOnlyGrownOrShrunk(IReadOnlyList<MainFile> now) => GetKept(now) is > 0 and var kept && (kept == SizeOf(Files) || kept == SizeOf(now));
+
     private bool HasLargest(string path) => FileStamp.Read(Path.Combine(path, Name)) is { } now && now.Matches(Files[0]);
 
     // 删掉了不要的版本、添了别的版本、重新保存过其中几个，大部分都还在。封面和扫描图不在比较的范围里。
@@ -238,8 +250,11 @@ internal enum Match
     /// <summary>不是。</summary>
     None,
 
-    /// <summary>大小只差一点，可能是登记之后改过标签、更新过一版。</summary>
+    /// <summary>名字没有变，大小只差一点，可能是登记之后改过标签、更新过一版。</summary>
     Like,
+
+    /// <summary>登记过的都在，但是又放进来了很多；或者剩下的都是登记过的，但是删掉了很多。</summary>
+    Part,
 
     /// <summary>最大的和其余的大部分都在。可能是改过其中几个，也可能只是用了同一个引擎。</summary>
     Mostly,
