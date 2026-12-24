@@ -6,8 +6,10 @@ using FluentAvalonia.UI.Controls;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Pages;
 using NineKgTools.Desktop.Views.Pages;
@@ -86,7 +88,10 @@ public partial class DesktopLifetimeTests
     [InlineData("settings")]
     [InlineData("websites")]
     [InlineData("preferences")]
-    public Task SettingChangedRightBeforeExit_IsWritten(string kind) =>
+    [InlineData("settings", true)] // 退出之前正在写别的设置，窗口还开着，又改了这一项
+    [InlineData("websites", true)]
+    [InlineData("preferences", true)]
+    public Task SettingChangedRightBeforeExit_IsWritten(string kind, bool isWriting = false) =>
         RunDesktopAsync(async (root, folder, ct) =>
         {
             var store = root.GetRequiredService<ConfigStore>();
@@ -95,7 +100,22 @@ public partial class DesktopLifetimeTests
             var preferences = root.GetRequiredService<DesktopPreferences>();
             var shutdown = root.GetRequiredService<DesktopShutdown>();
             shutdown.BeforeExit = root.GetRequiredService<AutoSave>().FlushAsync;
-            var (file, expected) = (store.ConfigPath, "retry_count: 9");
+            shutdown.CountSettings = () => preferences.Choices;
+            var (file, expected, atExit) = (store.ConfigPath, "retry_count: 9", "");
+            Task<bool>? exit = null;
+            var writing = new TaskCompletionSource();
+            if (isWriting)
+            {
+                var write = shutdown.BeforeExit;
+                shutdown.BeforeExit = async () =>
+                {
+                    var isWritten = await write();
+                    await writing.Task;
+                    return isWritten;
+                };
+                exit = shutdown.ExitAsync(() => atExit = File.ReadAllText(file));
+                await Task.Delay(100, ct);
+            }
             if (kind == "settings")
             {
                 var page = root.GetRequiredService<SettingsViewModel>();
@@ -111,8 +131,8 @@ public partial class DesktopLifetimeTests
                 preferences.SetUseGlassBackground(true);
                 (file, expected) = (Path.Combine(folder, "desktop-preferences.json"), "\"UseGlassBackground\": true");
             }
-            var atExit = "";
-            Assert.True(await shutdown.ExitAsync(() => atExit = File.ReadAllText(file)).WaitAsync(ct));
+            writing.SetResult();
+            Assert.True(await (exit ?? shutdown.ExitAsync(() => atExit = File.ReadAllText(file))).WaitAsync(ct));
             Assert.Contains(expected, atExit);
         });
 
@@ -280,7 +300,7 @@ public partial class DesktopLifetimeTests
             main.Show();
             var lifetime = Attach(shutdown);
             shutdown.ConfirmExit = () => manager.CanExitAsync(main);
-            shutdown.HasUnsavedWork = () => manager.HasUnsavedWork;
+            shutdown.FindUnsaved = manager.FindUnsaved;
             shutdown.BeforeExit = root.GetRequiredService<AutoSave>().FlushAsync;
             try
             {
@@ -313,6 +333,118 @@ public partial class DesktopLifetimeTests
                 await page.SaveCommand.ExecuteAsync(null);
                 Assert.Equal("改了一半的标题", await TitleAsync(root));
                 Assert.False(lifetime.AskToExit()); // 保存好了，没有什么要问的
+            }
+            finally
+            {
+                manager.CloseAll();
+                main.Close();
+            }
+        });
+
+    /// <summary>已经问过、正在写设置的时候，窗口照常可用，用户又改了作品。</summary>
+    [Theory]
+    [InlineData(true, false)] // 在独立的窗口里改，问的时候什么都没有改过。选择留下
+    [InlineData(true, false, true)]
+    [InlineData(false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true)] // 问的时候已经改过，用户说不要了，之后又接着改
+    [InlineData(false, true)]
+    [InlineData(true, true, true, false)] // 之后没有再改作品，不用又问一遍
+    public Task EditsMadeWhileTheSettingsAreWritten_AreAskedAbout(bool inWindow, bool wasEdited, bool discard = false, bool editsAgain = true) =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var (manager, navigation, shutdown) = (root.GetRequiredService<WindowManager>(), root.GetRequiredService<NavigationService>(), root.GetRequiredService<DesktopShutdown>());
+            var main = new Window { Width = 1140, Height = 780 };
+            main.Show();
+            var (writing, written, settings) = (new TaskCompletionSource(), new TaskCompletionSource(), 0);
+            (shutdown.ConfirmExit, shutdown.FindUnsaved, shutdown.CountSettings) = (() => manager.CanExitAsync(main), manager.FindUnsaved, () => settings);
+            shutdown.BeforeExit = async () =>
+            {
+                writing.TrySetResult();
+                await written.Task.WaitAsync(ct);
+                return true;
+            };
+            try
+            {
+                Window window = main;
+                if (inWindow) window = manager.OpenMediaDetail(1);
+                else await navigation.NavigateToAsync<MediaDetailViewModel>(vm => vm.RequestOpenDetail(1));
+                var page = Assert.IsType<MediaDetailViewModel>(inWindow ? window.DataContext : navigation.CurrentPage);
+                await WaitUntilAsync(() => page.MediaTitle.Length > 0 && !page.IsLoading, ct);
+                async Task<(string, string?)> StoredAsync() => (await root.GetRequiredService<ScopedOperation<MediaService>>().LoadEditAsync(1))!.Draft is var saved ? (saved.Title, saved.SummaryTranslated) : default;
+                var original = await StoredAsync();
+                page.EnterEditCommand.Execute(null);
+                if (wasEdited) page.MediaTitle = "问之前改的标题";
+
+                var exits = 0;
+                var exit = shutdown.ExitAsync(() => exits++);
+                var asking = window.GetVisualDescendants().OfType<FAContentDialog>();
+                async Task AnswerAsync(FAContentDialogResult answer)
+                {
+                    await WaitUntilAsync(() => asking.Any(d => d.IsHitTestVisible), ct);
+                    asking.Single().Hide(answer);
+                    await WaitUntilAsync(() => !asking.Any(), ct);
+                }
+                if (wasEdited) await AnswerAsync(FAContentDialogResult.Primary);
+                await writing.Task.WaitAsync(ct);
+                if (editsAgain) page.EditingSummaryTranslated = "写设置的时候写的译文"; // 标题没有再变，光看标题看不出来
+                else settings++; // 只是又换了一个设置，要再写一次，但不用再问作品
+                written.SetResult();
+                if (editsAgain)
+                {
+                    await WaitUntilAsync(() => asking.Any(), ct);
+                    Assert.Equal(0, exits);
+                    await AnswerAsync(discard ? FAContentDialogResult.Primary : FAContentDialogResult.None);
+                }
+                Assert.Equal(discard, await exit.WaitAsync(TimeSpan.FromSeconds(10), ct));
+                Assert.Equal((discard ? 1 : 0, original), (exits, await StoredAsync()));
+                if (discard) return;
+                Assert.Equal((true, "写设置的时候写的译文"), (page.IsEditMode, page.EditingSummaryTranslated));
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.True(await shutdown.ExitAsync(() => exits++).WaitAsync(ct));
+                Assert.Equal((1, (wasEdited ? "问之前改的标题" : original.Item1, "写设置的时候写的译文")), (exits, await StoredAsync()));
+            }
+            finally
+            {
+                manager.CloseAll();
+                main.Close();
+            }
+        });
+
+    /// <summary>退出前的询问只挡着一个窗口。用户没有理它，去另一个窗口里改了别的作品，回来才说不要了。</summary>
+    [Fact]
+    public Task EditMadeInAnotherWindowWhileAsking_IsAskedAboutToo() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var (manager, shutdown) = (root.GetRequiredService<WindowManager>(), root.GetRequiredService<DesktopShutdown>());
+            var main = new Window { Width = 1140, Height = 780 };
+            main.Show();
+            (shutdown.ConfirmExit, shutdown.FindUnsaved) = (() => manager.CanExitAsync(main), manager.FindUnsaved);
+            try
+            {
+                var (first, second) = (manager.OpenMediaDetail(1), manager.OpenMediaDetail(2));
+                var (one, other) = (Assert.IsType<MediaDetailViewModel>(first.DataContext), Assert.IsType<MediaDetailViewModel>(second.DataContext));
+                foreach (var page in new[] { one, other })
+                {
+                    await WaitUntilAsync(() => page.MediaTitle.Length > 0 && !page.IsLoading, ct);
+                    page.EnterEditCommand.Execute(null);
+                }
+                one.MediaTitle = "第一部";
+                var exits = 0;
+                var exit = shutdown.ExitAsync(() => exits++);
+                var asking = first.GetVisualDescendants().OfType<FAContentDialog>();
+                await WaitUntilAsync(() => asking.Any(d => d.IsHitTestVisible), ct);
+                Assert.Contains(TextsIn(asking.Single()), text => text.Contains("“第一部”的修改"));
+                other.MediaTitle = "第二部";
+                asking.Single().Hide(FAContentDialogResult.Primary);
+                await WaitUntilAsync(() => asking.Any(d => TextsIn(d).Any(text => text.Contains("“第一部”、“第二部”的修改"))), ct);
+                Assert.Equal(0, exits);
+                await WaitUntilAsync(() => asking.Any(d => d.IsHitTestVisible), ct);
+                asking.Single().Hide(FAContentDialogResult.None);
+                Assert.False(await exit.WaitAsync(TimeSpan.FromSeconds(10), ct));
+                Assert.Equal((0, "第一部", "第二部"), (exits, one.MediaTitle, other.MediaTitle));
             }
             finally
             {

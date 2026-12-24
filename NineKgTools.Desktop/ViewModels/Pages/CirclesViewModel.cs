@@ -297,6 +297,9 @@ public partial class CirclesViewModel : PageViewModelBase
         (_editingAvatarBytes != null || _pickedImages.IsReading || !EditingAliases.SequenceEqual(current.AliasNames) ||
          EditingDescription.Trim() != (current.Description ?? "").Trim()) ? current.Name : null;
 
+    internal override string? UnsavedContent => UnsavedChanges == null ? null
+        : string.Join('\n', [EditingDescription, .. EditingAliases, $"{_editingAvatarBytes?.GetHashCode()} {_pickedImages.IsReading}"]);
+
     [RelayCommand]
     private async Task GoBackToListAsync()
     {

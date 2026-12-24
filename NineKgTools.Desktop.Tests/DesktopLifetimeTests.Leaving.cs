@@ -97,7 +97,11 @@ public partial class DesktopLifetimeTests
             void Describe(string text) { if (circles != null) circles.EditingDescription = text; else creators!.EditingDescription = text; }
             Edit();
             Assert.Null(page.UnsavedChanges);
+            Describe("写到一半的介绍");
+            var half = page.UnsavedContent;
+            Assert.Equal(half, page.UnsavedContent);
             Describe("写了很久的介绍");
+            Assert.NotEqual(half, page.UnsavedContent); // 退出前问过之后又接着写的，靠它看出来
             Assert.Equal(name, page.UnsavedChanges);
 
             // 点侧栏、返回上一页、返回列表都会丢掉草稿。

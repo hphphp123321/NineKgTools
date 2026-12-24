@@ -378,7 +378,7 @@ public partial class DesktopLifetimeTests
                 if (inWindow) window = manager.OpenMediaDetail(1);
                 else await navigation.NavigateToAsync<MediaDetailViewModel>(vm => vm.RequestOpenDetail(1));
                 var page = Assert.IsType<MediaDetailViewModel>(inWindow ? window.DataContext : navigation.CurrentPage);
-                Assert.True(await manager.CanExitAsync(main));
+                Assert.Empty((await manager.CanExitAsync(main))!);
 
                 var save = await StartSavingAsync(page, pause, ct);
                 var exit = manager.CanExitAsync(main);
@@ -387,7 +387,7 @@ public partial class DesktopLifetimeTests
                 Finish(pause, succeeds);
                 await save.WaitAsync(ct);
                 if (!succeeds) await KeepEditingAsync(root, window, page, ct);
-                Assert.Equal(succeeds, await exit.WaitAsync(ct));
+                Assert.Equal(succeeds, await exit.WaitAsync(ct) != null);
                 Assert.Equal("改过的标题", await TitleAsync(root));
             }
             finally { main.Close(); }

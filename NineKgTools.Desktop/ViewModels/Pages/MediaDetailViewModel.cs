@@ -1367,6 +1367,9 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         }
     }
 
+    internal override string? UnsavedContent => UnsavedChanges == null || _edit is not { } edit ? null
+        : $"{edit.Content} {string.Join(',', edit.Draft.Favorites.Select(f => f.Id).Order())} {_pickedImages.IsReading}";
+
     /// <summary>EnterEdit 调用——按 media 类型把对应职责的 Creator 列表 copy 到对应 draft。
     /// Save 时根据同一 type 写回（CancelEdit 不动 draft 之外的 _media 字段，draft 干净抛弃即可）。</summary>
     private void InitCreatorDraftsByType(MediaBase media)

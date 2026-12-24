@@ -12,11 +12,16 @@ public sealed class DesktopShutdown
     private TaskCompletionSource<bool>? _drained;
     private IClassicDesktopStyleApplicationLifetime? _lifetime;
 
-    /// <summary>退出前先问的问题，返回 false 时留在应用里。</summary>
-    internal Func<Task<bool>> ConfirmExit { get; set; } = () => Task.FromResult(true);
+    /// <summary>退出前先问的问题。可以退出时返回用户同意不要的那些，见 <see cref="FindUnsaved"/>，返回空时留在应用里。</summary>
+    internal Func<Task<string[]?>> ConfirmExit { get; set; } = () => Task.FromResult<string[]?>([]);
 
-    /// <summary><see cref="ConfirmExit"/> 有没有要等、要问的。马上就有答案，不能弹出对话框。</summary>
-    internal Func<bool> HasUnsavedWork { get; set; } = () => false;
+    /// <summary>
+    /// 每一处还没有保存的内容，内容不变就一直一样。正在保存的也算，但不会和 <see cref="ConfirmExit"/> 返回的一样。马上就有答案，不能弹出对话框。
+    /// </summary>
+    internal Func<string[]> FindUnsaved { get; set; } = () => [];
+
+    /// <summary>用户改过几次设置。开始写之后变了，就是又改过，还要再写。</summary>
+    internal Func<int> CountSettings { get; set; } = () => 0;
 
     /// <summary>决定退出之后、真正退出之前要写好的设置。返回 false 时是用户改的没能写进去。</summary>
     internal Func<Task<bool>> BeforeExit { get; set; } = () => Task.FromResult(true);
@@ -32,7 +37,7 @@ public sealed class DesktopShutdown
         _lifetime = lifetime;
         lifetime.ShutdownRequested += (_, e) =>
         {
-            if (e.Cancel || !_exiting && _saving == 0 && !HasUnsavedWork() && TryWriteSettings()) return;
+            if (e.Cancel || !_exiting && _saving == 0 && FindUnsaved().Length == 0 && TryWriteSettings()) return;
             e.Cancel = true;
             RequestExit();
         };
@@ -63,6 +68,7 @@ public sealed class DesktopShutdown
     /// <summary>
     /// 先等正在进行的写入，再问没保存的修改，写好剩下的设置，然后执行 <paramref name="exit"/>。所有退出都经过这里，包括安装更新之后的重启。
     /// 作品写好之后还要更新搜索索引，可能要等几十秒，窗口这时照常可用。所以等完了再问，期间接着改的、又保存的才都不会丢。
+    /// 询问框只挡着一个窗口，问完之后写设置也要等，这时又改的没有问到，要重新来过。
     /// </summary>
     /// <returns>是否已经退出。用户选择留下、写入没有成功，或者已经有一次退出在进行时为 false。</returns>
     internal async Task<bool> ExitAsync(Action exit)
@@ -72,18 +78,23 @@ public sealed class DesktopShutdown
         _exiting = true;
         try
         {
+            string[]? agreed = null;
             while (true)
             {
-                if (!await WaitForSavesAsync() || !await ConfirmExit() || !await WriteSettingsAsync() && !await ConfirmLosingSettings()) return false;
-                // 脱离 Closing / ShutdownRequested 的调用栈，先让保存命令处理返回结果。这时又开始了一次保存的话，重新来过。
-                if (await Dispatcher.UIThread.InvokeAsync(TryExit, DispatcherPriority.Background)) return true;
+                if (!await WaitForSavesAsync()) return false;
+                // 重新来过时，同意过不要的没有再动过，就不用再问一遍
+                if ((agreed == null || FindUnsaved().Except(agreed).Any()) && (agreed = await ConfirmExit()) == null) return false;
+                var settings = CountSettings();
+                if (!await WriteSettingsAsync() && !await ConfirmLosingSettings()) return false;
+                // 脱离 Closing / ShutdownRequested 的调用栈，先让保存命令处理返回结果。
+                if (await Dispatcher.UIThread.InvokeAsync(() => TryExit(agreed, settings), DispatcherPriority.Background)) return true;
             }
         }
         finally { _exiting = false; }
 
-        bool TryExit()
+        bool TryExit(string[] agreed, int settings)
         {
-            if (_saving > 0) return false;
+            if (_saving > 0 || CountSettings() != settings || FindUnsaved().Except(agreed).Any()) return false;
             exit();
             return true;
         }

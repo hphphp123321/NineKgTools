@@ -16,6 +16,9 @@ public abstract partial class PageViewModelBase : ObservableObject
     /// <summary>改过还没有保存的内容叫什么，没有时为 null。会丢掉它的操作要先问一句。</summary>
     public virtual string? UnsavedChanges => null;
 
+    /// <summary>没有保存的内容是什么，内容不变就一直一样，用来看出问过之后有没有又改过。没有时为 null。</summary>
+    internal virtual string? UnsavedContent => UnsavedChanges;
+
     /// <summary>
     /// 正在进行的保存，写进数据库或者没有成功时结束，没有时为 null。它不抛出异常。
     /// 结束之前还不知道能不能成功，草稿也只在这个页面上，会丢掉页面的操作要先等它，再看 <see cref="UnsavedChanges"/>。

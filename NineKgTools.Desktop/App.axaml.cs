@@ -123,7 +123,8 @@ public partial class App : Application
             shutdown.Attach(desktop);
             var windows = Program.Services.GetRequiredService<WindowManager>();
             shutdown.ConfirmExit = () => windows.CanExitAsync(window);
-            shutdown.HasUnsavedWork = () => windows.HasUnsavedWork;
+            shutdown.FindUnsaved = windows.FindUnsaved;
+            shutdown.CountSettings = () => prefs.Choices;
             var autoSave = Program.Services.GetRequiredService<AutoSave>();
             shutdown.BeforeExit = autoSave.FlushAsync;
             shutdown.ConfirmLosingSettings = () => WindowManager.ConfirmLosingSettingsAsync(window, autoSave.FindProblem());

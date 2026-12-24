@@ -106,6 +106,7 @@ public partial class MediaDetailWindow : Window
     private bool _discard;
     private bool _asking;
 
+    internal MediaDetailViewModel? Page => _subscribedVm;
     internal string? UnsavedChanges => _subscribedVm?.UnsavedChanges;
     internal Task? Saving => _subscribedVm?.Saving;
 

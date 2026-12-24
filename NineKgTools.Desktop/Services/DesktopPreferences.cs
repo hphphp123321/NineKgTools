@@ -137,6 +137,10 @@ public class DesktopPreferences
     [JsonIgnore]
     public bool HasUnsavedChoices => _hasFailed && _hasChoices;
 
+    /// <summary>用户选过几次。</summary>
+    [JsonIgnore]
+    public int Choices { get; private set; }
+
     /// <summary>刚改过、还没有写好的马上写。正在写的等它写完，那时才知道有没有写成。</summary>
     /// <returns>false 表示用户自己选的没能写进去。</returns>
     internal async Task<bool> FlushAsync()
@@ -150,7 +154,7 @@ public class DesktopPreferences
     /// <param name="isChoice">是用户自己选的。窗口的位置、上次检查更新的时间这些不算，丢了也不用告诉他。</param>
     public void RequestSave(bool isChoice = true)
     {
-        lock (_saveLock) (_isSaveRequested, _hasChoices) = (true, _hasChoices || isChoice);
+        lock (_saveLock) (_isSaveRequested, _hasChoices, Choices) = (true, _hasChoices || isChoice, Choices + (isChoice ? 1 : 0));
         _saveDebounceCts?.Cancel();
         _saveDebounceCts = new CancellationTokenSource();
         var token = _saveDebounceCts.Token;

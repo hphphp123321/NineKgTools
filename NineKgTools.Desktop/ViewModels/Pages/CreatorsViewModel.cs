@@ -305,6 +305,9 @@ public partial class CreatorsViewModel : PageViewModelBase
          EditingDescription.Trim() != (current.Description ?? "").Trim() ||
          !EditingCreatorTypes.Where(t => t.IsSelected).Select(t => t.Type).ToHashSet().SetEquals(current.Types)) ? current.Name : null;
 
+    internal override string? UnsavedContent => UnsavedChanges == null ? null
+        : string.Join('\n', [EditingDescription, .. EditingAliases, .. EditingCreatorTypes.Where(t => t.IsSelected).Select(t => t.Type.ToString()), $"{_editingAvatarBytes?.GetHashCode()} {_pickedImages.IsReading}"]);
+
     [RelayCommand]
     private async Task GoBackToListAsync()
     {
