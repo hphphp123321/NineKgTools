@@ -172,8 +172,11 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
                 Match FindThere(Known one)
                 {
                     var from = oldPath != null && SourcePresence.IsInside(folder, oldPath) ? oldPath : place; // 自己改了名的，在那边还是原来的名字
-                    var isItsOwn = SeenFile.ReadLargest(source.FileKey) is { File: var file } ? SeenFile.HasFile(one.FileKey, file) : SeenFile.HasFile(one.FileKey, source.Size);
-                    return isItsOwn ? Match.None : Look(source, SourcePresence.Rebase(from, folder, one.FullPath)!);
+                    var (file, size) = SeenFile.ReadLargest(source.FileKey) is { File: { Stamp: { } stamp } largest } ? (largest, stamp.Size) : (null, source.Size);
+                    if (file != null ? SeenFile.HasFile(one.FileKey, file) : SeenFile.HasFile(one.FileKey, size)) return Match.None;
+                    var match = Look(source, SourcePresence.Rebase(from, folder, one.FullPath)!);
+                    // 说不清那一部登记时有没有，这里的又只差一点，多半是自己改过标签
+                    return match != Match.Same && SeenFile.MayHaveFile(one.FileKey, size) && Compare(source, new(place, source.IsFolder)) == Match.Like ? Match.None : match;
                 }
             }
             // 换过名字的那一部又改过，单看这里的认不出来
@@ -193,9 +196,10 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         if (!isPresent) return default; // 没有答复的也一样
         var (recorded, key) = (FileIdentity.GetKey(before), FileIdentity.GetKey(now));
         if (key != null && key == recorded && (isUnchanged || FileIdentity.IsProof(now))) return (true, true, null);
-        if (key != null && FileIdentity.IsProof(now))
+        if (key != null)
             foreach (var other in (await FindByIdentityAsync(own, key, ct)).Where(other => other.IsFolder == place.IsFolder && other.Key == key))
-                if (Paths.Equals(other.FullPath, place.Path) || await LookAtHomeAsync(other.FullPath, place.Path, place.IsFolder, () => IsItselfAt(other) ? Home.Kept : IsMineAt(other) ? Home.Swapped : Home.Replaced, ct) is var home &&
+                if (!FileIdentity.IsProof(now) && !(await storage.ReadAsync(place.Path, () => SeenFile.HasSameContent(other.FileKey, place.Path), ct)).Value) continue; // 标识说不准的，内容也要没有变
+                else if (Paths.Equals(other.FullPath, place.Path) || await LookAtHomeAsync(other.FullPath, place.Path, place.IsFolder, () => IsItselfAt(other) ? Home.Kept : IsMineAt(other) ? Home.Swapped : Home.Replaced, ct) is var home &&
                     (home == Home.Swapped || home != Home.Kept && other.Title != null)) return (true, false, other);
 
         // 最大的那个文件没有变，也没有别的作品带着一样的，就是自己的。两个游戏可能带着一模一样的运行库，那时要把里面的都比一遍
@@ -334,7 +338,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
                 FileMark? now = null;
                 var state = await LookAtHomeAsync(claims[i].Home, path, isFolder: false, () => (now = FileMark.Read(claims[i].Home, storage.Inspect)) == null ? Home.Unknown
                     : claims[i].Likeness == Likeness.Same && !FileIdentity.IsSame(file.Identity, now.Identity) && now.HasSameStamp(file) ? JudgeByIdentity(now)
-                    : now.IsSame(file) || IsItsOwn(claims[i].Other, now) ? Home.Kept : now.IsSame(recorded) ? Home.Swapped : Home.Replaced, token);
+                    : now.IsSame(file) || IsItsOwn(claims[i], now) ? Home.Kept : now.IsSame(recorded) ? Home.Swapped : Home.Replaced, token);
                 claims[i] = claims[i] with { State = state, Now = now };
             });
             return claims;
@@ -344,9 +348,9 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         Home JudgeByIdentity(FileMark now) => FileIdentity.IsSame(now.Identity, recorded?.Identity) ? Home.Swapped
             : FileIdentity.IsCopy(file.Identity, now.Identity) ? Home.Passed : Home.Kept;
 
-        // 和应该在这里的一样，但是那一部登记时就有，或者标识说明是另一份，是它自己的
-        bool IsItsOwn(Known other, FileMark now) => now.IsSame(recorded) && !FileIdentity.IsSame(now.Identity, recorded?.Identity) &&
-            (SeenFile.HasFile(other.FileKey, recorded!) || FileIdentity.IsCopy(recorded!.Identity, now.Identity));
+        // 和应该在这里的一样，但是那一部登记时就有，或者标识说明是另一份，是它自己的。两边都成了另一份的不算，是整个库搬到新硬盘之后又换过
+        bool IsItsOwn(Claim claim, FileMark now) => now.IsSame(recorded) && !FileIdentity.IsSame(now.Identity, recorded?.Identity) &&
+            (SeenFile.HasFile(claim.Other.FileKey, recorded!) || claim.Likeness != Likeness.Copy && FileIdentity.IsCopy(recorded!.Identity, now.Identity));
 
         IEnumerable<Claim> ListClaims(Known other, FileMark file)
         {

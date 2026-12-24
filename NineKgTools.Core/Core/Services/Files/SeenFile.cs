@@ -180,6 +180,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>代表作品的文件里有这么大的。</summary>
     public static bool HasFile(string? seen, long size) => Parse(seen)?.Files.Any(file => file.Size == size) == true;
 
+    /// <summary>文件很多时只记了最大的几个，比那些都小的说不清登记时有没有。</summary>
+    public static bool MayHaveFile(string? seen, long size) => Parse(seen) is { Files.Length: >= SourceContent.Kept } before && before.Files.All(file => size <= file.Size);
+
     // 最大的那个还在原来的相对位置上，一多半也都一样。两个游戏常常带着一模一样的运行库，只看最大的那个会认错
     private bool IsSameAs(IReadOnlyList<MainFile> now)
     {

@@ -172,12 +172,15 @@ public sealed class WatchedRenameTests() : RenameFixture(patience: IsMac ? 3 : 1
     [InlineData("replaced", true)] // 换过更好的版本，后来才改名
     [InlineData("fat", true)] // Windows 上的 FAT、exFAT：名字变长时文件编号就变了，改名也不更新上一级的修改时间
     [InlineData("fat", false)]
+    [InlineData("fat, replaced", true)] // 换过更好的版本，文件编号和创建时间都变了
+    [InlineData("fat, just copied", true)] // 改名之后才拷到这个名字上的，不能接管原来的记录
     [InlineData("copy", true)] // macOS 拷文件时保留创建时间，那是另一份，不能接管原来的记录
     public async Task RenamedFile_IsRecognised(string kind, bool imported)
     {
         var (path, renamed) = (Write(At("作品.mp3"), "content"), At("一个长得多的新名字.mp3"));
         var index = "a";
-        if (kind == "fat") _storage.Alter = (_, found) => found.Identity == null ? found : found with { Identity = $"fat:1:{index}:1d9000000000000" };
+        var created = new DateTime(2022, 5, 1, 0, 0, 0, DateTimeKind.Utc);
+        if (kind.StartsWith("fat")) _storage.Alter = (_, found) => found.Identity == null ? found : found with { Identity = $"win:1:{index}:{created.ToFileTimeUtc():x}" };
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (kind == "copy") _storage.Alter = (_, found) => found.Identity == null ? found : found with { Identity = $"mac:1:{index}:{now:x}:0" };
         await (imported ? ImportAsync(path, "作品") : StageAsync(path, "作品"));
@@ -188,8 +191,9 @@ public sealed class WatchedRenameTests() : RenameFixture(patience: IsMac ? 3 : 1
             _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Shift(identity, TimeSpan.FromHours(-1), index: "7f") } : found;
         }
         index = "b";
-        if (kind == "fat") Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow.AddYears(-1));
+        if (kind.StartsWith("fat, ")) created = kind == "fat, replaced" ? DateTime.UtcNow.AddMinutes(-5) : DateTime.UtcNow.AddSeconds(1);
+        if (kind.StartsWith("fat")) Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow.AddYears(-1));
         await Use<SourceService>().RunAsync(s => s.MoveAsync(path, renamed, default));
-        Assert.Equal([(kind == "copy" ? "作品.mp3" : "一个长得多的新名字.mp3") + " = 作品"], await RowsAsync());
+        Assert.Equal([(kind is "copy" or "fat, just copied" ? "作品.mp3" : "一个长得多的新名字.mp3") + " = 作品"], await RowsAsync());
     }
 }

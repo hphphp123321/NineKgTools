@@ -11,7 +11,7 @@ create vdisk file="$disk" maximum=2048 type=expandable
 select vdisk file="$disk"
 attach vdisk
 create partition primary
-format fs=$FileSystem unit=4096 quick label=NINEKG
+format fs=$FileSystem quick label=NINEKG
 assign letter=T
 "@
 diskpart /s $commands
@@ -19,11 +19,9 @@ if ($LASTEXITCODE -ne 0) { throw "diskpart: $LASTEXITCODE" }
 $volume = Get-Volume -DriveLetter T
 if ($volume.FileSystem -ne $FileSystem) { throw "T: is $($volume.FileSystem)" }
 
-# 先占掉前面的 97000 多个簇。后面的文件夹从第 65536 个簇之后开始，编号看着和大容量的盘上一样
-fsutil file createnew T:\filler 400000000
 New-Item T:\tmp -ItemType Directory | Out-Null
 $env:TMP = 'T:\tmp'
 $env:TEMP = 'T:\tmp'
 dotnet test NineKgTools.Tests -c Release --no-build --logger 'console;verbosity=detailed' `
-    --filter 'FullyQualifiedName~FileIdentityTests|FullyQualifiedName~SwappedWorkTests|FullyQualifiedName~FileOwnerTests'
+    --filter 'FullyQualifiedName~FileIdentityTests|FullyQualifiedName~SwappedWorkTests|FullyQualifiedName~FileOwnerTests|FullyQualifiedName~UnnoticedRenameTests'
 exit $LASTEXITCODE

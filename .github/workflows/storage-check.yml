@@ -12,6 +12,7 @@ on:
       - NineKgTools.Tests/IntegrationTests/Library/FileIdentityTests.cs
       - NineKgTools.Tests/IntegrationTests/Library/FileOwnerTests.cs
       - NineKgTools.Tests/IntegrationTests/Library/SwappedWorkTests.cs
+      - NineKgTools.Tests/IntegrationTests/Library/UnnoticedRenameTests.cs
       - NineKgTools.Core/Core/Services/Source/**
       - NineKgTools.Core/Core/Services/Files/**
       - NineKgTools.Core/Core/DbContexts/MediaDbContextMigrator.cs

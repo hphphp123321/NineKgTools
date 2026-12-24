@@ -28,7 +28,7 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
 
     [Theory]
     [InlineData(false, "临时")]
-    [InlineData(false, "一个长得多的临时名字")] // FAT 上名字变长时编号会变
+    [InlineData(false, "一个长得多的临时名字")] // 目录项放不下时，FAT 上的编号会变
     [InlineData(true, "临时")]
     [InlineData(true, "一个长得多的临时名字")]
     public void SwappedNames_AreNeitherProvenUnchangedNorTakenForCopies(bool isFolder, string away)
@@ -44,6 +44,20 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
             Assert.Equal((isBack, isBack), (FileIdentity.IsSurelySame(mine, first) || isBack && !FileIdentity.IsProof(mine), FileIdentity.IsSurelySame(its, second) || isBack && !FileIdentity.IsProof(its)));
             Assert.Equal((false, false), isBack ? (FileIdentity.IsCopy(mine, first), FileIdentity.IsCopy(its, second)) : (FileIdentity.IsCopy(mine, second), FileIdentity.IsCopy(its, first)));
         }
+    }
+
+    /// <summary>两个文件夹里同名的互换。FAT 上腾出来的位置马上又给了换过来的那一个，标识可能一点没有变，这时不能当作证据。</summary>
+    [Fact]
+    public void FilesSwappedBetweenTwoFolders_AreNotProvenUnchanged()
+    {
+        foreach (var folder in new[] { "甲", "乙" }) Directory.CreateDirectory(At(folder));
+        var (mine, its) = (Create(Path.Combine("甲", "a.txt"), false), Create(Path.Combine("乙", "a.txt"), false));
+        Move((Path.Combine("甲", "a.txt"), "a.txt"), (Path.Combine("乙", "a.txt"), Path.Combine("甲", "a.txt")), ("a.txt", Path.Combine("乙", "a.txt")));
+        var (first, second) = (FileIdentity.Read(At(Path.Combine("甲", "a.txt"))), FileIdentity.Read(At(Path.Combine("乙", "a.txt"))));
+        Report("甲/a.txt", mine, first);
+        Report("乙/a.txt", its, second);
+        Assert.Equal((false, false), (FileIdentity.IsSurelySame(mine, first), FileIdentity.IsSurelySame(its, second)));
+        Assert.Equal((false, false), (FileIdentity.IsCopy(mine, second), FileIdentity.IsCopy(its, first)));
     }
 
     [Theory]

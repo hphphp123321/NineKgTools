@@ -18,6 +18,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// </summary>
     internal IReadOnlyList<MainFile> MainFiles { get; init; } = [];
 
+    /// <summary>每种扩展名取几个。</summary>
+    internal const int Kept = 10;
+
     /// <summary>列到一半出错，只看到一部分文件。多半是存储在这时断开了。</summary>
     public bool IsPartial { get; internal init; }
 
@@ -69,7 +72,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         return content with
         {
             MainFiles = LargestFirst(found.Where(f => chosen is TopCategory.Game or TopCategory.Unknown || f.Kind == chosen).Select(f => f.File)
-                .GroupBy(f => Path.GetExtension(f.Path), StringComparer.OrdinalIgnoreCase).SelectMany(kind => LargestFirst(kind).Take(10))).Take(30).ToArray()
+                .GroupBy(f => Path.GetExtension(f.Path), StringComparer.OrdinalIgnoreCase).SelectMany(kind => LargestFirst(kind).Take(Kept))).Take(30).ToArray()
         };
     }
 

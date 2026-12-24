@@ -105,7 +105,7 @@ public sealed class UnnoticedRenameTests() : RenameFixture(patience: IsMac ? 3 :
         // 没能对过来的，打开的时候说得出这个位置上现在是谁
         var occupant = kind is "moved away" or "no identities" ? "作品 B" : null;
         Assert.Equal(occupant, await FindOccupantAsync(1));
-        if (Directory.Exists(Folder + "-拿走的")) Directory.Delete(Folder + "-拿走的", true);
+        if (Directory.Exists(Folder + "-拿走的")) DeleteFolder(Folder + "-拿走的");
     }
 
     [Theory]
@@ -329,9 +329,9 @@ public sealed class UnnoticedRenameTests() : RenameFixture(patience: IsMac ? 3 :
         Write(launcher, "新版的模拟器");
         await ChooseAsync(2, launcher);
         Assert.Equal(((launcher, null), (launcher, null)), (await CheckEntryAsync(1), await CheckEntryAsync(2)));
-        Directory.Delete(At("游戏 B"), true); // 那一部的文件已经删了，还留在库里
+        DeleteFolder(At("游戏 B")); // 那一部的文件已经删了，还留在库里
         Assert.Equal((launcher, null), await CheckEntryAsync(1));
-        Directory.Delete(Folder + "-程序", true);
+        DeleteFolder(Folder + "-程序");
     }
 
     [Theory]

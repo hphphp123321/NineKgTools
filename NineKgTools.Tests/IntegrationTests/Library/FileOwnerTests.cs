@@ -21,7 +21,7 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
     public override async Task DisposeAsync()
     {
         _storage.Recover();
-        foreach (var folder in new[] { Disk, Disk + "-拔掉了" }) if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        foreach (var folder in new[] { Disk, Disk + "-拔掉了" }) if (Directory.Exists(folder)) DeleteFolder(folder);
         await base.DisposeAsync();
     }
 
@@ -55,9 +55,8 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
     [InlineData("mac:1:10:5f000000:1", "mac:1:11:5f000000:1", true)] // 访达拷出来的会保留创建时间
     [InlineData("linux:1:10:5f000000:1", "linux:1:10:3e8:0", false)] // Samba 没有真正的创建时间，播放一次就变成了修改时间
     [InlineData("win:1:3c2a00020000:5f", "win:1:3c2b00050000:5f", true)] // NTFS
-    [InlineData("win:1:10:5f", "win:1:11:5f", false)] // Samba 的编号里看不出用过几次
-    [InlineData("fat:1:3c2a00020000:5f", "fat:1:3c2b00020000:5f", false)] // FAT 和 exFAT 改名之后编号会变，大容量的盘上看着和 NTFS 的一样
-    [InlineData("fat:1:10:5f", "fat:1:11:60", false)] // 互换名字之后，创建时间也可能换成那个名字原来的
+    [InlineData("win:1:17fa200000000000:5f", "win:1:17fa206000000000:5f", false)] // FAT 和 exFAT 的编号是目录项的位置，挪到别的文件夹里就变了
+    [InlineData("win:1:17fa200000000000:5f", "win:1:17fa206000000000:60", false)] // 互换名字之后，创建时间也换成那个名字原来的
     [InlineData("linux:1:10:5f000000:1", null, false)]
     public void Identity_TellsCopiesApart(string recorded, string? now, bool copied) =>
         Assert.Equal(copied, FileIdentity.IsCopy(recorded, now));
@@ -180,7 +179,7 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         await Monitor.AlignAsync(Folder, again: false, default);
         if (what == "silent") _storage.Hang(Disk);
         else if (what == "unplugged") Directory.Move(Disk, Disk + "-拔掉了");
-        else if (Directory.Exists(other)) Directory.Delete(other, true);
+        else if (Directory.Exists(other)) DeleteFolder(other);
         else File.Delete(other);
         await RenameAsync((from, to));
         await UntilAsync(async () => (await RowsAsync()).Contains($"{to} = 作品"));
@@ -256,13 +255,13 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
             if (how.Contains("and retagged")) Retag(entry);
             if (how.Contains("unplugged")) Directory.Move(Disk, Disk + "-拔掉了");
             if (how.EndsWith("mark")) Put(Path.Combine(Disk, ".未挂载"), '空', 1);
-            else if (how.EndsWith("deleted") && folder) Directory.Delete(other, true);
+            else if (how.EndsWith("deleted") && folder) DeleteFolder(other);
             else if (how.EndsWith("deleted")) File.Delete(other);
             else if (how.EndsWith("changed")) Retag(folder ? Path.Combine(other, "02.mp3") : other);
             else if (how.EndsWith("upgraded") && folder) Put(Path.Combine(other, "01.mp3"), '损', 5000);
             Assert.Equal(isPointedOut ? folder ? "另一部" : "另一部（单曲）" : null, await FindOccupantAsync(id));
             if (!how.Contains("unplugged")) continue;
-            if (how.EndsWith("mark")) Directory.Delete(Disk, true);
+            if (how.EndsWith("mark")) DeleteFolder(Disk);
             Directory.Move(Disk + "-拔掉了", Disk);
         }
     }
@@ -293,7 +292,7 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         }
         await ImportAsync(other, "另一部");
         if (what == "retagged") Put(Path.Combine(other, "02.mp3"), '原', 501);
-        else Directory.Delete(other, true);
+        else DeleteFolder(other);
         if (what == "reused")
         {
             foreach (var (name, size) in new[] { ("01.mp3", 3000), ("02.mp3", 2000) }) CopyOver(Put(At("第三部", name), '三', size), Path.Combine(other, name));
@@ -350,7 +349,11 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         Assert.Null((await CheckEntryAsync(source)).Problem);
         foreach (var (from, to) in renames)
         {
-            foreach (var folder in Directory.GetDirectories(Folder, "*", SearchOption.AllDirectories)) Directory.SetLastWriteTimeUtc(folder, DateTime.UtcNow.AddHours(-1));
+            foreach (var folder in Directory.GetDirectories(Folder, "*", SearchOption.AllDirectories))
+            {
+                if (OperatingSystem.IsWindows()) Directory.SetCreationTimeUtc(folder, DateTime.UtcNow.AddHours(-1)); // FAT 上分辨是不是刚放上去的，只能看它
+                Directory.SetLastWriteTimeUtc(folder, DateTime.UtcNow.AddHours(-1));
+            }
             await RenameAndFollowAsync(At(from.Split('/')), At(to.Split('/')));
             Assert.Contains((await RowsAsync()), row => row.StartsWith(to) && row.EndsWith($" = {title}"));
         }
@@ -547,7 +550,7 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         string[] FilesOf(string name, string? only = null) => File.Exists(PathOf(name)) ? [PathOf(name)] : Directory.GetFiles(PathOf(name)).Where(file => only == null || Path.GetFileName(file).StartsWith(only)).ToArray();
         void Copy(string from, string to)
         {
-            if (Directory.Exists(PathOf(to))) Directory.Delete(PathOf(to), true);
+            if (Directory.Exists(PathOf(to))) DeleteFolder(PathOf(to));
             if (Directory.Exists(PathOf(from))) CopyFolder(PathOf(from), PathOf(to));
             else CopyOver(PathOf(from), PathOf(to));
         }
@@ -574,7 +577,7 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
                 case "retag": foreach (var file in FilesOf(name, more)) Retag(file); break;
                 case "upgrade": foreach (var file in FilesOf(name, more)) Put(file, 'z', (int)new FileInfo(file).Length * 3, DateTime.UtcNow.AddHours(-2)); break;
                 case "delete": File.Delete(FilesOf(name, more).Single()); break;
-                case "remove": Directory.Delete(PathOf(name), true); works[works.IndexOf(name)] = ""; break;
+                case "remove": DeleteFolder(PathOf(name)); works[works.IndexOf(name)] = ""; break;
                 case "forget": await ForgetRecordAsync(works.IndexOf(name) + 1); break;
                 default: Mount(changed, again: true); break;
             }
@@ -622,6 +625,7 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
     [InlineData("upgraded", true)] // 只有这一首的还是原来的，其余的都换成了无损的
     [InlineData("upgraded", true, "none")]
     [InlineData("long, upgraded", true)] // 专辑超过十首，备份的记录里没有最短的这一首
+    [InlineData("long, upgraded", true, "none")]
     public async Task SongWhoseAlbumHasABackup_CanBeOpenedAfterBothChanged(string change, bool isImported, string changed = "")
     {
         Mount(changed);

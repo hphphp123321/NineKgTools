@@ -130,7 +130,9 @@ public class SourceService
             var renamedAt = look.GetTime(Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(place)!));
             var isSamePlace = onlyCase && (SourceDiscovery.PathComparer.Equals(oldPath, place) || key != null && key == _storage.Identify(oldPath));
             if (!isSamePlace && !IsVacated(oldPath, seen, renamedAt)) return null;
-            var wasThere = IsBefore(FileIdentity.ReadCreated(key), renamedAt) || FileIdentity.CanBeRenamed(SeenFile.ReadIdentity(seen?.FileKey), key);
+            var created = FileIdentity.ReadCreated(key);
+            // FAT 和 exFAT 说不出是什么时候改的名。它们接在本机上，时间是同一个，和收到通知的时候比
+            var wasThere = IsBefore(created, renamedAt == DateTime.MinValue && !FileIdentity.IsProof(key) ? look.NoticedAt : renamedAt) || FileIdentity.CanBeRenamed(SeenFile.ReadIdentity(seen?.FileKey), key);
             return new
             {
                 IsFolder = Directory.Exists(place), Key = key, RenamedAt = renamedAt, IsSame = seen == null ? look.IsCertain : IsRenamed(seen, key, place, look.IsCertain, wasThere)

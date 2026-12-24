@@ -90,7 +90,7 @@ public abstract class RenameFixture(double patience) : LibraryFixture, IDisposab
     {
         var parts = identity.Split(':');
         parts[2] = index ?? parts[2];
-        parts[3] = (Convert.ToInt64(parts[3], 16) + (parts[0] is "win" or "fat" ? by.Ticks : (long)by.TotalSeconds)).ToString("x");
+        parts[3] = (Convert.ToInt64(parts[3], 16) + (parts[0] == "win" ? by.Ticks : (long)by.TotalSeconds)).ToString("x");
         return string.Join(':', parts);
     }
 
@@ -114,7 +114,7 @@ public abstract class RenameFixture(double patience) : LibraryFixture, IDisposab
     /// </summary>
     /// <param name="changed">
     /// 重新挂载之后标识里什么会变。为空时不变，none 是从来没有标识。另外两种是 Windows 上的 FAT 和 exFAT，别的系统上也照样模拟：
-    /// reused name 是编号变了，刚空出来的名字马上再用时创建时间也成了那个名字原来的。reused place 是编号也成了那个位置原来的，标识看上去一点没有变。
+    /// reused name 是在一个文件夹里互换，编号跟着文件走，创建时间却成了那个名字原来的。reused place 是在两个文件夹之间互换，编号也成了那个位置原来的，标识看上去一点没有变。
     /// </param>
     private protected void Mount(string changed, bool again = false) => _storage.Alter = (path, found) =>
     {
@@ -126,13 +126,21 @@ public abstract class RenameFixture(double patience) : LibraryFixture, IDisposab
             var time = OperatingSystem.IsWindows() ? parts[3] : DateTime.UnixEpoch.AddSeconds(Convert.ToInt64(parts[3].Split(':')[0], 16)).AddTicks(Convert.ToInt64(parts[3].Split(':')[1], 16) / 100).ToFileTimeUtc().ToString("x");
             var file = _seen.GetOrAdd(OperatingSystem.IsWindows() ? parts[2] : identity, _ => (Interlocked.Increment(ref _count), time));
             var name = fat ? _seen.GetOrAdd(path, file) : file;
-            parts = ["fat", "1", (changed == "reused place" ? name : file).Index.ToString("x"), name.Created];
+            parts = ["win", "1", (changed == "reused place" ? name : file).Index.ToString("x"), name.Created];
         }
-        if (again && changed is "number" or "reused name") parts[2] = "f" + parts[2];
+        if (again && changed == "number") parts[2] = "f" + parts[2];
         return found with { Identity = Shift(string.Join(':', parts), TimeSpan.FromHours(again && changed == "creation time" ? -2 : -1)) };
     };
 
     private int _count;
+
+    /// <summary>删掉整个文件夹。Directory.Delete 在 FAT32 上删中文名字的文件夹时，不是中文的 Windows 会报编码错误，所以一个个删。</summary>
+    private protected static void DeleteFolder(string path)
+    {
+        foreach (var file in Directory.GetFiles(path)) File.Delete(file);
+        foreach (var folder in Directory.GetDirectories(path)) DeleteFolder(folder);
+        Directory.Delete(path);
+    }
 
     /// <summary>改标签的软件另写一份再替换。</summary>
     private protected static void Retag(string path)

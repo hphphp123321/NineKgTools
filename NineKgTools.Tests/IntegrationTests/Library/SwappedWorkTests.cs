@@ -61,6 +61,7 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
     public static IEnumerable<object[]> Swaps() =>
         from kind in new[] { "file", "folder", "song" }
         from changed in new[] { "", "none", "creation time", "number", "reused name", "reused place" }
+        where changed != "number" || !IsMac // macOS 上编号变了的当作拷出来的另一份，访达拷出来的会保留创建时间
         from change in new[] { "nothing", "retagged", "old record" }
         select new object[] { kind, changed, change };
 
@@ -268,7 +269,8 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
         await ChangeAsync(change, "game", 0);
         Swap(At("甲"), At("乙"));
         Assert.Equal((null, new Occupant("乙").Describe()), await CheckEntryAsync(1));
-        Assert.Equal(changed == "none" ? null : new Occupant("甲", Place: At("甲")).Describe(), (await CheckEntryAsync(2)).Problem);
+        var isProof = changed.Length == 0 && FileIdentity.IsProof(FileIdentity.Read(Folder));
+        Assert.Equal(isProof ? new Occupant("甲", Place: At("甲")).Describe() : null, (await CheckEntryAsync(2)).Problem);
         await RenameAsync(isQuick: false, (At("乙"), At("临时")), (At("甲"), At("乙")), (At("临时"), At("甲")));
         Assert.Equal(RowsOf("game", "甲", "乙"), await RowsAsync());
         Assert.Equal((null, null), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
@@ -287,7 +289,7 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
         await ImportAsync(kind, 3);
         await ChangeAsync("retagged", kind, 0);
         if (kind == "file") File.Delete(UnitOf(kind, "甲"));
-        else Directory.Delete(UnitOf(kind, "甲"), true);
+        else DeleteFolder(UnitOf(kind, "甲"));
         Move((UnitOf(kind, "乙"), UnitOf(kind, "甲")), (UnitOf(kind, "丙"), UnitOf(kind, "乙")));
         Mount(changed, again: true);
         Assert.Equal(("乙", second), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
@@ -305,7 +307,7 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
             foreach (var number in new[] { 1, 2, 3 }) Put(At(name, $"0{number}.mp3"), size - 100 * number);
             await ImportAsync(name == "甲" ? At(name, "02.mp3") : At(name), name);
         }
-        Directory.Delete(At("甲"), true);
+        DeleteFolder(At("甲"));
         Move((At("乙"), At("甲")), (At("丙"), At("乙")));
         Mount(changed, again: true);
         Assert.Equal(("乙", "丙"), (await FindOccupantAsync(1), await FindOccupantAsync(2)));

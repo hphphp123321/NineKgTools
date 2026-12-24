@@ -78,6 +78,9 @@ internal sealed class Renaming(string oldPath, string newPath)
         /// <summary>系统说新的名字也没有了。</summary>
         public bool IsMissing { get; set; }
 
+        /// <summary>收到通知的时间，按本机的时钟。</summary>
+        public DateTime NoticedAt => Renaming._noticedAt;
+
         /// <summary>改名的那一个以前已经有了结论，这次只看里面剩下的。</summary>
         public bool IsConcluded { get; } = !Renaming.IsOpen;
 
