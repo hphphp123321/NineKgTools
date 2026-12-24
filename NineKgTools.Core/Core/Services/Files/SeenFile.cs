@@ -98,14 +98,14 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>这里现在放着的，是其中哪些来源看到的那些。</summary>
     /// <param name="own">应该在这里的那一条看到的。要比它更像才算：用同一个引擎做的两个游戏，最大的可能都是一模一样的运行库。</param>
     /// <param name="read">取出来源上的记录。</param>
-    /// <returns>最像的在前面。IsWhole 是它的一个不少都在这里，IsOverOwn 是 own 看到的大部分也还在。</returns>
+    /// <returns>最像的在前面。IsWhole 是它的一个不少都在这里，IsOverOwn 是 own 看到的大部分也还在，或者只是改过标签。</returns>
     public static (T Source, bool IsWhole, bool IsOverOwn)[] FindOwners<T>(string? own, IEnumerable<T> sources, Func<T, string?> read, PresentFiles here)
     {
         var expected = Parse(own);
         var mine = expected == null ? 0 : GetKept(expected.Files, here.Of(expected.Category));
         return sources.Select(source => (Source: source, Seen: Parse(read(source)))).Where(other => other.Seen?.IsSameAs(here.Of(other.Seen.Category)) == true)
             .Select(other => (other.Source, Kept: GetKept(other.Seen!.Files, here.Of(other.Seen.Category)), Size: SizeOf(other.Seen.Files))).Where(other => other.Kept > mine)
-            .OrderByDescending(other => other.Kept).Select(other => (other.Source, other.Kept == other.Size, expected != null && mine * 2 >= SizeOf(expected.Files))).ToArray();
+            .OrderByDescending(other => other.Kept).Select(other => (other.Source, other.Kept == other.Size, expected != null && (mine * 2 >= SizeOf(expected.Files) || IsLike(expected.Files, here.Of(expected.Category))))).ToArray();
     }
 
     /// <summary>两个位置的内容换没换过：另一部的在这里，那么它自己的位置上现在是谁的。</summary>
@@ -128,8 +128,8 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         var (left, original) = (Except(then, shared), Except(now, shared));
         var size = SizeOf(left);
         var isLikeIts = then.Count > 0 && SizeOf(left.Where(file => original.Any(one => SourceDiscovery.PathComparer.Equals(one.Path, file.Path) && IsClose(one.Stamp.Size, file.Stamp.Size)))) * 2 >= size;
-        if (mineOnly.Length > 0 && IsClose(size, SizeOf(mineOnly)) && Math.Abs(size - SizeOf(mineOnly)) < Math.Abs(size - SizeOf(itsOnly)) &&
-            !(isLikeIts && IsMostlyIn(expected, here.Of(own!.Category), than: 0))) return Resident.LikeMine; // 应该在这里的大部分都还在，就没有换过
+        if (mineOnly.Length > 0 && Except(home.Of(own!.Category), shared) is var others && IsLike(mineOnly, others) && IsNearer(SizeOf(others) - SizeOf(mineOnly), size - SizeOf(itsOnly)) &&
+            !(isLikeIts && IsMostlyIn(expected, here.Of(own.Category), than: 0))) return Resident.LikeMine; // 应该在这里的大部分都还在，就没有换过
         return isLikeIts ? Resident.LikeIts : Resident.Stranger;
     }
 
@@ -137,17 +137,48 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     public static bool IsMostlyIn(string? seen, PresentFiles here, PresentFiles than) =>
         Parse(seen) is { } before && IsMostlyIn(before.Files, here.Of(before.Category), GetKept(before.Files, than.Of(before.Category)));
 
-    /// <summary>看到的那些大部分都在这个文件夹里。另一部也看到了的不算。</summary>
-    public static bool IsMostlyIn(string? seen, string? other, string folder) =>
-        Parse(seen) is { } before && IsMostlyIn(Except(before.Files, Parse(other)?.Files ?? []), new PresentFiles(folder, isFolder: true).Of(before.Category), than: 0);
+    /// <summary>一个位置上现在的，和看到的是不是同一份。只看大小和修改时间。</summary>
+    public static Match Compare(string? seen, PresentFiles now) => Parse(seen) is not { } before ? Match.None
+        : before.IsSameAs(now.Of(before.Category)) ? HasAll(seen, now) ? Match.Exact : Match.Mostly
+        : IsLike(before.Files, now.Of(before.Category)) ? Match.Like : Match.None;
+
+    /// <summary>一个位置上现在的，<paramref name="seen"/> 看到的那些比 <paramref name="other"/> 看到的多。</summary>
+    public static bool IsMoreAlike(string? seen, string? other, PresentFiles now) => Parse(seen) is { } before && Parse(other) is { } its &&
+        GetKept(before.Files, now.Of(before.Category)) > GetKept(its.Files, now.Of(its.Category));
+
+    /// <summary>一个位置上现在的，大小和 <paramref name="seen"/> 更接近，而不是 <paramref name="other"/>。</summary>
+    public static bool IsNearer(string? seen, string? other, PresentFiles now) => Parse(seen) is { } before && Parse(other) is { } its &&
+        IsNearer(SizeOf(now.Of(before.Category)) - SizeOf(before.Files), SizeOf(now.Of(its.Category)) - SizeOf(its.Files));
+
+    // 相差无几的分不清：拷过去的一份删掉了一首，和哪一边比都差那么多
+    private static bool IsNearer(long one, long other) => Math.Abs(one) * 5 < Math.Abs(other) * 4;
 
     private static bool IsMostlyIn(FileStamp[] files, IReadOnlyList<MainFile> now, long than) => GetKept(files, now) is var kept && kept > than && kept * 2 >= SizeOf(files);
 
-    private static bool IsClose(long one, long other) => Math.Abs(one - other) * 20 <= Math.Max(one, other);
+    // 改过标签、更新过一版的，文件差不多还是那些，每个都只差一点。只比总的大小的话，不同的两部碰巧也会差不多
+    private static bool IsLike(FileStamp[] files, IReadOnlyList<MainFile> now)
+    {
+        var (rest, matched) = (now.Select(file => file.Stamp.Size).OrderDescending().ToList(), 0L);
+        foreach (var size in files.Select(file => file.Size).OrderDescending())
+            if (rest.FindIndex(other => IsClose(size, other)) is >= 0 and var i)
+            {
+                matched += size;
+                rest.RemoveAt(i);
+            }
+        return matched > 0 && matched * 5 >= SizeOf(files) * 4 && rest.Sum() * 5 <= SizeOf(now);
+    }
+
+    /// <summary>大小只差一点。</summary>
+    public static bool IsClose(FileStamp? one, FileStamp? other) => one is { } a && other is { } b && IsClose(a.Size, b.Size);
+
+    public static bool IsClose(long one, long other) => Math.Abs(one - other) * 20 <= Math.Max(one, other);
 
     /// <summary>是文件夹里代表作品的文件之一。</summary>
     public static bool HasFile(string? seen, FileMark file) =>
         Parse(seen) is { Name.Length: > 0 } before && (FileIdentity.IsSame(before.MainIdentity, file.Identity) || before.Files.Any(stamp => file.Stamp?.Matches(stamp) == true));
+
+    /// <summary>代表作品的文件里有这么大的。</summary>
+    public static bool HasFile(string? seen, long size) => Parse(seen)?.Files.Any(file => file.Size == size) == true;
 
     // 最大的那个还在原来的相对位置上，一多半也都一样。两个游戏常常带着一模一样的运行库，只看最大的那个会认错
     private bool IsSameAs(IReadOnlyList<MainFile> now)
@@ -190,6 +221,25 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         now.Any(file => FileIdentity.IsSame(MainIdentity, inspect(Path.Combine(path, file.Path)).Identity));
 }
 
+/// <summary>登记时看到的，和一个位置上现在的。</summary>
+internal enum Match
+{
+    /// <summary>不是。</summary>
+    None,
+
+    /// <summary>大小只差一点，可能是登记之后改过标签、更新过一版。</summary>
+    Like,
+
+    /// <summary>最大的和其余的大部分都在。可能是改过其中几个，也可能只是用了同一个引擎。</summary>
+    Mostly,
+
+    /// <summary>一个不少都在，大小和修改时间都一样。</summary>
+    Exact,
+
+    /// <summary>标识说明就是那一个。</summary>
+    Same
+}
+
 /// <summary>另一部自己的位置上，现在是谁的。</summary>
 internal enum Resident
 {
@@ -214,12 +264,17 @@ internal enum Resident
 /// <param name="isFolder">是文件夹。单个文件时只有它自己，相对路径为空。</param>
 internal sealed class PresentFiles(string path, bool isFolder)
 {
-    private readonly ConcurrentDictionary<TopCategory, IReadOnlyList<MainFile>> _lists = []; // 没有答复的那次读取之后可能又回来了
+    private readonly ConcurrentDictionary<TopCategory, SourceContent> _contents = []; // 没有答复的那次读取之后可能又回来了
 
     /// <exception cref="IOException">没能读全。</exception>
-    public IReadOnlyList<MainFile> Of(TopCategory category) => _lists.GetOrAdd(category, _ =>
-        !isFolder ? FileStamp.Read(path) is { } stamp ? [new MainFile("", stamp)] : []
-        : SourceContent.Read(path, isFolder: true, category) is { IsPartial: false } content ? content.MainFiles : throw new IOException($"没能读全文件夹里的内容: {path}"));
+    public IReadOnlyList<MainFile> Of(TopCategory category) => Read(isFolder ? category : TopCategory.Unknown).MainFiles;
+
+    /// <summary>一共多大，封面这些也算。</summary>
+    /// <exception cref="IOException">没能读全。</exception>
+    public long Size => (_contents.Values.FirstOrDefault() ?? Read(TopCategory.Unknown)).Size;
+
+    private SourceContent Read(TopCategory category) => _contents.GetOrAdd(category, _ =>
+        SourceContent.Read(path, isFolder, category) is { IsPartial: false } content ? content : throw new IOException($"没能读全里面的内容: {path}"));
 }
 
 /// <summary>是哪一个文件。文件系统不提供标识，或者重新挂载之后标识变了的，靠大小和修改时间认。</summary>

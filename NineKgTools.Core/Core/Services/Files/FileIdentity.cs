@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
@@ -31,7 +32,7 @@ internal static class FileIdentity
                     IntPtr.Zero, FileMode.Open, 0x02000000, IntPtr.Zero);
                 if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info) ||
                     info.Created == 0 || info.Volume == 0 || info.Index == 0) return null;
-                return $"win:{info.Volume:x}:{info.Index:x}:{info.Created:x}";
+                return $"{(IsNtfs(handle, info.Volume) ? "win" : "fat")}:{info.Volume:x}:{info.Index:x}:{info.Created:x}";
             }
 
             if (OperatingSystem.IsMacOS())
@@ -65,7 +66,18 @@ internal static class FileIdentity
     public static string? GetKey(string? identity) => Split(identity) is not { } file ? null
         : HasSequence(file.System, file.Index) ? $"{file.System}:{file.Device}:{file.Index}" : $"{file.System}:{file.Index}:{file.Created}";
 
-    // FAT、exFAT 的编号是目录项的位置，Samba 的是 inode，都没有这一段。系统给不出编号时全是 1。编号的高低两半是连在一起读的，次数在低半边的高 16 位
+    /// <summary>Windows 上只有 NTFS 的编号带着第几次使用。FAT 和 exFAT 的是在目录里的位置，会给别的文件用，大容量的盘上看着也像有这一段，所以要问一声是什么文件系统。</summary>
+    private static bool IsNtfs(SafeFileHandle handle, uint volume)
+    {
+        if (Volumes.TryGetValue(volume, out var isNtfs)) return isNtfs;
+        var name = new char[32];
+        if (!GetVolumeInformationByHandleW(handle, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, name, (uint)name.Length)) return false;
+        return Volumes[volume] = new string(name).TrimEnd('\0') == "NTFS";
+    }
+
+    private static readonly ConcurrentDictionary<uint, bool> Volumes = new();
+
+    // Samba 也说自己是 NTFS，它的编号是 inode，没有这一段。系统给不出编号时全是 1。编号的高低两半是连在一起读的，次数在低半边的高 16 位
     private static bool HasSequence(string system, string index) => system == "win" &&
         ulong.TryParse(index, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var number) && number != ulong.MaxValue && (number >> 16 & 0xffff) != 0;
 
@@ -77,16 +89,24 @@ internal static class FileIdentity
     public static bool IsAnother(string? before, string? now, DateTime modified)
     {
         if (Split(before) is not { } a || Split(now) is not { } b || a.System != b.System || IsSame(before, now)) return false;
-        if (a.Index != b.Index) return a.Created != b.Created || b.System == "win";
+        if (a.Index != b.Index) return a.Created != b.Created || IsWindows(b.System);
         return ReadCreated(now) is not { } created || (modified - created).Duration() >= TimeSpan.FromSeconds(1);
     }
 
     /// <summary>
-    /// 大小和修改时间都一样，标识说明不是同一个，是拷出来的另一份：编号和创建时间都不一样。只有创建时间一样的，访达拷出来的会保留它，
-    /// NTFS 上马上又用刚空出来的名字时会沿用它，也是另一份。别的说不清：FAT、exFAT 和有的网络盘没有固定的编号，改名或者重新挂载之后会变。
+    /// 大小和修改时间都一样，标识说明不是同一个，是拷出来的另一份：编号和创建时间都不一样。只有创建时间一样的，访达拷出来的会保留它，也是另一份。
+    /// 别的说不清：有的网络盘没有固定的编号，重新挂载之后会变。Windows 上只有 NTFS 的编号说得清，FAT 和 exFAT 换了名字之后编号会变，创建时间也可能换成那个名字原来的。
     /// </summary>
     public static bool IsCopy(string? one, string? other) => Split(one) is { } a && Split(other) is { } b && a.System == b.System && a.Index != b.Index &&
-        (a.Created != b.Created || a.System == "mac" || HasSequence(a.System, a.Index));
+        (IsWindows(a.System) ? HasSequence(a.System, a.Index) : a.Created != b.Created || a.System == "mac");
+
+    /// <summary>
+    /// 标识一样就一定是同一个文件。Windows 上的 FAT 和 exFAT 不一定：编号是在目录里的位置，刚空出来的名字马上再用时创建时间也会沿用，换上去的另一个可能两样都一样。
+    /// </summary>
+    public static bool IsProof(string? identity) => Split(identity) is { } file && (!IsWindows(file.System) || HasSequence(file.System, file.Index));
+
+    /// <summary>不用看内容就能证明是同一个，见 <see cref="IsProof"/>。</summary>
+    public static bool IsSurelySame(string? before, string? now) => IsProof(now) && IsSame(before, now);
 
     /// <summary>两次的标识不一样，但是说不清是不是另一个：都没有，或者编号和创建时间里有一样没有变。</summary>
     public static bool IsUnclear(string? before, string? now) => Split(before) is { } a
@@ -96,7 +116,7 @@ internal static class FileIdentity
     /// 改了名的可能还是它。Windows 上的 FAT 和 exFAT 改名之后文件编号会变，只有创建时间不变。
     /// 别的系统上文件编号不会变，编号不同、创建时间一样的是拷出来的另一份。
     /// </summary>
-    public static bool CanBeRenamed(string? before, string? now) => HasSameCreationTime(before, now) && Split(now)?.System == "win";
+    public static bool CanBeRenamed(string? before, string? now) => HasSameCreationTime(before, now) && Split(now)?.System == "fat";
 
     public static bool HasSameCreationTime(string? before, string? now) =>
         Split(before) is { } a && Split(now) is { } b && (a.System, a.Created) == (b.System, b.Created);
@@ -105,12 +125,14 @@ internal static class FileIdentity
     public static DateTime? ReadCreated(string? key)
     {
         if (Split(key) is not { } file || !long.TryParse(file.Created.Split(':')[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var time) || time <= 0) return null;
-        try { return file.System == "win" ? DateTime.FromFileTimeUtc(time) : DateTime.UnixEpoch.AddSeconds(time); }
+        try { return IsWindows(file.System) ? DateTime.FromFileTimeUtc(time) : DateTime.UnixEpoch.AddSeconds(time); }
         catch (ArgumentOutOfRangeException) { return null; }
     }
 
     /// <summary>都知道所在的设备，而且不是同一个。</summary>
     public static bool IsOnAnotherDevice(string? one, string? other) => Split(one) is { } a && Split(other) is { } b && a.Device != b.Device;
+
+    private static bool IsWindows(string system) => system is "win" or "fat"; // fat 是 NTFS 以外的
 
     private static (string System, string Device, string Index, string Created)? Split(string? key) => key?.Split(':', 4) switch
     {
@@ -130,6 +152,10 @@ internal static class FileIdentity
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern SafeFileHandle CreateFileW(string path, uint access, FileShare share, IntPtr security,
         FileMode mode, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern bool GetVolumeInformationByHandleW(SafeFileHandle file, IntPtr name, uint nameSize, IntPtr serial,
+        IntPtr maximumComponentLength, IntPtr flags, [Out] char[] fileSystemName, uint fileSystemNameSize);
 
     [DllImport("kernel32.dll")]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out WinFileInfo info);

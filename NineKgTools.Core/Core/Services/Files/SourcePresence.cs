@@ -145,7 +145,7 @@ internal static class SourcePresence
     {
         if (string.IsNullOrEmpty(path)) return path;
         if (string.Equals(path, from, PathComparison)) return to;
-        var prefix = from + Path.DirectorySeparatorChar;
+        var prefix = Path.EndsInDirectorySeparator(from) ? from : from + Path.DirectorySeparatorChar; // 盘符的根目录自己就带着
         return path.StartsWith(prefix, PathComparison) ? Path.Combine(to, path[prefix.Length..]) : path;
     }
 

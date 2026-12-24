@@ -55,11 +55,19 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
     [InlineData("mac:1:10:5f000000:1", "mac:1:11:5f000000:1", true)] // 访达拷出来的会保留创建时间
     [InlineData("linux:1:10:5f000000:1", "linux:1:10:3e8:0", false)] // Samba 没有真正的创建时间，播放一次就变成了修改时间
     [InlineData("win:1:3c2a00020000:5f", "win:1:3c2b00050000:5f", true)] // NTFS
-    [InlineData("win:1:10:5f", "win:1:11:5f", false)] // FAT 和 exFAT 改名之后编号会变
-    [InlineData("win:1:10:5f", "win:1:11:60", true)]
+    [InlineData("win:1:10:5f", "win:1:11:5f", false)] // Samba 的编号里看不出用过几次
+    [InlineData("fat:1:3c2a00020000:5f", "fat:1:3c2b00020000:5f", false)] // FAT 和 exFAT 改名之后编号会变，大容量的盘上看着和 NTFS 的一样
+    [InlineData("fat:1:10:5f", "fat:1:11:60", false)] // 互换名字之后，创建时间也可能换成那个名字原来的
     [InlineData("linux:1:10:5f000000:1", null, false)]
     public void Identity_TellsCopiesApart(string recorded, string? now, bool copied) =>
         Assert.Equal(copied, FileIdentity.IsCopy(recorded, now));
+
+    [Fact]
+    public void Rebase_WorksFromTheRootOfADrive()
+    {
+        var root = Path.GetPathRoot(Folder)!;
+        Assert.Equal(At("歌.mp3"), SourcePresence.Rebase(Path.Combine(root, "歌.mp3"), root, Folder));
+    }
 
     public static IEnumerable<object[]> CopiedKinds() =>
         from kind in new[] { "better song", "song of an album", "original of a backup", "launcher of an old game", "runtime of an old game", "launcher of an updated game" }
@@ -331,6 +339,251 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         Assert.Null((await CheckEntryAsync(1)).Problem);
     }
 
+    private static void CopyFolder(string from, string to)
+    {
+        foreach (var file in Directory.GetFiles(from)) CopyOver(file, Path.Combine(to, Path.GetFileName(file)));
+    }
+
+    /// <summary>照常打开，改了名记录也跟过去。改名的可以是作品自己，也可以是它所在的文件夹。</summary>
+    private async Task AssertOpenedAndFollowedAsync(int source, string title, params (string From, string To)[] renames)
+    {
+        Assert.Null((await CheckEntryAsync(source)).Problem);
+        foreach (var (from, to) in renames)
+        {
+            foreach (var folder in Directory.GetDirectories(Folder, "*", SearchOption.AllDirectories)) Directory.SetLastWriteTimeUtc(folder, DateTime.UtcNow.AddHours(-1));
+            await RenameAndFollowAsync(At(from.Split('/')), At(to.Split('/')));
+            Assert.Contains((await RowsAsync()), row => row.StartsWith(to) && row.EndsWith($" = {title}"));
+        }
+    }
+
+    /// <summary>出了新版，把旧版移进“旧版”文件夹里留着，新版放在原来的位置上。登记的那一个在旁边，但是没有和谁换过名字。</summary>
+    [Theory]
+    [InlineData("作品", "")]
+    [InlineData("歌.mp3", "")]
+    [InlineData("作品", "none")]
+    [InlineData("歌.mp3", "none")]
+    public async Task NewVersionInPlaceOfTheOldOneKeptElsewhere_IsOpened(string name, string changed)
+    {
+        Mount(changed);
+        string FileOf(string folder) => name == "作品" ? At(folder, name, "01.mp3") : At(folder, name);
+        Put(FileOf("社团甲"), 'a', 500);
+        await ImportAsync(At("社团甲", name), "作品");
+        Put(At("旧版", "别的", "01.mp3"), 'x', 5000);
+        await StageAsync(At("旧版"), "旧版");
+        Directory.Move(At("社团甲", name), At("旧版", name));
+        Put(FileOf("社团甲"), 'b', 900);
+        await AssertOpenedAndFollowedAsync(1, "作品", ($"社团甲/{name}", $"社团甲/新版的{name}"), ("社团甲", "社团 甲"));
+    }
+
+    /// <summary>拷了一份去备份之后，自己换了格式。备份没有动过，也没有单独登记。</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("none")]
+    public async Task AlbumConvertedAfterABackup_IsOpened(string changed)
+    {
+        Mount(changed);
+        foreach (var (name, size) in new[] { ("01.mp3", 900), ("02.mp3", 700) }) Put(At("音乐", "专辑", name), 'a', size);
+        await ImportAsync(At("音乐", "专辑"), "专辑");
+        CopyFolder(At("音乐", "专辑"), At("备份", "专辑"));
+        Put(At("备份", "别的", "01.mp3"), 'x', 5000);
+        await StageAsync(At("备份"), "备份");
+        foreach (var name in new[] { "01", "02" })
+        {
+            Put(At("音乐", "专辑", name + ".flac"), 'f', 4000 + name[1]);
+            File.Delete(At("音乐", "专辑", name + ".mp3"));
+        }
+        await AssertOpenedAndFollowedAsync(1, "专辑", ("音乐/专辑", "音乐/专辑 [FLAC]"), ("音乐", "我的音乐"));
+    }
+
+    /// <summary>喜欢的两首拷到了“精选”，其中一首在那里登记过，后来换成了无损的。原来的另一首改过标签，和“精选”没有关系。</summary>
+    [Fact]
+    public async Task WithoutIdentities_SongRetaggedAfterCopyingToFavourites_IsOpened()
+    {
+        Mount("none");
+        foreach (var (name, size) in new[] { ("01.mp3", 900), ("02.mp3", 700), ("03.mp3", 5000) }) Put(At("专辑", name), 'a', size);
+        await ImportAsync(At("专辑", "01.mp3"), "单曲");
+        foreach (var name in new[] { "01.mp3", "02.mp3" }) CopyOver(At("专辑", name), At("精选", name));
+        await ImportAsync(At("精选", "02.mp3"), "精选里的");
+        Put(At("精选", "02.mp3"), '损', 9000);
+        Retag(At("专辑", "01.mp3"));
+        await AssertOpenedAndFollowedAsync(1, "单曲", ("专辑", "专辑 2024"));
+    }
+
+    /// <summary>两首差不多大的歌都重新处理过，大小碰巧更接近对方登记时的。都没有动过名字。</summary>
+    [Fact]
+    public async Task WithoutIdentities_TwoWorksBothEdited_AreNotTakenForEachOther()
+    {
+        Mount("none");
+        foreach (var (name, size) in new[] { ("甲", 1000), ("乙", 1040) }) await ImportAsync(Put(At(name + ".mp3"), 'a', size), name);
+        Put(At("甲.mp3"), 'b', 1036, DateTime.UtcNow.AddHours(-1));
+        Put(At("乙.mp3"), 'b', 1004, DateTime.UtcNow.AddHours(-1));
+        Assert.Equal((null, null), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
+        await AssertOpenedAndFollowedAsync(1, "甲", ("甲.mp3", "丙.mp3"));
+    }
+
+    /// <summary>升级之前入库的，从来没有动过。拷了一份出来，新入库的那一份改过，和它没有关系。</summary>
+    [Theory]
+    [InlineData("作品", "")]
+    [InlineData("作品", "none")]
+    [InlineData("歌.mp3", "none")]
+    public async Task OldWorkWhoseCopyWasChanged_IsOpened(string name, string changed)
+    {
+        Mount(changed);
+        string FileOf(string prefix) => name == "作品" ? At(prefix + name, "01.mp3") : At(prefix + name);
+        Put(FileOf(""), 'a', 500);
+        await ImportAsync(At(name), "原来的");
+        await ForgetRecordAsync(1);
+        CopyOver(FileOf(""), FileOf("拷出来的"));
+        await ImportAsync(At("拷出来的" + name), "拷出来的");
+        File.Delete(FileOf("拷出来的"));
+        Put(FileOf("拷出来的"), 'c', 5000);
+        await AssertOpenedAndFollowedAsync(1, "原来的", (name, "改过名的" + name));
+    }
+
+    /// <summary>换成了从另一部拷来的更好的一份，另一部后来又升级过一次。</summary>
+    [Theory]
+    [InlineData("作品", "")]
+    [InlineData("作品", "none")]
+    [InlineData("歌.mp3", "none")]
+    public async Task CopyOfAWorkThatWasUpgradedLater_IsOpened(string name, string changed)
+    {
+        Mount(changed);
+        string FileOf(string prefix) => name == "作品" ? At(prefix + name, "01.mp3") : At(prefix + name);
+        await ImportAsync(name == "作品" ? Path.GetDirectoryName(Put(FileOf(""), 'l', 300))! : Put(FileOf(""), 'l', 300), "作品");
+        await ImportAsync(name == "作品" ? Path.GetDirectoryName(Put(FileOf("另一部"), 'h', 900))! : Put(FileOf("另一部"), 'h', 900), "另一部");
+        CopyOver(FileOf("另一部"), FileOf(""));
+        File.Delete(FileOf("另一部"));
+        Put(FileOf("另一部"), 'z', 4000);
+        await AssertOpenedAndFollowedAsync(1, "作品", (name, "更好的" + name));
+    }
+
+    /// <summary>另一部里本来就有两份：单曲原来是低音质的那份拷出来的，后来换成了高音质的；游戏把汉化版的启动程序改成了默认的名字，它的备份没有动过。</summary>
+    [Theory]
+    [InlineData("song", "")]
+    [InlineData("song", "none")]
+    [InlineData("launcher", "")]
+    [InlineData("launcher", "none")]
+    public async Task ReplacedByAnotherFileTheOtherWorkAlsoHas_IsOpened(string kind, string changed)
+    {
+        Mount(changed);
+        var (first, second) = kind == "song" ? ("歌.mp3", "歌 (高音质).mp3") : ("Game.exe", "Game_chs.exe");
+        Put(At("作品", kind == "song" ? "别的.mp3" : "game.data"), 'd', 5000);
+        Put(At("作品", first), 'a', 300);
+        Put(At("作品", second), 'b', 900);
+        if (kind == "song")
+        {
+            CopyOver(At("作品", first), At("歌.mp3"));
+            await ImportAsync(At("歌.mp3"), "单曲");
+            await ImportAsync(At("作品"), "专辑");
+            CopyOver(At("作品", second), At("歌.mp3"));
+            await AssertOpenedAndFollowedAsync(1, "单曲", ("歌.mp3", "歌 320k.mp3"));
+            return;
+        }
+        await ImportAsync(At("作品"), "游戏");
+        await ChooseAsync(1, At("作品", first));
+        CopyFolder(At("作品"), At("作品 备份"));
+        await ImportAsync(At("作品 备份"), "游戏 备份");
+        Move((At("作品", first), At("作品", "Game_jp.exe")), (At("作品", second), At("作品", first)));
+        await AssertOpenedAndFollowedAsync(1, "游戏", ("作品", "作品 v2"));
+    }
+
+    /// <summary>两个游戏用同一个引擎，引擎占了大半。这个更新之后，用的正好是另一个登记时的那一版，另一个后来也更新了引擎。</summary>
+    [Theory]
+    [InlineData("none")]
+    [InlineData("creation time")]
+    public async Task GameUpdatedToTheEngineAnotherOneUsed_IsOpened(string changed)
+    {
+        Mount(changed);
+        void Install(string game, char engine, int data)
+        {
+            foreach (var (name, content, size) in new[] { ("nw.dll", engine, 1000 * engine), ("Game.exe", engine, 100 * engine), ("game.data", game[0], data) })
+            {
+                File.Delete(At(game, name));
+                Put(At(game, name), content, size);
+            }
+        }
+        foreach (var (game, engine) in new[] { ("这个游戏", '1'), ("另一个游戏", '2') })
+        {
+            Directory.CreateDirectory(At(game));
+            Install(game, engine, 3000 * engine);
+            await ImportAsync(At(game), game);
+        }
+        Install("这个游戏", '2', 160000);
+        Install("另一个游戏", '3', 170000);
+        Mount(changed, again: true);
+        await AssertOpenedAndFollowedAsync(1, "这个游戏", ("这个游戏", "这个游戏 v2"));
+    }
+
+    /// <summary>
+    /// 平常会做的一串操作：登记、拷一份、换成另一部的一份、改标签、换新版、删掉。从来没有把两部登记过的换过名字，最后剩下的都要照常打开，改了名也都要跟过去。
+    /// 这些是随机操作时找出来的，每一串都曾经被说成是换过名字。
+    /// </summary>
+    /// <param name="changed">标识会怎么变，见 <see cref="RenameFixture.Mount"/>。</param>
+    /// <param name="steps">
+    /// 名字带扩展名的是单个文件，不然是一张有四首歌的专辑，add 后面带着数字的是用那一个引擎做的游戏，引擎占了一大半。
+    /// copy 之后就登记，duplicate 的没有登记。forget 是当作 0.3.0 之前入库的。
+    /// </param>
+    [Theory]
+    [InlineData("none", "add 甲, retag 甲, copy 甲 乙, delete 乙 04, retag 乙")] // 删掉一首之后，和哪一边比都差那么多
+    [InlineData("none", "add 甲, retag 甲 01, copy 甲 乙, retag 乙 01")] // 最大的那一首两边都改过
+    [InlineData("none", "add 甲, retag 甲, copy 甲 乙, forget 乙, retag 乙")] // 备份只知道一共多大，两边都只差一点
+    [InlineData("none", "add 甲, retag 甲 03, copy 甲 乙, forget 乙, retag 乙 03")] // 原来的那一部现在正好和备份登记的一样大
+    [InlineData("", "add 甲 1, add 乙 1, forget 甲, replace 乙 甲, delete 甲 03")] // 用同一个引擎的，里面有一大半一样
+    [InlineData("none", "add 甲, copy 甲 乙, forget 甲, forget 乙, upgrade 甲 03")] // 备份正好和原来登记的一样大
+    [InlineData("none", "add 丙, add 甲, replace 甲 丙, copy 丙 乙, remove 乙")] // 一样的有好几份，删掉了多余的
+    [InlineData("none", "add 丙, add 甲, replace 甲 丙, retag 丙, copy 丙 乙, upgrade 乙")]
+    [InlineData("reused place", "add 甲, upgrade 甲, copy 甲 乙, remove 乙")]
+    [InlineData("none", "add 乙 1, add 丙 1, retag 乙 03, copy 乙 甲, replace 甲 丙")] // 用同一个引擎的
+    [InlineData("none", "add 甲 1, add 乙 2, add 丙 1, replace 甲 乙, replace 乙 丙")]
+    [InlineData("none", "add 甲 1, add 乙 2, add 丙 1, replace 甲 乙, replace 乙 丙, retag 丙")]
+    [InlineData("reused name", "add 架子/A, add 架子/B, duplicate 架子/A 备份/A, copy 架子/B 备份/B, remount, upgrade 架子/A, upgrade 备份/B")] // 备份的架子里名字都一样
+    [InlineData("none", "add 架子/A, add 架子/C, duplicate 架子/A 备份/A, add 备份/B, duplicate 备份/B 架子/B, upgrade 架子/A, upgrade 备份/B")]
+    [InlineData("none", "add 架子/A.mp3, add 架子/B.mp3, duplicate 架子/A.mp3 备份/A.mp3, copy 架子/B.mp3 备份/B.mp3, retag 架子/B.mp3, retag 备份/B.mp3, upgrade 架子/A.mp3")]
+    public async Task EverydayOperations_NeverLookLikeASwap(string changed, string steps)
+    {
+        Mount(changed);
+        var works = new List<string>();
+        string PathOf(string name) => At(name.Split('/'));
+        string[] FilesOf(string name, string? only = null) => File.Exists(PathOf(name)) ? [PathOf(name)] : Directory.GetFiles(PathOf(name)).Where(file => only == null || Path.GetFileName(file).StartsWith(only)).ToArray();
+        void Copy(string from, string to)
+        {
+            if (Directory.Exists(PathOf(to))) Directory.Delete(PathOf(to), true);
+            if (Directory.Exists(PathOf(from))) CopyFolder(PathOf(from), PathOf(to));
+            else CopyOver(PathOf(from), PathOf(to));
+        }
+        async Task RegisterAsync(string name)
+        {
+            await ImportAsync(PathOf(name), name);
+            works.Add(name);
+        }
+        foreach (var step in steps.Split(", ").Select(step => step.Split(' ')))
+        {
+            var (name, more) = (step.ElementAtOrDefault(1) ?? "", step.ElementAtOrDefault(2));
+            var size = 5000 + 1300 * works.Count;
+            switch (step[0])
+            {
+                case "add":
+                    if (name.EndsWith(".mp3")) Put(PathOf(name), (char)('a' + works.Count), size);
+                    else for (var i = 1; i <= 4; i++) Put(Path.Combine(PathOf(name), $"0{i}" + (more == null ? ".mp3" : ".data")), (char)('a' + works.Count), size / i / (more == null ? 1 : 10));
+                    if (more != null) Put(Path.Combine(PathOf(name), "nw.dll"), more[0], 8000 + more[0], DateTime.UtcNow.AddYears(-3).Date);
+                    await RegisterAsync(name);
+                    break;
+                case "copy": Copy(name, more!); await RegisterAsync(more!); break;
+                case "duplicate": Copy(name, more!); break;
+                case "replace": Copy(more!, name); break;
+                case "retag": foreach (var file in FilesOf(name, more)) Retag(file); break;
+                case "upgrade": foreach (var file in FilesOf(name, more)) Put(file, 'z', (int)new FileInfo(file).Length * 3, DateTime.UtcNow.AddHours(-2)); break;
+                case "delete": File.Delete(FilesOf(name, more).Single()); break;
+                case "remove": Directory.Delete(PathOf(name), true); works[works.IndexOf(name)] = ""; break;
+                case "forget": await ForgetRecordAsync(works.IndexOf(name) + 1); break;
+                default: Mount(changed, again: true); break;
+            }
+        }
+        for (var i = 0; i < works.Count; i++) if (works[i].Length > 0) Assert.Equal((works[i], null), (works[i], await Use<SourceService>().RunAsync(s => s.FindOccupantAsync(i + 1))));
+        for (var i = 0; i < works.Count; i++)
+            if (works[i].Length > 0) await AssertOpenedAndFollowedAsync(i + 1, works[i], (works[i], Path.GetDirectoryName(works[i]) + (works[i].Contains('/') ? "/" : "") + "改过名的" + Path.GetFileName(works[i])));
+    }
+
     /// <summary>拷过来的一份说不清是不是另一部换了地方，但是另一部自己的标识没有变，还在原来的位置上，只是内容换成了更好的版本。</summary>
     [Fact]
     public async Task CopyOfAWorkThatWasUpgradedInPlace_IsOpened()
@@ -367,9 +620,13 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
     [InlineData("deleted", false)] // 备份是自动登记的，还没有入库
     [InlineData("retagged", true)]
     [InlineData("upgraded", true)] // 只有这一首的还是原来的，其余的都换成了无损的
-    public async Task SongWhoseAlbumHasABackup_CanBeOpenedAfterBothChanged(string change, bool isImported)
+    [InlineData("upgraded", true, "none")]
+    [InlineData("long, upgraded", true)] // 专辑超过十首，备份的记录里没有最短的这一首
+    public async Task SongWhoseAlbumHasABackup_CanBeOpenedAfterBothChanged(string change, bool isImported, string changed = "")
     {
+        Mount(changed);
         foreach (var (name, size) in new[] { ("01.mp3", 300), ("02.mp3", 900), ("03.mp3", 500) }) Put(At("专辑", name), 'a', size);
+        for (var i = 4; change.StartsWith("long") && i <= 12; i++) Put(At("专辑", $"{i:00}.mp3"), 'a', 600 + i);
         var (song, backup) = (At("专辑", "01.mp3"), Path.Combine(Disk, "专辑"));
         await ImportAsync(song, "单曲");
         foreach (var file in Directory.GetFiles(At("专辑"))) CopyOver(file, Path.Combine(backup, Path.GetFileName(file)));
@@ -377,7 +634,7 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         Retag(song);
         if (change == "deleted") File.Delete(Path.Combine(backup, "03.mp3"));
         else if (change == "retagged") Retag(Path.Combine(backup, "03.mp3"));
-        else foreach (var name in new[] { "02.mp3", "03.mp3" }) Put(Path.Combine(backup, name), '损', 9000);
+        else foreach (var file in Directory.GetFiles(backup).Where(file => !file.EndsWith("01.mp3"))) Put(file, '损', 9000);
         Assert.Equal((song, null), await CheckEntryAsync(1));
     }
 

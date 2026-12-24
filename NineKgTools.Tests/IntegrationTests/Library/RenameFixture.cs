@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -89,7 +90,7 @@ public abstract class RenameFixture(double patience) : LibraryFixture, IDisposab
     {
         var parts = identity.Split(':');
         parts[2] = index ?? parts[2];
-        parts[3] = (Convert.ToInt64(parts[3], 16) + (parts[0] == "win" ? by.Ticks : (long)by.TotalSeconds)).ToString("x");
+        parts[3] = (Convert.ToInt64(parts[3], 16) + (parts[0] is "win" or "fat" ? by.Ticks : (long)by.TotalSeconds)).ToString("x");
         return string.Join(':', parts);
     }
 
@@ -105,18 +106,33 @@ public abstract class RenameFixture(double patience) : LibraryFixture, IDisposab
         }
     } : found;
 
+    private readonly ConcurrentDictionary<string, (int Index, string Created)> _seen = []; // 第一次看到一个文件、一个位置时的编号和创建时间
+
     /// <summary>
     /// 文件都是早就有的，之后重新挂载了那块存储。和 <see cref="ForgetIdentities"/> 不同，登记的时候就已经是没有固定标识的文件系统了。
-    /// Windows 上模拟的是 FAT 和 exFAT，NTFS 的标识不会变。
+    /// Windows 上会变的只有 FAT 和 exFAT，不变的就是 NTFS。
     /// </summary>
-    /// <param name="changed">什么会变。为空时不变。</param>
-    private protected void Mount(string changed, bool again = false) => _storage.Alter = (_, found) =>
+    /// <param name="changed">
+    /// 重新挂载之后标识里什么会变。为空时不变，none 是从来没有标识。另外两种是 Windows 上的 FAT 和 exFAT，别的系统上也照样模拟：
+    /// reused name 是编号变了，刚空出来的名字马上再用时创建时间也成了那个名字原来的。reused place 是编号也成了那个位置原来的，标识看上去一点没有变。
+    /// </param>
+    private protected void Mount(string changed, bool again = false) => _storage.Alter = (path, found) =>
     {
         if (found.Identity is not { } identity || changed == "none") return found with { Identity = null };
-        var index = identity.Split(':')[2];
-        if (OperatingSystem.IsWindows() && changed.Length > 0) index = (Convert.ToUInt64(index, 16) & 0xffffffff0000ffff).ToString("x");
-        return found with { Identity = Shift(identity, TimeSpan.FromHours(again && changed == "creation time" ? -2 : -1), again && changed == "number" ? "f" + index : index) };
+        var (parts, fat) = (identity.Split(':', 4), changed.StartsWith("reused"));
+        if (fat || changed.Length > 0 && OperatingSystem.IsWindows())
+        {
+            // 每个文件编一个号，里面没有用过几次的那一段。Windows 上互换名字时创建时间真的会换过来，只模拟别的变了的，要记着文件原来的
+            var time = OperatingSystem.IsWindows() ? parts[3] : DateTime.UnixEpoch.AddSeconds(Convert.ToInt64(parts[3].Split(':')[0], 16)).AddTicks(Convert.ToInt64(parts[3].Split(':')[1], 16) / 100).ToFileTimeUtc().ToString("x");
+            var file = _seen.GetOrAdd(OperatingSystem.IsWindows() ? parts[2] : identity, _ => (Interlocked.Increment(ref _count), time));
+            var name = fat ? _seen.GetOrAdd(path, file) : file;
+            parts = ["fat", "1", (changed == "reused place" ? name : file).Index.ToString("x"), name.Created];
+        }
+        if (again && changed is "number" or "reused name") parts[2] = "f" + parts[2];
+        return found with { Identity = Shift(string.Join(':', parts), TimeSpan.FromHours(again && changed == "creation time" ? -2 : -1)) };
     };
+
+    private int _count;
 
     /// <summary>改标签的软件另写一份再替换。</summary>
     private protected static void Retag(string path)

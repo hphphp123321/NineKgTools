@@ -177,7 +177,7 @@ public sealed class WatchedRenameTests() : RenameFixture(patience: IsMac ? 3 : 1
     {
         var (path, renamed) = (Write(At("作品.mp3"), "content"), At("一个长得多的新名字.mp3"));
         var index = "a";
-        if (kind == "fat") _storage.Alter = (_, found) => found.Identity == null ? found : found with { Identity = $"win:1:{index}:1d9000000000000" };
+        if (kind == "fat") _storage.Alter = (_, found) => found.Identity == null ? found : found with { Identity = $"fat:1:{index}:1d9000000000000" };
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (kind == "copy") _storage.Alter = (_, found) => found.Identity == null ? found : found with { Identity = $"mac:1:{index}:{now:x}:0" };
         await (imported ? ImportAsync(path, "作品") : StageAsync(path, "作品"));

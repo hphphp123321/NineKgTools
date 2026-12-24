@@ -26,14 +26,16 @@ public sealed record Occupant(string Title, bool IsEntryOnly = false, string? Pl
 /// <summary>
 /// 一个位置上现在放着谁的文件。没有在监听的时候换过、又认不准的，记录留在原处（见 <see cref="UnnoticedRenames"/>），
 /// 打开之前、跟着改名走之前都要看一眼，不能把另一部作品当成这一部。两处用同样的规则：这里说了是另一部的，用户照说明把名字改回来时，记录才不会又跟错。
-/// 和另一部登记过的一模一样，可能是换过名字，也可能只是拷过来的（备份、换上音质更好的一份、同一个引擎的启动程序），拷过来的要照常打开。
-/// 所以还要看那一部自己的位置：还是它的，或者读不到，就是拷过来的；放着应该在这里的，或者又放着第三部的，就是换过了。
+/// 和另一部登记过的一模一样，可能是换过名字，也可能只是拷过来的（备份、换上音质更好的一份、同一个引擎的启动程序）；登记的那些在别处，也可能是用户挪走留着的旧版。
+/// 平常的用法比换过名字多得多，所以要两边都对得上才算换过：那一部的在这里，应该在这里的在那一部的位置上，其中一边可以是登记之后改过的。
+/// 说不清的照常打开，改了名记录照旧跟过去。
 /// </summary>
 internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config config)
 {
     /// <summary>登记过的一条来源。</summary>
     /// <param name="Title">还没有入库时为空。</param>
-    public sealed record Known(int Id, string FullPath, string? EntryFilePath, bool IsFolder, string? FileKey, string? EntryFileKey, string? Title)
+    /// <param name="Size">入库时一共多大，不知道时为 0。0.3.0 之前入库的没有记过是哪些文件，靠它认，要一点不差才算。</param>
+    public sealed record Known(int Id, string FullPath, string? EntryFilePath, bool IsFolder, string? FileKey, string? EntryFileKey, string? Title, long Size)
     {
         public string Name => Title ?? Path.GetFileName(FullPath);
         public string? Key => FileIdentity.GetKey(SeenFile.ReadIdentity(FileKey));
@@ -47,11 +49,14 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         /// <summary>刚从这个名字改过来的。</summary>
         public string? OldPath { get; init; }
 
+        /// <summary>应该在这里的那一条一共多大，见 <see cref="Known"/>。</summary>
+        public long Size { get; init; }
+
         /// <summary>是文件夹里的入口，不是来源自己。</summary>
         public bool IsEntry { get; init; }
 
         /// <summary>里面应该有的，现在是不是在另一部的文件夹里。在限时的读取里调用。</summary>
-        public Func<Known, bool>? IsThere { get; init; }
+        public Func<Known, Match>? FindThere { get; init; }
     }
 
     /// <summary>这里的和另一部登记时看到的一样，是不是同一个。</summary>
@@ -82,7 +87,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         /// <summary>又放着第三部的：几部一起轮换，或者删掉了前面的，后面的依次往前改了名。</summary>
         Passed,
 
-        /// <summary>放着不认识的。</summary>
+        /// <summary>放着不认识的。可能是换过之后又改过，也可能是拷完之后那一部又换了新版，说不清。</summary>
         Replaced,
 
         /// <summary>没有了。</summary>
@@ -92,13 +97,15 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     /// <summary>里面的文件比这还多的，是放着很多作品的架子，不是一部作品。</summary>
     private const int MostFiles = 500;
 
-    /// <summary>打开一部作品时，最多用多久去找它登记的那些在不在旁边。登记得很多时不能让用户一直等。</summary>
+    /// <summary>最多用多久去看是不是和旁边的换过名字。登记得很多时不能让用户一直等，批量改名时也不能越来越慢。</summary>
     private static readonly TimeSpan LookingLimit = TimeSpan.FromSeconds(2);
 
     private static readonly StringComparer Paths = SourceDiscovery.PathComparer;
 
-    public Task<List<Known>> FindAsync(Expression<Func<MediaSource, bool>> which, CancellationToken ct) => db.MediaSources.AsNoTracking().Where(which)
-        .Select(s => new Known(s.Id, s.FullPath, s.EntryFilePath, s.IsFolder, s.FileKey, s.EntryFileKey, s.MediaBase!.Title)).ToListAsync(ct);
+    public Task<List<Known>> FindAsync(Expression<Func<MediaSource, bool>> which, CancellationToken ct) => FindAsync(db.MediaSources.Where(which), ct);
+
+    private static Task<List<Known>> FindAsync(IQueryable<MediaSource> sources, CancellationToken ct) => sources.AsNoTracking()
+        .Select(s => new Known(s.Id, s.FullPath, s.EntryFilePath, s.IsFolder, s.FileKey, s.EntryFileKey, s.MediaBase!.Title, (long?)s.MediaBase!.Size ?? 0)).ToListAsync(ct);
 
     /// <summary>打开这部作品，会不会打开另一部的文件。</summary>
     /// <returns>不会，或者说不清时为空。</returns>
@@ -128,11 +135,11 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
             var recorded = isItself ? SeenFile.ReadFile(source.FileKey) : FileMark.Parse(source.EntryFileKey);
             var file = path == null ? null : await ReadAsync(path, ct);
             // 就是登记的那个文件，旁边的换没换过都没有关系
-            if (file != null && FileIdentity.IsSame(recorded?.Identity, file.Identity)) return null;
+            if (Compare(recorded, file) == Likeness.Same) return null;
 
-            var (isPresent, isOwn, owner) = await FindOwnerAsync(new Place(place, source.IsFolder, [source.Id], source.FileKey) { OldPath = oldPath }, ct);
+            var (isPresent, isOwn, owner) = await FindOwnerAsync(new Place(place, source.IsFolder, [source.Id], source.FileKey) { OldPath = oldPath, Size = source.Size }, ct);
             if (owner != null) return new(owner);
-            var isUnchanged = file?.HasSameStamp(recorded) == true;
+            var isUnchanged = file?.HasSameStamp(recorded) == true && !FileIdentity.IsCopy(recorded!.Identity, file.Identity); // 一样大的另一个，标识说得清的不算
             if (file != null && !isUnchanged)
             {
                 // 选的入口可能是单独登记过的一首
@@ -143,77 +150,85 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
             if (isOwn || isUnchanged && isItself) return null;
 
             // 单看它自己说不清时，上级文件夹换成了另一部作品的，里面的也就是那一部的。没有登记过的上级也要看，登记的可能只是里面的一首
-            var missing = isUnchanged ? null : recorded; // 应该在这里，现在不在了的
             var folders = new List<string>();
             for (var folder = Path.GetDirectoryName(place); folder != null; folder = Path.GetDirectoryName(folder)) folders.Add(folder);
             var registered = (await FindAsync(s => s.IsFolder && folders.Contains(s.FullPath), ct)).ToDictionary(s => s.FullPath, Paths);
             var isShelf = false;
+            var isWatched = FindWatchFolder(place) != null;
             foreach (var folder in folders)
             {
                 // 刚改过来的，这一级登记着的不是它原来所在的那一部
                 var parent = registered.GetValueOrDefault(folder) is { } found && SourcePresence.IsInside(folder, source.FullPath) ? found : null;
-                if (parent == null && (isShelf = isShelf || await IsShelfAsync(folder, ct))) continue;
+                if (parent == null && (isShelf = isShelf || !isWatched && folders.IndexOf(folder) >= 2 || await IsShelfAsync(folder, ct))) continue; // 没有监视文件夹时不知道到哪里为止，最多看两级
                 (_, isOwn, owner) = await FindOwnerAsync(new Place(folder, IsFolder: true, parent == null ? [source.Id] : [source.Id, parent.Id], parent?.FileKey)
                 {
-                    IsThere = missing != null || source.FileKey != null ? IsThere : null
+                    Size = parent?.Size ?? 0,
+                    FindThere = FindThere
                 }, ct);
                 if (owner != null) return new(owner);
                 if (isOwn) return null;
 
                 // 应该在这里的，现在在那一部的文件夹里。那一部登记时就有的不算，那是它自己的一份
-                bool IsThere(Known one)
+                Match FindThere(Known one)
                 {
                     var from = oldPath != null && SourcePresence.IsInside(folder, oldPath) ? oldPath : place; // 自己改了名的，在那边还是原来的名字
-                    return missing != null && !SeenFile.HasFile(one.FileKey, missing) && FileMark.Read(SourcePresence.Rebase(isItself ? from : path, folder, one.FullPath)!, storage.Inspect)?.IsSame(missing) == true ||
-                        source.IsFolder && SourcePresence.Rebase(from, folder, one.FullPath) is { } inside && Directory.Exists(inside) && SeenFile.IsMostlyIn(source.FileKey, one.FileKey, inside);
+                    var isItsOwn = SeenFile.ReadLargest(source.FileKey) is { File: var file } ? SeenFile.HasFile(one.FileKey, file) : SeenFile.HasFile(one.FileKey, source.Size);
+                    return isItsOwn ? Match.None : Look(source, SourcePresence.Rebase(from, folder, one.FullPath)!);
                 }
             }
-            // 那一部改过，或者没有记过，单看这里的认不出来。应该在这里的在那一部的位置上，也就知道换过了
-            return isPresent ? await FindElsewhereAsync(source, place, ct) : null;
+            // 换过名字的那一部又改过，单看这里的认不出来
+            return isPresent ? await FindExchangedAsync(source, place, ct) : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对这里是谁的文件: {Path}", place); }
         return null;
     }
 
     /// <summary>一个位置上现在是哪一条来源登记过的，文件夹和单个文件都一样。</summary>
-    /// <param name="only">只和这一条比。为空时和登记过的全部比。</param>
     /// <returns>IsOwn 是能确定就是应该在这里的那一条。Owner 是现在放在这里的另一条。都说不清时两样都没有。</returns>
-    private async Task<(bool IsPresent, bool IsOwn, Known? Owner)> FindOwnerAsync(Place place, CancellationToken ct, Known? only = null)
+    private async Task<(bool IsPresent, bool IsOwn, Known? Owner)> FindOwnerAsync(Place place, CancellationToken ct)
     {
         var (own, before) = (place.Own, SeenFile.ReadIdentity(place.FileKey));
         var (isPresent, now, isUnchanged, size) = (await storage.ReadAsync(place.Path, () => (place.IsFolder ? Directory.Exists(place.Path) : File.Exists(place.Path),
             storage.Identify(place.Path), SeenFile.HasSameContent(place.FileKey, place.Path), place.IsFolder ? null : FileStamp.Read(place.Path)), ct, patient: true)).Value;
         if (!isPresent) return default; // 没有答复的也一样
         var (recorded, key) = (FileIdentity.GetKey(before), FileIdentity.GetKey(now));
-        if (key != null && key == recorded) return (true, true, null);
-        if (key != null)
-            foreach (var other in (only != null ? [only] : await FindByIdentityAsync(own, key, ct)).Where(other => other.IsFolder == place.IsFolder && other.Key == key))
+        if (key != null && key == recorded && (isUnchanged || FileIdentity.IsProof(now))) return (true, true, null);
+        if (key != null && FileIdentity.IsProof(now))
+            foreach (var other in (await FindByIdentityAsync(own, key, ct)).Where(other => other.IsFolder == place.IsFolder && other.Key == key))
                 if (Paths.Equals(other.FullPath, place.Path) || await LookAtHomeAsync(other.FullPath, place.Path, place.IsFolder, () => IsItselfAt(other) ? Home.Kept : IsMineAt(other) ? Home.Swapped : Home.Replaced, ct) is var home &&
                     (home == Home.Swapped || home != Home.Kept && other.Title != null)) return (true, false, other);
 
         // 最大的那个文件没有变，也没有别的作品带着一样的，就是自己的。两个游戏可能带着一模一样的运行库，那时要把里面的都比一遍
         var part = SizeOf(isUnchanged ? SeenFile.ReadLargest(place.FileKey)?.File.Stamp : size) ?? "";
-        var others = only != null ? [only] : place is { IsEntry: true, FileKey: null } ? [] : await FindAsync(s => !own.Contains(s.Id) && s.IsFolder == place.IsFolder && s.FileKey != null && s.FileKey.Contains(part), ct);
+        var others = place is { IsEntry: true, FileKey: null } ? [] : await FindAsync(s => !own.Contains(s.Id) && s.IsFolder == place.IsFolder && s.FileKey != null && s.FileKey.Contains(part), ct);
         var here = new PresentFiles(place.Path, place.IsFolder);
         var alike = others.Count == 0 ? [] : await CompareAsync(here, place.Path, place.FileKey, others, ct);
+        var isExplained = key != null && key == recorded; // 标识没有变，或者是一部作品一个不少地拷过来的一份，这样的要两边换过了才算
+        var unclear = new List<(Known Other, bool IsWhole, bool IsOverOwn, Likeness Likeness, Home Home)>();
         foreach (var (other, isWhole, isOverOwn, likeness) in alike)
         {
-            // 没有记过这里应该是什么的，也可能只是用了同一个引擎，要一个不少才算
-            var isLikely = isWhole || place.FileKey != null || only != null;
-            if (isLikely && Paths.Equals(other.FullPath, place.Path)) return (true, false, other); // 改回了它自己的名字
-            if (await JudgeAsync(other, likeness, here) switch
+            // 改回了它自己的名字。没有记过这里应该是什么的，也可能只是用了同一个引擎，要一个不少才算
+            if (Paths.Equals(other.FullPath, place.Path) && (isWhole || place.FileKey != null)) return (true, false, other);
+            if (isExplained && !isWhole) continue; // 只有一部分一样的，多半是用了同一个引擎
+            var home = await JudgeAsync(other, likeness, here);
+            if (home == Home.Swapped) return (true, false, other);
+            isExplained |= isWhole && home == Home.Kept;
+            if (home != Home.Kept) unclear.Add((other, isWhole, isOverOwn, likeness, home));
+        }
+        if (isExplained) unclear.Clear();
+        foreach (var (other, isWhole, isOverOwn, likeness, home) in unclear)
+        {
+            if (home switch
             {
-                Home.Swapped => true,
-                Home.Kept => false,
+                _ when !isWhole && place is { FileKey: null, Size: > 0 } => false, // 没有记过这里应该是哪些文件，也可能只是用了同一个引擎
                 _ when other.Title == null || likeness == Likeness.Copy => false, // 没有入库的，是用户拿它换掉了这里原来的：把新版放进来，删掉旧的，再改成旧的名字
                 Home.Passed => true,
                 _ when isOverOwn => false, // 自己的大部分还在，多出来的可能是用户放进来的
                 _ when likeness == Likeness.Same => true,
-                Home.Replaced => isLikely,
                 // 它自己的位置空着，也可能是用户删掉了多余的一份。所以要一个不少都在这里，在同一个监视文件夹里，并且知道这里应该是什么。
                 // 刚改了名的，原来的名字又给了别的才像是在换名字
-                Home.Gone => isWhole && IsNearby(other.FullPath, place.Path) &&
-                    (place.OldPath == null ? place.FileKey != null : (await storage.ReadAsync(place.OldPath, () => SourcePresence.Exists(place.OldPath), ct)).Value),
+                Home.Gone => isWhole && place.FileKey != null && IsNearby(other.FullPath, place.Path) &&
+                    (place.OldPath == null || (await storage.ReadAsync(place.OldPath, () => SourcePresence.Exists(place.OldPath), ct)).Value),
                 _ => false
             }) return (true, false, other);
         }
@@ -225,33 +240,64 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
 
         async Task<Home> JudgeAsync(Known other, Likeness likeness, PresentFiles here)
         {
-            var resident = default(Resident);
+            var (resident, there, isPartly) = (default(Resident), Match.None, false);
             var home = await LookAtHomeAsync(other.FullPath, place.Path, place.IsFolder, () =>
             {
+                var now = new PresentFiles(other.FullPath, place.IsFolder);
                 if (IsMineAt(other)) return Home.Swapped;
-                resident = SeenFile.FindResident(other.FileKey, place.FileKey, here, new PresentFiles(other.FullPath, place.IsFolder));
-                return resident == Resident.Its ? Home.Kept : resident == Resident.Mine || place.IsThere?.Invoke(other) == true ? Home.Swapped : IsItselfAt(other) ? Home.Kept : Home.Replaced;
+                resident = SeenFile.FindResident(other.FileKey, place.FileKey, here, now);
+                if (IsWhole(now) && SeenFile.IsMostlyIn(other.FileKey, here, than: now)) return Home.Swapped;
+                if (resident == Resident.Its) return Home.Kept;
+                if (place.FindThere != null && (there = place.FindThere(other)) >= Match.Mostly) return Home.Swapped;
+                if (resident == Resident.Mine)
+                {
+                    isPartly = !SeenFile.HasAll(place.FileKey, now);
+                    return Home.Swapped;
+                }
+                return IsItselfAt(other) ? Home.Kept : Home.Replaced;
             }, ct);
-            if (home != Home.Replaced || likeness == Likeness.Copy) return home;
-            if (await IsPassedOnAsync(other)) return Home.Passed;
-            return likeness == Likeness.Same ? home : resident switch { Resident.LikeMine => Home.Swapped, Resident.LikeIts => Home.Kept, _ => home };
+            // 应该在这里的只有一部分在那里，也可能是用同一个引擎的第三部
+            if (isPartly && await FindThirdAsync(other, place.FileKey) is { Third: not null } better) return better.State == Home.Kept ? Home.Replaced : Home.Passed;
+            if (home != Home.Replaced || likeness != Likeness.Unclear) return home;
+            if (place.FileKey != null || place.Size > 0 || place.FindThere != null)
+            {
+                // 和它自己的差不多大时，也可能是它改过标签，第三部是之后从它那里拷出来的。要正好转了一圈才算
+                var third = await FindThirdAsync(other, other.FileKey);
+                if (third.State == Home.Swapped || third.State == Home.Replaced && resident != Resident.LikeIts) return Home.Passed;
+            }
+            return resident == Resident.LikeIts ? Home.Kept : resident == Resident.LikeMine || there == Match.Like ? Home.Swapped : home;
         }
 
-        // 那一部自己的位置上，从标识看得出来是它自己，或者是应该在这里的。在限时的读取里调用
-        bool IsItselfAt(Known other) => other.Key is { } its && its == FileIdentity.GetKey(storage.Identify(other.FullPath));
-        bool IsMineAt(Known other) => recorded != null && recorded == FileIdentity.GetKey(storage.Identify(other.FullPath));
+        // 没有记过是哪些文件的，从一共多大看得出来
+        bool IsWhole(PresentFiles files) => place.FileKey == null && place.Size > 0 && files.Size == place.Size;
 
-        // 那一部的位置上放着第三部的，第三部也不在它自己的位置上
-        async Task<bool> IsPassedOnAsync(Known other)
+        // 那一部自己的位置上，从标识看得出来是它自己，或者是应该在这里的。在限时的读取里调用
+        bool IsItselfAt(Known other) => IsSameAt(other.FileKey, other.FullPath);
+        bool IsMineAt(Known other) => IsSameAt(place.FileKey, other.FullPath);
+
+        // 那一部的位置上放着的，是不是第三部的，比 than 登记的更像。State 是第三部的位置上：Kept 是还在，Swapped 是放着应该在这里的，Replaced 是放着别的
+        async Task<(Known? Third, Home State)> FindThirdAsync(Known other, string? than)
         {
             var part = place.IsFolder ? "" : SizeOf((await storage.ReadAsync(other.FullPath, () => FileStamp.Read(other.FullPath), ct)).Value) ?? "?";
-            var thirds = await FindAsync(s => s.Id != other.Id && !own.Contains(s.Id) && s.IsFolder == place.IsFolder && s.FileKey != null && s.FileKey.Contains(part), ct);
+            var others = await FindAsync(s => s.Id != other.Id && !own.Contains(s.Id) && s.IsFolder == place.IsFolder && s.FileKey != null && s.FileKey.Contains(part), ct);
             var there = new PresentFiles(other.FullPath, place.IsFolder);
-            foreach (var (third, _, _, likeness) in await CompareAsync(there, other.FullPath, other.FileKey, thirds, ct))
-                if (likeness != Likeness.Copy && await LookAtHomeAsync(third.FullPath, place.Path, place.IsFolder, () =>
-                        SeenFile.FindResident(third.FileKey, other.FileKey, there, new PresentFiles(third.FullPath, place.IsFolder)) == Resident.Its ? Home.Kept : Home.Replaced, ct) is not (Home.Kept or Home.Unknown))
-                    return true;
-            return false;
+            var alike = await CompareAsync(there, other.FullPath, than, others, ct);
+            foreach (var (third, _, _, likeness) in alike)
+            {
+                if (likeness == Likeness.Copy) continue;
+                var resident = Resident.Stranger;
+                var home = await LookAtHomeAsync(third.FullPath, place.Path, place.IsFolder, () =>
+                {
+                    var now = new PresentFiles(third.FullPath, place.IsFolder);
+                    if (SeenFile.Compare(place.FileKey, now) == Match.Exact || IsWhole(now)) return Home.Swapped; // 应该在这里的在它那里，正好转了一圈
+                    resident = SeenFile.FindResident(third.FileKey, other.FileKey, there, now);
+                    return resident == Resident.Its ? Home.Kept : Home.Replaced;
+                }, ct);
+                if (home == Home.Swapped) return (third, home);
+                if (home is Home.Kept or Home.Unknown || resident == Resident.LikeIts) continue;
+                return (third, Home.Replaced);
+            }
+            return (alike.FirstOrDefault().Other, Home.Kept);
         }
     }
 
@@ -272,8 +318,8 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     private async Task<Known?> FindFileOwnerAsync(int source, string path, string root, FileMark file, FileMark? recorded, CancellationToken ct)
     {
         foreach (var claim in await FindClaimsAsync(source, file))
-            if (claim.State == Home.Swapped || claim.Likeness == Likeness.Same && claim.State != Home.Kept && claim.Other.Title != null ||
-                claim is { State: Home.Replaced, Likeness: not Likeness.Copy } && await IsRotatedAsync(claim)) return claim.Other;
+            if (claim.State == Home.Swapped || claim.Likeness == Likeness.Same && claim.State is not (Home.Kept or Home.Passed) && claim.Other.Title != null ||
+                claim is { State: Home.Replaced or Home.Passed, Likeness: not Likeness.Copy } && await IsRotatedAsync(claim)) return claim.Other;
         return null;
 
         async Task<Claim[]> FindClaimsAsync(int except, FileMark file)
@@ -287,11 +333,20 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
             {
                 FileMark? now = null;
                 var state = await LookAtHomeAsync(claims[i].Home, path, isFolder: false, () => (now = FileMark.Read(claims[i].Home, storage.Inspect)) == null ? Home.Unknown
-                    : now.IsSame(file) ? Home.Kept : now.IsSame(recorded) ? Home.Swapped : Home.Replaced, token);
+                    : claims[i].Likeness == Likeness.Same && !FileIdentity.IsSame(file.Identity, now.Identity) && now.HasSameStamp(file) ? JudgeByIdentity(now)
+                    : now.IsSame(file) || IsItsOwn(claims[i].Other, now) ? Home.Kept : now.IsSame(recorded) ? Home.Swapped : Home.Replaced, token);
                 claims[i] = claims[i] with { State = state, Now = now };
             });
             return claims;
         }
+
+        // 那一部的到了这里，它的位置上是另一个一样大、时间也一样的，只能听标识的：就是应该在这里的，或者是第三部的，也可能是用户移过来之后又拷了一份回去
+        Home JudgeByIdentity(FileMark now) => FileIdentity.IsSame(now.Identity, recorded?.Identity) ? Home.Swapped
+            : FileIdentity.IsCopy(file.Identity, now.Identity) ? Home.Passed : Home.Kept;
+
+        // 和应该在这里的一样，但是那一部登记时就有，或者标识说明是另一份，是它自己的
+        bool IsItsOwn(Known other, FileMark now) => now.IsSame(recorded) && !FileIdentity.IsSame(now.Identity, recorded?.Identity) &&
+            (SeenFile.HasFile(other.FileKey, recorded!) || FileIdentity.IsCopy(recorded!.Identity, now.Identity));
 
         IEnumerable<Claim> ListClaims(Known other, FileMark file)
         {
@@ -309,61 +364,157 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
                 {
                     if (claim.Likeness == Likeness.Copy || !seen.Add(claim.Home)) continue;
                     if (claim.State == Home.Swapped) return true;
-                    if (claim.State == Home.Replaced) next.Push(claim);
+                    if (claim.State is Home.Replaced or Home.Passed) next.Push(claim);
                 }
             return false;
         }
     }
 
-    /// <summary>应该在这里的那些，现在是不是在旁边另一部的位置上，而且不是拷过去的一份。</summary>
+    /// <summary>
+    /// 这里的认不出来，是不是和旁边登记着的换过名字。两边都要对得上才算：应该在这里的在那里，那里登记的在这里，其中一边可以是登记之后改过的。
+    /// 只有一边对得上的，是把原来的挪走留着、拷了一份去别处，这里放的是用户自己换上的。
+    /// </summary>
     /// <param name="place">来源现在的位置，放着的不是登记的那些。</param>
-    private async Task<Finding?> FindElsewhereAsync(Known source, string place, CancellationToken ct)
+    private async Task<Finding?> FindExchangedAsync(Known source, string place, CancellationToken ct)
     {
-        if (source.FileKey == null) return null;
+        if (source is { FileKey: null, Size: 0 }) return null;
         var isRenamed = place != source.FullPath;
         // 改走的是别的，它自己已经回到了原来的名字上。照说明把名字改回来，改到一半的时候是这样
-        if (isRenamed && (await storage.ListAsync(source.FullPath, () => SourcePresence.Exists(source.FullPath) &&
-                SeenFile.IsMostlyIn(source.FileKey, new(source.FullPath, source.IsFolder), than: new(place, source.IsFolder)), ct)).Value) return new(source, Place: source.FullPath);
-        if ((FindWatchFolder(source.FullPath) ?? Path.GetDirectoryName(source.FullPath)) is not { } root) return null;
-        // 换了名字的只会是其中一级。那一级旁边登记过的，里面同样的位置都看一遍
-        var names = source.FullPath.Split(Path.DirectorySeparatorChar);
-        var places = new Dictionary<string, int>(Paths);
-        foreach (var other in await SourceService.Inside(db, root).AsNoTracking().Where(s => s.Id != source.Id).Select(s => new { s.Id, s.FullPath, s.IsFolder }).ToListAsync(ct))
-        {
-            var its = other.FullPath.Split(Path.DirectorySeparatorChar);
-            var level = Enumerable.Range(0, Math.Min(names.Length, its.Length)).FirstOrDefault(i => !Paths.Equals(names[i], its[i]), -1);
-            if (level < 0) continue; // 一个在另一个里面
-            if (level == names.Length - 1 && source.IsFolder != (other.IsFolder || its.Length > names.Length)) continue; // 文件夹和单个文件换不了
-            var neighbour = string.Join(Path.DirectorySeparatorChar, [.. names[..level], its[level], .. names[(level + 1)..]]);
-            if (!places.TryAdd(neighbour, other.Id) && Paths.Equals(neighbour, other.FullPath)) places[neighbour] = other.Id;
-        }
+        if (isRenamed && (await storage.ListAsync(source.FullPath, () => SourcePresence.Exists(source.FullPath) && IsBack(new(source.FullPath, source.IsFolder), new(place, source.IsFolder)), ct)).Value)
+            return new(source, Place: source.FullPath);
+        bool IsBack(PresentFiles name, PresentFiles now) => source.FileKey != null ? SeenFile.IsMostlyIn(source.FileKey, name, than: now) : Compare(source, name) > Compare(source, now);
 
-        var found = new ConcurrentBag<string>();
+        // 换名字的是其中一级。刚改了名的，就是改了名的那一级
+        var (levels, root) = (new List<(string Name, string Now)>(), "");
+        if (isRenamed)
+        {
+            var (name, now) = (source.FullPath, place);
+            while (Path.GetFileName(name) is { Length: > 0 } last && last == Path.GetFileName(now)) (name, now) = (Path.GetDirectoryName(name)!, Path.GetDirectoryName(now)!);
+            root = Path.GetDirectoryName(name);
+            if (root == null || !Paths.Equals(root, Path.GetDirectoryName(now))) return null; // 挪到了另一个文件夹里
+            levels.Add((name, now));
+        }
+        else
+        {
+            root = FindWatchFolder(source.FullPath) ?? Path.GetDirectoryName(source.FullPath);
+            for (var name = source.FullPath; root != null && name != null && !Paths.Equals(name, root); name = Path.GetDirectoryName(name)) levels.Add((name, name));
+        }
+        if (root == null) return null;
+
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(isRenamed ? storage.ListLimit : LookingLimit);
+        limit.CancelAfter(LookingLimit);
         try
         {
-            await Parallel.ForEachAsync(places.Keys.Where(path => !Paths.Equals(path, place)), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = limit.Token }, async (path, token) =>
-            {
-                try { if ((await storage.ReadAsync(path, () => IsAt(path), token)).Value) found.Add(path); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对来源: {Path}", path); }
-            });
+            var others = await FindAsync(SourceService.Inside(db, root).Where(s => s.Id != source.Id), ct);
+            foreach (var (name, now) in levels)
+                if (await FindExchangedAsync(source, name, now, others, limit.Token) is { } found) return found;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
-        foreach (var path in found.Order(StringComparer.Ordinal))
+        return null;
+    }
+
+    /// <param name="name">可能换过的那一级登记的名字，是来源自己，或者它所在的文件夹。</param>
+    /// <param name="now">它现在的位置。</param>
+    private async Task<Finding?> FindExchangedAsync(Known source, string name, string now, List<Known> others, CancellationToken ct)
+    {
+        var (parent, place) = (Path.GetDirectoryName(name)!, SourcePresence.Rebase(source.FullPath, name, now)!);
+        // 旁边登记过的，旁边的那一级叫什么，和它在这里对应的位置
+        var pairs = others.Where(other => SourcePresence.IsInside(parent, other.FullPath) && !SourcePresence.IsInside(name, other.FullPath)).Select(other =>
         {
-            var id = places[path];
-            var holder = (await FindAsync(s => s.Id == id, ct)).SingleOrDefault();
-            if (holder == null) continue;
-            var isExact = Paths.Equals(holder.FullPath, path);
-            if ((await FindOwnerAsync(new Place(path, source.IsFolder, isExact ? [holder.Id] : [], isExact ? holder.FileKey : null), ct,
-                    only: source with { FullPath = place, Title = source.Name })).Owner != null) return new(holder, Place: path);
+            var rest = Path.GetRelativePath(parent, other.FullPath);
+            var folder = Path.Combine(parent, rest.Split(Path.DirectorySeparatorChar, 2)[0]);
+            return (Other: other, Folder: folder, At: SourcePresence.Rebase(other.FullPath, folder, now)!);
+        }).ToArray();
+        // 先在这里比，大小都对不上的不用再到那边去看
+        var (_, alike) = await storage.ListAsync(now, () =>
+        {
+            var here = new PresentFiles(place, source.IsFolder);
+            var mine = Compare(source, here);
+            if (mine == Match.Exact && source.FileKey == null) return []; // 一共多大都没有变，就是它自己的
+            var isEdited = mine == Match.Like; // 和登记的只差一点，多半是它自己改过
+            var files = isEdited || !Directory.Exists(now) ? [] : SourceContent.List(now).Take(MostFiles + 1).ToArray();
+            var stamps = files.Length > MostFiles ? [] : files.ToDictionary(file => file.FullName, file => SourceContent.Follow(file), Paths);
+            return pairs.Where(pair => pair.Other.IsFolder == source.IsFolder && Paths.Equals(pair.At, place) ? IsLikeSibling(pair.Other) : IsLikeInside(pair.Other, pair.At)).ToArray();
+
+            // 没有记过的，大小不一样也可能是它改过，只有刚改了名、又认得出标识的才算
+            bool IsLikeSibling(Known other) => other.FileKey == null ? Compare(other, here) == Match.Exact || other.Size == 0 && place != source.FullPath && !isEdited
+                : Compare(other, here) != Match.None && (source.FileKey == null || SeenFile.IsNearer(other.FileKey, source.FileKey, here));
+
+            // 里面登记的位置不一样，例如两张专辑各登记了一首，不是同一首
+            bool IsLikeInside(Known other, string at) => other.IsFolder ? stamps.Count > 0 && !Paths.Equals(at, now) && Directory.Exists(at) && Compare(other, new(at, isFolder: true)) != Match.None
+                : stamps.TryGetValue(at, out var file) && (SeenFile.ReadFile(other.FileKey)?.Stamp is { } seen
+                    ? new FileStamp(file.Length, file.LastWriteTimeUtc) is var stamp && (stamp.Matches(seen) || SeenFile.IsClose(stamp, seen)) : other.FileKey == null && file.Length == other.Size);
+        }, ct);
+        // 换过的是上面这一级的话，两个架子上别的也都不在自己的位置上了
+        var neighbours = others.Where(other => SourcePresence.IsInside(name, other.FullPath)).Select(other => (Other: other, At: SourcePresence.Rebase(other.FullPath, name, now)!)).ToArray();
+        if (alike is { Length: > 0 } && await AnyAtAsync(neighbours)) return null;
+        foreach (var (other, folder, at) in alike ?? [])
+        {
+            if (name != source.FullPath && await AnyAtAsync(others.Where(one => one.Id != other.Id && SourcePresence.IsInside(folder, one.FullPath)).Select(one => (one, one.FullPath)))) continue;
+            var its = await MatchAsync(other, at, ct);
+            // 那个位置上登记着的一样像，就是它自己的
+            if (neighbours.FirstOrDefault(neighbour => Paths.Equals(neighbour.At, at)).Other is { } resident && await MatchAsync(resident, at, ct) >= its) continue;
+            if (Paths.Equals(at, other.FullPath)) // 改回了它自己的名字
+            {
+                if (its != Match.None) return new(other);
+                continue;
+            }
+            var there = SourcePresence.Rebase(source.FullPath, name, folder)!;
+            var mine = await MatchAsync(source, there, ct);
+            if (source.FileKey == null || other.FileKey == null) // 只知道一共多大的，两边都要一点不差才算
+                (its, mine) = (its < Match.Exact ? Match.None : its, mine < Match.Exact ? Match.None : mine);
+            var isExchanged = its == Match.None ? other is { FileKey: null, Size: 0 } && mine == Match.Same
+                : mine != Match.None && (its >= Match.Mostly || mine >= Match.Mostly) && !await IsAtHomeAsync(other, source, there, mine, ct);
+            if (isExchanged && (mine != Match.Mostly || !await IsThirdAsync(other, there))) return new(other, Place: there);
         }
         return null;
 
-        bool IsAt(string path) => storage.Identify(path) is var now && source.Key is { } key && key == FileIdentity.GetKey(now) ||
-            !FileIdentity.IsCopy(SeenFile.ReadIdentity(source.FileKey), now) && SeenFile.HasSameContent(source.FileKey, path);
+        async Task<bool> AnyAtAsync(IEnumerable<(Known Other, string At)> sources)
+        {
+            foreach (var (one, at) in sources.Take(5))
+                if (await MatchAsync(one, at, ct) >= (one.IsFolder ? Match.Like : Match.Exact)) return true;
+            return false;
+        }
+
+        // 应该在这里的只有一部分在那里，那里更像第三部的，例如用了同一个引擎
+        async Task<bool> IsThirdAsync(Known other, string there) => (await CompareAsync(new(there, source.IsFolder), there, source.FileKey,
+            others.Where(third => third.IsFolder == source.IsFolder && third.FileKey != null && third.Id != other.Id).ToList(), ct)).Length > 0;
     }
+
+    /// <summary>它自己的还在，别处的只是和它像。</summary>
+    /// <param name="source">在 <paramref name="there"/> 的那一条。用同一个引擎的游戏，两部的都有一大半在那里，看哪一部的更多。</param>
+    /// <param name="mine">它有多像。</param>
+    private async Task<bool> IsAtHomeAsync(Known other, Known source, string there, Match mine, CancellationToken ct) => await MatchAsync(other, other.FullPath, ct) switch
+    {
+        Match.Same => true,
+        Match.Mostly or Match.Exact => !Paths.Equals(there, other.FullPath) || !(await storage.ListAsync(there, () => SeenFile.IsMoreAlike(source.FileKey, other.FileKey, new(there, source.IsFolder)), ct)).Value,
+        Match.Like => mine < Match.Mostly && Paths.Equals(there, other.FullPath) && !(await storage.ListAsync(there, () => SeenFile.IsNearer(source.FileKey, other.FileKey, new(there, source.IsFolder)), ct)).Value, // 它自己也改过
+        _ => false
+    };
+
+    /// <summary>一个位置上现在的，是不是这一条登记时看到的。标识说明是拷出来的另一份的不算。</summary>
+    private async Task<Match> MatchAsync(Known source, string path, CancellationToken ct)
+    {
+        try { return (await (source.IsFolder ? storage.ListAsync(path, () => Look(source, path), ct) : storage.ReadAsync(path, () => Look(source, path), ct))).Value; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Match.None; }
+    }
+
+    /// <summary>见 <see cref="MatchAsync"/>。在限时的读取里调用。</summary>
+    private Match Look(Known source, string path)
+    {
+        if (!(source.IsFolder ? Directory.Exists(path) : File.Exists(path))) return Match.None;
+        if (IsSameAt(source.FileKey, path)) return Match.Same;
+        var match = Compare(source, new PresentFiles(path, source.IsFolder));
+        return match >= Match.Mostly && SeenFile.ReadLargest(source.FileKey) is var (name, largest) && Compare(largest, FileMark.Read(Path.Combine(path, name), storage.Inspect)) == Likeness.Copy ? Match.None : match;
+    }
+
+    /// <summary>从标识看得出这里的就是登记的那一个，之后改过也算。标识说不准的，内容也要没有变。在限时的读取里调用。</summary>
+    private bool IsSameAt(string? seen, string path) => SeenFile.ReadIdentity(seen) is { } before && storage.Identify(path) is var now && FileIdentity.IsSame(before, now) &&
+        (FileIdentity.IsProof(now) || SeenFile.HasSameContent(seen, path));
+
+    /// <summary>这里现在的，和一条来源登记的是不是同一份。只看大小和修改时间。</summary>
+    private static Match Compare(Known source, PresentFiles now) => source.FileKey != null ? SeenFile.Compare(source.FileKey, now)
+        : source.Size == 0 ? Match.None : now.Size == source.Size ? Match.Exact : SeenFile.IsClose(now.Size, source.Size) ? Match.Like : Match.None;
 
     /// <param name="place">要核对的位置。</param>
     /// <param name="look">那里有东西时，看看是什么。在限时的读取里执行。</param>
@@ -393,8 +544,9 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     private static Likeness? Compare(FileMark? recorded, FileMark? now)
     {
         if (recorded == null || now == null) return null;
-        if (FileIdentity.IsSame(recorded.Identity, now.Identity)) return Likeness.Same;
+        if (FileIdentity.IsSurelySame(recorded.Identity, now.Identity)) return Likeness.Same;
         if (!now.HasSameStamp(recorded)) return null;
+        if (FileIdentity.IsSame(recorded.Identity, now.Identity)) return Likeness.Same;
         return FileIdentity.IsCopy(recorded.Identity, now.Identity) ? Likeness.Copy : Likeness.Unclear;
     }
 

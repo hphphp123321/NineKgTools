@@ -60,7 +60,7 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
 
     public static IEnumerable<object[]> Swaps() =>
         from kind in new[] { "file", "folder", "song" }
-        from changed in IsMac ? ["", "none", "creation time"] : new[] { "", "none", "creation time", "number" } // macOS 上编号变了的当作拷出来的另一份
+        from changed in new[] { "", "none", "creation time", "number", "reused name", "reused place" }
         from change in new[] { "nothing", "retagged", "old record" }
         select new object[] { kind, changed, change };
 
@@ -79,9 +79,10 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
         {
             Swap(first, second);
             Assert.Equal((null, new Occupant("乙").Describe()), await CheckEntryAsync(1));
-            // 甲改过，或者没有记过，乙的位置上的认不出来是谁的。但是乙的那些在甲的位置上。文件夹的标识没有变的，里面改过也认得出来
-            var isKnown = change == "nothing" || (kind, changed, change) == ("folder", "", "retagged");
-            Assert.Equal((null, (isKnown ? new Occupant("甲") : new Occupant("甲", Place: SourceOf(kind, "甲"))).Describe()), await CheckEntryAsync(2));
+            // 甲改过的，乙的位置上的和甲登记的不一样了，但是大小差不多，乙的那些又在甲的位置上。文件夹的标识没有变的，里面改过也认得出来。
+            // 升级之前入库的甲没有记过是哪些文件，但是知道一共多大
+            var isKnown = change == "nothing" || (kind, changed, change) == ("folder", "", "retagged") && FileIdentity.IsProof(FileIdentity.Read(Folder));
+            Assert.Equal(isKnown ? new Occupant("甲") : new Occupant("甲", Place: SourceOf(kind, "甲")), await Use<SourceService>().RunAsync(s => s.FindOccupantAsync(2)));
 
             await RenameAsync(isQuick, (one, away), (other, one), (away, other));
             Assert.Equal(RowsOf(kind, "甲", "乙"), await RowsAsync());
@@ -89,22 +90,42 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
         }
     }
 
-    /// <summary>两部差不多大，甲又改过标签，或者没有记过。乙的位置上放着的像谁，要看和哪一个更接近。</summary>
+    /// <summary>三部差不多大的轮换过名字，内容都没有变。大小只差一点的不都是自己改过的，也可能是另一部的。</summary>
     [Theory]
-    [InlineData("file", "retagged", 1.04)]
-    [InlineData("folder", "retagged", 1.04)]
-    [InlineData("file", "old record", 1.07)] // 改标签不会差这么多
-    [InlineData("folder", "old record", 1.07)]
-    public async Task SwappedWorksOfAboutTheSameSize_AreToldApart(string kind, string change, double ratio)
+    [InlineData("file")]
+    [InlineData("folder")]
+    public async Task RotatedWorksOfAboutTheSameSize_AreExplainedAndCanBeRenamedBack(string kind)
     {
         Mount("none");
-        foreach (var (name, scale) in new[] { ("甲", 1), ("乙", ratio) })
+        for (var i = 0; i < 3; i++)
+        {
+            var scale = 1 + 0.04 * i;
+            if (kind == "file") Put(UnitOf(kind, Names[i]), (int)(1000 * scale));
+            else foreach (var number in new[] { 1, 2, 3 }) Put(At(Names[i], $"0{number}.mp3"), (int)((1000 - 100 * number) * scale));
+            await ImportAsync(UnitOf(kind, Names[i]), Names[i]);
+        }
+        MakeOld();
+        var (units, away) = (Names.Select(name => UnitOf(kind, name)).ToArray(), At("临时" + (kind == "file" ? ".mp3" : "")));
+        Move((units[0], away), (units[1], units[0]), (units[2], units[1]), (away, units[2]));
+        Assert.Equal(("乙", "丙", "甲"), (await FindOccupantAsync(1), await FindOccupantAsync(2), await FindOccupantAsync(3)));
+        await RenameAsync(isQuick: false, (units[2], away), (units[1], units[2]), (units[0], units[1]), (away, units[0]));
+        Assert.Equal(RowsOf(kind, "甲", "乙", "丙"), await RowsAsync());
+    }
+
+    /// <summary>两部差不多大，甲又改过标签。乙的位置上放着的像谁，要看和哪一个更接近。</summary>
+    [Theory]
+    [InlineData("file")]
+    [InlineData("folder")]
+    public async Task SwappedWorksOfAboutTheSameSize_AreToldApart(string kind)
+    {
+        Mount("none");
+        foreach (var (name, scale) in new[] { ("甲", 1), ("乙", 1.04) })
         {
             if (kind == "file") Put(UnitOf(kind, name), (int)(1000 * scale));
             else foreach (var number in new[] { 1, 2, 3 }) Put(At(name, $"0{number}.mp3"), (int)((1000 - 100 * number) * scale));
             await ImportAsync(UnitOf(kind, name), name);
         }
-        await ChangeAsync(change, kind, 0);
+        await ChangeAsync("retagged", kind, 0);
         Swap(UnitOf(kind, "甲"), UnitOf(kind, "乙"));
         Assert.Equal(("乙", "甲"), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
     }
@@ -187,10 +208,38 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
         Assert.Equal("外面的", await FindOccupantAsync(1));
     }
 
+    /// <summary>两张专辑都没有整张登记，各自登记的不是同一首。照说明改回来，一步一步改，或者三步一口气改完。</summary>
+    [Theory]
+    [InlineData("", "nothing")]
+    [InlineData("none", "nothing")]
+    [InlineData("none", "retagged")]
+    [InlineData("creation time", "retagged")]
+    public async Task DifferentSongsInSwappedAlbums_AreExplainedAndCanBeRenamedBack(string changed, string change)
+    {
+        Mount(changed);
+        foreach (var (album, size) in new[] { ("甲", 1000), ("乙", 2000) })
+        {
+            foreach (var number in new[] { 1, 2, 3 }) Put(At(album, $"0{number}.mp3"), size - 100 * number);
+            await ImportAsync(At(album, album == "甲" ? "01.mp3" : "03.mp3"), album);
+        }
+        await ChangeAsync(change, "song", 0);
+        Mount(changed, again: true);
+        foreach (var (one, other, isQuick) in new[] { ("甲", "乙", false), ("乙", "甲", false), ("乙", "甲", true) })
+        {
+            Swap(At("甲"), At("乙"));
+            MakeOld();
+            Assert.Equal((new Occupant("乙", Place: At("乙", "01.mp3")), new Occupant("甲", Place: At("甲", "03.mp3"))),
+                (await Use<SourceService>().RunAsync(s => s.FindOccupantAsync(1)), await Use<SourceService>().RunAsync(s => s.FindOccupantAsync(2))));
+            await RenameAsync(isQuick, (At(one), At("临时")), (At(other), At(one)), (At("临时"), At(other)));
+            Assert.Equal(new[] { "甲/01.mp3 = 甲", "乙/03.mp3 = 乙" }.Order(), await RowsAsync());
+            Assert.Equal((null, null), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
+        }
+    }
+
     /// <summary>甲是没有整张登记的专辑里的一首，乙是整张登记的。换过名字之后照说明改回来，三步改得很快。</summary>
     [Theory]
     [InlineData("nothing")]
-    [InlineData("old record")]
+    [InlineData("retagged")]
     public async Task SongAndAlbumRenamedBackAtOnce_KeepTheirRecords(string change)
     {
         Mount("none");
@@ -210,7 +259,8 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
     /// <summary>两个游戏用同一个引擎，最大的都是一模一样的运行库。</summary>
     [Theory]
     [InlineData("", "old record")]
-    [InlineData("none", "updated")] // 没有标识，打开乙时只看得出运行库没有变。改回来的时候不能只看它
+    [InlineData("none", "old record")] // 没有标识，打开乙时只看得出运行库没有变。改回来的时候不能只看它
+    [InlineData("none", "updated")]
     public async Task GamesWithTheSameRuntime_AreExplainedAndCanBeRenamedBack(string changed, string change)
     {
         Mount(changed);
@@ -218,7 +268,7 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
         await ChangeAsync(change, "game", 0);
         Swap(At("甲"), At("乙"));
         Assert.Equal((null, new Occupant("乙").Describe()), await CheckEntryAsync(1));
-        Assert.Equal((null, changed == "none" ? null : new Occupant("甲", Place: At("甲")).Describe()), await CheckEntryAsync(2));
+        Assert.Equal(changed == "none" ? null : new Occupant("甲", Place: At("甲")).Describe(), (await CheckEntryAsync(2)).Problem);
         await RenameAsync(isQuick: false, (At("乙"), At("临时")), (At("甲"), At("乙")), (At("临时"), At("甲")));
         Assert.Equal(RowsOf("game", "甲", "乙"), await RowsAsync());
         Assert.Equal((null, null), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
@@ -230,8 +280,8 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
     [InlineData("folder", "none", "丙")]
     [InlineData("folder", "creation time", "丙")]
     [InlineData("song", "none", "丙")]
-    [InlineData("game", "none", "甲")] // 运行库占了大半，丙又已经没有了，说不清是不是丙。但是乙的那些在甲的位置上
-    public async Task WorksRenumberedAfterDeletingTheFirst_AreAllExplained(string kind, string changed, string second)
+    [InlineData("game", "none", null)] // 运行库占了大半，丙又已经没有了，说不清是不是丙
+    public async Task WorksRenumberedAfterDeletingTheFirst_AreAllExplained(string kind, string changed, string? second)
     {
         Mount(changed);
         await ImportAsync(kind, 3);
@@ -241,6 +291,24 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
         Move((UnitOf(kind, "乙"), UnitOf(kind, "甲")), (UnitOf(kind, "丙"), UnitOf(kind, "乙")));
         Mount(changed, again: true);
         Assert.Equal(("乙", second), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
+    }
+
+    /// <summary>甲没有整张登记，只登记了里面的一首。甲删掉了，后面两张整张登记的依次往前改了名。</summary>
+    [Theory]
+    [InlineData("none")]
+    [InlineData("creation time")]
+    public async Task SongWhoseAlbumNameWasTakenByTheNextOne_IsExplained(string changed)
+    {
+        Mount(changed);
+        foreach (var (name, size) in new[] { ("甲", 1000), ("乙", 2000), ("丙", 3000) })
+        {
+            foreach (var number in new[] { 1, 2, 3 }) Put(At(name, $"0{number}.mp3"), size - 100 * number);
+            await ImportAsync(name == "甲" ? At(name, "02.mp3") : At(name), name);
+        }
+        Directory.Delete(At("甲"), true);
+        Move((At("乙"), At("甲")), (At("丙"), At("乙")));
+        Mount(changed, again: true);
+        Assert.Equal(("乙", "丙"), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
     }
 
     /// <summary>轮换之后，其中一部又只改过一点，放着的就不完全和登记的一样了。</summary>

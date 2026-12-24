@@ -248,6 +248,67 @@ public sealed class UnnoticedRenameTests() : RenameFixture(patience: IsMac ? 3 :
         await AssertAsync(null, null);
     }
 
+    /// <summary>几部的启动程序一样大，修改时间也一样，内容不同。大小和时间说明不了什么，标识说得清的要听它的。</summary>
+    /// <param name="changed">标识后来怎么变了，变了的说不清，照常打开。</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("number")]
+    [InlineData("none")]
+    public async Task EntriesOfTheSameSizeAndTime_AreToldApartByTheirIdentities(string changed)
+    {
+        var time = DateTime.UtcNow.AddDays(-1);
+        string[] games = ["游戏 A", "游戏 B", "游戏 C"];
+        var entries = games.Select(game => At(game, "start.exe")).ToArray();
+        void Install(int game, string content)
+        {
+            File.Delete(entries[game]);
+            File.SetLastWriteTimeUtc(Write(entries[game], content), time);
+        }
+        for (var i = 0; i < games.Length; i++)
+        {
+            Write(At(games[i], "game.data"), new string('x', 100 * (i + 1)));
+            Install(i, $"启动程序 {i}");
+            await ImportAsync(At(games[i]), games[i]);
+            await ChooseAsync(i + 1, entries[i]);
+        }
+        ForgetIdentities(changed);
+        async Task AssertAsync(params string?[] owners)
+        {
+            for (var i = 0; i < owners.Length; i++)
+            {
+                var owner = changed == "" && owners[i] is { } title ? new Occupant(title, IsEntryOnly: true) : null;
+                Assert.Equal(owner == null ? (entries[i], null) : (null, owner.Describe()), await CheckEntryAsync(i + 1));
+            }
+        }
+        await AssertAsync(null, null, null);
+
+        Swap(entries[0], entries[1]);
+        await AssertAsync("游戏 B", "游戏 A", null);
+        Swap(entries[0], entries[1]); // 换回来
+        await AssertAsync(null, null, null);
+
+        Move((entries[0], At("临时")), (entries[1], entries[0]), (entries[2], entries[1]), (At("临时"), entries[2])); // 三部轮换
+        await AssertAsync("游戏 B", "游戏 C", "游戏 A");
+        Move((entries[2], At("临时")), (entries[1], entries[2]), (entries[0], entries[1]), (At("临时"), entries[0]));
+        await AssertAsync(null, null, null);
+
+        // 用户自己拷了另一部的过来，或者换上了新版
+        File.Delete(entries[0]);
+        File.Copy(entries[1], entries[0]);
+        File.SetLastWriteTimeUtc(entries[0], time);
+        await AssertAsync(null, null, null);
+        Install(0, "新版程序 0");
+        await AssertAsync(null, null, null);
+        Install(1, "新版程序 1");
+        await AssertAsync(null, null, null);
+
+        // 移过来之后，又给那一部拷了一份回去
+        File.Move(entries[2], entries[0], overwrite: true);
+        File.Copy(entries[0], entries[2]);
+        File.SetLastWriteTimeUtc(entries[2], time);
+        await AssertAsync(null, null, null);
+    }
+
     [Fact]
     public async Task LauncherSharedByTwoGames_CanBeUpdated()
     {
@@ -259,6 +320,11 @@ public sealed class UnnoticedRenameTests() : RenameFixture(patience: IsMac ? 3 :
             await ImportAsync(Path.GetDirectoryName(Write(At(game, "rom.zip"), game))!, game);
             await ChooseAsync(id, launcher);
         }
+        // 换上的碰巧一样大，时间也一样
+        var time = File.GetLastWriteTimeUtc(launcher);
+        File.Delete(launcher);
+        File.SetLastWriteTimeUtc(Write(launcher, "别版"), time);
+        Assert.Equal(((launcher, null), (launcher, null)), (await CheckEntryAsync(1), await CheckEntryAsync(2)));
         File.Delete(launcher);
         Write(launcher, "新版的模拟器");
         await ChooseAsync(2, launcher);

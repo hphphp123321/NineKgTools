@@ -126,9 +126,9 @@ public class SourceService
         var (answered, moved) = await _storage.ReadAsync(place, () =>
         {
             if ((state = SourcePresence.Probe(place)) != PathState.Present) return null;
-            var key = _storage.Inspect(place).Identity ?? FileIdentity.Read(place);
+            var key = _storage.Identify(place);
             var renamedAt = look.GetTime(Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(place)!));
-            var isSamePlace = onlyCase && (SourceDiscovery.PathComparer.Equals(oldPath, place) || key != null && key == FileIdentity.Read(oldPath));
+            var isSamePlace = onlyCase && (SourceDiscovery.PathComparer.Equals(oldPath, place) || key != null && key == _storage.Identify(oldPath));
             if (!isSamePlace && !IsVacated(oldPath, seen, renamedAt)) return null;
             var wasThere = IsBefore(FileIdentity.ReadCreated(key), renamedAt) || FileIdentity.CanBeRenamed(SeenFile.ReadIdentity(seen?.FileKey), key);
             return new
@@ -202,16 +202,16 @@ public class SourceService
     }
 
     /// <summary>核对磁盘之前读到的来源。之后写入时要再比较一次，中间可能又被移动、入库或者重新识别过。</summary>
-    private sealed record SeenSource(int Id, string FullPath, string? EntryFilePath, bool IsFolder, string? FileKey, bool IsImported)
+    private sealed record SeenSource(int Id, string FullPath, string? EntryFilePath, bool IsFolder, string? FileKey, bool IsImported, long Size)
     {
-        public FileOwners.Known ToKnown() => new(Id, FullPath, EntryFilePath, IsFolder, FileKey, EntryFileKey: null, Title: null);
+        public FileOwners.Known ToKnown() => new(Id, FullPath, EntryFilePath, IsFolder, FileKey, EntryFileKey: null, Title: null, Size);
 
         public bool Matches(MediaSource now) => (now.Id, now.FullPath, now.EntryFilePath, now.FileKey, now.MediaBase != null) ==
             (Id, FullPath, EntryFilePath, FileKey, IsImported);
     }
 
     private static IQueryable<SeenSource> ReadSeen(IQueryable<MediaSource> sources) => sources.AsNoTracking()
-        .Select(s => new SeenSource(s.Id, s.FullPath, s.EntryFilePath, s.IsFolder, s.FileKey, s.MediaBase != null));
+        .Select(s => new SeenSource(s.Id, s.FullPath, s.EntryFilePath, s.IsFolder, s.FileKey, s.MediaBase != null, (long?)s.MediaBase!.Size ?? 0));
 
     // 改名的时候已经是这样了，不是之后才放进去的。留三秒，有的文件系统只精确到两秒，通知也可能晚到。读不到时间的不算。
     private static bool IsBefore(DateTime? time, DateTime renamedAt) => time is { Year: > 1601 } at && at.AddSeconds(3) < renamedAt;
@@ -282,7 +282,7 @@ public class SourceService
             }
             // 读不到的等恢复之后再看。同一块存储上的空文件夹不是读不到，里面真的空了
             if (state == PathState.Unknown && now.IsFolder && !isSeparate && SourcePresence.IsEmpty(place))
-                now = new FoundFile(state = PathState.Present, IsFolder: true, FileIdentity.Read(place));
+                now = new FoundFile(state = PathState.Present, IsFolder: true, _storage.Identify(place));
             if (state == PathState.Unknown || source.FileKey != null && now.IsFolder != source.IsFolder) return null;
             var wasThere = isSameFolder && IsUntouched(Path.GetDirectoryName(place)!);
             return IsRenamed(source, now.Identity, place, isSameFolder, wasThere, isInside: true) ? now : null;
@@ -299,7 +299,7 @@ public class SourceService
                 (answered, found[i]) = await _storage.ReadAsync(place, () =>
                 {
                     var now = LookAt(source, place, out state);
-                    if (now != null && !FileIdentity.IsSame(SeenFile.ReadIdentity(source.FileKey), now.Identity) && !SeenFile.HasSameContent(source.FileKey, place)) unsure.Add(i);
+                    if (now != null && !FileIdentity.IsSurelySame(SeenFile.ReadIdentity(source.FileKey), now.Identity) && !SeenFile.HasSameContent(source.FileKey, place)) unsure.Add(i);
                     return now;
                 }, token, patient: true);
             }
