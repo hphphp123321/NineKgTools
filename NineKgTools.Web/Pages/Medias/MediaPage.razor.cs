@@ -452,14 +452,15 @@ public partial class MediaPage : ComponentBase
         try
         {
             var (source, isGame) = (_media.Source, _media.Category.TopCategory == TopCategory.Game);
-            if (await SourceService.RunAsync(service => service.FindOccupantAsync(source.Id)) is { } occupant)
+            var (path, problem) = await SourceService.RunAsync(service => service.CheckEntryAsync(source));
+            if (path == null)
             {
-                Snackbar.Add($"没有打开：{Core.Services.Source.SourceService.DescribeOccupant(occupant)}。", Severity.Error);
+                Snackbar.Add($"没有打开：{problem}。", Severity.Error);
                 return;
             }
             var result = isGame
-                ? await FileExplorerService.RunExecutableAsync(source.EntryFilePath)
-                : await FileExplorerService.OpenFileWithDefaultAppAsync(source.EntryFilePath);
+                ? await FileExplorerService.RunExecutableAsync(path)
+                : await FileExplorerService.OpenFileWithDefaultAppAsync(path);
 
             if (!result.Success)
             {
@@ -480,17 +481,16 @@ public partial class MediaPage : ComponentBase
     /// </summary>
     private async Task OpenSourceLocation()
     {
-        if (_media?.Source == null)
-        {
-            Snackbar.Add("媒体源不存在", Severity.Warning);
-            return;
-        }
-
         try
         {
-            var result = _media.Source.IsFolder
-                ? await FileExplorerService.OpenFolderInExplorerAsync(_media.Source.FullPath)
-                : await FileExplorerService.ShowFileInExplorerAsync(_media.Source.FullPath);
+            if (_media?.Source is not { } source || !await SourceService.RunAsync(service => service.RefreshAsync(source)))
+            {
+                Snackbar.Add("媒体源不存在", Severity.Warning);
+                return;
+            }
+            var result = source.IsFolder
+                ? await FileExplorerService.OpenFolderInExplorerAsync(source.FullPath)
+                : await FileExplorerService.ShowFileInExplorerAsync(source.FullPath);
 
             if (!result.Success)
             {

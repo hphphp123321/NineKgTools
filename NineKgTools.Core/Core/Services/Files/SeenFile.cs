@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media.Source;
@@ -23,12 +24,22 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         Enum.TryParse<TopCategory>(category, out var kind) && files.Split(',').Select(FileStamp.Parse).ToArray() is { Length: > 0 } stamps && stamps.All(s => s != null)
             ? new SeenFile(identity, main, kind, stamps.Select(s => s!.Value).ToArray(), name) : null;
 
+    /// <summary>来源就是单个文件时，看到的是哪个文件。</summary>
+    public static FileMark? ReadFile(string? seen) => ReadIdentity(seen) is var identity && Parse(seen) is { Name.Length: 0 } before ? new(identity, before.Files[0]) : identity == null ? null : new(identity, null);
+
+    /// <summary>最大的那个文件，和它的相对路径。来源就是单个文件时是它自己。</summary>
+    public static (string Name, FileMark File)? ReadLargest(string? seen) =>
+        Parse(seen) is { } before ? (before.Name, new(before.Name.Length > 0 ? before.MainIdentity : before.Identity, before.Files[0])) : null;
+
     /// <summary>来源自己的标识，不知道时为空。</summary>
     public static string? ReadIdentity(string? seen) => seen?.Split('|', 2)[0] is { Length: > 0 } identity ? identity : null;
 
     /// <returns>没能读全内容时为空。</returns>
     public static string? Describe(string? identity, SourceContent? content) => content?.MainFiles is not [var largest, ..] files ? null
         : string.Join('|', identity, largest.Identity, content.Category, string.Join(',', files.Select(f => f.Stamp)), largest.Path);
+
+    /// <summary>单个文件的记录。</summary>
+    public static string? Describe(FileMark? file) => file == null ? null : file.Stamp is { } stamp ? $"{file.Identity}||{TopCategory.Unknown}|{stamp}|" : file.Identity;
 
     /// <summary>还是那个文件，只是改了名或者刚入库，记下它现在的标识。</summary>
     public static string? Follow(string? seen, string? identity) => identity == null ? seen : seen?.IndexOf('|') is >= 0 and var i ? identity + seen[i..] : identity;
@@ -77,27 +88,69 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>看到的最大的那个文件还在原来的相对位置上，大小和修改时间都没有变。</summary>
     public static bool HasSameContent(string? seen, string path) => Parse(seen) is { } before && before.HasLargest(path);
 
-    /// <summary>现在放在这里的，是其中哪一条来源看到的那些。同一类的只列一遍磁盘，来源再多也一样。</summary>
+    /// <summary>看到的那些一个不少都还在。</summary>
+    public static bool HasAll(string? seen, PresentFiles now) => Parse(seen) is { } before && Except(before.Files, now.Of(before.Category).Select(file => file.Stamp)).Length == 0;
+
+    /// <summary>这里现在放着的，是其中哪些来源看到的那些。</summary>
+    /// <param name="own">应该在这里的那一条看到的。要比它更像才算：用同一个引擎做的两个游戏，最大的可能都是一模一样的运行库。</param>
     /// <param name="read">取出来源上的记录。</param>
-    /// <returns>都不是时为空。</returns>
-    public static T? FindOwner<T>(IEnumerable<T> sources, Func<T, string?> read, string path, bool isFolder) where T : class
+    /// <returns>最像的在前面。IsWhole 是它的一个不少都在这里，IsOverOwn 是 own 看到的大部分也还在。</returns>
+    public static (T Source, bool IsWhole, bool IsOverOwn)[] FindOwners<T>(string? own, IEnumerable<T> sources, Func<T, string?> read, PresentFiles here)
     {
-        var lists = new Dictionary<TopCategory, IReadOnlyList<MainFile>>();
-        foreach (var source in sources)
-        {
-            if (Parse(read(source)) is not { } before) continue;
-            if (!lists.TryGetValue(before.Category, out var now)) lists[before.Category] = now = SourceContent.Read(path, isFolder, before.Category).MainFiles;
-            if (before.IsSameAs(now)) return source;
-        }
-        return null;
+        var expected = Parse(own);
+        var mine = expected == null ? 0 : GetKept(expected.Files, here.Of(expected.Category));
+        return sources.Select(source => (Source: source, Seen: Parse(read(source)))).Where(other => other.Seen?.IsSameAs(here.Of(other.Seen.Category)) == true)
+            .Select(other => (other.Source, Kept: GetKept(other.Seen!.Files, here.Of(other.Seen.Category)), Size: SizeOf(other.Seen.Files))).Where(other => other.Kept > mine)
+            .OrderByDescending(other => other.Kept).Select(other => (other.Source, other.Kept == other.Size, expected != null && mine * 2 >= SizeOf(expected.Files))).ToArray();
     }
+
+    /// <summary>两个位置的内容换没换过：另一部的在这里，那么它自己的位置上现在是谁的。</summary>
+    /// <param name="its">那一部看到的。</param>
+    /// <param name="mine">应该在这里的那一条看到的。没有记过时为空。</param>
+    /// <param name="here">这里现在有的。</param>
+    /// <param name="home">那一部自己的位置上现在有的。</param>
+    public static Resident FindResident(string? its, string? mine, PresentFiles here, PresentFiles home)
+    {
+        if (Parse(its) is not { } other) return Resident.Stranger;
+        // 两部都带着的说明不了什么，例如同一个引擎的运行库
+        var (own, expected) = (Parse(mine), Parse(mine)?.Files ?? []);
+        var (itsOnly, mineOnly) = (Except(other.Files, expected), Except(expected, other.Files));
+        var (now, then) = (here.Of(other.Category), home.Of(other.Category));
+        if (GetKept(itsOnly, then) is > 0 and var stayed && (stayed * 2 >= SizeOf(itsOnly) || stayed >= GetKept(itsOnly, now))) return Resident.Its;
+        if (own != null && IsMostlyIn(mineOnly, home.Of(own.Category), than: GetKept(mineOnly, here.Of(own.Category)))) return Resident.Mine;
+
+        // 都对不上的，是登记之后改过，或者换成了别的。改过标签、更新过一版的，名字还是那些，大小只差一点
+        var shared = Except(other.Files, itsOnly);
+        var (left, original) = (Except(then, shared), Except(now, shared));
+        var size = SizeOf(left);
+        var isLikeIts = then.Count > 0 && SizeOf(left.Where(file => original.Any(one => SourceDiscovery.PathComparer.Equals(one.Path, file.Path) && IsClose(one.Stamp.Size, file.Stamp.Size)))) * 2 >= size;
+        if (mineOnly.Length > 0 && IsClose(size, SizeOf(mineOnly)) && Math.Abs(size - SizeOf(mineOnly)) < Math.Abs(size - SizeOf(itsOnly)) &&
+            !(isLikeIts && IsMostlyIn(expected, here.Of(own!.Category), than: 0))) return Resident.LikeMine; // 应该在这里的大部分都还在，就没有换过
+        return isLikeIts ? Resident.LikeIts : Resident.Stranger;
+    }
+
+    /// <summary>看到的那些大部分都在这里，而且比 <paramref name="than"/> 那里的多。</summary>
+    public static bool IsMostlyIn(string? seen, PresentFiles here, PresentFiles than) =>
+        Parse(seen) is { } before && IsMostlyIn(before.Files, here.Of(before.Category), GetKept(before.Files, than.Of(before.Category)));
+
+    /// <summary>看到的那些大部分都在这个文件夹里。另一部也看到了的不算。</summary>
+    public static bool IsMostlyIn(string? seen, string? other, string folder) =>
+        Parse(seen) is { } before && IsMostlyIn(Except(before.Files, Parse(other)?.Files ?? []), new PresentFiles(folder, isFolder: true).Of(before.Category), than: 0);
+
+    private static bool IsMostlyIn(FileStamp[] files, IReadOnlyList<MainFile> now, long than) => GetKept(files, now) is var kept && kept > than && kept * 2 >= SizeOf(files);
+
+    private static bool IsClose(long one, long other) => Math.Abs(one - other) * 20 <= Math.Max(one, other);
+
+    /// <summary>是文件夹里代表作品的文件之一。</summary>
+    public static bool HasFile(string? seen, FileMark file) =>
+        Parse(seen) is { Name.Length: > 0 } before && (FileIdentity.IsSame(before.MainIdentity, file.Identity) || before.Files.Any(stamp => file.Stamp?.Matches(stamp) == true));
 
     // 最大的那个还在原来的相对位置上，一多半也都一样。两个游戏常常带着一模一样的运行库，只看最大的那个会认错
     private bool IsSameAs(IReadOnlyList<MainFile> now)
     {
         if (now.FirstOrDefault(file => SourceDiscovery.PathComparer.Equals(file.Path, Name)) is not { } largest || !largest.Stamp.Matches(Files[0])) return false;
         var kept = GetKept(now) * 2;
-        return kept >= Files.Sum(file => file.Size) && kept >= now.Sum(file => file.Stamp.Size);
+        return kept >= SizeOf(Files) && kept >= SizeOf(now);
     }
 
     private bool HasLargest(string path) => FileStamp.Read(Path.Combine(path, Name)) is { } now && now.Matches(Files[0]);
@@ -106,22 +159,81 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     private bool HasMostOf(IReadOnlyList<MainFile> now)
     {
         var kept = GetKept(now);
-        return kept > 0 && (kept * 2 >= Files.Sum(file => file.Size) || kept * 2 >= now.Sum(file => file.Stamp.Size));
+        return kept > 0 && (kept * 2 >= SizeOf(Files) || kept * 2 >= SizeOf(now));
     }
 
     /// <summary>看到的那些文件，现在还在的一共多大。</summary>
-    private long GetKept(IReadOnlyList<MainFile> now)
+    private long GetKept(IReadOnlyList<MainFile> now) => GetKept(Files, now);
+
+    private static long GetKept(FileStamp[] files, IReadOnlyList<MainFile> now) => SizeOf(files) - SizeOf(Except(files, now.Select(file => file.Stamp)));
+
+    // 一对一地找，几个一模一样大的只剩一个时只能算剩一个。时间完全一样的先配好，再找只精确到两秒的
+    private static T[] Except<T>(IEnumerable<T> files, IEnumerable<FileStamp> others, Func<T, FileStamp> read)
     {
-        // 一对一地找，几个一模一样大的只剩一个时只能算剩一个。时间完全一样的先配好，再找只精确到两秒的
-        var others = now.Select(file => file.Stamp).OrderBy(file => file.Modified).ToList();
-        var gone = Files.Where(before => !others.Remove(before)).OrderBy(file => file.Modified).ToList();
-        gone.RemoveAll(before => others.FindIndex(before.Matches) is >= 0 and var i && others.Remove(others[i]));
-        return Files.Sum(file => file.Size) - gone.Sum(file => file.Size);
+        var rest = others.OrderBy(file => file.Modified).ToList();
+        var gone = files.Where(file => !rest.Remove(read(file))).OrderBy(file => read(file).Modified).ToList();
+        gone.RemoveAll(file => rest.FindIndex(read(file).Matches) is >= 0 and var i && rest.Remove(rest[i]));
+        return [.. gone];
     }
+
+    private static FileStamp[] Except(IEnumerable<FileStamp> files, IEnumerable<FileStamp> others) => Except(files, others, file => file);
+    private static MainFile[] Except(IEnumerable<MainFile> files, IEnumerable<FileStamp> others) => Except(files, others, file => file.Stamp);
+    private static long SizeOf(IEnumerable<FileStamp> files) => files.Sum(file => file.Size);
+    private static long SizeOf(IEnumerable<MainFile> files) => files.Sum(file => file.Stamp.Size);
 
     // 在文件夹里改了名、挪了位置，同时还编辑过标签的，从标识认出来。一起拷进来的小文件创建时间可能一模一样，所以文件编号也要一样。
     private bool HasRenamedLargest(string path, IReadOnlyList<MainFile> now, Func<string, FoundFile> inspect) =>
         now.Any(file => FileIdentity.IsSame(MainIdentity, inspect(Path.Combine(path, file.Path)).Identity));
+}
+
+/// <summary>另一部自己的位置上，现在是谁的。</summary>
+internal enum Resident
+{
+    /// <summary>不认识的。</summary>
+    Stranger,
+
+    /// <summary>还是它自己的。</summary>
+    Its,
+
+    /// <summary>应该在这里的那些，两边换过了。</summary>
+    Mine,
+
+    /// <summary>和它自己的只差一点，是它登记之后改过。</summary>
+    LikeIts,
+
+    /// <summary>和应该在这里的只差一点，是登记之后改过，又换过去的。</summary>
+    LikeMine
+}
+
+/// <summary>一个位置上现在有哪些代表作品的文件。在限时的读取里用。同一类的只列一遍磁盘，要比的来源再多也一样。</summary>
+/// <param name="path">来源的位置。</param>
+/// <param name="isFolder">是文件夹。单个文件时只有它自己，相对路径为空。</param>
+internal sealed class PresentFiles(string path, bool isFolder)
+{
+    private readonly ConcurrentDictionary<TopCategory, IReadOnlyList<MainFile>> _lists = []; // 没有答复的那次读取之后可能又回来了
+
+    /// <exception cref="IOException">没能读全。</exception>
+    public IReadOnlyList<MainFile> Of(TopCategory category) => _lists.GetOrAdd(category, _ =>
+        !isFolder ? FileStamp.Read(path) is { } stamp ? [new MainFile("", stamp)] : []
+        : SourceContent.Read(path, isFolder: true, category) is { IsPartial: false } content ? content.MainFiles : throw new IOException($"没能读全文件夹里的内容: {path}"));
+}
+
+/// <summary>是哪一个文件。文件系统不提供标识，或者重新挂载之后标识变了的，靠大小和修改时间认。</summary>
+internal sealed record FileMark(string? Identity, FileStamp? Stamp)
+{
+    /// <returns>不在了，或者读不到时为空。</returns>
+    public static FileMark? Read(string path, Func<string, FoundFile> inspect) =>
+        inspect(path) is { State: PathState.Present } found ? new(found.Identity, found.IsFolder ? null : FileStamp.Read(path)) : null;
+
+    public static FileMark? Parse(string? text) => text?.Split('|') is [var identity, .. var rest]
+        ? new(identity.Length > 0 ? identity : null, rest is [var stamp] ? FileStamp.Parse(stamp) : null) : null;
+
+    public override string ToString() => $"{Identity}|{Stamp}";
+
+    public bool HasSameStamp(FileMark? other) => Stamp is { } mine && other?.Stamp is { } its && mine.Matches(its);
+
+    /// <summary>就是它，或者和它一模一样。</summary>
+    public bool IsSame(FileMark? other) => other != null && (FileIdentity.IsSame(other.Identity, Identity) || HasSameStamp(other));
 }
 
 /// <summary>一个文件的大小和修改时间。</summary>

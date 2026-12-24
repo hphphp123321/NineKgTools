@@ -222,7 +222,7 @@ public partial class MediaService
             var now = await CheckFileAsync(source, movedCandidate == null ? source.EntryFilePath : movedCandidate.Entry, acceptedFile, isManual, cancellationToken);
             if (now.File != before.File || now.Entry != (movedCandidate == null ? before.Entry : movedCandidate.EntryFile))
                 throw new MediaConflictException("要入库的文件刚刚变化过，没有入库。请稍后再试。");
-            entryKey = now.Entry?.Identity;
+            entryKey = now.Entry?.File?.ToString();
             // 入库之后改名、移动时靠它认出来。用刚刚核对过的那一份。没有记过的用刚才读到的内容，较早留下的候选两样都没有，看现在的
             var seen = now.Seen ?? (source.Content is { } read ? SeenFile.Describe(now.File.Identity, read) : await _storage.SeeAsync(source.FullPath, cancellationToken));
             fileKey = SeenFile.Follow(seen, now.File.Identity);
@@ -300,11 +300,10 @@ public partial class MediaService
     /// <param name="EntryFile">核对时看到的是哪个文件，见 <see cref="ReadEntry"/>。</param>
     private sealed record MovedCandidate(int MediaId, MediaSource Original, string? Entry, EntryFile? EntryFile);
 
-    /// <summary>文件夹里的入口文件。单个文件的来源就是它自己，不另外记。</summary>
-    private sealed record EntryFile(bool Exists, string? Identity);
+    /// <summary>文件夹里的入口文件，不在了时 File 为空。单个文件的来源就是它自己，不另外记。</summary>
+    private sealed record EntryFile(FileMark? File);
 
-    private static EntryFile? ReadEntry(MediaSource source, string? path) =>
-        source.IsFolder && path is { Length: > 0 } ? new(SourcePresence.Exists(path), FileIdentity.Read(path)) : null;
+    private EntryFile? ReadEntry(MediaSource source, string? path) => source.IsFolder && path is { Length: > 0 } ? new(FileMark.Read(path, _storage.Inspect)) : null;
 
     /// <summary>要入库的还是识别时的那个，或者用户核对过的那个。不是的话说明原因，不入库。</summary>
     /// <param name="isManual">资料是用户自己填的，来源上记着的是打开表单时看到的文件。</param>
@@ -399,7 +398,7 @@ public partial class MediaService
                 return (found, ReadEntry(source, found), (old.IsFolder, source.IsFolder) switch
                 {
                     (false, true) => SeenFile.ReadIdentity(old.FileKey) is { } original && original == FileIdentity.Read(found),
-                    (true, false) => old.EntryFileKey == identity,
+                    (true, false) => FileMark.Parse(old.EntryFileKey)?.Identity == identity,
                     _ => SeenFile.ReadIdentity(old.FileKey) == identity || FileIdentity.IsSame(SeenFile.ReadIdentity(old.FileKey), identity) && SeenFile.HasSameContent(old.FileKey, source.FullPath)
                 });
             }, ct);

@@ -399,19 +399,27 @@ public partial class DesktopLifetimeTests
     public class Picker : DispatchProxy
     {
         private string _path = "";
+        private Task _until = Task.CompletedTask;
 
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
         {
-            nameof(IStorageProvider.OpenFilePickerAsync) => Task.FromResult<IReadOnlyList<IStorageFile>>([PickedItem.For<IStorageFile>(_path)]),
+            nameof(IStorageProvider.OpenFilePickerAsync) => PickAsync([PickedItem.For<IStorageFile>(_path)]),
             nameof(IStorageProvider.OpenFolderPickerAsync) => Task.FromResult<IReadOnlyList<IStorageFolder>>([PickedItem.For<IStorageFolder>(_path)]),
             nameof(IStorageProvider.TryGetFolderFromPathAsync) => Task.FromResult<IStorageFolder?>(null),
             _ => throw new NotSupportedException(method.Name)
         };
 
-        public static void Install(Window window, string path)
+        private async Task<IReadOnlyList<IStorageFile>> PickAsync(IReadOnlyList<IStorageFile> files)
+        {
+            await _until;
+            return files;
+        }
+
+        /// <param name="until">用户挑到什么时候。</param>
+        public static void Install(Window window, string path, Task? until = null)
         {
             var provider = Create<IStorageProvider, Picker>();
-            ((Picker)(object)provider)._path = path;
+            (((Picker)(object)provider)._path, ((Picker)(object)provider)._until) = (path, until ?? Task.CompletedTask);
             typeof(TopLevel).GetFields(BindingFlags.NonPublic | BindingFlags.Instance).Single(f => f.FieldType == typeof(IStorageProvider)).SetValue(window, provider);
         }
     }
@@ -598,34 +606,84 @@ public partial class DesktopLifetimeTests
         });
     }
 
-    /// <summary>两个文件夹互换过名字，又没能对过来。不能把另一部作品当成这一部打开。</summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)] // 另一部的启动程序不叫这个名字。不能只说找不到，请用户重新选择，那样会把它的程序记成这一部的入口
-    public Task EntryThatNowBelongsToAnotherWork_IsExplainedInsteadOfOpened(bool hasSameEntry)
-    {
-        return RunWithEntriesAsync(new SilentStorage(patience: 1500), async (root, window, page, nas, ct) =>
+    /// <summary>
+    /// 两部作品各有一个启动程序，运行之后把自己是哪一部写进 started。窗口打开了第一部，之后两个文件夹互换了名字，窗口上还是原来的位置。
+    /// </summary>
+    /// <param name="otherEntry">第二部的启动程序叫什么，不带扩展名。第一部的叫 game。</param>
+    private Task RunWithSwappedGamesAsync(string otherEntry, Func<ServiceProvider, Window, MediaDetailViewModel, string, CancellationToken, Task> exercise) =>
+        RunWithEntriesAsync(new SilentStorage(patience: 1500), async (root, window, page, nas, ct) =>
         {
-            var folder = Directory.CreateDirectory(Path.Combine(nas, "月下旅馆")).FullName;
-            var (entry, started) = (Path.Combine(folder, OperatingSystem.IsWindows() ? "game.cmd" : "game.sh"), Path.Combine(nas, "started"));
-            await File.WriteAllTextAsync(entry, OperatingSystem.IsWindows() ? $"@echo x>\"{started}\"" : $"#!/bin/sh\necho x > '{started}'\n", ct);
-            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(entry, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            Picker.Install(window, entry);
-            await page.SetEntryFileCommand.ExecuteAsync(null);
-            var other = Directory.CreateDirectory(Path.Combine(nas, "别处")).FullName;
-            await using (var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct))
+            var (extension, started) = (OperatingSystem.IsWindows() ? ".cmd" : ".sh", Path.Combine(nas, "started"));
+            foreach (var (id, folder, name) in new[] { (1, "mine", "game"), (2, "other", otherEntry) })
             {
-                await db.MediaSources.Where(s => s.MediaBase!.Id == 1).ExecuteUpdateAsync(set => set.SetProperty(s => s.FullPath, folder).SetProperty(s => s.IsFolder, true).SetProperty(s => s.FileKey, FileIdentity.Read(other)), ct);
-                await db.MediaSources.Where(s => s.MediaBase!.Id == 2).ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, FileIdentity.Read(folder)), ct);
-                var title = await db.Medias.Where(m => m.Id == 2).Select(m => m.Title).SingleAsync(ct);
-                if (!hasSameEntry) File.Move(entry, Path.Combine(folder, "start" + Path.GetExtension(entry)));
-                await page.OpenEntryFileCommand.ExecuteAsync(null).WaitAsync(ct);
-                Assert.StartsWith($"没有打开：这个位置上现在是“{title}”的文件", page.SaveError);
+                var path = Directory.CreateDirectory(Path.Combine(nas, folder)).FullName;
+                var entry = Path.Combine(path, name + extension);
+                await File.WriteAllTextAsync(entry, OperatingSystem.IsWindows() ? $"@echo {folder}>\"{started}\"" : $"#!/bin/sh\necho {folder} > '{started}'\n", ct);
+                if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(entry, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                var seen = await root.GetRequiredService<StorageProbe>().SeeAsync(path, ct);
+                await using (var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct))
+                    await db.MediaSources.Where(s => s.MediaBase!.Id == id).ExecuteUpdateAsync(set => set.SetProperty(s => s.FullPath, path).SetProperty(s => s.FileKey, seen), ct);
+                await root.GetRequiredService<ScopedOperation<SourceService>>().RunAsync(async s =>
+                    await s.SetEntryFileAsync((await s.GetDetailsAsync((await root.GetRequiredService<ScopedOperation<MediaService>>().LoadEditAsync(id))!.Draft.Source!.Id))!, entry));
             }
+            page.RequestOpenDetail(1);
+            await page.OnEnterAsync();
+            await WaitUntilAsync(() => page.FilePath == Path.Combine(nas, "mine"), ct);
+            foreach (var (from, to) in new[] { ("mine", "temp"), ("other", "mine"), ("temp", "other") }) Directory.Move(Path.Combine(nas, from), Path.Combine(nas, to));
+            await exercise(root, window, page, nas, ct);
+        });
+
+    [Theory]
+    [InlineData("game")]
+    [InlineData("start")] // 另一部的启动程序不叫这个名字。不能只说找不到，请用户重新选择，那样会把它的程序记成这一部的入口
+    public Task EntryThatNowBelongsToAnotherWork_IsExplainedInsteadOfOpened(string otherEntry) =>
+        RunWithSwappedGamesAsync(otherEntry, async (root, _, page, nas, ct) =>
+        {
+            var title = (await root.GetRequiredService<ScopedOperation<MediaService>>().LoadEditAsync(2))!.Draft.Title;
+            await page.OpenEntryFileCommand.ExecuteAsync(null).WaitAsync(ct);
+            Assert.StartsWith($"没有打开：这个位置上现在是“{title}”的文件", page.SaveError);
+            await Task.Delay(500, ct);
+            Assert.False(File.Exists(Path.Combine(nas, "started")));
+        });
+
+    [Fact]
+    public Task WindowOpenedBeforeTheRecordsWereMoved_NeverStartsTheOtherWork() =>
+        RunWithSwappedGamesAsync("game", async (root, _, page, nas, ct) =>
+        {
+            // 后台已经把两部的记录都对了过来，窗口上还是原来的位置
+            var (started, entry) = (Path.Combine(nas, "started"), Path.GetFileName(page.EntryFilePath)!);
+            await root.GetRequiredService<ScopedOperation<UnnoticedRenames>>().RunAsync(s => s.FollowAsync(nas, _ => false, ct));
+            await page.OpenEntryFileCommand.ExecuteAsync(null).WaitAsync(ct);
+            Assert.Equal("没有打开：它的位置或者入口刚刚变过，这里已经换成现在的。请核对之后再打开一次。", page.SaveError);
+            Assert.Equal((Path.Combine(nas, "other"), Path.Combine(nas, "other", entry)), (page.FilePath, page.EntryFilePath));
             await Task.Delay(500, ct);
             Assert.False(File.Exists(started));
+
+            await page.OpenEntryFileCommand.ExecuteAsync(null).WaitAsync(ct);
+            Assert.Null(page.SaveError);
+            await WaitUntilAsync(() => File.Exists(started) && new FileInfo(started).Length > 0, ct);
+            await Task.Delay(100, ct);
+            Assert.Equal("mine", (await File.ReadAllTextAsync(started, ct)).Trim());
         });
-    }
+
+    /// <summary>选择入口的对话框还开着，后台把记录对了过来，窗口上的位置也换成了现在的。挑好的却是原来那个位置上的，那里现在是另一部的程序。</summary>
+    [Fact]
+    public Task EntryPickedBeforeTheRecordsWereMoved_IsNotSaved() =>
+        RunWithSwappedGamesAsync("game", async (root, window, page, nas, ct) =>
+        {
+            var (picked, entry) = (new TaskCompletionSource(), Path.GetFileName(page.EntryFilePath)!);
+            Picker.Install(window, Path.Combine(nas, "mine", entry), picked.Task);
+            var picking = page.SetEntryFileCommand.ExecuteAsync(null);
+            await Task.Delay(200, ct);
+            Assert.False(picking.IsCompleted);
+            await root.GetRequiredService<ScopedOperation<UnnoticedRenames>>().RunAsync(s => s.FollowAsync(nas, _ => false, ct));
+            await page.OpenEntryFileCommand.ExecuteAsync(null).WaitAsync(ct); // 窗口上的换成了现在的
+            Assert.Equal(Path.Combine(nas, "other"), page.FilePath);
+            picked.SetResult();
+            await picking.WaitAsync(ct);
+            Assert.Equal("来源入口已变更，请刷新后重试。", page.SaveError);
+            Assert.Equal(Path.Combine(nas, "other", entry), await ReadEntryAsync(root, 1, ct));
+        });
 
     [Fact]
     public Task ReasonForNotOpeningTheEntry_IsGoneOnceItIsSolved()

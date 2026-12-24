@@ -752,12 +752,17 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             => new(src?.Where(c => c is not null).Select(c => c.Name).Distinct() ?? Enumerable.Empty<string>());
     }
 
+    // 页面可能早就打开了，后台后来把记录对到了别的位置上
+    private void ShowPlace(MediaSource source) => (FilePath, EntryFilePath) = (source.FullPath, source.EntryFilePath);
+
     [RelayCommand]
-    private void OpenInExplorer()
+    private async Task OpenInExplorerAsync()
     {
-        if (string.IsNullOrEmpty(FilePath)) return;
+        if (string.IsNullOrEmpty(FilePath) || _media?.Source is not { } source) return;
         try
         {
+            if (!await _sources.RunAsync(service => service.RefreshAsync(source)) || _media?.Source?.Id != source.Id) return;
+            ShowPlace(source);
             // Windows 资源管理器打开并选中
             System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{FilePath}\"");
         }
@@ -776,8 +781,9 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     [RelayCommand]
     private async Task SetEntryFileAsync()
     {
-        if (_media?.Source is not { } source) return;
-        // 等网络盘答复、挑文件的时候，窗口可能已经换到另一部作品。选的是原来那一部的入口，不能写到现在这一部上。
+        // 挑文件的时候位置可能变过，窗口上的也跟着换了。挑的是原来那个位置上的，保存时要核对的也是那时候的，所以复制一份
+        if (_media?.Source?.Copy() is not { } source) return;
+        // 窗口也可能已经换到另一部作品。选的是原来那一部的入口，不能写到现在这一部上。
         bool IsCurrent() => _media?.Source?.Id == source.Id;
 
         var topLevel = GetTopLevel();
@@ -850,21 +856,23 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
     [RelayCommand]
     private async Task OpenEntryFileAsync()
     {
-        if (EntryFilePath is not { Length: > 0 } path || _media?.Source is not { } source) return;
+        if (!HasEntryFile || _media?.Source is not { } source) return;
+        bool IsCurrent() => _media?.Source?.Id == source.Id; // 等的时候可能换成了另一部作品
         ShowEntryProblem(null);
         try
         {
             // 先看这里是谁的文件。换成了另一部作品的，原来的入口多半也找不到，这时请用户重新选择，会把那一部的程序记成这一部的
-            var occupant = await _sources.RunAsync(service => service.FindOccupantAsync(source.Id));
-            if (path != EntryFilePath) return; // 等的时候换成了另一部作品
-            if (occupant != null)
+            var (path, problem) = await _sources.RunAsync(service => service.CheckEntryAsync(source));
+            if (!IsCurrent()) return;
+            ShowPlace(source);
+            if (path == null)
             {
-                ShowEntryProblem($"没有打开：{SourceService.DescribeOccupant(occupant)}。");
+                ShowEntryProblem($"没有打开：{problem}。");
                 return;
             }
             // 休眠的硬盘转起来要十秒左右，多等一会儿
             var (answered, exists) = await _storage.ReadAsync(path, () => System.IO.File.Exists(path), patient: true);
-            if (path != EntryFilePath) return;
+            if (!IsCurrent()) return;
             if (!exists)
             {
                 Log.Warning("读不到入口文件，无法打开：{Path}", path);
@@ -881,8 +889,8 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "打开入口文件失败：{Path}", path);
-            if (path == EntryFilePath) ShowEntryProblem("没有打开：系统没能启动它。");
+            Log.Error(ex, "打开入口文件失败：{Path}", source.EntryFilePath);
+            if (IsCurrent()) ShowEntryProblem("没有打开：系统没能启动它。");
         }
     }
 

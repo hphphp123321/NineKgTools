@@ -115,7 +115,7 @@ else if (_source != null)
 
         @if (_occupant != null)
         {
-            <MudAlert Severity="Severity.Warning" Class="my-4">@($"{Core.Services.Source.SourceService.DescribeOccupant(_occupant)}。")</MudAlert>
+            <MudAlert Severity="Severity.Warning" Class="my-4">@($"{_occupant.Describe()}。")</MudAlert>
         }
 
         @if (_source.SiteFailures is { } failures)

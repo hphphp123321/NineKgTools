@@ -34,6 +34,7 @@ public class SourceService
     private readonly Config _config;
     private readonly StorageProbe _storage;
     private readonly SourceDiscovery _discovery;
+    private readonly FileOwners _owners;
 
     public SourceService(MediaDbContext dbContext, Config config, StorageProbe storage, SourceDiscovery discovery)
     {
@@ -41,6 +42,7 @@ public class SourceService
         _config = config;
         _storage = storage;
         _discovery = discovery;
+        _owners = new FileOwners(dbContext, storage, config);
     }
 
     /// <summary>
@@ -139,7 +141,7 @@ public class SourceService
         if (moved == null) return null;
         var (isSame, newKey) = (moved.IsSame, moved.Key);
         // 以前互换过名字、没能对过来的，用户照说明把名字改了回来。改了名的是另一部作品的文件，记录跟着走的话又错开了，留在原处正好对上
-        if (isSame && seen != null && await FindOwnerAsync(seen, place, newKey, ct) != null) isSame = false;
+        if (isSame && seen != null && await _owners.FindOwnerPathAsync(seen.ToKnown(), place, ct) != null) isSame = false;
         var (inside, left) = moved.IsFolder ? await FindInsideAsync(oldPath, place, newKey, moved.RenamedAt, isSame, look, ct) : ([], []);
         if (!look.TryFinish(left)) return null;
 
@@ -202,6 +204,8 @@ public class SourceService
     /// <summary>核对磁盘之前读到的来源。之后写入时要再比较一次，中间可能又被移动、入库或者重新识别过。</summary>
     private sealed record SeenSource(int Id, string FullPath, string? EntryFilePath, bool IsFolder, string? FileKey, bool IsImported)
     {
+        public FileOwners.Known ToKnown() => new(Id, FullPath, EntryFilePath, IsFolder, FileKey, EntryFileKey: null, Title: null);
+
         public bool Matches(MediaSource now) => (now.Id, now.FullPath, now.EntryFilePath, now.FileKey, now.MediaBase != null) ==
             (Id, FullPath, EntryFilePath, FileKey, IsImported);
     }
@@ -248,7 +252,7 @@ public class SourceService
     }
 
     /// <summary>
-    /// 改名的文件夹里单独登记过的来源，以及它们现在的标识。逐个限时核对，互不影响：
+    /// 改名的文件夹里单独登记过的来源，以及它们现在的标识（认不出来的为空）。逐个限时核对，互不影响：
     /// 换成了别的文件、不在了的，记录留在原处，由用户处理。暂时读不到的在 Left 里，等恢复之后再核对。
     /// </summary>
     /// <param name="folder">改名的文件夹现在的位置。</param>
@@ -285,12 +289,20 @@ public class SourceService
         }
 
         var found = new FoundFile?[sources.Length];
-        var left = new ConcurrentBag<int>();
+        var (left, unsure) = (new ConcurrentBag<int>(), new ConcurrentBag<int>());
         await Parallel.ForEachAsync(Enumerable.Range(0, sources.Length), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (i, token) =>
         {
             var (source, place) = sources[i];
             var (answered, state) = (false, PathState.Unknown);
-            try { (answered, found[i]) = await _storage.ReadAsync(place, () => LookAt(source, place, out state), token, patient: true); }
+            try
+            {
+                (answered, found[i]) = await _storage.ReadAsync(place, () =>
+                {
+                    var now = LookAt(source, place, out state);
+                    if (now != null && !FileIdentity.IsSame(SeenFile.ReadIdentity(source.FileKey), now.Identity) && !SeenFile.HasSameContent(source.FileKey, place)) unsure.Add(i);
+                    return now;
+                }, token, patient: true);
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对改名之后的来源: {Path}", place); }
             if (found[i] != null) return;
             if (answered && state != PathState.Unknown)
@@ -301,7 +313,21 @@ public class SourceService
             left.Add(source.Id);
             look.Unread.Add(place);
         });
-        return (sources.Select((s, i) => (s.Source, File: found[i])).Where(s => s.File != null).Select(s => (s.Source, s.File!.Identity)).ToList(), [.. left]);
+        // 也可能是这个文件夹以前和别的换过名字，改走的其实是那一个。那样的话里面的都一样，看几个就够了。只是换在它里面的，照旧一起跟着走
+        if (isSameFolder && !unsure.IsEmpty)
+        {
+            var (sample, others) = (unsure.Order().Take(10).ToArray(), 0);
+            foreach (var i in sample)
+            {
+                var (source, place) = sources[i];
+                if (await _owners.FindOwnerPathAsync(source.ToKnown(), place, ct) is { } home && (home == source.FullPath || !SourcePresence.IsInside(oldPath, home))) others++;
+            }
+            if (others * 2 >= sample.Length) foreach (var i in unsure) found[i] = null;
+        }
+        // 认不出来的跟过去之后，不能记成那里现在的那一个。不然换过的就再也看不出来了
+        var unknown = unsure.ToHashSet();
+        return (sources.Select((s, i) => (s.Source, File: found[i], IsKnown: !unknown.Contains(i))).Where(s => s.File != null)
+            .Select(s => (s.Source, s.IsKnown ? s.File!.Identity : null)).ToList(), [.. left]);
     }
 
     /// <summary>
@@ -318,56 +344,36 @@ public class SourceService
         return answered ? location : SourceLocation.Unavailable;
     }
 
-    /// <summary>给用户看的说明，前面接上什么没有做成。</summary>
-    /// <param name="occupant">见 <see cref="FindOccupantAsync"/>。</param>
-    public static string DescribeOccupant(string occupant) => $"这个位置上现在是“{occupant}”的文件，可能是存储断开或者程序没有运行的时候换过名字。" +
-        "请核对之后把名字改回来，或者把已经不在了的那一部从库中移除，再重新扫描";
-
     /// <summary>
-    /// 这个位置上现在是不是登记过的另一部作品的文件：没有在监听的时候互换过名字，又认不准、没能对过来，见 <see cref="UnnoticedRenames"/>。
-    /// 打开之前要看一眼，不能把另一部作品当成这一部打开。
+    /// 页面上的来源换成库里现在的。页面可能早就打开了，这期间后台把记录对到了别的位置、别的窗口换过入口，
+    /// 再照着原来的去打开，那里可能已经是另一部作品的文件。
     /// </summary>
-    /// <returns>那一部的名字。不是，或者说不清时为空。</returns>
-    public async Task<string?> FindOccupantAsync(int sourceId, CancellationToken ct = default)
+    /// <returns>已经不在库里了时为 false。</returns>
+    public async Task<bool> RefreshAsync(MediaSource shown, CancellationToken ct = default) => await ReadCurrentAsync(shown, ct) != null;
+
+    private async Task<FileOwners.Known?> ReadCurrentAsync(MediaSource shown, CancellationToken ct)
     {
-        if (await ReadSeen(_dbContext.MediaSources.Where(s => s.Id == sourceId && s.FileKey != null)).SingleOrDefaultAsync(ct) is not { } source) return null;
-        var (answered, identity) = await _storage.ReadAsync(source.FullPath, () => _storage.Identify(source.FullPath), ct, patient: true);
-        return answered ? await FindOwnerAsync(source, source.FullPath, identity, ct) : null;
+        var id = shown.Id;
+        var now = (await _owners.FindAsync(s => s.Id == id, ct)).SingleOrDefault();
+        if (now != null) (shown.FullPath, shown.EntryFilePath, shown.IsFolder) = (now.FullPath, now.EntryFilePath, now.IsFolder);
+        return now;
     }
 
-    /// <summary>一个位置上的不是登记的那一个，而是另一条来源的文件。先看标识，认不出来的（文件系统不提供，或者重新挂载之后变了）再看内容。</summary>
-    /// <param name="identity">那里现在的标识。</param>
-    /// <returns>那一条的名字。就是登记的那一个，或者说不清时为空。</returns>
-    private async Task<string?> FindOwnerAsync(SeenSource source, string place, string? identity, CancellationToken ct)
+    /// <summary>打开入口之前核对。核对和打开的要是同一个，所以要打开的由这里给出，页面不要再用自己记着的。</summary>
+    /// <param name="shown">页面上显示的来源。和库里的不一样时换成现在的，由用户看过之后再打开。</param>
+    /// <returns>可以打开时是 Path，不能打开时是给用户看的 Problem，前面接上什么没有做成。</returns>
+    public async Task<(string? Path, string? Problem)> CheckEntryAsync(MediaSource shown, CancellationToken ct = default)
     {
-        var key = FileIdentity.GetKey(identity);
-        if (key != null && key == FileIdentity.GetKey(SeenFile.ReadIdentity(source.FileKey))) return null;
-        var others = _dbContext.MediaSources.AsNoTracking().Where(s => s.Id != source.Id && s.FileKey != null && s.IsFolder == source.IsFolder);
-        if (key != null)
-        {
-            var part = key[(key.IndexOf(':') + 1)..]; // 少掉的那一段可能在中间
-            foreach (var other in await others.Where(s => s.FileKey!.Contains(part)).Select(s => new { s.FullPath, s.FileKey, s.MediaBase!.Title }).ToListAsync(ct))
-                if (FileIdentity.GetKey(SeenFile.ReadIdentity(other.FileKey)) == key && await IsOwnerAsync(other.FullPath, other.Title)) return other.Title ?? Path.GetFileName(other.FullPath);
-        }
-        // 看内容时只和同一个文件夹里的比较
-        var parent = Path.GetDirectoryName(source.FullPath)!;
-        var neighbours = (await Inside(_dbContext, parent).AsNoTracking().Where(s => s.Id != source.Id && s.FileKey != null && s.IsFolder == source.IsFolder)
-            .Select(s => new { s.FullPath, s.FileKey, s.MediaBase!.Title }).ToListAsync(ct)).Where(s => Path.GetDirectoryName(s.FullPath) == parent).ToArray();
-        try
-        {
-            return (await _storage.ListAsync(place, () => SeenFile.HasSameContent(source.FileKey, place) ? null : SeenFile.FindOwner(neighbours, other => other.FileKey, place, source.IsFolder), ct)).Value is { } owner &&
-                await IsOwnerAsync(owner.FullPath, owner.Title) ? owner.Title ?? Path.GetFileName(owner.FullPath) : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Log.Debug(ex, "没能核对这里是谁的文件: {Path}", place);
-            return null;
-        }
-
-        // 没有入库的，它自己的位置空出来了，是用户拿它换掉了这里原来的：把新版放进来，删掉旧的，再改成旧的名字。这时照常打开
-        async Task<bool> IsOwnerAsync(string path, string? title) =>
-            title != null || await _storage.ReadAsync(path, () => SourcePresence.Probe(path), ct, patient: true) is not (true, PathState.Missing);
+        var before = (shown.FullPath, shown.EntryFilePath);
+        if (await ReadCurrentAsync(shown, ct) is not { } now) return (null, "它已经不在库里了，请刷新");
+        if (before != (now.FullPath, now.EntryFilePath)) return (null, "它的位置或者入口刚刚变过，这里已经换成现在的。请核对之后再打开一次");
+        return await _owners.FindOccupantAsync(now, ct) is { } occupant ? (null, occupant.Describe()) : (now.EntryFilePath, null);
     }
+
+    /// <summary>作品登记的位置上，现在是不是另一部作品的文件，见 <see cref="FileOwners"/>。</summary>
+    /// <returns>不是，或者说不清时为空。</returns>
+    public async Task<Occupant?> FindOccupantAsync(int sourceId, CancellationToken ct = default) =>
+        (await _owners.FindAsync(s => s.Id == sourceId, ct)).SingleOrDefault() is { } source ? await _owners.FindOccupantAsync(source, ct) : null;
 
     /// <summary>
     /// 把已入库媒体的来源记录改到新路径，并替换新路径上尚未入库的记录（连同它的待确认结果）。
@@ -519,8 +525,8 @@ public class SourceService
 
     public async Task SetEntryFileAsync(MediaSource snapshot, string path)
     {
-        // 存储没有答复时照样保存用户的选择，只是以后认不出这个文件改过名。
-        var entryKey = snapshot.IsFolder ? (await _storage.ReadAsync(path, () => FileIdentity.Read(path))).Value : null;
+        // 存储没有答复时照样保存用户的选择，只是以后认不出这个文件换过没有。来源就是这个文件时，来源上已经记着
+        var entryKey = SourceDiscovery.PathComparer.Equals(path, snapshot.FullPath) ? null : (await _storage.ReadAsync(path, () => FileMark.Read(path, _storage.Inspect))).Value?.ToString();
         var changed = await _dbContext.MediaSources
             .Where(s => s.Id == snapshot.Id && s.FullPath == snapshot.FullPath && s.EntryFilePath == snapshot.EntryFilePath)
             .ExecuteUpdateAsync(set => set.SetProperty(s => s.EntryFilePath, path)

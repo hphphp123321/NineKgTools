@@ -81,6 +81,13 @@ internal static class FileIdentity
         return ReadCreated(now) is not { } created || (modified - created).Duration() >= TimeSpan.FromSeconds(1);
     }
 
+    /// <summary>
+    /// 大小和修改时间都一样，标识说明不是同一个，是拷出来的另一份：编号和创建时间都不一样。只有创建时间一样的，访达拷出来的会保留它，
+    /// NTFS 上马上又用刚空出来的名字时会沿用它，也是另一份。别的说不清：FAT、exFAT 和有的网络盘没有固定的编号，改名或者重新挂载之后会变。
+    /// </summary>
+    public static bool IsCopy(string? one, string? other) => Split(one) is { } a && Split(other) is { } b && a.System == b.System && a.Index != b.Index &&
+        (a.Created != b.Created || a.System == "mac" || HasSequence(a.System, a.Index));
+
     /// <summary>两次的标识不一样，但是说不清是不是另一个：都没有，或者编号和创建时间里有一样没有变。</summary>
     public static bool IsUnclear(string? before, string? now) => Split(before) is { } a
         ? Split(now) is { } b && a.System == b.System && (a.Index == b.Index || a.Created == b.Created) : Split(now) == null;

@@ -510,6 +510,11 @@ public partial class UnknownPage : ComponentBase, IDisposable
 
         try
         {
+            if (!await SourceService.RunAsync(service => service.RefreshAsync(source)))
+            {
+                Snackbar.Add("它已经被处理或移除了，请刷新列表。", Severity.Warning);
+                return;
+            }
             var result = source.IsFolder
                 ? await FileExplorerService.OpenFolderInExplorerAsync(source.FullPath)
                 : await FileExplorerService.ShowFileInExplorerAsync(source.FullPath);

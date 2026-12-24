@@ -85,7 +85,7 @@ public abstract class LibraryFixture : IAsyncLifetime
         await sp.GetRequiredService<FavoriteService>().InitializeFavoritesDb();
     }
 
-    public async Task DisposeAsync()
+    public virtual async Task DisposeAsync()
     {
         if (Root != null) await Root.DisposeAsync();
         using var connection = new SqliteConnection($"Data Source={DatabasePath}");

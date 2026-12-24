@@ -14,7 +14,10 @@ using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.HostFiles;
 using NineKgTools.Pages.Medias;
@@ -148,6 +151,137 @@ public sealed class SilentStorageTests : WebTest
             page.WaitForAssertion(() => AssertToast("没有打开：" + reason));
         }
         Assert.Empty(_launcher.Opened);
+    }
+
+    [Fact]
+    public async Task EntryChosenAgainAsTheExplanationSays_IsNoLongerRefused()
+    {
+        // 两个文件夹没有动，入口却成了另一部作品的。用户确实要用它，照说明重新选择一次
+        var (mine, other) = (Folder("月下旅馆"), Folder("星海旅人"));
+        var (entry, taken) = (Path.Combine(mine, "game.exe"), Path.Combine(other, "game.exe"));
+        await File.WriteAllTextAsync(entry, "第一部");
+        await File.WriteAllTextAsync(taken, "第二部的启动程序");
+        await using (var db = await DbAsync())
+        {
+            var works = await db.Medias.OrderBy(m => m.Id).Take(2).ToListAsync();
+            foreach (var (work, folder, file) in new[] { (works[0], mine, entry), (works[1], other, taken) })
+            {
+                work.Source = new() { FullPath = folder, IsFolder = true, Identified = true, InDatabase = true, PossibleTopCategory = TopCategory.Game, EntryFilePath = file };
+                (work.Source.FileKey, work.Source.EntryFileKey) = (await _storage.SeeAsync(folder, default), FileMark.Read(file, _storage.Inspect)!.ToString());
+            }
+            await db.SaveChangesAsync();
+        }
+        File.Move(taken, entry, overwrite: true);
+        int id;
+        await using (var db = await DbAsync()) id = await db.MediaSources.Where(s => s.FullPath == mine).Select(s => s.Id).SingleAsync();
+        IRenderedComponent<SourceDetailPage> page = null!;
+        void Open()
+        {
+            page = Render<SourceDetailPage>(p => p.Add(x => x.Id, id));
+            page.WaitForAssertion(() => Assert.Contains(page.FindAll(".mud-alert-message"), a => a.TextContent.Contains("入口文件现在是“")));
+        }
+        Open();
+        Task StartAsync() => page.InvokeAsync(() => page.FindAll("button").Single(b => b.TextContent.Trim() == "启动").Click());
+        await StartAsync();
+        page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, toast => toast.Message!.StartsWith("没有打开：入口文件现在是“")));
+        Assert.Empty(_launcher.Opened);
+
+        Open();
+        page.WaitForAssertion(() => Assert.Contains(page.FindAll(".mud-treeview-item-content"), i => i.TextContent.Contains("game.exe")));
+        await page.InvokeAsync(() => page.FindAll(".mud-treeview-item-content").First(i => i.TextContent.Contains("game.exe")).Click());
+        page.WaitForAssertion(() => Assert.DoesNotContain(page.FindAll(".mud-alert-message"), a => a.TextContent.Contains("入口文件现在是“")));
+        await StartAsync();
+        page.WaitForAssertion(() => Assert.Equal([entry], _launcher.Opened));
+    }
+
+    /// <summary>页面早就打开了。这期间两个文件夹互换过名字，后台已经把记录对了过来，页面上还是原来的位置。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task PageOpenedBeforeTheRecordsWereMoved_NeverOpensTheOldPlace(bool onTheWorkPage, bool showFolder)
+    {
+        var root = Folder("库");
+        var (mine, other) = (Folder("库", "月下旅馆"), Folder("库", "星海旅人"));
+        await using (var db = await DbAsync())
+        {
+            var works = await db.Medias.OrderBy(m => m.Id).Take(2).ToListAsync();
+            foreach (var (work, folder) in new[] { (works[0], mine), (works[1], other) })
+            {
+                var entry = Path.Combine(folder, "game.exe");
+                await File.WriteAllTextAsync(entry, folder);
+                work.Source = new() { FullPath = folder, IsFolder = true, Identified = true, InDatabase = true, PossibleTopCategory = TopCategory.Game, FileKey = await _storage.SeeAsync(folder, default), EntryFilePath = entry };
+            }
+            await db.SaveChangesAsync();
+        }
+        (int Source, int Media) id;
+        await using (var db = await DbAsync())
+            id = await db.MediaSources.Where(s => s.FullPath == mine).Select(s => new ValueTuple<int, int>(s.Id, s.MediaBase!.Id)).SingleAsync();
+        IRenderedComponent<IComponent> page = onTheWorkPage ? Render<MediaPage>(p => p.Add(x => x.Id, id.Media)) : Render<SourceDetailPage>(p => p.Add(x => x.Id, id.Source));
+        IElement? Button() => showFolder && onTheWorkPage
+            ? page.FindComponents<MudIconButton>().SingleOrDefault(b => b.Instance.Icon == Icons.Material.Filled.FolderOpen)?.Find("button")
+            : page.FindAll("button").SingleOrDefault(b => showFolder ? b.TextContent.Trim() == "打开位置" : b.TextContent.Trim() is "启动游戏" or "启动" or "打开文件");
+        page.WaitForAssertion(() => Assert.NotNull(Button()));
+
+        foreach (var (from, to) in new[] { (mine, root + "-临时"), (other, mine), (root + "-临时", other) }) Directory.Move(from, to);
+        await Services.GetRequiredService<ScopedOperation<UnnoticedRenames>>().RunAsync(s => s.FollowAsync(root, _ => false, default));
+        Task ClickAsync() => page.InvokeAsync(() => Button()!.Click());
+        await ClickAsync();
+        if (!showFolder)
+        {
+            page.WaitForAssertion(() => AssertToast("没有打开：它的位置或者入口刚刚变过，这里已经换成现在的。请核对之后再打开一次。"));
+            Assert.Empty(_launcher.Opened);
+            page.WaitForAssertion(() => Assert.False(Button()?.HasAttribute("disabled") ?? true));
+            await ClickAsync();
+        }
+        page.WaitForAssertion(() => Assert.Equal([showFolder ? other : Path.Combine(other, "game.exe")], _launcher.Opened));
+        Assert.Contains("月下旅馆", await File.ReadAllTextAsync(Path.Combine(other, "game.exe"))); // 打开的是自己的
+
+        if (!onTheWorkPage)
+        {
+            // 接着点入口旁边的“保存”，存的也是现在的，不能把原来那个位置上的存进去，那是另一部的程序
+            Toasts.Clear();
+            IElement? Save() => page.FindAll("button").SingleOrDefault(b => b.TextContent.Trim() == "保存");
+            page.WaitForAssertion(() => Assert.False(Save()?.HasAttribute("disabled") ?? true));
+            await page.InvokeAsync(() => Save()!.Click());
+            page.WaitForAssertion(() => AssertToast("入口文件已保存"));
+            await using var db = await DbAsync();
+            Assert.Equal(Path.Combine(other, "game.exe"), await db.MediaSources.Where(s => s.Id == id.Source).Select(s => s.EntryFilePath).SingleAsync());
+        }
+
+        await Services.GetRequiredService<ScopedOperation<MediaService>>().RunAsync(s => s.RemoveMediaAsync(id.Media));
+        _launcher.Opened.Clear();
+        await ClickAsync();
+        await Task.Delay(300);
+        Assert.Empty(_launcher.Opened);
+    }
+
+    [Fact]
+    public async Task EntryChosenRightBeforeLeavingThePage_IsNotReportedAsFailed()
+    {
+        var nas = Folder("nas");
+        var (first, second) = (Path.Combine(nas, "1.exe"), Path.Combine(nas, "2.exe"));
+        await File.WriteAllTextAsync(first, "test");
+        await File.WriteAllTextAsync(second, "test");
+        await using (var db = await DbAsync())
+            await db.MediaSources.Where(s => s.Id == 1).ExecuteUpdateAsync(set => set
+                .SetProperty(s => s.FullPath, nas).SetProperty(s => s.IsFolder, true)
+                .SetProperty(s => s.PossibleTopCategory, TopCategory.Game).SetProperty(s => s.EntryFilePath, first));
+        var page = Render<SourceDetailPage>(p => p.Add(x => x.Id, 1));
+        page.WaitForAssertion(() => Assert.Contains(page.FindAll(".mud-treeview-item-content"), i => i.TextContent.Contains("2.exe")));
+
+        // 硬盘在休眠，保存要等它转起来，用户没有等就走了
+        _storage.Folder = nas;
+        await page.InvokeAsync(() => page.FindAll(".mud-treeview-item-content").First(i => i.TextContent.Contains("2.exe")).Click());
+        await DisposeComponentsAsync();
+        using (var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+            while (!Toasts.ShownSnackbars.Any()) await Task.Delay(50, stop.Token);
+        _storage.Recover();
+        await Task.Delay(500);
+        AssertToast("入口文件已保存");
+        await using (var db = await DbAsync())
+            Assert.Equal(second, await db.MediaSources.Where(s => s.Id == 1).Select(s => s.EntryFilePath).SingleAsync());
     }
 
     [Fact]

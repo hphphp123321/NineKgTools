@@ -8,6 +8,7 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
@@ -91,6 +92,64 @@ public abstract class RenameFixture(double patience) : LibraryFixture, IDisposab
         parts[3] = (Convert.ToInt64(parts[3], 16) + (parts[0] == "win" ? by.Ticks : (long)by.TotalSeconds)).ToString("x");
         return string.Join(':', parts);
     }
+
+    /// <summary>从现在起，存储不再给出原来的标识。</summary>
+    /// <param name="changed">什么变了。为空时没有变。</param>
+    private protected void ForgetIdentities(string changed) => _storage.Alter = (_, found) => changed.Length > 0 && found.Identity is { } identity ? found with
+    {
+        Identity = changed switch
+        {
+            "number" => Shift(identity, TimeSpan.Zero, "f" + identity.Split(':')[2]),
+            "creation time" => Shift(identity, TimeSpan.FromMinutes(-5), OperatingSystem.IsWindows() ? "f" + identity.Split(':')[2] : null), // NTFS 上只变了创建时间的认得出来
+            _ => null
+        }
+    } : found;
+
+    /// <summary>
+    /// 文件都是早就有的，之后重新挂载了那块存储。和 <see cref="ForgetIdentities"/> 不同，登记的时候就已经是没有固定标识的文件系统了。
+    /// Windows 上模拟的是 FAT 和 exFAT，NTFS 的标识不会变。
+    /// </summary>
+    /// <param name="changed">什么会变。为空时不变。</param>
+    private protected void Mount(string changed, bool again = false) => _storage.Alter = (_, found) =>
+    {
+        if (found.Identity is not { } identity || changed == "none") return found with { Identity = null };
+        var index = identity.Split(':')[2];
+        if (OperatingSystem.IsWindows() && changed.Length > 0) index = (Convert.ToUInt64(index, 16) & 0xffffffff0000ffff).ToString("x");
+        return found with { Identity = Shift(identity, TimeSpan.FromHours(again && changed == "creation time" ? -2 : -1), again && changed == "number" ? "f" + index : index) };
+    };
+
+    /// <summary>改标签的软件另写一份再替换。</summary>
+    private protected static void Retag(string path)
+    {
+        File.WriteAllText(path + ".tmp", File.ReadAllText(path) + "新标签");
+        File.Move(path + ".tmp", path, overwrite: true);
+    }
+
+    /// <summary>0.3.0 之前入库的，升级之后没有记过是哪个文件。</summary>
+    private protected Task ForgetRecordAsync(int source) => Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(s => s.Id == source)
+        .ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, (string?)null).SetProperty(s => s.EntryFileKey, (string?)null)));
+
+    /// <summary>程序开着时改一次名，等记录跟完。</summary>
+    private protected async Task RenameAndFollowAsync(string from, string to)
+    {
+        Directory.Move(from, to);
+        await Use<SourceService>().RunAsync(s => s.MoveAsync(from, to, default));
+    }
+
+    private protected static void Swap(string one, string other) => Move((one, one + ".临时"), (other, one), (one + ".临时", other));
+
+    private protected async Task<string?> FindOccupantAsync(int source) => (await Use<SourceService>().RunAsync(s => s.FindOccupantAsync(source)))?.Title;
+
+    /// <summary>打开作品之前的核对。</summary>
+    private protected Task<(string? Path, string? Problem)> CheckEntryAsync(int source) =>
+        Use<SourceService>().RunAsync(async s => await s.CheckEntryAsync((await s.GetDetailsAsync(source))!));
+
+    /// <summary>选择入口文件。</summary>
+    private protected Task ChooseAsync(int source, string path) => Use<SourceService>().RunAsync(async s =>
+    {
+        await s.SetEntryFileAsync((await s.GetDetailsAsync(source))!, path);
+        return true;
+    });
 
     private protected Task StartUpAsync() => Use<FilesService>().RunAsync(s => s.StartProcessConfiguredFolders());
 
