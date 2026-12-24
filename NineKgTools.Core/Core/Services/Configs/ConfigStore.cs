@@ -25,6 +25,9 @@ public sealed class ConfigStore
     /// </summary>
     public event Action? Saved;
 
+    /// <summary>开始写文件之前在后台执行。测试用它模拟存储没有答复。</summary>
+    internal Action? Writing { get; set; }
+
     private void NotifySaved()
     {
         foreach (var handler in Saved?.GetInvocationList() ?? [])
@@ -111,8 +114,15 @@ public sealed class ConfigStore
         var yaml = new SerializerBuilder()
             .WithNamingConvention(UnderscoredNamingConvention.Instance)
             .Build().Serialize(Current);
-        return WriteAsync(ConfigPath, yaml, overwrite: true, ct);
+        return ReplaceAsync(yaml, ct);
     }
+
+    // 打开文件、改名没有异步的版本，存储没有答复时一直不返回，不能占着界面的线程
+    private Task ReplaceAsync(string yaml, CancellationToken ct, string? backup = null) => Task.Run(async () =>
+    {
+        Writing?.Invoke();
+        await WriteAsync(ConfigPath, yaml, overwrite: true, ct, backup);
+    }, ct);
 
     public async Task<string> ResetAsync(CancellationToken ct = default)
     {
@@ -124,7 +134,7 @@ public sealed class ConfigStore
             var defaults = Parse(yaml, ConfigFile);
             backup = Path.Combine(Path.GetDirectoryName(ConfigPath)!,
                 $"config.backup.{DateTime.UtcNow:yyyyMMddHHmmss}.{Guid.NewGuid():N}.yaml");
-            await WriteAsync(ConfigPath, yaml, overwrite: true, ct, backup);
+            await ReplaceAsync(yaml, ct, backup);
             // 已注入业务服务的 Config 实例必须继续反映重置后的值。
             Current.Apply(defaults);
         }

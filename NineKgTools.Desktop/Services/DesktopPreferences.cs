@@ -133,6 +133,9 @@ public class DesktopPreferences
     /// <summary>写过一次之后触发，不管有没有写成。不一定在 UI 线程上。</summary>
     public event Action? Written;
 
+    /// <summary>开始写文件之前在后台执行。测试用它模拟存储没有答复。</summary>
+    internal Action? Writing { get; set; }
+
     /// <summary>用户自己选的没能写进去，还只在内存里。</summary>
     [JsonIgnore]
     public bool HasUnsavedChoices => _hasFailed && _hasChoices;
@@ -196,9 +199,13 @@ public class DesktopPreferences
                 _isSaveRequested = false;
                 json = JsonSerializer.Serialize(this, JsonOpts);
             }
-            var dir = Path.GetDirectoryName(_filePath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            await File.WriteAllTextAsync(_filePath, json);
+            // 打开文件没有异步的版本，存储没有答复时一直不返回，不能占着界面的线程
+            await Task.Run(() =>
+            {
+                Writing?.Invoke();
+                if (Path.GetDirectoryName(_filePath) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
+                File.WriteAllText(_filePath, json);
+            });
             lock (_saveLock) (_hasFailed, _hasChoices) = (false, _hasChoices && _isSaveRequested); // 写的时候又改过的还没有写进去
         }
         catch (Exception ex)

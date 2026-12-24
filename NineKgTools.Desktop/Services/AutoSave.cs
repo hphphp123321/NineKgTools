@@ -15,6 +15,7 @@ public sealed partial class AutoSave : ObservableObject
     private readonly ConfigStore _store;
     private readonly DesktopPreferences _preferences;
     private volatile bool _isConfigBehind; // 配置里有改动没能写进文件
+    private int _writes; // 正在写配置的，和排在后面等着写的
     private int _requests;
 
     /// <summary>有改动没能写进文件时的说明。</summary>
@@ -23,7 +24,10 @@ public sealed partial class AutoSave : ObservableObject
     public AutoSave(DesktopShutdown shutdown, ConfigStore store, DesktopPreferences preferences)
     {
         (_shutdown, _store, _preferences) = (shutdown, store, preferences);
-        store.Saved += () => NoteConfig(isBehind: false); // 别处写配置时，内存里的改动都会一起写进去
+        store.Saved += () => // 别处写配置时，内存里的改动都会一起写进去。还有排在后面的，要等它写完，刚写好的里面没有它的改动
+        {
+            if (Volatile.Read(ref _writes) == 0) NoteConfig(isBehind: false);
+        };
         preferences.Written += Refresh;
         Refresh();
     }
@@ -36,7 +40,12 @@ public sealed partial class AutoSave : ObservableObject
         _ = _shutdown.SaveAsync(async () =>
         {
             await Task.Delay(500);
-            if (request == _requests) report(await WriteConfigAsync() ? Saved : null); // 又改过的话，由后面那一次来写
+            if (request != _requests) return true; // 又改过了，由后面那一次来写
+            // 配置目录所在的存储可能一直没有答复，退出时不能一直等着这一次。之后又写成了的话，会收到 Saved
+            var write = WriteConfigAsync();
+            var isWritten = await Task.WhenAny(write, Task.Delay(_shutdown.WriteLimit)) == write && await write;
+            if (!write.IsCompleted) NoteConfig(isBehind: true);
+            report(isWritten ? Saved : null);
             return true; // 没有写成的，退出之前会再写一次
         });
     }
@@ -59,17 +68,16 @@ public sealed partial class AutoSave : ObservableObject
 
     private async Task<bool> WriteConfigAsync()
     {
+        Interlocked.Increment(ref _writes);
+        var isWritten = false;
         try
         {
             await _store.SaveAsync();
-            return true;
+            isWritten = true;
         }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "自动保存设置失败");
-            NoteConfig(isBehind: true);
-            return false;
-        }
+        catch (Exception ex) { Log.Error(ex, "自动保存设置失败"); }
+        if (Interlocked.Decrement(ref _writes) == 0 || !isWritten) NoteConfig(isBehind: !isWritten);
+        return isWritten;
     }
 
     private void NoteConfig(bool isBehind)

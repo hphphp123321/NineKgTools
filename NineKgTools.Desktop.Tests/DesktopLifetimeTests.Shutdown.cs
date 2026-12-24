@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Reflection;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using FluentAvalonia.UI.Controls;
 using Microsoft.EntityFrameworkCore;
@@ -191,6 +193,86 @@ public partial class DesktopLifetimeTests
             var atExit = "";
             Assert.True(await shutdown.ExitAsync(() => atExit = File.ReadAllText(file)).WaitAsync(ct));
             Assert.Contains(expected, atExit);
+            await WaitUntilAsync(() => autoSave.Problem == null, ct);
+        });
+
+    /// <summary>
+    /// 数据目录所在的存储一直没有答复，写不完也报不出错。窗口不能跟着停住，用户说了不要这些改动就能退出，不会一直等着，也不会反复地问。
+    /// </summary>
+    [Theory]
+    [InlineData("settings", false)]
+    [InlineData("settings", true)] // 过了一会儿才退出，后台已经在写了
+    [InlineData("preferences", false)]
+    [InlineData("preferences", true)]
+    public Task SettingOnASilentStorage_CanBeGivenUp(string kind, bool isWriting) =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            var (shutdown, autoSave, store, preferences) = (root.GetRequiredService<DesktopShutdown>(), root.GetRequiredService<AutoSave>(), root.GetRequiredService<ConfigStore>(), root.GetRequiredService<DesktopPreferences>());
+            using var answer = new ManualResetEventSlim();
+            var writing = new TaskCompletionSource();
+            store.Writing = preferences.Writing = () =>
+            {
+                writing.TrySetResult();
+                answer.Wait(TimeSpan.FromSeconds(20)); // 打开文件的调用不返回
+            };
+            var (exits, asked) = (0, 0);
+            shutdown.WriteLimit = TimeSpan.FromSeconds(1);
+            (shutdown.BeforeExit, shutdown.CountSettings) = (autoSave.FlushAsync, () => preferences.Choices);
+            shutdown.ConfirmLosingSettings = () =>
+            {
+                asked++;
+                return Task.FromResult(true);
+            };
+            // 界面的线程上每隔一会儿就执行一次，看最久停了多长时间
+            var (longest, last) = (TimeSpan.Zero, Stopwatch.GetTimestamp());
+            var timer = new DispatcherTimer(TimeSpan.FromMilliseconds(50), DispatcherPriority.Normal, (_, _) =>
+            {
+                if (Stopwatch.GetElapsedTime(last) is var gap && gap > longest) longest = gap;
+                last = Stopwatch.GetTimestamp();
+            });
+            timer.Start();
+            try
+            {
+                if (kind == "settings") root.GetRequiredService<SettingsViewModel>().RetryCount = 9;
+                else preferences.SetUseGlassBackground(true);
+                if (isWriting) await writing.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+                Assert.True(await shutdown.ExitAsync(() => exits++).WaitAsync(TimeSpan.FromSeconds(10), ct));
+                await Task.Delay(100, ct);
+                Assert.Equal((1, 1), (exits, asked));
+                Assert.InRange(longest, TimeSpan.Zero, TimeSpan.FromSeconds(1));
+            }
+            finally
+            {
+                timer.Stop();
+                answer.Set();
+            }
+        });
+
+    /// <summary>第一次的写入卡了很久，后面又改了一次，排在它后面。第一次的写好了，不能当作都写好了，这时退出，后一次的改动就丢了。</summary>
+    [Fact]
+    public Task ChangeWaitingBehindASlowWrite_IsStillWrittenBeforeExit() =>
+        RunDesktopAsync(async (root, _, ct) =>
+        {
+            var (shutdown, autoSave, store) = (root.GetRequiredService<DesktopShutdown>(), root.GetRequiredService<AutoSave>(), root.GetRequiredService<ConfigStore>());
+            Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
+            await store.SaveAsync(ct);
+            var (writes, first, second) = (0, new ManualResetEventSlim(), new ManualResetEventSlim());
+            store.Writing = () => (Interlocked.Increment(ref writes) == 1 ? first : second).Wait(TimeSpan.FromSeconds(20));
+            shutdown.WriteLimit = TimeSpan.FromSeconds(1);
+            var page = root.GetRequiredService<SettingsViewModel>();
+            page.RetryCount = 8;
+            await WaitUntilAsync(() => autoSave.Problem != null, ct); // 等够了，说明没有写成
+            page.RetryCount = 9;
+            await Task.Delay(1000, ct); // 停手半秒之后也开始写，排在第一次的后面
+            first.Set();
+            await WaitUntilAsync(() => writes == 2, ct);
+            Assert.Contains("retry_count: 8", File.ReadAllText(store.ConfigPath));
+            await Task.Delay(100, ct);
+            Assert.NotNull(autoSave.Problem);
+            var exit = autoSave.FlushAsync();
+            second.Set();
+            Assert.True(await exit.WaitAsync(ct));
+            Assert.Contains("retry_count: 9", File.ReadAllText(store.ConfigPath));
             await WaitUntilAsync(() => autoSave.Problem == null, ct);
         });
 
