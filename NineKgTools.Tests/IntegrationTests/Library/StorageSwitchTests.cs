@@ -17,8 +17,8 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
     /// <summary>存储接上了。挂载点里原来放着的被盖在下面，不会收到删除的通知。</summary>
     private void Attach()
     {
-        if (Directory.Exists(Folder)) Directory.Move(Folder, Folder + "-leftovers");
-        Directory.Move(Detached, Folder);
+        if (Directory.Exists(Folder)) MoveFolder(Folder, Folder + "-leftovers");
+        MoveFolder(Detached, Folder);
     }
 
     private async Task WatchedAgainAsync()
@@ -41,7 +41,7 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         var scanning = Root.GetRequiredService<UnifiedTaskService>().ExecuteParentTaskAsync(scan, null);
         await listing.Reached;
         await Task.Delay(1000); // 其余的都看完
-        Directory.Move(Folder, Detached);
+        MoveFolder(Folder, Detached);
         if (hasLeftovers) Write(At("残留的单曲.mp3"), "残留的");
         else Directory.CreateDirectory(Folder);
         await WatchedAgainAsync();
@@ -63,13 +63,13 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         Write(At("某部作品", "01.mp3"), "作品");
         string[] others = ["作品 1.mp3", "作品 2.mp3", "作品 3.mp3"]; // 只有两个同名的，看得出不是同一个文件夹
         foreach (var name in others) Write(At(name), "别的");
-        Directory.Move(Folder, Detached);
+        MoveFolder(Folder, Detached);
         Write(At("残留的单曲.mp3"), "残留的");
         foreach (var name in new[] { "新建文件夹", "新建文件夹 (2)" }) Directory.CreateDirectory(At(name));
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         _storage.Hang(Folder);
-        Directory.Move(At("新建文件夹"), At("按年份整理"));
-        Directory.Move(At("新建文件夹 (2)"), At("某部作品"));
+        MoveFolder(At("新建文件夹"), At("按年份整理"));
+        MoveFolder(At("新建文件夹 (2)"), At("某部作品"));
         await UntilAsync(() => Monitor.FindBeingRenamed().IsSupersetOf([At("按年份整理"), At("某部作品")]));
         Attach();
         await UntilAsync(() => Task.FromResult(IsRecovering), seconds: 60);
@@ -102,9 +102,9 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         await ImportAsync(At("旧名字", "02.mp3"), "单曲");
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         var looking = _storage.PauseAt(At("新名字"));
-        Directory.Move(At("旧名字"), At("新名字"));
+        MoveFolder(At("旧名字"), At("新名字"));
         await looking.Reached;
-        Directory.Move(Folder, Detached);
+        MoveFolder(Folder, Detached);
         Write(At("残留的单曲.mp3"), "残留的");
         if (isNameInTheMountPoint) foreach (var name in new[] { "01.mp3", "02.mp3" }) Write(At("新名字", name), "挂载点里的 " + name);
         looking.Continue();
@@ -132,11 +132,11 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         var looking = _storage.PauseAt(At("作品 改名"));
         await RenameAsync(("作品", "作品 改名"), ("按年份整理", "作品"));
         await looking.Reached;
-        Directory.Move(Folder, Detached);
+        MoveFolder(Folder, Detached);
         Write(At("残留的单曲.mp3"), "残留的");
         looking.Continue();
         await WatchedAgainAsync();
-        Directory.Move(Path.Combine(Detached, "作品 改名"), Path.Combine(Detached, "作品 又改名"));
+        MoveFolder(Path.Combine(Detached, "作品 改名"), Path.Combine(Detached, "作品 又改名"));
         Attach();
         await WatchedAgainAsync();
         await UntilRowsAsync("作品 又改名 = 作品");
@@ -155,7 +155,7 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         await Monitor.AlignAsync(Folder, again: false, default);
         File.Move(At("看不懂的名字.mp3"), At("作品的名字.mp3"));
         await UntilRowsAsync("作品的名字.mp3 = ");
-        Directory.Move(Folder, Detached);
+        MoveFolder(Folder, Detached);
         Write(At("残留的单曲.mp3"), "残留的");
         await WatchedAgainAsync();
         await Task.Delay(Settled);
@@ -173,7 +173,7 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         Write(At("别的作品.mp3"), "别的");
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
-        Directory.Move(Folder, Detached);
+        MoveFolder(Folder, Detached);
         Write(At("残留的单曲.mp3"), "残留的");
         var isAttached = false;
         _storage.Alter = (path, found) =>
@@ -198,7 +198,7 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         var shelf = At("按年份整理");
         Write(At("按年份整理", "2024", "某张专辑", "01.mp3"), "架子上的");
         Write(At("别的作品.mp3"), "别的");
-        Directory.Move(Folder, Detached);
+        MoveFolder(Folder, Detached);
         Write(At("残留的单曲.mp3"), "残留的");
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         var checking = _storage.PauseAt(shelf);
@@ -218,7 +218,7 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         Mount("none");
         Write(At("按年份整理", "2024", "某张专辑", "01.mp3"), "架子上的");
         Write(At("别的作品.mp3"), "别的");
-        Directory.Move(Folder, Detached);
+        MoveFolder(Folder, Detached);
         Directory.CreateDirectory(Folder);
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         Attach();
@@ -245,7 +245,7 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
 
-        Directory.Move(Folder, Detached);
+        MoveFolder(Folder, Detached);
         Directory.CreateDirectory(Folder);
         if (what == "leftovers") Write(At("别的作品.mp3"), "残留的");
         await WatchedAgainAsync(); // 看着挂载点
@@ -273,7 +273,7 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
 
         // 断开期间放进来一张分成两碟的专辑
-        Directory.Move(Folder, Detached);
+        MoveFolder(Folder, Detached);
         if (hasMountPoint) Write(At("残留的单曲.mp3"), "残留的");
         await UntilAsync(() => IsRecovering);
         if (hasMountPoint) await UntilAsync(() => !IsRecovering);

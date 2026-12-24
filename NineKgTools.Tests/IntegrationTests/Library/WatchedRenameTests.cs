@@ -25,7 +25,7 @@ public sealed class WatchedRenameTests() : RenameFixture(patience: IsMac ? 3 : 1
         await (imported ? ImportAsync(path, "用户自己填的") : StageAsync(path, "用户自己填的"));
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = true }));
         _storage.Hang(Folder);
-        Directory.Move(path, At("社团 - 专辑 RJ123456"));
+        MoveFolder(path, At("社团 - 专辑 RJ123456"));
         await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
         _storage.Recover();
         await UntilRowsAsync("社团 - 专辑 RJ123456 = 用户自己填的");
@@ -75,11 +75,11 @@ public sealed class WatchedRenameTests() : RenameFixture(patience: IsMac ? 3 : 1
         await ImportAsync(At("A", "01.mp3"), "A 里的单曲");
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         _storage.Hang(Folder);
-        Directory.Move(At("A"), At("B"));
+        MoveFolder(At("A"), At("B"));
         await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
         await Task.Delay(500); // 监听器已经释放
-        Directory.Move(At("B"), Folder + "-taken");
-        Directory.Move(At("D"), At("B"));
+        MoveFolder(At("B"), Folder + "-taken");
+        MoveFolder(At("D"), At("B"));
         _storage.Recover();
         await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
         await Task.Delay(500);
@@ -128,19 +128,19 @@ public sealed class WatchedRenameTests() : RenameFixture(patience: IsMac ? 3 : 1
         await ImportAsync(Write(Path.Combine(before, "换掉了.mp3"), "content"), "本地的");
         File.Delete(Path.Combine(before, "换掉了.mp3"));
         Write(Path.Combine(before, "换掉了.mp3"), "完全不同的另一个文件");
-        if (kind == "link") Directory.Move(remote, detached);
-        if (kind == "mount point") { Directory.Move(mount, detached); Directory.CreateDirectory(mount); }
+        if (kind == "link") MoveFolder(remote, detached);
+        if (kind == "mount point") { MoveFolder(mount, detached); Directory.CreateDirectory(mount); }
 
         Assert.True(await Monitor.StartAsync(Folder, "watch", null));
         if (kind == "silent") _storage.Hang(At("影视 (2024)", "网盘"));
-        Directory.Move(before, At("影视 (2024)"));
+        MoveFolder(before, At("影视 (2024)"));
         await Task.Delay(2500);
         // 等着的时候又改了一次名
-        Directory.Move(At("影视 (2024)"), At("影视 [2024]"));
+        MoveFolder(At("影视 (2024)"), At("影视 [2024]"));
         await Task.Delay(500);
         mount = At("影视 [2024]", "网盘");
-        if (kind == "link") Directory.Move(detached, remote);
-        if (kind == "mount point") { Directory.Delete(mount); Directory.Move(detached, mount); }
+        if (kind == "link") MoveFolder(detached, remote);
+        if (kind == "mount point") { Directory.Delete(mount); MoveFolder(detached, mount); }
         _storage.Recover();
         Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow.AddMinutes(20)); // 过了很久。第一次看就知道换掉了的，之后也不能跟过去
         await Monitor.ReconcileAsync(Folder);
@@ -252,7 +252,7 @@ public sealed class WatchedRenameTests() : RenameFixture(patience: IsMac ? 3 : 1
                 }
             return null;
         };
-        Directory.Move(At("架子"), At("新名字"));
+        MoveFolder(At("架子"), At("新名字"));
         await UntilAsync(() => File.Exists(At("新名字", "01.mp3")));
         await Task.Delay(IsMac ? 2000 : 500);
         await RenameAsync(("作品", "临时"));

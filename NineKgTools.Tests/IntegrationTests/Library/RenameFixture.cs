@@ -93,7 +93,7 @@ public abstract class RenameFixture(double patience, double settle = 2) : Librar
     {
         foreach (var (from, to) in names)
         {
-            Directory.Move(At(from), At(to));
+            MoveFolder(At(from), At(to));
             for (var i = 0; IsMac && i < 20 && !Monitor.FindBeingRenamed().Contains(At(to)); i++) await Task.Delay(50);
         }
     }
@@ -177,10 +177,22 @@ public abstract class RenameFixture(double patience, double settle = 2) : Librar
     private protected Task ForgetRecordAsync(int source) => Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(s => s.Id == source)
         .ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, (string?)null).SetProperty(s => s.EntryFileKey, (string?)null)));
 
+    /// <summary>给文件夹改名。Windows 上里面有文件正开着时改不了，监视可能刚好在看，和用户一样再试一次。</summary>
+    private protected static void MoveFolder(string from, string to)
+    {
+        for (var i = 0; ; i++)
+            try
+            {
+                Directory.Move(from, to);
+                return;
+            }
+            catch (IOException) when (OperatingSystem.IsWindows() && i < 100 && Path.Exists(from) && !Path.Exists(to)) { Thread.Sleep(10); }
+    }
+
     /// <summary>程序开着时改一次名，等记录跟完。</summary>
     private protected async Task RenameAndFollowAsync(string from, string to)
     {
-        Directory.Move(from, to);
+        MoveFolder(from, to);
         await Use<SourceService>().RunAsync(s => s.MoveAsync(from, to, default));
     }
 
@@ -203,7 +215,7 @@ public abstract class RenameFixture(double patience, double settle = 2) : Librar
 
     private protected static void Move(params (string From, string To)[] names)
     {
-        foreach (var (from, to) in names) Directory.Move(from, to);
+        foreach (var (from, to) in names) MoveFolder(from, to);
     }
 
     /// <summary>作品、它的来源编号和入口文件。编号不变，收藏、评分和相关作品就都还在。</summary>

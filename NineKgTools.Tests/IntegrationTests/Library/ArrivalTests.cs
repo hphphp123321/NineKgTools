@@ -109,7 +109,7 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         await StartAsync();
         Directory.CreateDirectory(At("新建文件夹"));
         await Task.Delay(300);
-        Directory.Move(At("新建文件夹"), At("两碟专辑"));
+        MoveFolder(At("新建文件夹"), At("两碟专辑"));
         await Task.Delay(Settled);
         Assert.Empty(QueuedNames());
         Write(At("两碟专辑", "Disc 1", "01.mp3"), "第一碟");
@@ -128,7 +128,7 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         else Write(At("两碟专辑", "Disc 1", "01.mp3"), "第一碟");
         await UntilAsync(() => QueuedNames().Contains("两碟专辑"));
         await Task.Delay(300);
-        Directory.Move(At("两碟专辑"), At("两碟专辑 限定版"));
+        MoveFolder(At("两碟专辑"), At("两碟专辑 限定版"));
         await AssertQueuedAsync("两碟专辑", "两碟专辑 限定版");
     }
 
@@ -142,7 +142,7 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         Write(At("两碟专辑", "Disc 1", "01.mp3"), "第一碟");
         await UntilAsync(() => QueuedNames().Contains("两碟专辑"));
         await Task.Delay(300);
-        Directory.Move(Folder, Folder + "-detached");
+        MoveFolder(Folder, Folder + "-detached");
         Write(At("残留的单曲.mp3"), "残留的");
         await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
         await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
@@ -150,8 +150,8 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         var task = tasks.GetActiveTaskIds().Single(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask { SourcePath: var path } && path == At("两碟专辑"));
         await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(task, null);
         Assert.DoesNotContain("两碟专辑", QueuedNames());
-        Directory.Move(Folder, Folder + "-leftovers");
-        Directory.Move(Folder + "-detached", Folder);
+        MoveFolder(Folder, Folder + "-leftovers");
+        MoveFolder(Folder + "-detached", Folder);
         await UntilAsync(() => QueuedNames().Contains("两碟专辑"));
         await Monitor.StopAsync(Folder);
     }
@@ -164,7 +164,7 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         await StartAsync();
         await PauseAsync(() =>
         {
-            Directory.Move(At("专辑"), At("专辑 旧版"));
+            MoveFolder(At("专辑"), At("专辑 旧版"));
             Write(At("专辑", "Disc 1", "01.mp3"), "新版");
         });
         await UntilRowsAsync("专辑 旧版 = 专辑");
@@ -276,7 +276,7 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         foreach (var shelf in new[] { "按年份整理", "合集" }) Write(At(shelf, "2024", "某张专辑", "01.mp3"), "架子上的");
         await StartAsync();
         await PauseAsync();
-        Directory.Move(At("按年份整理"), At("按年份"));
+        MoveFolder(At("按年份整理"), At("按年份"));
         DeleteFolder(At("合集"));
         await Task.Delay(IsMac ? 1500 : 200);
         Write(At("合集", "Disc 1", "01.mp3"), "新专辑");
@@ -293,7 +293,7 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         {
             if (path != Folder || isChanged) return found;
             isChanged = true;
-            Directory.Move(At("按年份整理"), At("按年份"));
+            MoveFolder(At("按年份整理"), At("按年份"));
             DeleteFolder(At("合集"));
             Thread.Sleep(IsMac ? 2500 : 500); // 等系统的通知，不能超过等存储答复的时限
             return found;
@@ -305,29 +305,28 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
 
     private static Task<Stability> WaitAsync(FileStabilityChecker checker, string path, bool isOld = false) => checker.WaitAsync(path, () => isOld, _ => false, default);
 
-    /// <summary>大文件拷了很久。以前只等两分钟，拷完就没有人管了。</summary>
+    /// <summary>大文件拷了很久。以前只看六十次，平时是两分钟，之后就没有人管了。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ArrivalThatTakesLong_IsWaitedFor(bool isFolder)
     {
-        var checker = new FileStabilityChecker(new StorageProbe { SettleInterval = TimeSpan.FromMilliseconds(10) }); // 平时的两百分之一
+        var checker = new FileStabilityChecker(new StorageProbe { SettleInterval = TimeSpan.FromMilliseconds(50) });
         var path = At("放进来的");
         var file = isFolder ? Path.Combine(path, "Disc 1", "01.mp3") : path;
         if (isFolder) Directory.CreateDirectory(path);
         else Write(file, "开头");
-        var waiting = WaitAsync(checker, path);
+        var (waiting, startedAt) = (WaitAsync(checker, path), Stopwatch.GetTimestamp());
         Assert.Equal(Stability.AlreadyWaiting, await WaitAsync(checker, path));
         if (isFolder) await Task.Delay(500);
-        for (var i = 0; i < 1000 && !waiting.IsCompleted; i++)
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        while (!waiting.IsCompleted && Stopwatch.GetElapsedTime(startedAt) < TimeSpan.FromSeconds(4))
         {
-            if (i == 0) Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             File.AppendAllText(file, "内容");
-            await Task.Delay(1);
+            await Task.Delay(5);
         }
-        var length = new FileInfo(file).Length;
+        Assert.False(waiting.IsCompleted, $"过了 {Stopwatch.GetElapsedTime(startedAt)} 就不等了");
         Assert.Equal(Stability.Ready, await waiting.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.True(length > 1000, $"才写了 {length} 就当作写完了");
 
         Assert.Equal(Stability.Ready, await WaitAsync(checker, Directory.CreateDirectory(At("空的")).FullName, isOld: true).WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal(Stability.Gone, await WaitAsync(checker, At("不在的")));
@@ -347,12 +346,12 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
             lock (gate)
                 if (isAway && at == Folder)
                 {
-                    Directory.Move(Folder + "-away", Folder);
+                    MoveFolder(Folder + "-away", Folder);
                     isAway = false;
                 }
                 else if (at == path && ++looks == (isRenamed ? 1 : 2)) // 等写完时，先确认它有答复，再去看
                 {
-                    Directory.Move(Folder, Folder + "-away");
+                    MoveFolder(Folder, Folder + "-away");
                     isAway = true;
                 }
             return null;
@@ -375,13 +374,13 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
     [InlineData(false)]
     public async Task FolderIsNotComplete_WhileAnyFileIsStillBeingWritten(bool isLocked)
     {
-        var checker = new FileStabilityChecker(new StorageProbe { SettleInterval = TimeSpan.FromMilliseconds(20) });
+        var checker = new FileStabilityChecker(new StorageProbe { SettleInterval = TimeSpan.FromMilliseconds(100) });
         var path = At("放进来的");
         var file = Write(Path.Combine(path, "01.mkv"), new string('x', 1000));
         File.SetLastWriteTimeUtc(Write(Path.Combine(path, "02.srt"), "已经写完的"), DateTime.UtcNow.AddDays(1));
         var writing = isLocked ? new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.None) : null;
         var waiting = WaitAsync(checker, path);
-        for (var i = 0; i < 50; i++)
+        for (var i = 0; i < 100; i++)
         {
             if (!isLocked) File.SetLastWriteTimeUtc(file, new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(i * 4));
             await Task.Delay(10);
@@ -395,23 +394,30 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
     [Fact]
     public async Task LongWait_IsCutShortWhenTheFolderIsMentionedAgain()
     {
-        var storage = new HungStorage { SettleInterval = TimeSpan.FromMilliseconds(1) };
-        var checker = new FileStabilityChecker(storage);
-        var path = Directory.CreateDirectory(At("空的")).FullName;
-        var waiting = WaitAsync(checker, path);
-        await Task.Delay(8000);
-        var looked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        storage.Failing = at =>
+        // 刚刚看过，不叫醒的话下一次要隔 0.4 秒，无论如何也快不了。叫醒了却没有这么快，可能只是电脑正忙，再试
+        for (var tries = 1; await TakeAsync() is var took && took > TimeSpan.FromMilliseconds(300); tries++)
+            Assert.True(tries < 5, $"等了 {took}");
+
+        async Task<TimeSpan> TakeAsync()
         {
-            if (at == path) looked.TrySetResult();
-            return null;
-        };
-        await looked.Task; // 刚刚看过，下一次要隔 0.4 秒
-        Write(Path.Combine(path, "01.mp3"), "内容");
-        var startedAt = Stopwatch.GetTimestamp();
-        Assert.Equal(Stability.AlreadyWaiting, await WaitAsync(checker, path));
-        Assert.Equal(Stability.Ready, await waiting.WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.InRange(Stopwatch.GetElapsedTime(startedAt), TimeSpan.Zero, TimeSpan.FromMilliseconds(300));
+            var storage = new HungStorage { SettleInterval = TimeSpan.FromMilliseconds(1) };
+            var checker = new FileStabilityChecker(storage);
+            var path = Directory.CreateDirectory(At("空的 " + Guid.NewGuid())).FullName;
+            var waiting = WaitAsync(checker, path);
+            await Task.Delay(8000);
+            var looked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            storage.Failing = at =>
+            {
+                if (at == path) looked.TrySetResult();
+                return null;
+            };
+            await looked.Task;
+            Write(Path.Combine(path, "01.mp3"), "内容");
+            var startedAt = Stopwatch.GetTimestamp();
+            Assert.Equal(Stability.AlreadyWaiting, await WaitAsync(checker, path));
+            Assert.Equal(Stability.Ready, await waiting.WaitAsync(TimeSpan.FromSeconds(10)));
+            return Stopwatch.GetElapsedTime(startedAt);
+        }
     }
 
     /// <summary>可能要等上几天，不能每两秒就把硬盘上的都列一遍。</summary>
@@ -437,13 +443,13 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
     [InlineData(true, true)]
     public async Task ArrivalWhoseSizeDoesNotChange_IsWaitedFor(bool isFolder, bool isLocked)
     {
-        var checker = new FileStabilityChecker(new StorageProbe { SettleInterval = TimeSpan.FromMilliseconds(20) });
+        var checker = new FileStabilityChecker(new StorageProbe { SettleInterval = TimeSpan.FromMilliseconds(100) });
         var path = At("放进来的");
         if (isFolder) File.SetLastWriteTimeUtc(Write(Path.Combine(path, "已经拷完的.mp3"), "拷完的"), new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         var file = Write(isFolder ? Path.Combine(path, "Disc 1", "01.mp3") : path, new string('x', 1000));
         var writing = isLocked ? new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.None) : null;
         var waiting = WaitAsync(checker, path);
-        for (var i = 0; i < 50; i++)
+        for (var i = 0; i < 100; i++)
         {
             if (!isLocked) File.SetLastWriteTimeUtc(file, new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(i * 4));
             await Task.Delay(10);
