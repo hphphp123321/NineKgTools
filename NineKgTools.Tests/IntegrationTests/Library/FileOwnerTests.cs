@@ -543,6 +543,7 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
     [InlineData("reused name", "add 架子/A, add 架子/B, duplicate 架子/A 备份/A, copy 架子/B 备份/B, remount, upgrade 架子/A, upgrade 备份/B")] // 备份的架子里名字都一样
     [InlineData("none", "add 架子/A, add 架子/C, duplicate 架子/A 备份/A, add 备份/B, duplicate 备份/B 架子/B, upgrade 架子/A, upgrade 备份/B")]
     [InlineData("none", "add 架子/A.mp3, add 架子/B.mp3, duplicate 架子/A.mp3 备份/A.mp3, copy 架子/B.mp3 备份/B.mp3, retag 架子/B.mp3, retag 备份/B.mp3, upgrade 架子/A.mp3")]
+    [InlineData("none", "add 甲, extend 甲, copy 甲 乙, shrink 乙")] // 登记之后又加了很多才拷的，备份只留了一首
     public async Task EverydayOperations_NeverLookLikeASwap(string changed, string steps)
     {
         Mount(changed);
@@ -578,6 +579,8 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
                 case "retag": foreach (var file in FilesOf(name, more)) Retag(file); break;
                 case "upgrade": foreach (var file in FilesOf(name, more)) Put(file, 'z', (int)new FileInfo(file).Length * 3, DateTime.UtcNow.AddHours(-2)); break;
                 case "delete": File.Delete(FilesOf(name, more).Single()); break;
+                case "extend": for (var i = 5; i <= 8; i++) Put(Path.Combine(PathOf(name), $"0{i}.mp3"), (char)('0' + i), 1500 * i); break;
+                case "shrink": foreach (var file in FilesOf(name).Where(file => !file.EndsWith("01.mp3"))) File.Delete(file); break;
                 case "remove": DeleteFolder(PathOf(name)); works[works.IndexOf(name)] = ""; break;
                 case "forget": await ForgetRecordAsync(works.IndexOf(name) + 1); break;
                 default: Mount(changed, again: true); break;
@@ -761,11 +764,32 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         Assert.True(File.Exists(entry));
     }
 
-    /// <summary>还在下载、录制的，大小和修改时间一直在变，标识说明始终是那个文件，照常打开。</summary>
-    [Fact]
-    public async Task EntryThatIsStillBeingWritten_CanBeOpened()
+    /// <summary>每一集都差不多大，没有标识。删掉了第一集，第二集改成了它的名字。和第二集登记的一点不差，不是第一集改过标签。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WithoutIdentities_AnotherEpisodeOfAboutTheSameSize_IsNotTakenForAnEditedOne(bool isFolder)
     {
-        if (!FileIdentity.IsProof(FileIdentity.Read(Folder))) return; // FAT 上说不准是不是同一个，请用户再点一次
+        Mount("none");
+        string Of(string name) => isFolder ? At(name) : At(name + ".mp3");
+        foreach (var (name, size) in new[] { ("第1话", 1000), ("第2话", 1010), ("第3话", 2500) })
+        {
+            Put(isFolder ? At(name, "正片.mp3") : Of(name), name[1], size);
+            await ImportAsync(Of(name), name);
+        }
+        if (isFolder) DeleteFolder(Of("第1话")); else File.Delete(Of("第1话"));
+        Directory.Move(Of("第2话"), Of("第1话"));
+        Assert.Equal("第2话", await FindOccupantAsync(1));
+    }
+
+    /// <summary>还在下载、录制的，大小和修改时间一直在变。标识说明始终是那个文件，或者每次看都比上次大，照常打开。换上来的只会变一次。</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("none")]
+    [InlineData("reused name")] // Samba、FAT、exFAT，标识说不准
+    public async Task EntryThatIsStillBeingWritten_CanBeOpened(string changed)
+    {
+        Mount(changed);
         var path = Put(At("录像.mp4"), 'x', 1000);
         await ImportAsync(path, "录像");
         await using var writing = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);

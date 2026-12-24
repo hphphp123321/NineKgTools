@@ -382,7 +382,7 @@ public class SourceService
         var entry = source.EntryFilePath is { Length: > 0 } path ? path : null;
         var recorded = FileMark.Parse(source.EntryFileKey);
         var (_, last) = await LookAsync();
-        var (occupant, isReplaced) = (default(Occupant), false);
+        var (occupant, isReplaced, isGrowing) = (default(Occupant), false, true);
         // 核对的时候又变过的，对着现在的再核对一遍。例如入口是刚刚才出现的，核对的时候还没有它。有的文件系统每次给的编号都不一样，
         // 还在往里写的（正在下载、录制）大小一直在变，都不会停下来，变过之后核对过一遍、看得出还是那个文件就行
         for (var (i, isSettled) = (0, false); last != null && !isSettled && i < 3; i++)
@@ -391,6 +391,7 @@ public class SourceService
             occupant = entry == null ? await _owners.FindOccupantAsync(source, ct) : await _owners.FindOccupantAsync(source, first.Entry, ct);
             (_, last) = await LookAsync();
             isReplaced = last != null && first.IsReplacedBy(last);
+            isGrowing &= last != null && last.HasGrownFrom(first);
             isSettled = last == first || i > 0 && !isReplaced;
         }
         // 上面等磁盘可能等了很久。后台把记录对到了别的位置、在别的窗口里改选过入口的，刚才核对的就不算了
@@ -399,7 +400,8 @@ public class SourceService
         if (occupant != null) return (null, occupant.Describe());
         if (last == null) return (null, StorageProbe.NoAnswer);
         if (entry != null && last.Entry?.Stamp == null) return (null, "找不到入口文件，它可能改过名字或者移走了，请重新选择");
-        return isReplaced ? (null, "核对的时候文件又变过，请再打开一次") : (entry, null);
+        // 换上来的只会变一次。每次看都比上次大，是还在往里写，标识说不准的存储（Samba、exFAT）上只能这样认
+        return isReplaced && !isGrowing ? (null, "核对的时候文件又变过，请再打开一次") : (entry, null);
 
         // 休眠的硬盘转起来要十秒左右，多等一会儿
         Task<(bool Answered, Opening? Value)> LookAsync() => _storage.ReadAsync(entry ?? source.FullPath,
@@ -410,6 +412,10 @@ public class SourceService
     /// <param name="Entry">不在了时为空。</param>
     private sealed record Opening(string? Place, FileMark? Entry)
     {
+        /// <summary>说不清是不是同一个，但是比上次看到的大。</summary>
+        public bool HasGrownFrom(Opening before) => !FileIdentity.IsCopy(before.Place, Place) && before.Entry is { Stamp: { } then } && Entry is { Stamp: { } now } &&
+            now.Size > then.Size && !FileIdentity.IsCopy(before.Entry.Identity, Entry.Identity);
+
         /// <summary>等磁盘的时候换过了，或者原来没有、刚刚才出现。有的文件系统每次给的编号都可能不一样，标识说不清时只看内容。</summary>
         public bool IsReplacedBy(Opening now) => FileIdentity.IsCopy(Place, now.Place) || Entry == null != (now.Entry == null) ||
             Entry != null && !FileIdentity.IsSurelySame(Entry.Identity, now.Entry!.Identity) && (!Entry.HasSameContent(now.Entry) || FileIdentity.IsCopy(Entry.Identity, now.Entry.Identity));

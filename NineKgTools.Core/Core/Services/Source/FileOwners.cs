@@ -13,13 +13,15 @@ namespace NineKgTools.Core.Services.Source;
 /// <summary>作品登记的位置上，现在是登记过的另一部作品的文件。</summary>
 /// <param name="Title">那一部的名字。</param>
 /// <param name="IsEntryOnly">文件夹还是自己的，只有入口换成了那一部的。</param>
-/// <param name="Place">这里的不知道是谁的，但是登记的那些现在在这个位置上，那里登记着的是那一部。</param>
+/// <param name="Place">这里的不知道是谁的，但是登记的那些（只有入口换过时是登记的入口）现在在这个位置上，那里登记着的是那一部。</param>
 /// <param name="IsUnsure">入口的内容和那一部的一样，那边的却没有了。没有标识可以证明，挪过来的和先拷过来、再把那边的删掉的分不清，只说看到了什么。</param>
 public sealed record Occupant(string Title, bool IsEntryOnly = false, string? Place = null, bool IsUnsure = false)
 {
     /// <summary>给用户看的说明，前面接上什么没有做成。</summary>
     public string Describe() => IsUnsure
         ? $"入口文件和“{Title}”登记的入口一模一样，那边的却不见了，可能是从那里拿过来的。请核对一下，确实要用这个文件的话，重新选择一次入口"
+        : IsEntryOnly && Place != null
+        ? $"登记的入口现在在“{Place}”，那里是“{Title}”的入口，可能是存储断开或者程序没有运行的时候换过。请核对之后把它们换回来。确实要用现在的这个文件的话，重新选择一次入口"
         : IsEntryOnly
         ? $"入口文件现在是“{Title}”的，可能是存储断开或者程序没有运行的时候换过。请核对之后把它们换回来。确实要用这个文件的话，重新选择一次入口"
         : Place != null
@@ -157,6 +159,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
                 if ((!isUnchanged || FileIdentity.IsProof(file.Identity)) &&
                     await FindFileOwnerAsync(source.Id, isItself ? source.FullPath : path!, isItself ? Path.GetDirectoryName(source.FullPath)! : place, file, recorded, isUnchanged, ct) is { Other: { } other } claim)
                     return new(other, IsEntryOnly: !isItself, IsUnsure: claim is { State: Home.Gone, Likeness: Likeness.Unclear });
+                if (!isItself && !file.HasSameContent(recorded) && await FindEntryElsewhereAsync(source.Id, path!, recorded, file, ct) is { } holder) return new(holder, IsEntryOnly: true, Place: holder.EntryFilePath);
             }
             if (isOwn || isUnchanged && isItself) return null;
 
@@ -333,8 +336,10 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     /// <param name="onlyProven">只看标识说明就是那一个的。</param>
     private async Task<Claim?> FindFileOwnerAsync(int source, string path, string root, FileMark file, FileMark? recorded, bool onlyProven, CancellationToken ct)
     {
+        // 内容和应该在这里的一样，打开哪一个都没有区别：去重的软件把一样的合成了一个，那一部之后又升级过
+        var isSameContent = file.Print != null && file.Print == recorded?.Print;
         foreach (var claim in await FindClaimsAsync(source, file, onlyProven))
-            if (claim.State == Home.Swapped || claim.Likeness == Likeness.Same && claim.State is not (Home.Kept or Home.Passed) && claim.Other.Title != null ||
+            if (claim.State == Home.Swapped || claim.Likeness == Likeness.Same && claim.State is not (Home.Kept or Home.Passed) && claim.Other.Title != null && !isSameContent ||
                 claim is { State: Home.Replaced or Home.Passed, Likeness: not Likeness.Copy } && await IsRotatedAsync(claim) ||
                 claim is { State: Home.Gone, Likeness: Likeness.Unclear } && await IsMovedAsync(claim)) return claim;
         return null;
@@ -397,6 +402,27 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
                 }
             return false;
         }
+    }
+
+    /// <summary>
+    /// 登记的入口，标识能证明现在成了另一部的入口，那一部登记的却不是它。两部的换过之后，或者换之前，那一部又更新过一版的，单看这里的认不出来。
+    /// 去重的软件会把一样的文件合成一个，那边现在的和那一部登记的内容一样时不算。
+    /// </summary>
+    private async Task<Known?> FindEntryElsewhereAsync(int source, string path, FileMark? recorded, FileMark file, CancellationToken ct)
+    {
+        if (!FileIdentity.IsProof(recorded?.Identity) || FileIdentity.IsSame(recorded!.Identity, file.Identity)) return null;
+        var extension = Path.GetExtension(path);
+        var others = await FindAsync(s => s.Id != source && s.EntryFileKey != null && s.EntryFilePath != null && s.EntryFilePath.EndsWith(extension), ct);
+        var startedAt = Stopwatch.GetTimestamp();
+        Known? holder = null;
+        // 有的库里有几千个游戏，正常升级过的每次打开都要看，不能让用户一直等
+        await Parallel.ForEachAsync(others.TakeWhile(_ => holder == null && Stopwatch.GetElapsedTime(startedAt) < LookingLimit), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (other, token) =>
+        {
+            var there = FileMark.Parse(other.EntryFileKey);
+            var now = await ReadAsync(other.EntryFilePath!, there, token);
+            if (now != null && FileIdentity.IsSurelySame(recorded.Identity, now.Identity) && !now.IsSame(there)) holder = other;
+        });
+        return holder;
     }
 
     /// <summary>

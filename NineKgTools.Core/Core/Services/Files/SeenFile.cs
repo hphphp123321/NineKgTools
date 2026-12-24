@@ -113,7 +113,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         var mine = expected == null ? 0 : GetKept(expected.Files, here.Of(expected.Category));
         return sources.Select(source => (Source: source, Seen: Parse(read(source)))).Where(other => other.Seen?.IsSameAs(here.Of(other.Seen.Category)) == true)
             .Select(other => (other.Source, Kept: GetKept(other.Seen!.Files, here.Of(other.Seen.Category)), Size: SizeOf(other.Seen.Files))).Where(other => other.Kept > mine)
-            .OrderByDescending(other => other.Kept).Select(other => (other.Source, other.Kept == other.Size, expected != null && (mine * 2 >= SizeOf(expected.Files) || IsLike(expected.Files, here.Of(expected.Category))))).ToArray();
+            .OrderByDescending(other => other.Kept).Select(other => (other.Source, other.Kept == other.Size, expected != null &&
+                // 每一集都差不多大时，换成了另一集也像是改过标签。那一集的一个不少都在这里、自己的一个都不在的，就不是
+                (mine * 2 >= SizeOf(expected.Files) || (mine > 0 || other.Kept < other.Size) && IsLike(expected.Files, here.Of(expected.Category))))).ToArray();
     }
 
     /// <summary>两个位置的内容换没换过：另一部的在这里，那么它自己的位置上现在是谁的。</summary>
@@ -156,9 +158,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         : before.HasOnlyGrownOrShrunk(now.Of(before.Category)) ? Match.Part
         : IsLike(before.Files, now.Of(before.Category)) && before.HasLargestOfAboutTheSameSize(now.Of(before.Category)) ? Match.Like : Match.None;
 
-    /// <summary>一个位置上现在的，<paramref name="seen"/> 看到的那些比 <paramref name="other"/> 看到的多。</summary>
+    /// <summary>一个位置上现在的，<paramref name="seen"/> 看到的那些比 <paramref name="other"/> 看到的多。后者一个不少都还在的不算，多出来的是登记之后又加的。</summary>
     public static bool IsMoreAlike(string? seen, string? other, PresentFiles now) => Parse(seen) is { } before && Parse(other) is { } its &&
-        GetKept(before.Files, now.Of(before.Category)) > GetKept(its.Files, now.Of(its.Category));
+        GetKept(its.Files, now.Of(its.Category)) is var kept && kept < SizeOf(its.Files) && GetKept(before.Files, now.Of(before.Category)) > kept;
 
     /// <summary>一个位置上现在的，大小和 <paramref name="seen"/> 更接近，而不是 <paramref name="other"/>。</summary>
     public static bool IsNearer(string? seen, string? other, PresentFiles now) => Parse(seen) is { } before && Parse(other) is { } its &&

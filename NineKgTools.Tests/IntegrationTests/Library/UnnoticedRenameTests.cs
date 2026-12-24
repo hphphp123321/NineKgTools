@@ -412,11 +412,52 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         Install(1, "新版程序 1");
         await AssertAsync("都换上新版之后", null, null, null);
 
-        // 从另一部移过来的，那里没有了。之后又给它拷了一份回去的，就是用户自己要用
+        // 从另一部移过来的，那里没有了。内容和自己登记的一样时，打开哪一个都没有区别。之后又给它拷了一份回去的，就是用户自己要用
         MoveEntries((entries[2], entries[0]));
-        await AssertAsync("移过来之后", Told("游戏 C"), null);
+        await AssertAsync("移过来之后", isSameContent ? null : "游戏 C", null);
         CopyEntry(0, 2);
         await AssertAsync("又拷了一份回去之后", null, null, null);
+    }
+
+    /// <summary>
+    /// 两个游戏的启动程序互换，其中一个在互换之前或者之后又升级过，这里的谁都不认识。登记的那一个标识能证明成了另一部的入口，也要说明。
+    /// 只是各自升级过，或者去重的软件把一样的合成了一个，照常打开。
+    /// </summary>
+    [Theory]
+    [InlineData("updated, then swapped", true)]
+    [InlineData("swapped, then updated", true)]
+    [InlineData("updated", false)]
+    [InlineData("merged, then updated", false)]
+    public async Task EntrySwappedWithOneThatWasUpdated_IsPointedOut(string how, bool isPointedOut)
+    {
+        if (!FileIdentity.IsProof(FileIdentity.Read(Folder))) return; // FAT 上证明不了
+        var (mine, its) = (At("游戏 A", "start.exe"), At("游戏 B", "start.exe"));
+        foreach (var (id, entry) in new[] { (1, mine), (2, its) })
+        {
+            Write(At(Path.GetDirectoryName(entry)!, "game.data"), new string('x', 100 * id));
+            await ImportAsync(Path.GetDirectoryName(Write(entry, how.StartsWith("merged") ? "一样的引擎" : new string('x', 10 * id)))!, id == 1 ? "游戏 A" : "游戏 B");
+            if (how.StartsWith("merged")) File.SetLastWriteTimeUtc(entry, DateTime.UtcNow.Date);
+            await ChooseAsync(id, entry);
+        }
+        void Update(string entry)
+        {
+            Write(entry + ".new", new string('新', 50));
+            File.Move(entry + ".new", entry, overwrite: true);
+        }
+        if (how.StartsWith("merged"))
+        {
+            File.Delete(its); // 去重之后两边是同一个文件。这里用改名代替，甲再升级，换成新的
+            File.Move(mine, its);
+            Update(mine);
+        }
+        if (how.StartsWith("updated")) Update(its);
+        Assert.Equal((its, null), await CheckEntryAsync(2));
+        if (how.Contains("swapped")) Swap(mine, its);
+        if (how.EndsWith("then updated") && how.StartsWith("swapped")) Update(mine);
+        Assert.Equal(isPointedOut ? (null, new Occupant("游戏 B", IsEntryOnly: true, Place: its).Describe()) : (mine, null), await CheckEntryAsync(1));
+        if (!isPointedOut) return;
+        await ChooseAsync(1, mine); // 核对过，确实要用现在的这个
+        Assert.Equal((mine, null), await CheckEntryAsync(1));
     }
 
     /// <summary>点打开的时候入口不在，核对到一半才出现，却是另一部的。不管是在哪一步，都不能打开它。</summary>
