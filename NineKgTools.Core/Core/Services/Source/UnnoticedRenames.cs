@@ -10,7 +10,8 @@ namespace NineKgTools.Core.Services.Source;
 /// <summary>
 /// 没有在监听的时候（存储断开了、程序没有运行），里面的文件和文件夹可能改过名、互换过名字，系统不会再说。
 /// 互换之后名字都还在，里面也可能都有同名的文件，光看路径看不出来，收藏却已经指向了另一部作品。
-/// 这里按登记时记下的文件标识，把记录对到现在的位置上。认不准的留在原处，打开时由 <see cref="SourceService.FindOccupantAsync"/> 说明。
+/// 这里按登记时记下的文件标识，把记录对到现在的位置上。文件夹自己的标识说不准时，看里面最大的那个文件，见 <see cref="SeenFile.IsMovedTo"/>。
+/// 认不准的留在原处，打开时由 <see cref="SourceService.FindOccupantAsync"/> 说明。
 /// </summary>
 internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
 {
@@ -32,6 +33,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
 
         // 每个位置上现在是哪一个，系统说没有这个名字的为空字符串。读不到的不在里面，它们的记录不动
         var places = new ConcurrentDictionary<string, string>(Paths);
+        var identities = new ConcurrentDictionary<string, string>(Paths); // 同上，完整的标识
         await LookAsync(sources.Select(source => source.Path));
         var displaced = sources.Where(source => places.TryGetValue(source.Path, out var now) && now != source.Key).ToArray();
         if (displaced.Length == 0) return (0, []);
@@ -62,6 +64,22 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             if (source.IsFolder) folders.Add((source.Path, place));
             else if (FindRenamedFolder(source.Path, place) is { } renamed) folders.Add(renamed);
         }
+        // FAT32 上改一次名，文件夹自己的编号就可能变，创建时间和里面的文件不会。只跟里面的走，专辑和它的歌就分开了
+        var renumbered = new ConcurrentDictionary<Registered, string>();
+        await Parallel.ForEachAsync(displaced.Where(source => source.IsFolder && !moves.ContainsKey(source) && !FileIdentity.IsProof(SeenFile.ReadIdentity(source.FileKey))),
+            new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (source, token) =>
+            {
+                if (await IsAsync(source.Path, () => SeenFile.IsProven(source.FileKey, identity: null, source.Path, storage.Inspect), token)) return; // 里面还是原来的，只是编号变了
+                var there = new List<string>();
+                foreach (var (path, _) in identities.Where(place => !Paths.Equals(place.Key, source.Path) && FileIdentity.HasSameCreationTime(SeenFile.ReadIdentity(source.FileKey), place.Value)))
+                    if (await IsAsync(path, () => SeenFile.IsMovedTo(source.FileKey, path, storage.Inspect), token)) there.Add(path);
+                if (there is [var place]) renumbered[source] = place;
+            });
+        foreach (var (source, place) in renumbered)
+        {
+            moves[source] = place;
+            folders.Add((source.Path, place));
+        }
         // 文件夹改了名，里面的都跟着，不管原来的位置上现在有什么
         foreach (var source in displaced.Where(source => !moves.ContainsKey(source) && owners[source.Key] == 1))
             foreach (var (from, to) in folders.Where(renamed => SourcePresence.IsInside(renamed.From, source.Path)).OrderByDescending(renamed => renamed.From.Length))
@@ -79,13 +97,21 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             {
                 try
                 {
-                    if ((await storage.ReadAsync(path, () => Look(path), token, patient: true)).Value is { } key) places[path] = key;
+                    if ((await storage.ReadAsync(path, () => Look(path), token, patient: true)).Value is not { } identity) return;
+                    places[path] = FileIdentity.GetKey(identity) ?? "";
+                    if (identity.Length > 0) identities[path] = identity;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对来源: {Path}", path); }
             });
 
+        async Task<bool> IsAsync(string path, Func<bool> check, CancellationToken token)
+        {
+            try { return (await storage.ReadAsync(path, check, token, patient: true)).Value; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
+
         // 单独挂载的存储没有接上时，系统对它上面的文件回答的也是没有这个名字
-        string? Look(string path) => FileIdentity.GetKey(storage.Identify(path)) ??
+        string? Look(string path) => storage.Identify(path) is { } identity && FileIdentity.GetKey(identity) != null ? identity :
             (SourcePresence.Probe(path) == PathState.Missing && !SourcePresence.IsDisconnected(path, folder, isSeparate: true, storage.Inspect) ? "" : null);
     }
 
@@ -110,9 +136,11 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对来源: {Path}", move.Value); }
         });
 
-        // 文件夹还是那一个，里面的却都换过了的，说不清还是不是这部作品，留在原处，由用户核对
+        // 文件夹还是那一个，里面的却都换过了的，说不清还是不是这部作品，留在原处，由用户核对。单个文件的标识证明不了时，内容也要没有变
         FoundFile? Check(Registered source, string place) => storage.Inspect(place) is { State: PathState.Present } file && file.IsFolder == source.IsFolder &&
-            FileIdentity.GetKey(file.Identity) == source.Key && (!file.IsFolder || SeenFile.FindReplacement(source.FileKey, file.Identity, place, storage.Inspect) == null) ? file : null;
+            (FileIdentity.GetKey(file.Identity) != source.Key ? file.IsFolder && !FileIdentity.IsProof(file.Identity) && SeenFile.IsMovedTo(source.FileKey, place, storage.Inspect)
+                : file.IsFolder ? SeenFile.FindReplacement(source.FileKey, file.Identity, place, storage.Inspect) == null
+                : FileIdentity.IsProof(file.Identity) || SeenFile.HasSameContent(source.FileKey, place)) ? file : null;
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var ids = files.Keys.ToArray();

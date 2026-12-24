@@ -243,7 +243,7 @@ public class SourceService
         // 没有标识可以比较时，改名的那一个相信系统的通知。里面的要么那时已经在那里，要么内容没有变，不然可能是之后换上去的
         if (SeenFile.ReadIdentity(source.FileKey) is not { } before || identity == null)
             return isCertain && (wasThere || !isInside) || SeenFile.HasSameContent(source.FileKey, path);
-        if (FileIdentity.IsSame(before, identity)) return true;
+        if (FileIdentity.IsSame(before, identity) && (isCertain || FileIdentity.IsProof(identity) || SeenFile.HasSameContent(source.FileKey, path))) return true;
         return isCertain && (wasThere || !source.IsImported && SeenFile.HasSameContent(source.FileKey, path));
     }
 

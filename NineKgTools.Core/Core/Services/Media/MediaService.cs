@@ -404,11 +404,13 @@ public partial class MediaService
             var (entry, entryFile, sameObject) = await ReadFileAsync(source, () =>
             {
                 var found = SourcePresence.ResolveEntry(old, source);
+                // 标识证明不了的，内容也要没有变。FAT 和 exFAT 上，别的文件可能用上原来那个的编号和创建时间
+                var (before, isProof) = (SeenFile.ReadIdentity(old.FileKey), FileIdentity.IsProof(identity));
                 return (found, ReadEntry(source, found), (old.IsFolder, source.IsFolder) switch
                 {
-                    (false, true) => SeenFile.ReadIdentity(old.FileKey) is { } original && original == FileIdentity.Read(found),
-                    (true, false) => FileMark.Parse(old.EntryFileKey)?.Identity == identity,
-                    _ => SeenFile.ReadIdentity(old.FileKey) == identity || FileIdentity.IsSame(SeenFile.ReadIdentity(old.FileKey), identity) && SeenFile.HasSameContent(old.FileKey, source.FullPath)
+                    (false, true) => before != null && found != null && before == _storage.Inspect(found).Identity && (FileIdentity.IsProof(before) || SeenFile.HasSameContent(old.FileKey, found)),
+                    (true, false) => FileMark.Parse(old.EntryFileKey) is { } launcher && launcher.Identity == identity && (isProof || launcher.HasSameContent(FileMark.Read(source.FullPath, _storage.Inspect, launcher))),
+                    _ => isProof && before == identity || FileIdentity.IsSame(before, identity) && SeenFile.HasSameContent(old.FileKey, source.FullPath)
                 });
             }, ct);
             if (!sameObject) continue;

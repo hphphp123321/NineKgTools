@@ -31,8 +31,11 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     [InlineData("outage")] // 监视期间存储断开，在另一台电脑上换的
     [InlineData("restart")] // 程序没有运行的时候换的
     [InlineData("partly noticed")] // 刚开始换，存储就断开了，只收到了第一次改名
-    public async Task FoldersSwappedWhileNotListening_KeepTheirOwnWorks(string when)
+    [InlineData("restart", "renumbered folders")] // FAT32 上文件夹改了名，自己的编号可能会变，里面的文件不会。专辑要和里面单独登记的一起走
+    [InlineData("outage", "renumbered folders")]
+    public async Task FoldersSwappedWhileNotListening_KeepTheirOwnWorks(string when, string changed = "")
     {
+        if (changed.Length > 0) Mount(changed);
         foreach (var name in new[] { "E", "F" })
         {
             Write(At(name, "01.mp3"), $"{name} 里的");
@@ -44,6 +47,7 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await ImportAsync(At("E", "02.mp3"), "E 里的另一首");
         await ChooseAsync(1, At("E", "02.mp3"));
         var links = await LinksAsync();
+        await ReportAsync("互换之前");
         (string, string)[] names = [(At("E"), At("临时")), (At("F"), At("E")), (At("临时"), At("F"))];
         if (when != "restart")
         {
@@ -55,10 +59,12 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
             await Task.Delay(500); // 监听器已经释放
         }
         Move(when == "partly noticed" ? names[1..] : names);
+        if (_storage.Waiting == 0) await ReportAsync("互换之后");
         if (when == "restart") await StartUpAsync();
         else _storage.Recover();
         string[] rows = ["F = 专辑 E", "F/01.mp3 = E 里的单曲", "F/02.mp3 = E 里的另一首", "E = 专辑 F", "E/01.mp3 = F 里待确认的"];
-        await UntilRowsAsync(rows);
+        try { await UntilRowsAsync(rows); }
+        finally { await ReportAsync("对过来之后"); }
         Assert.Equal(links.Select(link => link.Contains(" E/") ? link.Replace(" E/", " F/") : link.Replace(" F/", " E/")).Order(), await LinksAsync());
 
         // 再补扫、再扫描都不会又换回去
@@ -66,7 +72,64 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await Monitor.ReconcileAsync(Folder);
         await Monitor.AlignAsync(Folder, again: true, default);
         Assert.Equal(rows.Order(), await RowsAsync());
+        for (var id = 1; id <= rows.Length; id++) Assert.Null(await FindOccupantAsync(id));
+        Assert.Equal((At("F", "02.mp3"), null), await CheckEntryAsync(1));
         await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// FAT32 上文件夹自己的编号变了，里面最大的那首又改过标签，证明不了专辑搬到了哪里。专辑留在原处，打开时说明。里面单独登记的没有变，照样跟过去。
+    /// 用户照说明把名字改回来之后，全部回到原来的样子。
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AlbumThatCannotBeProven_StaysAndIsExplained(bool isRunning, bool isQuick)
+    {
+        Mount("renumbered folders");
+        foreach (var (name, id) in new[] { ("E", 1), ("F", 3) })
+        {
+            foreach (var number in new[] { 1, 2, 3 }) Write(At(name, $"0{number}.mp3"), new string(name[0], 1000 * id - 100 * number));
+            await ImportAsync(At(name), $"专辑 {name}");
+            await ImportAsync(At(name, "02.mp3"), $"{name} 里的单曲");
+        }
+        string[] rows = ["E = 专辑 E", "E/02.mp3 = E 里的单曲", "F = 专辑 F", "F/02.mp3 = F 里的单曲"];
+        Retag(At("E", "01.mp3"));
+        Swap(At("E"), At("F"));
+        await StartUpAsync();
+        await UntilRowsAsync("E = 专辑 E", "E/02.mp3 = F 里的单曲", "F = 专辑 F", "F/02.mp3 = E 里的单曲");
+        await ReportAsync("对过来之后");
+        Assert.Equal(("专辑 F", null, "专辑 E", null), (await FindOccupantAsync(1), await FindOccupantAsync(2), await FindOccupantAsync(3), await FindOccupantAsync(4)));
+
+        if (!isRunning) await Monitor.StopAsync(Folder);
+        if (isQuick) Swap(At("E"), At("F"));
+        else await RenameAsync(("E", "临时"), ("F", "E"), ("临时", "F"));
+        if (!isRunning) await StartUpAsync();
+        await UntilRowsAsync(rows);
+        for (var id = 1; id <= rows.Length; id++) Assert.Null(await FindOccupantAsync(id));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>FAT 和 exFAT 上，文件删掉之后，另一个文件可能用上它的编号和创建时间。内容不一样的不是它，收藏和候选都不能跟过去。</summary>
+    [Theory]
+    [InlineData("another file", false)]
+    [InlineData("another file", true)]
+    [InlineData("renamed", false)]
+    [InlineData("renamed", true)]
+    public async Task FileUnderTheSameWeakIdentity_IsOnlyFollowedWithTheSameContent(string what, bool isPending)
+    {
+        var (mine, other) = (At("甲.mp3"), At("乙.mp3"));
+        _storage.Alter = (at, found) => found.State == PathState.Present && (at == mine || at == other) ? found with { Identity = File.Exists(at) ? "win:1:80706000000000:1dd937ed7c8b400" : null } : found;
+        await (isPending ? StageAsync(Write(mine, "甲"), "甲的资料") : ImportAsync(Write(mine, "甲"), "甲的资料"));
+        if (what == "renamed") File.Move(mine, other);
+        else
+        {
+            File.Delete(mine);
+            Write(other, "没有登记过的另一个");
+        }
+        await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default));
+        Assert.Equal([what == "renamed" ? "乙.mp3 = 甲的资料" : "甲.mp3 = 甲的资料"], await RowsAsync());
     }
 
     [Fact]
@@ -95,17 +158,21 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     [InlineData("new album under the old name", "B = 作品 B", "C = 作品 A")] // 旧的一张改了名，原来的名字给了新的一张
     [InlineData("moved away", "A = 作品 A", "B = 作品 B")] // A 的内容拿走了，B 换成了 A 的名字：没有地方可去，都留在原处
     [InlineData("no identities", "A = 作品 A", "B = 作品 B")] // 文件系统不提供标识，认不准
+    [InlineData("no identities, looks the same", "A = 作品 A", "B = 作品 B")] // 大小和时间也都一样，什么都说明不了，照常打开
     public async Task RenamesFoundLater_OnlyMoveWhatIsRecognised(string kind, params string[] expected)
     {
-        if (kind == "no identities") _storage.Alter = (_, found) => found with { Identity = null };
+        var hasNoIdentities = kind.StartsWith("no identities");
+        if (hasNoIdentities) _storage.Alter = (_, found) => found with { Identity = null };
         foreach (var name in new[] { "A", "B" })
         {
-            Write(At(name, "01.mp3"), $"{name} 里的");
+            Write(At(name, "01.mp3"), $"{name} 里的".PadRight(name[0])); // 大小不一样，有的文件系统时间不够细，分不出先后
+            if (kind.EndsWith("looks the same")) File.SetLastWriteTimeUtc(Write(At(name, "01.mp3"), $"{name} 里的"), new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc));
             await ImportAsync(At(name), $"作品 {name}");
         }
+        await ReportAsync("登记之后");
         if (kind == "chain") Move((At("B"), At("C")), (At("A"), At("B")));
         else if (kind == "moved away") Move((At("A"), Folder + "-拿走的"), (At("B"), At("A")));
-        else if (kind == "no identities") Move((At("A"), At("临时")), (At("B"), At("A")), (At("临时"), At("B")));
+        else if (hasNoIdentities) Move((At("A"), At("临时")), (At("B"), At("A")), (At("临时"), At("B")));
         else Move((At("A"), At("C")));
         if (kind.StartsWith("new")) Write(At("A", "01.mp3"), "新的一张");
         if (kind.EndsWith("cover added")) Write(At("C", "cover.jpg"), "封面");
@@ -115,11 +182,13 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
             Write(At("C", "另一首.mp3"), "完全不同的另一张专辑");
         }
         await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default));
+        await ReportAsync("对过来之后");
         Assert.Equal(expected, await RowsAsync());
 
         // 没能对过来的，打开的时候说得出这个位置上现在是谁
         var occupant = kind is "moved away" or "no identities" ? "作品 B" : null;
         Assert.Equal(occupant, await FindOccupantAsync(1));
+        if (hasNoIdentities) Assert.Equal(occupant == null ? null : "作品 A", await FindOccupantAsync(2));
         if (Directory.Exists(Folder + "-拿走的")) DeleteFolder(Folder + "-拿走的");
     }
 
@@ -453,7 +522,7 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     {
         foreach (var name in new[] { "E", "F" })
         {
-            await ImportAsync(Path.GetDirectoryName(Write(At(name, "start.exe"), name))!, $"游戏 {name}");
+            await ImportAsync(Path.GetDirectoryName(Write(At(name, "start.exe"), name.PadRight(name[0])))!, $"游戏 {name}");
             await ChooseAsync(name == "E" ? 1 : 2, At(name, "start.exe"));
         }
         var shown = (await Use<SourceService>().RunAsync(s => s.GetDetailsAsync(1)))!; // 页面在这时打开

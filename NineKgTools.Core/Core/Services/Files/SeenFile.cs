@@ -9,8 +9,9 @@ namespace NineKgTools.Core.Services.Files;
 /// 来源上记着识别时看到的是什么。还没入库时用来发现同一个位置换成了别的内容，入库之后用来在改名、移动时认出它。
 /// </summary>
 /// <remarks>
-/// 内容没有变，或者创建时间能证明是同一个文件，就没有换过。两样都说明不了的，请用户核对。单看一样会误判：
+/// 内容没有变，或者标识能证明是同一个文件，就没有换过。两样都说明不了的，请用户核对。单看一样会误判：
 /// Samba 没有真正的创建时间，播放一次、往文件夹里放张封面，报出来的就变了，把整个库拷到新硬盘后也会变；编辑过标签后，大小和修改时间会变。
+/// FAT 和 exFAT 的标识证明不了，见 <see cref="FileIdentity.IsProof"/>，上面的只看内容。
 /// 文件夹自己没有换，不能说明里面没有换，所以看里面最能代表作品的那些文件，见 <see cref="SourceContent.MainFiles"/>：最大的那个还在，或者大部分还在，就没有换过。
 /// </remarks>
 /// <param name="Identity">来源自己的标识，见 <see cref="FileIdentity"/>。文件系统不提供时为空字符串。</param>
@@ -54,11 +55,11 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     {
         if (Parse(seen) is not { } before) return null;
         if (before.Name.Length == 0)
-            return FileIdentity.IsSame(before.Identity, identity) || before.HasLargest(path) ? null : $"这个位置的文件和{moment}时不一样了";
+            return FileIdentity.IsSurelySame(before.Identity, identity) || before.HasLargest(path) ? null : $"这个位置的文件和{moment}时不一样了";
 
         var file = Path.Combine(path, before.Name);
         var found = inspect(file);
-        if (found.State == PathState.Present && (FileIdentity.IsSame(before.MainIdentity, found.Identity) || before.HasLargest(path))) return null;
+        if (found.State == PathState.Present && (FileIdentity.IsSurelySame(before.MainIdentity, found.Identity) || before.HasLargest(path))) return null;
 
         var now = SourceContent.Read(path, isFolder: true, before.Category);
         if (found.State == PathState.Unknown || now.IsPartial) throw new IOException($"读不到识别时看到的文件: {file}");
@@ -91,6 +92,13 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
     /// <summary>看到的最大的那个文件还在原来的相对位置上，大小和修改时间都没有变。</summary>
     public static bool HasSameContent(string? seen, string path) => Parse(seen) is { } before && before.HasLargest(path);
+
+    /// <summary>
+    /// 看到的那个文件夹现在在这里：里面最大的还是那一个，标识和内容都没有变，其余的一个不少。文件夹自己的标识说不准时用它，见 <see cref="FileIdentity.IsProof"/>。
+    /// </summary>
+    /// <exception cref="IOException">没能读全里面的内容。</exception>
+    public static bool IsMovedTo(string? seen, string path, Func<string, FoundFile> inspect) => Parse(seen) is { Name.Length: > 0 } before && before.HasLargest(path) &&
+        FileIdentity.IsSame(before.MainIdentity, inspect(Path.Combine(path, before.Name)).Identity) && HasAll(seen, new PresentFiles(path, isFolder: true));
 
     /// <summary>看到的那些一个不少都还在。</summary>
     public static bool HasAll(string? seen, PresentFiles now) => Parse(seen) is { } before && Except(before.Files, now.Of(before.Category).Select(file => file.Stamp)).Length == 0;
@@ -175,7 +183,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
     /// <summary>是文件夹里代表作品的文件之一。</summary>
     public static bool HasFile(string? seen, FileMark file) =>
-        Parse(seen) is { Name.Length: > 0 } before && (FileIdentity.IsSame(before.MainIdentity, file.Identity) || before.Files.Any(stamp => file.Stamp?.Matches(stamp) == true));
+        Parse(seen) is { Name.Length: > 0 } before && (FileIdentity.IsSurelySame(before.MainIdentity, file.Identity) || before.Files.Any(stamp => file.Stamp?.Matches(stamp) == true));
 
     /// <summary>代表作品的文件里有这么大的。</summary>
     public static bool HasFile(string? seen, long size) => Parse(seen)?.Files.Any(file => file.Size == size) == true;
@@ -221,7 +229,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
     // 在文件夹里改了名、挪了位置，同时还编辑过标签的，从标识认出来。一起拷进来的小文件创建时间可能一模一样，所以文件编号也要一样。
     private bool HasRenamedLargest(string path, IReadOnlyList<MainFile> now, Func<string, FoundFile> inspect) =>
-        now.Any(file => FileIdentity.IsSame(MainIdentity, inspect(Path.Combine(path, file.Path)).Identity));
+        now.Any(file => FileIdentity.IsSurelySame(MainIdentity, inspect(Path.Combine(path, file.Path)).Identity));
 }
 
 /// <summary>登记时看到的，和一个位置上现在的。</summary>

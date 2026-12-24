@@ -467,9 +467,9 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
                 : stamps.TryGetValue(at, out var file) && (SeenFile.ReadFile(other.FileKey)?.Stamp is { } seen
                     ? new FileStamp(file.Length, file.LastWriteTimeUtc) is var stamp && (stamp.Matches(seen) || SeenFile.IsClose(stamp, seen)) : other.FileKey == null && file.Length == other.Size);
         }, ct);
-        // 换过的是上面这一级的话，两个架子上别的也都不在自己的位置上了
+        // 换过的是上面这一级的话，两个架子上别的也都不在自己的位置上了。是它自己的话，里面单独登记的可能已经跟过去了，说明不了什么
         var neighbours = others.Where(other => SourcePresence.IsInside(name, other.FullPath)).Select(other => (Other: other, At: SourcePresence.Rebase(other.FullPath, name, now)!)).ToArray();
-        if (alike is { Length: > 0 } && await AnyAtAsync(neighbours)) return null;
+        if (name != source.FullPath && alike is { Length: > 0 } && await AnyAtAsync(neighbours)) return null;
         foreach (var (other, folder, at) in alike ?? [])
         {
             if (name != source.FullPath && await AnyAtAsync(others.Where(one => one.Id != other.Id && SourcePresence.IsInside(folder, one.FullPath)).Select(one => (one, one.FullPath)))) continue;

@@ -240,6 +240,46 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         Assert.Empty((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts);
     }
 
+    /// <summary>
+    /// 原来的文件没有了，别的位置上又识别出同一部作品。FAT 和 exFAT 上，编号和创建时间一样的不一定就是它，内容也没有变才算移到了那里。
+    /// 不是的另外登记，原来的记录和收藏留在原处。
+    /// </summary>
+    [Theory]
+    [InlineData("file to file", true)]
+    [InlineData("file to file", false)]
+    [InlineData("file to folder", true)]
+    [InlineData("file to folder", false)]
+    [InlineData("folder to file", true)]
+    [InlineData("folder to file", false)]
+    public async Task WorkFoundElsewhereUnderTheSameWeakIdentity_IsOnlyMovedWithTheSameContent(string kind, bool isSame)
+    {
+        var (original, target) = (Path.Combine(Nas, "原作"), Path.Combine(Folder, "新位置"));
+        var (file, moved) = (original, target);
+        if (kind == "file to folder") moved = Path.Combine(target, "原作");
+        if (kind == "folder to file") file = Path.Combine(original, "01.mp3");
+        _storage.Alter = (at, found) => found.State == PathState.Present && (at == file || at == moved) ? found with { Identity = "win:1:80706000000000:1dd937ed7c8b400" } : found;
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+        await File.WriteAllTextAsync(file, "原来的那一份");
+        var work = Audio("unused.mp3", "我起的名字");
+        (work.Source, work.Links) = (new MediaSource(original), [Page]);
+        if (kind == "folder to file") work.Source.EntryFilePath = file;
+        await SaveAsync(work);
+        if (isSame) File.Move(file, moved);
+        else
+        {
+            File.Delete(file);
+            await File.WriteAllTextAsync(moved, "另外下载的一份");
+            File.SetLastWriteTimeUtc(moved, DateTime.UtcNow.AddDays(-3));
+        }
+        if (kind == "folder to file") Directory.Delete(original);
+
+        var draft = await StageAsync(target, "站点上的名字", Page);
+        await Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
+        Assert.Equal(isSame ? original : null, draft.MovedFrom);
+        Assert.Equal(isSame ? [target] : [original, target], await PathsAsync());
+    }
+
     [Theory]
     [InlineData("empty", "找不到要入库的文件")] // 断开之后只剩一个空的挂载点，系统马上回答找不到
     [InlineData("gone", "找不到要入库的文件")] // 连挂载点都没有了
@@ -311,6 +351,43 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         await Use<FilesService>().RunAsync(async s => await s.CommitAsync(await ReloadAsync()));
         Assert.Equal(then == "put back" ? "A 的资料" : "B 的资料",
             await Database.RunAsync(db => db.Medias.Where(m => m.Source!.FullPath == path).Select(m => m.Title).SingleAsync()));
+    }
+
+    /// <summary>FAT 和 exFAT 上，同一个名字换成另一个文件，编号和创建时间都可能和原来的一样。标识没有变证明不了什么，内容变了就要请用户核对。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // 文件夹里只有这一首
+    public async Task AnotherFileUnderTheSameWeakIdentity_IsNotImportedWithTheOldCandidate(bool isFolder)
+    {
+        var path = Path.Combine(Nas, isFolder ? "新专辑" : "新作品.mp3");
+        var file = isFolder ? Path.Combine(path, "01.mp3") : path;
+        _storage.Alter = (at, found) => found.State == PathState.Present && (at == path || at == file) ? found with { Identity = $"win:1:{(at == path ? 2 : 3):x}000000000:1dd937ed7c8b400" } : found;
+        async Task PutAsync(string content, int day)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            await File.WriteAllTextAsync(file, content);
+            File.SetLastWriteTimeUtc(file, new DateTime(2024, 1, day, 0, 0, 0, DateTimeKind.Utc));
+        }
+        await PutAsync("A", 1);
+        await StageAsync(path, "A 的资料", Page);
+        var second = await StageAsync(Source("普通.mp3").FullPath, "另一部", new("https://works.example/item/2"));
+        File.Delete(file);
+        await PutAsync("完全不同的 B", 2);
+        async Task<MediaDraft> ReloadAsync() => (await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts.Single(d => d.Source.FullPath == path);
+
+        var result = await Batch.ApproveAsync([await ReloadAsync(), second]);
+        Assert.Equal([false, true], result.Items.Select(i => i.Success));
+        Assert.Contains("时不一样了，没有入库。请核对还是不是这部作品。", result.Items[0].Message);
+        Assert.Equal([second.Source.FullPath], await PathsAsync());
+        Assert.Equal("A 的资料", (await ReloadAsync()).Preview.Title); // 候选还在
+
+        // 用户看过现在的这个，说还是这部作品
+        var draft = await ReloadAsync();
+        Task ImportAsync() => Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
+        Assert.True((await Assert.ThrowsAsync<MediaConflictException>(ImportAsync)).IsFileReplaced);
+        draft.IsFileAccepted = true;
+        await ImportAsync();
+        Assert.Equal("A 的资料", await Database.RunAsync(db => db.Medias.Where(m => m.Source!.FullPath == path).Select(m => m.Title).SingleAsync()));
     }
 
     [Theory]
