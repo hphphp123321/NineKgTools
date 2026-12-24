@@ -167,7 +167,8 @@ internal static class FileIdentity
 [StructLayout(LayoutKind.Explicit, Size = 256)]
 internal struct LinuxStat
 {
-    private const uint InodeMask = 0x100, BirthMask = 0x800, MountMask = 0x1000;
+    // 内核 6.8 起可以要一个不会重复使用的挂载 ID。普通的那个，卸载之后马上再挂载常常还是同一个
+    private const uint InodeMask = 0x100, BirthMask = 0x800, MountMask = 0x1000 | 0x4000;
     [FieldOffset(0)] private uint _mask;
     [FieldOffset(0x20)] public ulong Inode;
     [FieldOffset(0x50)] public long BirthSeconds;

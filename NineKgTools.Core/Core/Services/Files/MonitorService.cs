@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
@@ -12,7 +13,7 @@ using Serilog;
 namespace NineKgTools.Core.Services.Files;
 
 /// <summary>按规范化路径注册监控，停止时等待该次注册的监听、补扫和文件回调全部结束。</summary>
-public sealed class MonitorService(TaskProgressService progress, IServiceScopeFactory scopes, StorageProbe storage, SourceDiscovery discovery) : IDisposable, IAsyncDisposable
+public sealed class MonitorService(TaskProgressService progress, IServiceScopeFactory scopes, StorageProbe storage, SourceDiscovery discovery, Config config) : IDisposable, IAsyncDisposable
 {
     private readonly ConcurrentDictionary<string, FolderMonitor> _activeMonitors = new(SourceDiscovery.PathComparer);
     private readonly object _lifecycle = new();
@@ -137,11 +138,12 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         {
             Log.Debug("检测到新文件/文件夹: {FilePath}，等待写入完成...", filePath);
             // 等的时候删掉、又放进来同名的，就不是早就在那里的那一个了，所以每次都现看
-            bool IsOld() => arrival.MayBeOld && place.HasSeen(filePath);
+            bool IsOld() => arrival.MayBeOld && place.IsOld(filePath);
 
             for (var tries = 1; ; tries++)
             {
-                var stability = await place.StabilityChecker.WaitAsync(filePath, IsOld, context.Token);
+                // 早就在那里的架子可能很大，不用等它写完，每次重新监听都把里面列上几遍
+                var stability = tries == 1 && IsOld() && await IsSourceAsync() == false ? Stability.Ready : await place.StabilityChecker.WaitAsync(filePath, IsOld, IsIgnored, context.Token);
                 if (stability == Stability.AlreadyWaiting) return;
                 var isSource = stability == Stability.Ready ? await IsSourceAsync() : null;
                 // 看完再确认看的还是那个文件夹里的
@@ -165,6 +167,9 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 }
                 if (isSource == true || isSource == null && tries >= 3) break; // 一直读不到的，留给识别任务去重试，还不行会留下说明
             }
+
+            // 访达、资源管理器和 NAS 自己放的，里面只有这些时还算空着
+            bool IsIgnored(FileInfo file) => FilesService.IsIgnoredInside(config.Files, filePath, file.FullName);
 
             // 早就在那里的和扫描用同样的规则：没有直接放着媒体文件的文件夹（例如按年份整理的架子）不是作品。读不到时为空
             async Task<bool?> IsSourceAsync()
@@ -290,10 +295,13 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         var since = discovery.Now;
         // 存储恢复了，先让等着的改名有结论。新的名字先被当成没见过的作品登记的话，原来的记录就跟不过去了
         var renamings = context.Renamings;
+        var waiting = renamings.Where(r => !r.IsStarted).ToArray();
         var renamed = renamings.Where(r => r.IsOpen).ToArray();
         foreach (var started in renamings.Where(r => r.IsStarted).GroupBy(r => r.IsOpen).OrderByDescending(group => group.Key))
             await Task.WhenAll(started.Select(r => LookAsync(r, context, context.Token, isHeld: recovered)));
-        if (recovered) await AlignCoreAsync(context);
+        // 等着前面那些的，现在按先后轮到了。留到之后的话，下面核对记录时会跳过它们的名字，就没有人管了
+        foreach (var next in waiting) await LookAsync(next, context, context.Token, isHeld: recovered);
+        if (recovered) await AlignCoreAsync(context, renamings);
         // 上次断开时还在等的接着等。登记过的来源刚改了名、还没有按新名字识别过的也在里面，下面的只看登记过没有，会漏掉它们
         var place = context.Place;
         foreach (var arrival in place.TakeLeft()) _ = context.TrackAsync(() => OnArrivedAsync(arrival, context, place));
@@ -311,7 +319,11 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             ct.ThrowIfCancellationRequested();
             var known = await sources.FindSettledAsync(paths, ct);
             foreach (var path in paths)
-                if (!known.TryGetValue(path, out var isSettled)) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: true), context, place));
+                if (!known.TryGetValue(path, out var isSettled))
+                {
+                    // 用户移除过、文件一直在那里的，下次扫描才会重新出现。补扫可能很频繁，别的电脑每往网络盘里放一个就有一次
+                    if (!place.HasSeen(path) || !discovery.IsDismissedSince(path, 0)) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: true), context, place));
+                }
                 else if (!isSettled) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: false), context, place)); // 登记过的，不用再看像不像作品
         }
     }
@@ -329,15 +341,19 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         else await context.TrackAsync(() => context.HoldAsync(() => again || context.Status.IsRecovering ? AlignCoreAsync(context) : Task.CompletedTask, context.Token)).WaitAsync(ct);
     }
 
-    private async Task AlignCoreAsync(FolderMonitor context)
+    /// <param name="noticed">断开之前收到过通知，但是还没有来得及处理完的改名。</param>
+    private async Task AlignCoreAsync(FolderMonitor context, Renaming[]? noticed = null)
     {
         var (since, place) = (discovery.Now, context.Place);
         var (moved, renamed) = await FollowUnnoticedAsync(context.FolderPath, context, context.Token);
-        context.EndHold(hasMoved: moved > 0);
+        context.EndHold(hasMoved: moved.Count > 0);
+        // 原来的名字上现在有的是后来放进来的，例如把旧版改名留着、放进来的新版。收到过通知的，看过的那些已经按改了之后的名字记着了
+        foreach (var path in moved) place.Forget(noticed?.FirstOrDefault(r => SourceDiscovery.PathComparer.Equals(r.OldPath, path))?.Path ?? path, renamed: null);
         foreach (var path in renamed) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: false), context, place));
     }
 
-    private async Task<(int Moved, IReadOnlyList<string> Renamed)> FollowUnnoticedAsync(string folder, FolderMonitor? context, CancellationToken ct)
+    /// <returns>见 <see cref="UnnoticedRenames.FollowAsync"/>。</returns>
+    private async Task<(IReadOnlyList<string> Moved, IReadOnlyList<string> Renamed)> FollowUnnoticedAsync(string folder, FolderMonitor? context, CancellationToken ct)
     {
         folder = SourceDiscovery.Normalize(folder);
         // 改名还没有处理完的由它们自己去跟，里面单独监视着的文件夹由那一个去对
@@ -351,7 +367,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Log.Warning(ex, "没能核对登记过的来源是不是换过名字: {Path}", folder);
-            return (0, []);
+            return ([], []);
         }
     }
 
@@ -372,12 +388,18 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         });
     }
 
+    /// <summary>正在排队、正在识别的位置。</summary>
+    private static HashSet<string> FindQueued(IServiceProvider services)
+    {
+        var tasks = services.GetRequiredService<TaskMetadataStore>();
+        return tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Select(task => task.SourcePath).ToHashSet(SourceDiscovery.PathComparer);
+    }
+
     /// <returns>已经在排队的位置，包括刚刚提交的。</returns>
     private async Task<HashSet<string>> RetryUnseenAsync(FolderMonitor context, IServiceProvider services)
     {
         // 断开之前就在排队的还会轮到，再交一次的话会多查一遍站点
-        var tasks = services.GetRequiredService<TaskMetadataStore>();
-        var queued = tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Select(task => task.SourcePath).ToHashSet(SourceDiscovery.PathComparer);
+        var queued = FindQueued(services);
         if (context.Unseen is not { Count: > 0 } unseen) return queued;
         var files = services.GetRequiredService<FilesService>();
         var since = discovery.Now;
@@ -458,7 +480,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             if (!renaming.IsOpen && context.Renamings.Any(r => r.IsOpen && r.Concerns(renaming.Path))) return false; // 又改过名，等那一次先改好
             SourceState? moved = null;
             Renaming.Look look;
-            do
+            while (true)
             {
                 if (!await IsHereAsync()) return false;
                 look = renaming.LookNow() with { IsHere = IsHereAsync };
@@ -467,11 +489,21 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 // 与扫描、新增事件共用同一路径的识别窗口，避免移动和识别同时改写新路径的来源记录。已经开始的要做完
                 moved = await services.GetRequiredService<SourceDiscovery>().RunAsync(look.Path,
                     () => services.GetRequiredService<SourceService>().MoveAsync(renaming.OldPath, renaming.NewPath, CancellationToken.None, look), ct) ?? moved;
-            } while (look.IsOutdated);
-            // 监视文件夹自己没有接上，或者刚刚换成了别的时，系统对里面的东西回答的也是没有这个名字。都接着的再看一眼，刚才可能正好断开了一下
-            if (moved == null && !await IsHereAsync() || look.IsMissing &&
-                !(await storage.ReadAsync(context.FolderPath, () => (SourcePresence.CanInspect(context.FolderPath, out _) || context.IsIntact) && SourcePresence.Probe(look.Path) == PathState.Missing, ct, patient: true)).Value)
-                look.Unread.Add(look.Path);
+                // 马上又改了一次名的，磁盘上已经没有这个名字了，通知却可能还在路上
+                if (look.IsMissing && renaming.Watch is { IsOver: false }) await Task.Delay(OperatingSystem.IsMacOS() ? 1000 : 300, ct);
+                if (look.IsOutdated) continue;
+                // 监视文件夹自己没有接上，或者刚刚换成了别的时，系统对里面的东西回答的也是没有这个名字，所以都再看一眼
+                var isHere = moved != null || await IsHereAsync();
+                if (isHere && look.IsMissing)
+                {
+                    var (answered, now) = await storage.ReadAsync(context.FolderPath,
+                        () => SourcePresence.CanInspect(context.FolderPath, out _) || context.IsIntact ? SourcePresence.Probe(look.Path) : PathState.Unknown, ct, patient: true);
+                    if (answered && now == PathState.Present) continue; // 刚才正好断开了一下，或者删掉之后马上又放进来同名的
+                    isHere = answered && now == PathState.Missing;
+                }
+                if (!isHere) look.Unread.Add(look.Path);
+                break;
+            }
             if (!look.Unread.Contains(look.Path)) renaming.Conclude(moved);
             if (look.Unread.IsEmpty) return true;
             Log.Information("改名之后有 {Count} 个位置暂时读不到，恢复之后再核对: {OldPath} -> {NewPath}", look.Unread.Count, renaming.OldPath, look.Path);
@@ -520,7 +552,13 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     {
         if (scanned == null || !_activeMonitors.TryGetValue(SourceDiscovery.Normalize(folder), out var context) || !await context.IsAtAsync(scanned, ct)) return;
         foreach (var path in taken) scanned.MarkSeen(path, isTaken: true);
-        foreach (var path in others.Where(path => !scanned.HasSeen(path))) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: false), context, scanned));
+        var unsettled = others.Where(path => !scanned.IsOld(path)).ToArray();
+        if (unsettled.Length == 0) return;
+        // 以前收下过的，登记好了或者还在排队的不用再收
+        using var scope = scopes.CreateScope();
+        var (queued, known) = (FindQueued(scope.ServiceProvider), await scope.ServiceProvider.GetRequiredService<SourceService>().FindSettledAsync(unsettled, ct));
+        foreach (var path in unsettled.Where(path => !queued.Contains(path) && !known.ContainsKey(path)))
+            _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: false), context, scanned));
     }
 
     /// <summary>这个位置上现在监听着的文件夹。没有在监视，或者正在等它恢复时为空。</summary>

@@ -458,6 +458,14 @@ public class FilesService
     /// <summary>NAS 和系统自己用的文件夹，例如缩略图、回收站和快照。</summary>
     internal static bool IsReserved(string path) => ReservedNames.Contains(Path.GetFileName(Path.TrimEndingDirectorySeparator(path)));
 
+    /// <summary>作品文件夹里的一个文件是系统、NAS 自己放的，或者在忽略列表里，不算作品的内容。</summary>
+    internal static bool IsIgnoredInside(FilesConfig? config, string folder, string file)
+    {
+        var parts = Path.GetRelativePath(folder, file).Split(Path.DirectorySeparatorChar);
+        return parts.Any(ReservedNames.Contains) || (config?.IgnoredFiles ?? []).Contains(parts[^1], StringComparer.OrdinalIgnoreCase) ||
+               (config?.IgnoredPatterns ?? []).Any(pattern => MatchesPattern(parts[^1], pattern));
+    }
+
     /// <summary>
     /// 验证文件是否为有效的媒体文件（根据配置过滤）
     /// </summary>
@@ -583,7 +591,7 @@ public class FilesService
     /// <param name="fileName">文件名</param>
     /// <param name="pattern">模式（支持 * 通配符）</param>
     /// <returns>是否匹配</returns>
-    private bool MatchesPattern(string fileName, string pattern)
+    private static bool MatchesPattern(string fileName, string pattern)
     {
         // 转换为不区分大小写的比较
         fileName = fileName.ToLowerInvariant();

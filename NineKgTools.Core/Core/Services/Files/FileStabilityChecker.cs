@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using NineKgTools.Core.Models.Media.Source;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Files;
@@ -27,9 +28,9 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
     private const int RequiredStableChecks = 3;
 
     /// <summary>
-    /// 防止同一路径重复检测
+    /// 防止同一路径重复检测。值是用来叫醒正在等的那一个的：空着等了很久的隔很长时间才看一次，这时又有人提到它，多半是有了变化。
     /// </summary>
-    private readonly ConcurrentDictionary<string, byte> _pendingPaths = new(SourceDiscovery.PathComparer);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _pendingPaths = new(SourceDiscovery.PathComparer);
 
     // 一次放进来很多作品时，同时检查的不能太多。
     private readonly SemaphoreSlim _reading = new(8);
@@ -49,12 +50,15 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
     }
 
     /// <param name="isOld">早就在那里的，空着的文件夹也算写完了。刚建好的多半是还没有往里放。</param>
-    public async Task<Stability> WaitAsync(string path, Func<bool> isOld, CancellationToken ct)
+    /// <param name="isIgnored">系统自己放在文件夹里的文件，只有它们的也算空着。</param>
+    public async Task<Stability> WaitAsync(string path, Func<bool> isOld, Func<FileInfo, bool> isIgnored, CancellationToken ct)
     {
         // 去重：同一路径只允许一个检测在进行
-        if (!_pendingPaths.TryAdd(path, 0))
+        var woken = new SemaphoreSlim(0);
+        if (_pendingPaths.GetOrAdd(path, woken) is var pending && pending != woken)
         {
             Log.Debug("路径已在稳定性检测中，跳过重复事件: {Path}", path);
+            if (pending.CurrentCount == 0) pending.Release();
             return Stability.AlreadyWaiting;
         }
         try
@@ -66,15 +70,15 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
                 var (now, lookedAt) = (default(Contents), Stopwatch.GetTimestamp());
                 try
                 {
-                    now = await ReadAsync(path, () => Measure(path, ct), ct);
+                    now = await ReadAsync(path, () => Measure(path, isIgnored, ct), ct);
                     if (now == null)
                     {
                         Log.Debug("等着写完的已经不在了: {Path}", path);
                         return Stability.Gone;
                     }
-                    stableCount = now == previous && (now.Newest != null || isOld()) ? stableCount + 1 : 0;
+                    stableCount = now == previous && (!now.IsEmpty || isOld()) ? stableCount + 1 : 0;
                     previous = now;
-                    if (stableCount >= RequiredStableChecks && (now.Newest == null || await IsReleasedAsync(now.Newest, ct)))
+                    if (stableCount >= RequiredStableChecks && await ReadAsync(path, () => IsReleased(path, now.IsFolder), ct))
                     {
                         Log.Debug("路径已稳定 (大小: {Size}, 文件数: {Count}): {Path}", now.Size, now.Count, path);
                         return Stability.Ready;
@@ -87,7 +91,9 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
                     Log.Debug(ex, "等着写完的暂时读不到: {Path}", path);
                 }
                 // 看到不再变了，按原来的间隔确认
-                await Task.Delay(stableCount is > 0 and < RequiredStableChecks ? Interval : GetDelay(now, Stopwatch.GetElapsedTime(startedAt), Stopwatch.GetElapsedTime(lookedAt)), ct);
+                var delay = stableCount is > 0 and < RequiredStableChecks ? Interval : GetDelay(now, Stopwatch.GetElapsedTime(startedAt), Stopwatch.GetElapsedTime(lookedAt));
+                if (delay > Interval && await woken.WaitAsync(delay - Interval, ct)) startedAt = Stopwatch.GetTimestamp();
+                await Task.Delay(Interval, ct);
             }
         }
         finally { _pendingPaths.TryRemove(path, out _); }
@@ -104,40 +110,47 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
     {
         var (delay, slowest) = (waited / 20, Interval * (now?.IsFolder == true ? 15 : 5));
         if (now != null && took * 10 > slowest) slowest = took * 10;
-        if (now is not { Newest: null } && delay > slowest) delay = slowest;
+        if (now?.IsEmpty != true && delay > slowest) delay = slowest;
         return delay > Interval ? delay : Interval;
     }
 
-    /// <param name="ModifiedAt">最近一次修改的时间。有的先占好全部的位置再往里写（往 Samba 上拷就是这样），大小从头到尾都不变，要看这个。</param>
-    /// <param name="Newest">最近修改过的文件，还在写的一般就是它。里面空着时没有。</param>
-    internal sealed record Contents(bool IsFolder, long Size, int Count, DateTime ModifiedAt, string? Newest);
+    /// <param name="Modified">全部文件的修改时间加在一起。有的先占好全部的位置再往里写（往 Samba 上拷就是这样），大小从头到尾都不变，要看这个。</param>
+    /// <param name="IsEmpty">文件夹里还没有放东西。</param>
+    internal sealed record Contents(bool IsFolder, long Size, int Count, long Modified, bool IsEmpty);
 
     /// <returns>不在了时为空。</returns>
-    private static Contents? Measure(string path, CancellationToken ct)
+    private static Contents? Measure(string path, Func<FileInfo, bool> isIgnored, CancellationToken ct)
     {
         if (SourcePresence.Probe(path) is var state and not PathState.Present) return state == PathState.Missing ? null : throw new IOException("现在读不到");
         var isFolder = Directory.Exists(path);
-        var contents = new Contents(isFolder, 0, 0, default, null);
-        foreach (var file in isFolder ? StorageProbe.Reporting(new DirectoryInfo(path).EnumerateFiles("*", SearchOption.AllDirectories)) : [new FileInfo(path)])
+        var contents = new Contents(isFolder, 0, 0, 0, isFolder);
+        foreach (var file in List(path, isFolder))
         {
             ct.ThrowIfCancellationRequested();
-            contents = contents with { Size = contents.Size + file.Length, Count = contents.Count + 1 };
-            if (contents.Newest == null || file.LastWriteTimeUtc > contents.ModifiedAt) contents = contents with { ModifiedAt = file.LastWriteTimeUtc, Newest = file.FullName };
+            contents = contents with
+            {
+                Size = contents.Size + file.Length, Count = contents.Count + 1, Modified = unchecked(contents.Modified + file.LastWriteTimeUtc.Ticks), IsEmpty = contents.IsEmpty && isIgnored(file)
+            };
         }
         return contents;
     }
 
-    /// <summary>Windows 上还在写的，修改时间要到写完才更新。打开时不允许别人写，打得开就是写的那一方已经放开了。只是有人在读的没有关系。</summary>
-    private async Task<bool> IsReleasedAsync(string path, CancellationToken ct)
+    // 没有权限的子文件夹跳过，和识别时一样
+    private static IEnumerable<FileInfo> List(string path, bool isFolder) => isFolder ? SourceContent.List(path) : [new FileInfo(path)];
+
+    /// <summary>
+    /// Windows 上还在写的，修改时间要到写完才更新。打开时不允许别人写，打得开就是写的那一方已经放开了。只是有人在读的没有关系。
+    /// 可能同时在写好几个（种子客户端直接下载到这里），所以都要看。文件特别多时只看最近修改过的。
+    /// </summary>
+    /// <exception cref="IOException">还有程序开着写。</exception>
+    private static bool IsReleased(string path, bool isFolder)
     {
-        try
-        {
-            return await ReadAsync(path, () =>
+        foreach (var file in StorageProbe.Reporting(List(path, isFolder).OrderByDescending(file => file.LastWriteTimeUtc).Take(1000)))
+            try
             {
-                using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                return true;
-            }, ct);
-        }
-        catch (UnauthorizedAccessException) { return true; } // 没有访问权限，不代表文件在被写入
+                using var stream = File.Open(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);
+            }
+            catch (UnauthorizedAccessException) { } // 没有访问权限，不代表文件在被写入
+        return true;
     }
 }

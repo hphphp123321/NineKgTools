@@ -249,6 +249,8 @@ public class SourceService
         if (SeenFile.ReadIdentity(source.FileKey) is not { } before || identity == null)
             return isCertain && (wasThere || !isInside) || SeenFile.HasSameContent(source.FileKey, path);
         if (FileIdentity.IsSame(before, identity) && (isCertain || FileIdentity.IsProof(identity) || SeenFile.HasSameContent(source.FileKey, path))) return true;
+        // 断开过、不确定是不是它，但是标识只变了一半（重新挂载之后常常这样），改名时已经在那里，或者在认得出来的那个文件夹里，内容也没有变的，还是它
+        if ((wasThere || isInside && isCertain) && FileIdentity.IsUnclear(before, identity) && !FileIdentity.IsCopy(before, identity) && SeenFile.HasSameContent(source.FileKey, path)) return true;
         return isCertain && (wasThere || !source.IsImported && SeenFile.HasSameContent(source.FileKey, path));
     }
 

@@ -87,11 +87,14 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
     /// 那里也有一个叫新名字的，不能当成换成了别的。接回来之后专辑和里面单独登记的歌都要跟过去。
     /// </summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task FolderRenamedRightBeforeTheStorageIsLost_KeepsItsRecords(bool isNameInTheMountPoint)
+    [InlineData("none", false)]
+    [InlineData("none", true)]
+    [InlineData("number", false)] // 重新挂载之后标识变了一半，内容没有变
+    [InlineData("creation time", false)]
+    public async Task FolderRenamedRightBeforeTheStorageIsLost_KeepsItsRecords(string changed, bool isNameInTheMountPoint)
     {
-        Mount("none");
+        if (IsMac && changed == "number") return; // 编号变了的当作拷出来的另一份
+        Mount(changed);
         Write(At("旧名字", "01.mp3"), "专辑里最大的一首");
         Write(At("旧名字", "02.mp3"), "单独登记的");
         Write(At("说明.txt"), "x");
@@ -107,9 +110,38 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         looking.Continue();
         await WatchedAgainAsync();
         await Task.Delay(1000);
+        Mount(changed, again: true);
         Attach();
         await WatchedAgainAsync();
         await UntilRowsAsync("新名字 = 专辑", "新名字/02.mp3 = 单曲");
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 作品改了名，它原来的名字又给了架子，后一次要等前一次先有结论，这时存储断开了。断开期间作品又改了一次名，标识认得出来。
+    /// 两次改名都看完了才能核对记录，不然会跳过它们的名字，记录就一直指着架子。
+    /// </summary>
+    [Fact]
+    public async Task WorkRenamedAgainWhileTheStorageIsAway_IsFollowedEvenIfItsNameWasReused()
+    {
+        Write(At("按年份整理", "2024", "某张专辑", "01.mp3"), "架子上的");
+        Write(At("说明.txt"), "x");
+        await ImportAsync(Path.GetDirectoryName(Write(At("作品", "01.mp3"), "作品"))!, "作品");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        var looking = _storage.PauseAt(At("作品 改名"));
+        await RenameAsync(("作品", "作品 改名"), ("按年份整理", "作品"));
+        await looking.Reached;
+        Directory.Move(Folder, Detached);
+        Write(At("残留的单曲.mp3"), "残留的");
+        looking.Continue();
+        await WatchedAgainAsync();
+        Directory.Move(Path.Combine(Detached, "作品 改名"), Path.Combine(Detached, "作品 又改名"));
+        Attach();
+        await WatchedAgainAsync();
+        await UntilRowsAsync("作品 又改名 = 作品");
+        await Task.Delay(Settled);
+        Assert.DoesNotContain("作品", QueuedNames()); // 现在叫这个名字的是架子
         await Monitor.StopAsync(Folder);
     }
 
@@ -177,6 +209,23 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         await UntilAsync(() => QueuedNames().Contains("别的作品.mp3"));
         await Task.Delay(Settled);
         Assert.Equal(["别的作品.mp3"], QueuedNames());
+    }
+
+    /// <summary>启动时存储还没有接上，露着空的挂载点，文件系统又不提供标识。接上之后里面原来有什么没有看过，分不出来，架子都算早就在那里。</summary>
+    [Fact]
+    public async Task StorageAttachedAfterStartup_IsNotFullOfNewWorks()
+    {
+        Mount("none");
+        Write(At("按年份整理", "2024", "某张专辑", "01.mp3"), "架子上的");
+        Write(At("别的作品.mp3"), "别的");
+        Directory.Move(Folder, Detached);
+        Directory.CreateDirectory(Folder);
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        Attach();
+        await UntilAsync(() => QueuedNames().Contains("别的作品.mp3"));
+        await Task.Delay(Settled);
+        Assert.Equal(["别的作品.mp3"], QueuedNames());
+        await Monitor.StopAsync(Folder);
     }
 
     /// <summary>断开之后露出来的是挂载点，监视改为看着它。接回来之后要和原来那块盘上的比，不能和挂载点的比：早就在那里的整理用的文件夹会全成了刚放进来的。</summary>

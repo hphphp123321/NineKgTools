@@ -207,4 +207,58 @@ public sealed class WatchedRenameTests() : RenameFixture(patience: IsMac ? 3 : 1
         await Use<SourceService>().RunAsync(s => s.MoveAsync(path, renamed, default, renaming.LookNow()));
         Assert.Equal([(kind is "copy" or "fat, just copied" or "fat, another at once" ? "作品.mp3" : "一个长得多的新名字.mp3") + " = 作品"], await RowsAsync());
     }
+
+    /// <summary>刚改了名，去核对时已经又改了一次，第二条通知还在路上。看到没有这个名字，不能就此认定已经没有了。每次差的时间不到一毫秒，所以多试几个。</summary>
+    [Fact]
+    public async Task RenamedAgainJustBeforeTheLook_IsStillFollowed()
+    {
+        if (IsMac) return; // 挨得这么近的，只会有一条通知
+        const int count = 20;
+        for (var i = 1; i <= count; i++) await ImportAsync(Write(At($"旧 {i}.mp3"), $"第 {i} 首"), $"第 {i} 首");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", null));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        _storage.Failing = path =>
+        {
+            if (Path.GetFileName(path).StartsWith("新 ") && File.Exists(path)) File.Move(path, path.Replace("新 ", "最后 "));
+            return null;
+        };
+        for (var i = 1; i <= count; i++) File.Move(At($"旧 {i}.mp3"), At($"新 {i}.mp3"));
+        await UntilRowsAsync(Enumerable.Range(1, count).Select(i => $"最后 {i}.mp3 = 第 {i} 首").ToArray());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>改了名又删掉，马上放进来同名的。去核对时刚好没有，过一会儿又有了，不是存储读不到。当成读不到的话，之后和这个名字有关的改名都要跟着等半分钟。</summary>
+    [Fact]
+    public async Task NameThatComesBackDuringTheLook_IsLookedAtAgainAtOnce()
+    {
+        await ImportAsync(Path.GetDirectoryName(Write(At("作品", "01.mp3"), "内容"))!, "作品");
+        Write(At("架子", "2024", "某张", "01.mp3"), "别的");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", null));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        var (gate, deletedAt, isBack) = (new Lock(), default(DateTime?), false);
+        _storage.Failing = path =>
+        {
+            if (path != At("新名字")) return null;
+            lock (gate)
+                if (deletedAt == null) // 第一次去看，刚好删掉
+                {
+                    DeleteFolder(path);
+                    deletedAt = DateTime.UtcNow;
+                }
+                else if (!isBack && DateTime.UtcNow - deletedAt > TimeSpan.FromMilliseconds(200)) // 收到了删除的通知，又去看，看完才放进来
+                {
+                    isBack = true;
+                    _ = Task.Delay(100).ContinueWith(_ => Write(At("新名字", "01.mp3"), "后来放进来的"));
+                }
+            return null;
+        };
+        Directory.Move(At("架子"), At("新名字"));
+        await UntilAsync(() => File.Exists(At("新名字", "01.mp3")));
+        await Task.Delay(IsMac ? 2000 : 500);
+        await RenameAsync(("作品", "临时"));
+        await UntilRowsAsync("临时 = 作品");
+        await RenameAsync(("新名字", "作品"), ("临时", "新名字"));
+        await UntilRowsAsync("新名字 = 作品");
+        await Monitor.StopAsync(Folder);
+    }
 }

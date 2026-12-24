@@ -10,7 +10,7 @@ using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>放进监视文件夹的，写完之后都要识别，不管写了多久、等的时候发生了什么。早就在那里的架子不算。</summary>
-public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 3 : 1, settle: 0.4)
+public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, settle: 0.4)
 {
     private async Task StartAsync()
     {
@@ -132,6 +132,143 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 3 : 1, sett
         await AssertQueuedAsync("两碟专辑", "两碟专辑 限定版");
     }
 
+    /// <summary>
+    /// 两碟的专辑收下了，识别任务轮到时存储正好断开，露出来的挂载点里没有它，任务说找不到就结束了，没有登记成。接回来之后要再收一次，不能当成早就在那里的架子。
+    /// </summary>
+    [Fact]
+    public async Task AlbumWhoseTaskRanWhileTheStorageWasAway_IsTakenAgain()
+    {
+        await StartAsync();
+        Write(At("两碟专辑", "Disc 1", "01.mp3"), "第一碟");
+        await UntilAsync(() => QueuedNames().Contains("两碟专辑"));
+        await Task.Delay(300);
+        Directory.Move(Folder, Folder + "-detached");
+        Write(At("残留的单曲.mp3"), "残留的");
+        await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
+        var tasks = Root.GetRequiredService<TaskMetadataStore>();
+        var task = tasks.GetActiveTaskIds().Single(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask { SourcePath: var path } && path == At("两碟专辑"));
+        await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(task, null);
+        Assert.DoesNotContain("两碟专辑", QueuedNames());
+        Directory.Move(Folder, Folder + "-leftovers");
+        Directory.Move(Folder + "-detached", Folder);
+        await UntilAsync(() => QueuedNames().Contains("两碟专辑"));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>断开的时候把登记过的旧版改名留着，放进来分成两碟的新版，还是原来的名字。旧版的记录跟着改了名，新版不能因为名字看过就当成早就在那里的架子。</summary>
+    [Fact]
+    public async Task NewVersionUnderTheNameOfARenamedWork_IsIdentified()
+    {
+        await ImportAsync(Path.GetDirectoryName(Write(At("专辑", "01.mp3"), "旧版"))!, "专辑");
+        await StartAsync();
+        await PauseAsync(() =>
+        {
+            Directory.Move(At("专辑"), At("专辑 旧版"));
+            Write(At("专辑", "Disc 1", "01.mp3"), "新版");
+        });
+        await UntilRowsAsync("专辑 旧版 = 专辑");
+        await AssertQueuedAsync("专辑");
+    }
+
+    /// <summary>移除的时候界面上说的是“下次扫描会重新出现”。存储停顿了一下、别的电脑往网络盘里放了别的，都不是扫描，不能把它加回来。删掉之后又放进来同名的是新的。</summary>
+    [Fact]
+    public async Task RemovedWork_IsNotBroughtBackByAPause()
+    {
+        var work = await RegisterAsync(Write(At("作品.mp3"), "内容"));
+        await StartAsync();
+        await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(work.Id));
+        await PauseAsync();
+        await Task.Delay(Settled);
+        Assert.DoesNotContain("作品.mp3", QueuedNames());
+        File.Delete(At("作品.mp3"));
+        await Task.Delay(IsMac ? 1500 : 200);
+        Write(At("作品.mp3"), "新版");
+        await AssertQueuedAsync("作品.mp3");
+    }
+
+    /// <summary>早就在那里的是架子。换了名字还是它，名字被别的盖掉了、当作作品收下过的就不是。</summary>
+    [Fact]
+    public void OldEntries_AreFollowedByName()
+    {
+        var place = new WatchedFolder(Folder, _storage);
+        Assert.True(place.IsOld(At("架子"))); // 还没有监听过，分不清
+        place.Remember(null, new(SourceDiscovery.PathComparer) { At("架子"), At("空的"), At("专辑") });
+        place.Forget(At("架子"), At("书架"));
+        place.Forget(At("临时"), At("空的")); // 改名盖掉了空文件夹，系统只通知改名
+        place.MarkSeen(At("专辑"), isTaken: true);
+        Assert.Equal((false, true, false, false), (place.IsOld(At("架子")), place.IsOld(At("书架")), place.IsOld(At("空的")), place.IsOld(At("专辑"))));
+    }
+
+    /// <summary>里面有变化，系统却没有通知，过几秒自己会发现，重新监听并补扫。之后没有再变的，不能一直重新来过。</summary>
+    [Fact]
+    public async Task ChangeWithoutANotification_IsNoticed()
+    {
+        await StartAsync();
+        bool IsRecovering() => Monitor.GetStatus(Folder)!.IsRecovering;
+        Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow.AddMinutes(1)); // 只改时间，没有通知
+        await UntilAsync(IsRecovering);
+        await UntilAsync(() => !IsRecovering());
+        for (var i = 0; i < 120; i++)
+        {
+            Assert.False(IsRecovering());
+            await Task.Delay(100);
+        }
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>通知可能正在路上，要连着两次看到有变化、又都没有通知才算。</summary>
+    [Fact]
+    public void ChangeIsOnlyUnnoticed_IfNoNotificationFollows()
+    {
+        var watch = new Watch(Folder, WatchRoot.Read(Folder)!.Value, new TaskCompletionSource<Exception>());
+        void Change(int minutes) => Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow.Date.AddMinutes(minutes));
+        Change(1);
+        watch.StartCounting();
+        Assert.False(watch.HasUnnoticedChange());
+        Change(2);
+        watch.Count();
+        Assert.False(watch.HasUnnoticedChange()); // 已经通知了
+        Change(3);
+        Assert.False(watch.HasUnnoticedChange());
+        watch.Count(); // 晚了一点才到
+        Assert.False(watch.HasUnnoticedChange());
+        Assert.False(watch.HasUnnoticedChange());
+        Change(4);
+        Assert.False(watch.HasUnnoticedChange());
+        Assert.True(watch.HasUnnoticedChange());
+        Assert.False(watch.HasUnnoticedChange());
+    }
+
+    /// <summary>里面有一个没有权限的子文件夹（群晖的 @eaDir、别的账号拷来的），识别时跳过它，等写完时也要跳过，不然永远等不到。</summary>
+    [Fact]
+    public async Task FolderWithAnUnreadableSubfolder_IsStillComplete()
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess) return; // 管理员什么都读得到
+        var path = Path.GetDirectoryName(Write(At("专辑", "01.mp3"), "第一首"))!;
+        var locked = Directory.CreateDirectory(At("专辑", "别人的")).FullName;
+        File.SetUnixFileMode(locked, UnixFileMode.None);
+        try { Assert.Equal(Stability.Ready, await WaitAsync(new FileStabilityChecker(new StorageProbe { SettleInterval = TimeSpan.FromMilliseconds(20) }), path).WaitAsync(TimeSpan.FromSeconds(10))); }
+        finally { File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+    }
+
+    /// <summary>先建好文件夹，访达、资源管理器、群晖马上往里放了自己的文件，过一会儿才把几张碟拖进去。里面只有这些的，和空着的一样。</summary>
+    [Theory]
+    [InlineData(".DS_Store")]
+    [InlineData("desktop.ini")]
+    [InlineData("@eaDir/SYNO@.fileindexdb")]
+    [InlineData("01.mp3.tmp")] // 正在下载
+    public async Task FolderWithNothingButSystemFiles_IsStillWaitedFor(string file)
+    {
+        await StartAsync();
+        Directory.CreateDirectory(At("两碟专辑"));
+        Write(At("两碟专辑", file), "系统自己放的");
+        await Task.Delay(Settled);
+        Assert.Empty(QueuedNames());
+        Write(At("两碟专辑", "Disc 1", "01.mp3"), "第一碟");
+        await AssertQueuedAsync("两碟专辑");
+    }
+
     /// <summary>早就在那里的架子，监视重新开始时、用户给它改名时都还是架子。删掉之后放进来同名的专辑，就是新的。</summary>
     [Fact]
     public async Task ShelfThatIsRenamedOrReplaced_IsOnlyTakenWhenItIsAnother()
@@ -158,13 +295,15 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 3 : 1, sett
             isChanged = true;
             Directory.Move(At("按年份整理"), At("按年份"));
             DeleteFolder(At("合集"));
-            Thread.Sleep(IsMac ? 3000 : 500); // 等系统的通知
+            Thread.Sleep(IsMac ? 2500 : 500); // 等系统的通知，不能超过等存储答复的时限
             return found;
         };
         await StartAsync();
         await PauseAsync(() => Write(At("合集", "Disc 1", "01.mp3"), "新专辑"));
         await AssertQueuedAsync("合集");
     }
+
+    private static Task<Stability> WaitAsync(FileStabilityChecker checker, string path, bool isOld = false) => checker.WaitAsync(path, () => isOld, _ => false, default);
 
     /// <summary>大文件拷了很久。以前只等两分钟，拷完就没有人管了。</summary>
     [Theory]
@@ -177,8 +316,8 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 3 : 1, sett
         var file = isFolder ? Path.Combine(path, "Disc 1", "01.mp3") : path;
         if (isFolder) Directory.CreateDirectory(path);
         else Write(file, "开头");
-        var waiting = checker.WaitAsync(path, () => false, default);
-        Assert.Equal(Stability.AlreadyWaiting, await checker.WaitAsync(path, () => false, default));
+        var waiting = WaitAsync(checker, path);
+        Assert.Equal(Stability.AlreadyWaiting, await WaitAsync(checker, path));
         if (isFolder) await Task.Delay(500);
         for (var i = 0; i < 1000 && !waiting.IsCompleted; i++)
         {
@@ -190,8 +329,8 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 3 : 1, sett
         Assert.Equal(Stability.Ready, await waiting.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.True(length > 1000, $"才写了 {length} 就当作写完了");
 
-        Assert.Equal(Stability.Ready, await checker.WaitAsync(Directory.CreateDirectory(At("空的")).FullName, () => true, default).WaitAsync(TimeSpan.FromSeconds(10)));
-        Assert.Equal(Stability.Gone, await checker.WaitAsync(At("不在的"), () => false, default));
+        Assert.Equal(Stability.Ready, await WaitAsync(checker, Directory.CreateDirectory(At("空的")).FullName, isOld: true).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(Stability.Gone, await WaitAsync(checker, At("不在的")));
     }
 
     /// <summary>去看的那一刻存储正好断开，确认是哪个文件夹时又接上了，监视都没有发现。看到的“不在了”不算数。</summary>
@@ -230,6 +369,51 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 3 : 1, sett
         await AssertQueuedAsync(isRenamed ? [] : ["新名字.mp3"]);
     }
 
+    /// <summary>文件夹里同时在写好几个（种子客户端直接下载到这里）。最近修改过的那个写完了，或者修改时间比现在还晚，都不说明别的也写完了。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FolderIsNotComplete_WhileAnyFileIsStillBeingWritten(bool isLocked)
+    {
+        var checker = new FileStabilityChecker(new StorageProbe { SettleInterval = TimeSpan.FromMilliseconds(20) });
+        var path = At("放进来的");
+        var file = Write(Path.Combine(path, "01.mkv"), new string('x', 1000));
+        File.SetLastWriteTimeUtc(Write(Path.Combine(path, "02.srt"), "已经写完的"), DateTime.UtcNow.AddDays(1));
+        var writing = isLocked ? new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.None) : null;
+        var waiting = WaitAsync(checker, path);
+        for (var i = 0; i < 50; i++)
+        {
+            if (!isLocked) File.SetLastWriteTimeUtc(file, new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(i * 4));
+            await Task.Delay(10);
+        }
+        Assert.False(waiting.IsCompleted);
+        writing?.Dispose();
+        Assert.Equal(Stability.Ready, await waiting.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    /// <summary>空着等了很久，隔很长时间才看一次。这时又收到同名的通知，多半是删掉之后又放进来了，不能再等那么久。</summary>
+    [Fact]
+    public async Task LongWait_IsCutShortWhenTheFolderIsMentionedAgain()
+    {
+        var storage = new HungStorage { SettleInterval = TimeSpan.FromMilliseconds(1) };
+        var checker = new FileStabilityChecker(storage);
+        var path = Directory.CreateDirectory(At("空的")).FullName;
+        var waiting = WaitAsync(checker, path);
+        await Task.Delay(8000);
+        var looked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        storage.Failing = at =>
+        {
+            if (at == path) looked.TrySetResult();
+            return null;
+        };
+        await looked.Task; // 刚刚看过，下一次要隔 0.4 秒
+        Write(Path.Combine(path, "01.mp3"), "内容");
+        var startedAt = Stopwatch.GetTimestamp();
+        Assert.Equal(Stability.AlreadyWaiting, await WaitAsync(checker, path));
+        Assert.Equal(Stability.Ready, await waiting.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.InRange(Stopwatch.GetElapsedTime(startedAt), TimeSpan.Zero, TimeSpan.FromMilliseconds(300));
+    }
+
     /// <summary>可能要等上几天，不能每两秒就把硬盘上的都列一遍。</summary>
     [Theory]
     [InlineData("file", 10, 0, 2)]
@@ -241,7 +425,7 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 3 : 1, sett
     [InlineData("unreadable", 36000, 15, 10)]
     public void LongWaits_AreLookedAtLessOften(string what, int waited, int took, int expected)
     {
-        var contents = what == "unreadable" ? null : new FileStabilityChecker.Contents(what != "file", 0, 0, default, what == "empty folder" ? null : "01.mp3");
+        var contents = what == "unreadable" ? null : new FileStabilityChecker.Contents(what != "file", 0, 0, 0, IsEmpty: what == "empty folder");
         Assert.Equal(TimeSpan.FromSeconds(expected), new FileStabilityChecker(new StorageProbe()).GetDelay(contents, TimeSpan.FromSeconds(waited), TimeSpan.FromSeconds(took)));
     }
 
@@ -258,7 +442,7 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 3 : 1, sett
         if (isFolder) File.SetLastWriteTimeUtc(Write(Path.Combine(path, "已经拷完的.mp3"), "拷完的"), new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         var file = Write(isFolder ? Path.Combine(path, "Disc 1", "01.mp3") : path, new string('x', 1000));
         var writing = isLocked ? new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.None) : null;
-        var waiting = checker.WaitAsync(path, () => false, default);
+        var waiting = WaitAsync(checker, path);
         for (var i = 0; i < 50; i++)
         {
             if (!isLocked) File.SetLastWriteTimeUtc(file, new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(i * 4));

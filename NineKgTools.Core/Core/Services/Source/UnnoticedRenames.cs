@@ -22,8 +22,8 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
 
     /// <param name="folder">只看它里面登记过的来源。</param>
     /// <param name="isElsewhere">由别处去管的位置：改名还没有处理完的，里面单独监视着的文件夹。</param>
-    /// <returns>改过几条记录。Renamed 是换了名字、还没有识别成的来源现在的位置，值得按新名字再识别一次。</returns>
-    public async Task<(int Moved, IReadOnlyList<string> Renamed)> FollowAsync(string folder, Func<string, bool> isElsewhere, CancellationToken ct)
+    /// <returns>Moved 是改过的记录原来的位置。Renamed 是换了名字、还没有识别成的来源现在的位置，值得按新名字再识别一次。</returns>
+    public async Task<(IReadOnlyList<string> Moved, IReadOnlyList<string> Renamed)> FollowAsync(string folder, Func<string, bool> isElsewhere, CancellationToken ct)
     {
         folder = SourceDiscovery.Normalize(folder);
         var rows = await SourceService.Inside(db, folder).AsNoTracking().Where(s => s.FileKey != null)
@@ -36,7 +36,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         var identities = new ConcurrentDictionary<string, string>(Paths); // 同上，完整的标识
         await LookAsync(sources.Select(source => source.Path));
         var displaced = sources.Where(source => places.TryGetValue(source.Path, out var now) && now != source.Key).ToArray();
-        if (displaced.Length == 0) return (0, []);
+        if (displaced.Length == 0) return ([], []);
 
         // 换到了没有登记过的名字上的，到原来所在的文件夹里去找
         var found = places.Values.ToHashSet();
@@ -90,7 +90,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
                 moves[source] = place;
                 break;
             }
-        return moves.Count == 0 ? (0, []) : await MoveAsync(moves, ct);
+        return moves.Count == 0 ? ([], []) : await MoveAsync(moves, ct);
 
         async Task LookAsync(IEnumerable<string> paths) =>
             await Parallel.ForEachAsync(paths, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (path, token) =>
@@ -124,7 +124,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
     }
 
     /// <summary>一起改到新的位置上。核对之后又变过的、新的位置上还有别的记录的，留在原处。</summary>
-    private async Task<(int, IReadOnlyList<string>)> MoveAsync(Dictionary<Registered, string> moves, CancellationToken ct)
+    private async Task<(IReadOnlyList<string>, IReadOnlyList<string>)> MoveAsync(Dictionary<Registered, string> moves, CancellationToken ct)
     {
         var files = new ConcurrentDictionary<int, FoundFile>();
         await Parallel.ForEachAsync(moves, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (move, token) =>
@@ -157,7 +157,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             var leaving = ready.Values.ToHashSet();
             foreach (var other in taken.Where(other => !leaving.Contains(other.Id))) ready.Remove(other.FullPath);
         }
-        if (ready.Count == 0) return (0, []);
+        if (ready.Count == 0) return ([], []);
 
         // 路径不能重复。互换名字的先都让开，再改到新的位置上
         var occupied = taken.Select(other => other.Id).ToHashSet();
@@ -175,6 +175,6 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         }
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        return (ready.Count, renamed);
+        return ([.. old.Values], renamed);
     }
 }

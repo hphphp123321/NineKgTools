@@ -8,8 +8,9 @@ internal readonly record struct WatchRoot(ulong Device, ulong Inode, ulong Mount
         if (!Directory.Exists(path)) return null;
         if (!OperatingSystem.IsLinux())
         {
-            // 优先比较卷与目录编号，读不到时才退回时间。有编号时不看创建时间：新目录可以继承原目录的，没有真正创建时间的 Samba 上，往里放一个文件它就变了。
-            if (FileIdentity.Read(path) is { } key) return new(0, 0, 0, FileIdentity.GetObject(key));
+            // 新目录可以继承原目录的创建时间。优先比较卷与目录编号，读不到时才退回时间。
+            // Windows 上有编号时不看创建时间，没有真正创建时间的 Samba 上，往里放一个文件它就变了。macOS 的卷编号会重复使用，每个卷的根目录又都是同一个编号，还要看它
+            if (FileIdentity.Read(path) is { } key) return new(0, 0, 0, OperatingSystem.IsWindows() ? FileIdentity.GetObject(key) : key);
             return new(0, (ulong)Directory.GetCreationTimeUtc(path).Ticks, 0);
         }
 

@@ -767,19 +767,40 @@ public class SourceMoveTests : LibraryFixture
 
 #if SMB_ACCEPTANCE
     // scripts/verify/smb.sh 在独立虚拟机里控制挂载，测试进程只以普通用户身份操作媒体库。
+    private static readonly string SmbWork = Environment.GetEnvironmentVariable("SMB_WORK")!;
+
+    private static async Task RequestAsync(string action)
+    {
+        var marker = Path.Combine(SmbWork, action);
+        await File.WriteAllTextAsync(marker, "");
+        await UntilAsync(() => Task.FromResult(File.Exists(marker + ".done")), 90);
+    }
+
+    /// <summary>别的电脑放进共享里的，系统不会通知这台。卸载之后马上又挂载上，监听就失效了，看上去还是原来那个。两种都要自己发现，不用等重启或者手动扫描。</summary>
+    [Fact]
+    public async Task SmbRemount_FilesPutInWithoutANotificationAreFound()
+    {
+        var volume = Path.Combine(SmbWork, "volume");
+        var monitor = Root.GetRequiredService<MonitorService>();
+        var tasks = Root.GetRequiredService<TaskMetadataStore>();
+        Task UntilQueuedAsync(string name) => UntilAsync(() => Task.FromResult(tasks.GetActiveTaskIds().Any(id =>
+            tasks.Find(id)?.Task is SingleSourceIdentificationTask { SourcePath: var path } && path == Path.Combine(volume, name))), 60);
+        Assert.True(await monitor.StartAsync(volume, "watch", new IdentificationOptions()));
+        await monitor.AlignAsync(volume, again: false, default);
+        await RequestAsync("remote"); // 在服务器那边放进 remote.mp3
+        await UntilQueuedAsync("remote.mp3");
+        await RequestAsync("remount");
+        await File.WriteAllTextAsync(Path.Combine(volume, "remounted.mp3"), "重新挂载之后放进来的");
+        await UntilQueuedAsync("remounted.mp3");
+        await monitor.StopAsync(volume);
+        foreach (var name in new[] { "remote.mp3", "remounted.mp3" }) File.Delete(Path.Combine(volume, name));
+    }
+
     [Fact]
     public async Task SmbRemount_OfflineApprovalMustNotReplaceOriginal()
     {
-        var work = Environment.GetEnvironmentVariable("SMB_WORK")!;
-        async Task RequestAsync(string action)
-        {
-            var marker = Path.Combine(work, action);
-            await File.WriteAllTextAsync(marker, "");
-            await UntilAsync(() => Task.FromResult(File.Exists(marker + ".done")), 90);
-        }
-
         Respond("One work", Page);
-        var volume = Path.Combine(work, "volume");
+        var volume = Path.Combine(SmbWork, "volume");
         Root.GetRequiredService<Config>().Source.WatchFolders.Add(volume);
         var original = Path.Combine(volume, "A.mp3");
         var id = await ImportEditedAsync(original);
