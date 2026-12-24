@@ -106,6 +106,11 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         if (isQuick) Swap(At("E"), At("F"));
         else await RenameAsync(("E", "临时"), ("F", "E"), ("临时", "F"));
         if (!isRunning) await StartUpAsync();
+        else if (IsMac && isQuick) // 挨得这么近的几次改名，系统合并成了一条通知，下次扫描之前会核对
+        {
+            await Task.Delay(3000);
+            await Monitor.AlignAsync(Folder, again: true, default);
+        }
         await UntilRowsAsync(rows);
         for (var id = 1; id <= rows.Length; id++) Assert.Null(await FindOccupantAsync(id));
         await Monitor.StopAsync(Folder);

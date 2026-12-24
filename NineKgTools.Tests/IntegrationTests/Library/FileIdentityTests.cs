@@ -60,14 +60,14 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         Assert.Equal((false, false), (FileIdentity.IsCopy(mine, second), FileIdentity.IsCopy(its, first)));
     }
 
-    /// <summary>Samba 没有真正的创建时间，往里放一个文件它就变了，监视不能因此重新来过。</summary>
+    /// <summary>Samba 没有真正的创建时间，往里放一个文件它就变了，监视不能因此重新来过。macOS 上卷的编号会给别的卷用，每个卷的根目录又都是同一个编号，还是要看创建时间。</summary>
     [Fact]
     public void WatchedFolder_IsStillTheSameWhenItsCreationTimeChanges()
     {
         var before = WatchRoot.Read(_folder.FullName);
         Assert.NotNull(before);
         Directory.SetCreationTimeUtc(_folder.FullName, new DateTime(2020, 1, 2, 3, 4, 6, DateTimeKind.Utc));
-        Assert.Equal(before, WatchRoot.Read(_folder.FullName));
+        Assert.Equal(!OperatingSystem.IsMacOS(), before == WatchRoot.Read(_folder.FullName));
         var (path, moved) = (_folder.FullName, _folder.FullName + "-moved"); // 移走之后又建了一个同名的，就不是同一个
         Directory.Move(path, moved);
         Directory.CreateDirectory(path);

@@ -101,6 +101,7 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         await ImportAsync(At("旧名字"), "专辑");
         await ImportAsync(At("旧名字", "02.mp3"), "单曲");
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default); // 开始时的核对也会去看新名字，要等到的是收到通知之后的那一次
         var looking = _storage.PauseAt(At("新名字"));
         MoveFolder(At("旧名字"), At("新名字"));
         await looking.Reached;

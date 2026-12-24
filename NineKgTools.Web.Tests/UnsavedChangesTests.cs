@@ -42,8 +42,13 @@ public class UnsavedChangesTests : WebTest
     // 跳转和通知浏览器都发生在渲染之后，不会再触发渲染，所以隔一会儿看一次，不能等下一次渲染。
     private static async Task EventuallyAsync(Func<bool> condition)
     {
-        for (var i = 0; i < 100 && !condition(); i++) await Task.Delay(50);
-        Assert.True(condition());
+        for (var i = 0; ; i++)
+        {
+            try { if (condition()) return; }
+            catch (InvalidOperationException) { } // 正在数的时候，界面那边又记了一条
+            Assert.True(i < 100, "等了五秒还没有");
+            await Task.Delay(50);
+        }
     }
 
     private async Task LeavesQuietlyAsync(string target = "/elsewhere")
