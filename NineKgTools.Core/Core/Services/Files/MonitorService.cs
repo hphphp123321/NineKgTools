@@ -39,7 +39,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 if (_shutdown || !_activeMonitors.TryAdd(folderPath, context)) return false;
             }
             await context.StartAsync(
-                async (path, watch) => await OnArrivedAsync(new(path, Since: null, MayBeOld: false), context, await watch.WhenBegun.WaitAsync(context.Token) ?? context.Place),
+                // 开始监听之前刚建好的，macOS 也会补发一条通知。开始时已经在那里的，不是刚放进来的
+                async (path, watch) => await OnArrivedAsync(new(path, Since: null, MayBeOld: OperatingSystem.IsMacOS()), context, await watch.WhenBegun.WaitAsync(context.Token) ?? context.Place),
                 path => OnFileDeletedAsync(path, context),
                 renaming => OnFileRenamedAsync(renaming, context),
                 () => AlignCoreAsync(context), () => ReconcileCoreAsync(context, recovered: true), isReady);
@@ -178,8 +179,11 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 {
                     using var looking = scopes.CreateScope();
                     var files = looking.ServiceProvider.GetRequiredService<FilesService>();
-                    var (answered, isSource) = await storage.ListAsync(filePath, () => files.IsValidMediaSource(filePath) &&
-                        (!IsOld() || !Directory.Exists(filePath) || BatchSourceIdentificationTask.IsWorkFolder(filePath)), context.Token);
+                    var (answered, isSource) = await storage.ListAsync(filePath, () =>
+                    {
+                        if (SourcePresence.Probe(filePath) == PathState.Missing) throw new FileNotFoundException("刚刚还在，现在没有了", filePath);
+                        return files.IsValidMediaSource(filePath) && (!IsOld() || !Directory.Exists(filePath) || BatchSourceIdentificationTask.IsWorkFolder(filePath));
+                    }, context.Token);
                     return answered ? isSource : null;
                 }
                 catch (IOException ex)

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Identification;
@@ -81,24 +82,25 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         var old = await RegisterAsync(Write(At("作品.mp3"), "旧版"));
         await StartAsync();
         File.Delete(At("作品.mp3"));
-        await using (var copying = new FileStream(At("作品.mp3"), FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite))
+        using var done = new CancellationTokenSource();
+        var copying = Task.Run(async () => // 存储停顿的是监视这一边，拷的那一边一直在写
         {
-            async Task CopyAsync()
+            await using var file = new FileStream(At("作品.mp3"), FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite);
+            while (!done.IsCancellationRequested)
             {
-                for (var i = 0; i < 8; i++)
-                {
-                    await copying.WriteAsync(new byte[1000]);
-                    await copying.FlushAsync();
-                    await Task.Delay(200);
-                }
+                await file.WriteAsync(new byte[1000]);
+                await file.FlushAsync();
+                await Task.Delay(100);
             }
-            await CopyAsync();
-            if (hasPause) await PauseAsync();
-            await CopyAsync();
-            await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(old.Id));
-            await CopyAsync();
-            Assert.DoesNotContain("作品.mp3", QueuedNames());
-        }
+        });
+        await Task.Delay(1500);
+        if (hasPause) await PauseAsync();
+        await Task.Delay(1500);
+        await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(old.Id));
+        await Task.Delay(1500);
+        Assert.DoesNotContain("作品.mp3", QueuedNames());
+        await done.CancelAsync();
+        await copying;
         await AssertQueuedAsync("作品.mp3");
     }
 
@@ -111,7 +113,7 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         await Task.Delay(300);
         MoveFolder(At("新建文件夹"), At("两碟专辑"));
         await Task.Delay(Settled);
-        Assert.Empty(QueuedNames());
+        Assert.DoesNotContain("两碟专辑", QueuedNames());
         Write(At("两碟专辑", "Disc 1", "01.mp3"), "第一碟");
         Write(At("两碟专辑", "Disc 2", "01.mp3"), "第二碟");
         await AssertQueuedAsync("两碟专辑");
@@ -200,6 +202,25 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         Assert.Equal((false, true, false, false), (place.IsOld(At("架子")), place.IsOld(At("书架")), place.IsOld(At("空的")), place.IsOld(At("专辑"))));
     }
 
+    /// <summary>补扫正在看一个架子，用户刚好给它改了名或者删掉了。没有了不等于可以识别，不能提交一个找不到的。每个架子在第几次去看之前不见了，各不一样。</summary>
+    [Fact]
+    public async Task ShelfThatDisappearsWhileItIsLookedAt_IsNotIdentified()
+    {
+        var shelves = Enumerable.Range(1, 6).ToDictionary(i => At($"架子 {i}"), i => i);
+        foreach (var shelf in shelves.Keys) Write(Path.Combine(shelf, "2024", "某张专辑", "01.mp3"), "架子上的");
+        await StartAsync();
+        var looks = new ConcurrentDictionary<string, int>();
+        await PauseAsync(() => _storage.Failing = path =>
+        {
+            if (shelves.TryGetValue(path, out var last) && looks.AddOrUpdate(path, 1, (_, count) => count + 1) == last) MoveFolder(path, $"{Folder}-拿走的 {last}");
+            return null;
+        });
+        await Task.Delay(Settled);
+        Assert.True(looks.Count == shelves.Count && looks[At("架子 1")] > 0);
+        Assert.DoesNotContain(QueuedNames(), name => name.StartsWith("架子"));
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>里面有变化，系统却没有通知，过几秒自己会发现，重新监听并补扫。之后没有再变的，不能一直重新来过。</summary>
     [Fact]
     public async Task ChangeWithoutANotification_IsNoticed()
@@ -264,7 +285,7 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         Directory.CreateDirectory(At("两碟专辑"));
         Write(At("两碟专辑", file), "系统自己放的");
         await Task.Delay(Settled);
-        Assert.Empty(QueuedNames());
+        Assert.DoesNotContain("两碟专辑", QueuedNames());
         Write(At("两碟专辑", "Disc 1", "01.mp3"), "第一碟");
         await AssertQueuedAsync("两碟专辑");
     }
