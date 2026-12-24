@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
@@ -694,5 +695,85 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         var occupants = new List<Occupant?>();
         for (var i = 1; i <= 3; i++) occupants.Add(await Use<SourceService>().RunAsync(s => s.FindOccupantAsync(i)));
         Assert.Equal(new[] { "乙", "丙", "甲" }.Select(name => new Occupant(name, IsEntryOnly: kind == "entries")), occupants);
+    }
+
+    /// <summary>
+    /// 用同一个引擎的两个游戏，启动程序一模一样。FAT 上的编号是目录项的位置，挪开又挪回来，两边的标识可能正好对调，内容没有变的不能只听标识的。
+    /// 没有变过的也不用去看别的游戏，库里用同一个引擎的可能有几百个。
+    /// </summary>
+    [Theory]
+    [InlineData("win:1:1:5f", "win:1:2:5f", false)] // FAT、exFAT
+    [InlineData("win:1:a0010000:5f", "win:1:b0010000:5f", true)] // NTFS 的说得准
+    [InlineData("linux:1:a:5f000000:1", "linux:1:b:5f000001:1", true)]
+    public async Task SameEngine_IsOnlyToldApartByIdentitiesThatProveIt(string mine, string its, bool isSwapped)
+    {
+        string[] entries = [At("甲", "Game.exe"), At("乙", "Game.exe")];
+        void Give(params string[] identities) => _storage.Alter = (path, found) => found with { Identity = Array.IndexOf(entries, path) is >= 0 and var i ? identities[i] : null };
+        Give(mine, its);
+        foreach (var (game, size) in new[] { ("甲", 3000), ("乙", 3500) }) await ImportGameAsync(At(game), ("Game.exe", 'x', 300), ("game.data", 'x', size));
+        var seen = new HashSet<string>();
+        _storage.Failing = path =>
+        {
+            lock (seen) seen.Add(path);
+            return null;
+        };
+        Assert.Null((await CheckEntryAsync(1)).Problem);
+        if (mine.StartsWith("linux")) Give(mine.Replace(":1:a:", ":1:c:"), its.Replace(":1:b:", ":1:d:")); // 没有固定编号的网络盘重新挂载过
+        Assert.Null((await CheckEntryAsync(1)).Problem);
+        lock (seen) Assert.DoesNotContain(entries[1], seen);
+        Give(its, mine);
+        Assert.Equal((isSwapped, isSwapped), ((await CheckEntryAsync(1)).Problem != null, (await CheckEntryAsync(2)).Problem != null));
+    }
+
+    /// <summary>把乙的启动程序拿来换掉了甲的。乙的文件夹还在、启动程序却没有了，可能是互换到一半，要请用户看一下。整个都删掉了的，就是用户自己换的。</summary>
+    [Fact]
+    public async Task WithoutIdentities_LauncherTakenFromAGameDeletedSince_IsOpened()
+    {
+        Root.GetRequiredService<Config>().Source.WatchFolders.Add(Folder); // 看得出是删掉了，不是存储没有接上
+        Mount("none");
+        foreach (var (game, size) in new[] { ("甲", 300), ("乙", 350) }) await ImportGameAsync(At(game), ("Game.exe", 'x', size), ("game.data", 'x', size * 10));
+        CopyOver(At("乙", "Game.exe"), At("甲", "Game.exe"));
+        Assert.Null((await CheckEntryAsync(1)).Problem);
+        File.Delete(At("乙", "Game.exe"));
+        Assert.Equal(new Occupant("乙", IsEntryOnly: true, IsUnsure: true).Describe(), (await CheckEntryAsync(1)).Problem);
+        DeleteFolder(At("乙"));
+        Assert.Null((await CheckEntryAsync(1)).Problem);
+    }
+
+    /// <summary>另一个游戏的启动程序一会儿在这里，一会儿又不在。每次看的时候都不一样，最后一次看到的没有核对过，不能打开。</summary>
+    [Fact]
+    public async Task EntryThatComesAndGoes_IsNotOpened()
+    {
+        foreach (var (game, size) in new[] { ("甲", 300), ("乙", 350) }) await ImportGameAsync(At(game), ("Game.exe", 'x', size), ("game.data", 'x', size * 10));
+        var (entry, away) = (At("甲", "Game.exe"), At("乙的"));
+        File.Delete(entry);
+        File.Move(At("乙", "Game.exe"), away);
+        var states = new Queue<bool>([false, true, true, false, true]); // 中间那次是核对的时候看的
+        _storage.Failing = path =>
+        {
+            if (path != entry || !states.TryDequeue(out var isHere) || isHere == File.Exists(entry)) return null;
+            if (isHere) File.Move(away, entry); else File.Move(entry, away);
+            return null;
+        };
+        var (opened, problem) = await CheckEntryAsync(1);
+        Assert.Null(opened);
+        Assert.NotNull(problem);
+        Assert.True(File.Exists(entry));
+    }
+
+    /// <summary>还在下载、录制的，大小和修改时间一直在变，标识说明始终是那个文件，照常打开。</summary>
+    [Fact]
+    public async Task EntryThatIsStillBeingWritten_CanBeOpened()
+    {
+        if (!FileIdentity.IsProof(FileIdentity.Read(Folder))) return; // FAT 上说不准是不是同一个，请用户再点一次
+        var path = Put(At("录像.mp4"), 'x', 1000);
+        await ImportAsync(path, "录像");
+        await using var writing = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+        _storage.Failing = at =>
+        {
+            if (at == path) { writing.Write(new byte[100]); writing.Flush(); }
+            return null;
+        };
+        Assert.Equal((path, null), await CheckEntryAsync(1));
     }
 }

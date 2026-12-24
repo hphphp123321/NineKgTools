@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
@@ -112,8 +113,12 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
 
     /// <summary>打开这部作品，会不会打开另一部的文件。</summary>
     /// <returns>不会，或者说不清时为空。</returns>
-    public async Task<Occupant?> FindOccupantAsync(Known source, CancellationToken ct) =>
-        await FindAsync(source, source.FullPath, ct) is { } found ? new(found.Owner.Name, found.IsEntryOnly, found.Place, found.IsUnsure) : null;
+    public async Task<Occupant?> FindOccupantAsync(Known source, CancellationToken ct) => Describe(await FindAsync(source, source.FullPath, ct));
+
+    /// <param name="entry">刚刚读到的入口，不在了时为空。核对的和接下来要打开的得是同一份，所以这里不再读一遍。</param>
+    public async Task<Occupant?> FindOccupantAsync(Known source, FileMark? entry, CancellationToken ct) => Describe(await FindAsync(source, source.FullPath, ct, () => entry));
+
+    private static Occupant? Describe(Finding? found) => found == null ? null : new(found.Owner.Name, found.IsEntryOnly, found.Place, found.IsUnsure);
 
     /// <summary>
     /// 改了名的那一个现在在 <paramref name="place"/>，它是不是登记过的另一条来源，而不是原来的名字上登记着的。
@@ -128,15 +133,16 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
 
     /// <summary>要看来源自己、它的入口，还有上级文件夹。</summary>
     /// <param name="place">来源现在的位置。刚改了名的，和登记的不一样，这时不看入口。</param>
-    private async Task<Finding?> FindAsync(Known source, string place, CancellationToken ct)
+    /// <param name="entry">已经读过入口时给出它，不用再读。</param>
+    private async Task<Finding?> FindAsync(Known source, string place, CancellationToken ct, Func<FileMark?>? entry = null)
     {
         var oldPath = place == source.FullPath ? null : source.FullPath;
         try
         {
-            var path = oldPath == null && source.EntryFilePath is { Length: > 0 } entry ? entry : source.IsFolder ? null : place;
+            var path = oldPath == null && source.EntryFilePath is { Length: > 0 } chosen ? chosen : source.IsFolder ? null : place;
             var isItself = path != null && Paths.Equals(path, place);
             var recorded = isItself ? SeenFile.ReadFile(source.FileKey) : FileMark.Parse(source.EntryFileKey);
-            var file = path == null ? null : await ReadAsync(path, recorded, ct);
+            var file = entry != null ? entry() : path == null ? null : await ReadAsync(path, recorded, ct);
             // 就是登记的那个文件，旁边的换没换过都没有关系
             if (Compare(recorded, file) == Likeness.Same) return null;
 
@@ -381,7 +387,8 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         async Task<bool> IsRotatedAsync(Claim first)
         {
             var (seen, next) = (new HashSet<string>(Paths) { path, first.Home }, new Stack<Claim>([first]));
-            while (next.TryPop(out var lost))
+            var startedAt = Stopwatch.GetTimestamp();
+            while (Stopwatch.GetElapsedTime(startedAt) < LookingLimit && next.TryPop(out var lost)) // 用同一个引擎的可能有几百个，不能让用户一直等
                 foreach (var claim in await FindClaimsAsync(lost.Other.Id, lost.Now!))
                 {
                     if (claim.Likeness == Likeness.Copy || !seen.Add(claim.Home)) continue;

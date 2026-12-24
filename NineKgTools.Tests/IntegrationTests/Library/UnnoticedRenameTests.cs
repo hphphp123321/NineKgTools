@@ -449,7 +449,9 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
                 return;
             }
             var isProven = FileIdentity.IsProof(FileIdentity.Read(Folder));
-            Assert.Equal((null, new Occupant("游戏 B", IsEntryOnly: true, IsUnsure: !isProven).Describe()), await CheckEntryAsync(1)); // 再点一次，说得出是谁的
+            var expected = new Occupant("游戏 B", IsEntryOnly: true, IsUnsure: !isProven).Describe();
+            Assert.Equal(expected, problem); // 出现之后再核对了一遍，说得出是谁的
+            Assert.Equal((null, expected), await CheckEntryAsync(1)); // 再点一次也一样
             File.Move(mine, its);
             File.Move(away, mine);
             Assert.Equal((mine, null), await CheckEntryAsync(1)); // 放回来就能打开了

@@ -378,14 +378,15 @@ public class SourceService
         var recorded = FileMark.Parse(source.EntryFileKey);
         var (_, last) = await LookAsync();
         var (occupant, isReplaced) = (default(Occupant), false);
-        // 核对的时候又变过的，对着现在的再核对一遍。例如入口是刚刚才出现的，核对的时候还没有它。有的文件系统每次给的编号都不一样，最多看三遍
+        // 核对的时候又变过的，对着现在的再核对一遍。例如入口是刚刚才出现的，核对的时候还没有它。有的文件系统每次给的编号都不一样，
+        // 还在往里写的（正在下载、录制）大小一直在变，都不会停下来，变过之后核对过一遍、看得出还是那个文件就行
         for (var (i, isSettled) = (0, false); last != null && !isSettled && i < 3; i++)
         {
             var first = last;
-            occupant = await _owners.FindOccupantAsync(source, ct);
+            occupant = entry == null ? await _owners.FindOccupantAsync(source, ct) : await _owners.FindOccupantAsync(source, first.Entry, ct);
             (_, last) = await LookAsync();
             isReplaced = last != null && first.IsReplacedBy(last);
-            isSettled = last == first;
+            isSettled = last == first || i > 0 && !isReplaced;
         }
         // 上面等磁盘可能等了很久。后台把记录对到了别的位置、在别的窗口里改选过入口的，刚才核对的就不算了
         if (await ReadCurrentAsync(shown, ct) is not { } now || now with { Title = source.Title } != source) return (null, moved);
@@ -406,7 +407,7 @@ public class SourceService
     {
         /// <summary>等磁盘的时候换过了，或者原来没有、刚刚才出现。有的文件系统每次给的编号都可能不一样，标识说不清时只看内容。</summary>
         public bool IsReplacedBy(Opening now) => FileIdentity.IsCopy(Place, now.Place) || Entry == null != (now.Entry == null) ||
-            Entry != null && (!Entry.HasSameContent(now.Entry) || FileIdentity.IsCopy(Entry.Identity, now.Entry!.Identity));
+            Entry != null && !FileIdentity.IsSurelySame(Entry.Identity, now.Entry!.Identity) && (!Entry.HasSameContent(now.Entry) || FileIdentity.IsCopy(Entry.Identity, now.Entry.Identity));
     }
 
     /// <summary>作品登记的位置上，现在是不是另一部作品的文件，见 <see cref="FileOwners"/>。</summary>

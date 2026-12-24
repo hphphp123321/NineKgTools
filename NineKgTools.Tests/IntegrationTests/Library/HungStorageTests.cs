@@ -401,6 +401,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     [InlineData("win:1:1a2b00050000:a", "win:1:1a2b00060000:a", false)]
     [InlineData("win:1:1a2b00050000:a", "win:2:1a2b00050000:b", false)] // 另一个卷上也有一样的编号，例如根目录
     [InlineData("win:1:ffffffffffffffff:a", "win:1:ffffffffffffffff:b", false)] // 系统给不出编号
+    [InlineData("win:1:9d1b77c3a4e25f81:a", "win:1:9d1b77c3a4e25f81:b", false)] // 有的网络盘拿路径算出来的散列当编号，看上去也像用过几次
     [InlineData("mac:1:2:a:b", "mac:1:3:a:b", false)] // 访达拷出来的另一份也沿用原来的创建时间
     [InlineData("win:1:2:a", "linux:1:2:a", false)] // 数据库换了系统，没法比
     [InlineData(null, "linux:1:2:a:b", false)]

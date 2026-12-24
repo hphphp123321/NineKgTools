@@ -65,9 +65,10 @@ internal static class FileIdentity
     public static string? GetKey(string? identity) => Split(identity) is not { } file ? null
         : HasSequence(file.System, file.Index) ? $"{file.System}:{file.Device}:{file.Index}" : $"{file.System}:{file.Index}:{file.Created}";
 
-    // FAT、exFAT 的编号是目录项在盘上的字节位置，Samba 的是 inode，都没有这一段。系统给不出编号时全是 1。编号的高低两半是连在一起读的，次数在低半边的高 16 位
+    // FAT、exFAT 的编号是目录项在盘上的字节位置，Samba 的是 inode，都没有这一段。编号的高低两半是连在一起读的，次数在低半边的高 16 位。
+    // 低半边的低 16 位是文件编号超过 40 亿的部分，实际的卷上总是 0。有的网络盘拿路径算出来的散列当编号，系统给不出编号时全是 1，这一段都不是 0
     private static bool HasSequence(string system, string index) => system == "win" &&
-        ulong.TryParse(index, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var number) && number != ulong.MaxValue && (number >> 16 & 0xffff) != 0;
+        ulong.TryParse(index, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var number) && (number >> 16 & 0xffff) != 0 && (number & 0xffff) == 0;
 
     /// <summary>
     /// 大小和修改时间都没有变时，看标识说得清是另一个文件。编号和创建时间只有一样变了的，不一定是换过：
