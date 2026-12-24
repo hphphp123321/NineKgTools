@@ -65,6 +65,9 @@ internal static class FileIdentity
     public static string? GetKey(string? identity) => Split(identity) is not { } file ? null
         : HasSequence(file.System, file.Index) ? $"{file.System}:{file.Device}:{file.Index}" : $"{file.System}:{file.Index}:{file.Created}";
 
+    /// <summary>只有卷和编号，不看创建时间。同一段时间里用来看是不是还是那一个。</summary>
+    public static string? GetObject(string? identity) => Split(identity) is { } file ? $"{file.System}:{file.Device}:{file.Index}" : null;
+
     // FAT、exFAT 的编号是目录项在盘上的字节位置，Samba 的是 inode，都没有这一段。编号的高低两半是连在一起读的，次数在低半边的高 16 位。
     // 低半边的低 16 位是文件编号超过 40 亿的部分，实际的卷上总是 0。有的网络盘拿路径算出来的散列当编号，系统给不出编号时全是 1，这一段都不是 0
     private static bool HasSequence(string system, string index) => system == "win" &&

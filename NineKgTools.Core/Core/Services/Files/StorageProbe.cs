@@ -33,6 +33,9 @@ public class StorageProbe
     /// <summary>强制重新挂载之后，原来卡住的调用可能永远不返回，只能靠再试一次发现已经恢复，所以间隔不能无限加倍。</summary>
     internal TimeSpan MaxRetryAfter { get; init; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>等放进来的文件写完时，多久看一次，见 <see cref="FileStabilityChecker"/>。</summary>
+    internal TimeSpan SettleInterval { get; init; } = TimeSpan.FromSeconds(2);
+
     /// <param name="Call">没有返回的调用。它返回就说明存储恢复了。</param>
     /// <param name="Wait">再试一次之前等多久。每次仍然没有答复就加倍，最长 <see cref="MaxRetryAfter"/>。</param>
     private sealed record Stuck(Task Call, DateTime StartedAt, DateTime RetryAt, TimeSpan Wait);

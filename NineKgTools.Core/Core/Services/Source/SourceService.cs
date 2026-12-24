@@ -145,6 +145,11 @@ public class SourceService
         // 以前互换过名字、没能对过来的，用户照说明把名字改了回来。改了名的是另一部作品的文件，记录跟着走的话又错开了，留在原处正好对上
         if (isSame && seen != null && await _owners.FindOwnerPathAsync(seen.ToKnown(), place, ct) != null) isSame = false;
         var (inside, left) = moved.IsFolder ? await FindInsideAsync(oldPath, place, newKey, moved.RenamedAt, isSame, look, ct) : ([], []);
+        if (look.IsHere != null && !await look.IsHere())
+        {
+            look.Unread.Add(look.Path);
+            return null;
+        }
         if (!look.TryFinish(left)) return null;
 
         // 直接改到现在的名字。那里还被别的记录占着时（几个文件夹互换名字，要等轮到后面那次改名，占着的才会让开），先改到这一次的新名字，后面那次再接着改

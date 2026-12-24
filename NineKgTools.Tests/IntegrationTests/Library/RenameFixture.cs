@@ -11,17 +11,19 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
+using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>在监视文件夹里登记好作品，再改名，看记录跟到了哪里。</summary>
 /// <param name="patience">存储没有答复时等几秒。</param>
-public abstract class RenameFixture(double patience) : LibraryFixture, IDisposable
+/// <param name="settle">等文件写完时，隔几秒看一次。</param>
+public abstract class RenameFixture(double patience, double settle = 2) : LibraryFixture, IDisposable
 {
     protected static readonly bool IsMac = OperatingSystem.IsMacOS(); // 通知来得慢，挨得很近的几次改名还会合并成一条
 
     // 再看一次的间隔设得很长，测试里能跟过去就说明不是碰巧等到的
-    private protected readonly HungStorage _storage = new() { Limit = TimeSpan.FromSeconds(1), PatientLimit = TimeSpan.FromSeconds(patience), RetryAfter = TimeSpan.FromMinutes(5) };
+    private protected readonly HungStorage _storage = new() { Limit = TimeSpan.FromSeconds(1), PatientLimit = TimeSpan.FromSeconds(patience), RetryAfter = TimeSpan.FromMinutes(5), SettleInterval = TimeSpan.FromSeconds(settle) };
 
     private protected ScopedOperation<T> Use<T>() where T : notnull => Root.GetRequiredService<ScopedOperation<T>>();
     private protected MonitorService Monitor => Root.GetRequiredService<MonitorService>();
@@ -57,6 +59,16 @@ public abstract class RenameFixture(double patience) : LibraryFixture, IDisposab
         return (await db.MediaSources.AsNoTracking().Include(s => s.MediaBase).ToListAsync())
             .Select(s => $"{Path.GetRelativePath(Folder, s.FullPath).Replace('\\', '/')} = {s.MediaBase?.Title ?? pending.GetValueOrDefault(s.Id)}").Order().ToArray();
     });
+
+    /// <summary>收到通知、等到写完、提交识别，一共要多久。</summary>
+    private protected TimeSpan Settled { get; } = TimeSpan.FromSeconds(settle * 4.5 + (IsMac ? 4 : 1.5));
+
+    /// <summary>监视提交了哪些识别任务。扫描自己的不算。</summary>
+    private protected string[] QueuedNames()
+    {
+        var tasks = Root.GetRequiredService<TaskMetadataStore>();
+        return tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Where(task => task.ParentTaskId == null).Select(task => task.TaskName["识别: ".Length..]).Order().ToArray();
+    }
 
     private protected static async Task UntilAsync(Func<Task<bool>> condition, int seconds = 30)
     {

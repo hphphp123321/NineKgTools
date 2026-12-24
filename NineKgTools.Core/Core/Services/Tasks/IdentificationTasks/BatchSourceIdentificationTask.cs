@@ -79,9 +79,9 @@ public class BatchSourceIdentificationTask : IParentTask
         var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
         var monitor = scope.ServiceProvider.GetRequiredService<MonitorService>();
         await monitor.AlignAsync(_folderPath, again: !SkipKnownUnmatched, cancellationToken);
-        var others = new List<string>();
+        var (others, watched) = (new List<string>(), monitor.FindWatched(_folderPath));
         var found = await FindSourcesAsync(filesService, monitor, scope.ServiceProvider.GetRequiredService<StorageProbe>(), others, cancellationToken);
-        await monitor.CheckScannedAsync(_folderPath, found.Where(f => !f.IsUnchecked).Select(f => f.Path), others, requestedAt, cancellationToken);
+        await monitor.CheckScannedAsync(_folderPath, watched, found.Where(f => !f.IsUnchecked).Select(f => f.Path), others, requestedAt, cancellationToken);
         var renamed = monitor.FindBeingRenamed();
         found.RemoveAll(f => renamed.Contains(f.Path)); // 有了结论之后自己会接着识别
 

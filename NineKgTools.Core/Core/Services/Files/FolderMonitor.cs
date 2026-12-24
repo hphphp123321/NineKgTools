@@ -19,7 +19,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private readonly SemaphoreSlim _moves = new(Movers, Movers); // 改记录的路径时占一个名额，把记录整个对一遍时占满
     private bool _isHeld; // 占满了，由占着 _scan 的一方管
     private volatile Watch? _watch; // 现在的这一次监听，第一次开始之前为空
-    private readonly List<Watch> _earlier = []; // 以前的，最近的在前面，一个文件夹只留最后一次
+    private readonly List<WatchedFolder> _folders = [new(folderPath, storage)]; // 监听过的几个文件夹，最近的在前面。还没有监听过时不知道是哪个
+    private const int MaxFolders = 4;
     private volatile bool _recovering = true; // 第一次开始监听之前也算
     private volatile bool _hasContent; // 监听以来里面有过东西
     private volatile string? _problem;
@@ -68,24 +69,53 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     /// <summary>已经提交了，或者已经有别的任务在处理。</summary>
     public void MarkRetried(int source) { lock (_gate) _unseen.Remove(source); }
 
+    /// <summary>现在监听着的，或者断开之前监听的是哪个文件夹。</summary>
+    public WatchedFolder Place { get { lock (_gate) return _folders[0]; } }
+
     /// <summary>
-    /// 换成新的一次监听。和这个文件夹上次列出来的比较，断开期间放进来的就是没有看过的。断开时监听的可能是空着的挂载点，所以要往前找。以前没有监听过的分不出来。
+    /// 换成新的一次监听，先认出是哪个文件夹。和它上次列出来的比较，断开期间放进来的就是没有看过的。断开时监听的可能是空着的挂载点，所以要往前找。以前没有监听过的分不出来。
     /// </summary>
+    /// <param name="identity">见 <see cref="FileIdentity"/>。</param>
     /// <param name="entries">第一层里现在有的。</param>
-    private void Begin(Watch watch, HashSet<string> entries)
+    private void Begin(Watch watch, string? identity, HashSet<string> entries)
     {
         lock (_gate)
         {
-            if (_watch != null) _earlier.Insert(0, _watch);
-            // 标识说明就是它的最好，其次看哪一次的里面现在还在的最多。空着的和什么都对得上，说明不了是哪一个，这时以前在哪一次里看过的都不算新的
-            var last = _earlier.Where(earlier => IsSameFolder(earlier.Identity, earlier.Seen, watch.Identity, entries))
-                .MaxBy(earlier => (FileIdentity.IsSame(earlier.Identity, watch.Identity), earlier.Seen.Count(entries.Contains)));
-            if (last != null) entries.IntersectWith(last.Seen.Count > 0 || FileIdentity.IsSame(last.Identity, watch.Identity) ? last.Seen : _earlier.SelectMany(earlier => earlier.Seen));
-            else if (isNew && _earlier.TrueForAll(earlier => earlier.Seen.Count == 0)) entries.Clear();
-            watch.Remember(entries);
-            if (last != null) _earlier.Remove(last);
-            if (_earlier.Count > 3) _earlier.RemoveAt(3);
-            _watch = watch; // 根目录和看过哪些一起换，扫描才不会拿着原来看过的去比现在的文件夹
+            // 标识说明就是它的最好，其次看哪一个里面现在还在的最多
+            var known = _folders.Where(folder => folder.IsKnown).ToArray();
+            var place = known.Where(folder => IsSameFolder(folder.Identity, folder.Seen, identity, entries))
+                .MaxBy(folder => (FileIdentity.IsSame(folder.Identity, identity), folder.Seen.Count(entries.Contains)));
+            var isUnsure = place is { Seen.Count: 0 } && !FileIdentity.IsSame(place.Identity, identity); // 空着的和什么都对得上，说明不了是哪一个
+            foreach (var (gone, renamed) in watch.Early) // 收到时还不知道是哪个文件夹
+            {
+                place?.Forget(gone, renamed);
+                WatchedFolder.Follow(entries, gone, renamed);
+            }
+            var before = place == null ? isNew && known.All(folder => folder.Seen.Count == 0) ? [] : entries
+                : isUnsure ? known.SelectMany(folder => folder.Seen) : place.Seen; // 不知道是哪一个时，以前在哪里看过的都不算新的
+            place ??= known.Length == 0 ? _folders[0] : new WatchedFolder(FolderPath, storage);
+            place.Remember(identity, before.Where(entries.Contains).ToHashSet(SourceDiscovery.PathComparer));
+            _folders.Remove(place);
+            _folders.Insert(0, place);
+            if (_folders.Count > MaxFolders) _folders.RemoveAt(MaxFolders);
+            _watch = watch;
+            watch.Begin(place);
+        }
+    }
+
+    /// <summary>那里现在还是这个文件夹，监听正在重新开始也算。一直没能监听的（系统的监听数量用完了）分不清，就当没有换过。</summary>
+    public async Task<bool> IsAtAsync(WatchedFolder place, CancellationToken ct) =>
+        _watch is not { } watch ? Place == place : watch.Place == place && (await storage.ReadAsync(FolderPath, watch.IsStillThere, ct, patient: true)).Value;
+
+    /// <summary>那里换成了别的文件夹，还没有结论的先记着，见 <see cref="WatchedFolder.Leave"/>。</summary>
+    /// <returns>又接上了时为 false，接着处理。</returns>
+    public bool TryLeave(WatchedFolder place, Arrival arrival)
+    {
+        lock (_gate)
+        {
+            if (_folders[0] == place && _watch?.IsOver != true) return false;
+            place.Leave(arrival);
+            return true;
         }
     }
 
@@ -100,8 +130,11 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         return (kept * 2 > seen.Count || seen.Count == 0) && (FileIdentity.IsUnclear(before, now) || kept * 2 > entries.Count);
     }
 
-    /// <summary>还没有处理完的改名。</summary>
-    public Renaming[] Renamings { get { lock (_gate) return [.. _renamings]; } }
+    /// <summary>现在这个文件夹里还没有处理完的改名。换成别的文件夹之前收到的还在等它回来，和现在这里同名的没有关系，不在里面。</summary>
+    public Renaming[] Renamings { get { lock (_gate) return _renamings.Where(r => IsHere(r, _folders[0])).ToArray(); } }
+
+    /// <summary>改的是这个文件夹里的。还不知道是哪个的也算。</summary>
+    private static bool IsHere(Renaming renaming, WatchedFolder? place) => place == null || renaming.Watch?.Place is not { } other || other == place;
 
     public void Forget(Renaming renaming) { lock (_gate) _renamings.Remove(renaming); }
 
@@ -119,7 +152,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         Subscription Subscribe(TaskCompletionSource<Exception> fault)
         {
             var root = WatchRoot.Read(FolderPath) ?? throw new DirectoryNotFoundException($"找不到这个文件夹: {FolderPath}");
-            var watch = new Watch(FolderPath, root, fault, storage);
+            var watch = new Watch(FolderPath, root, fault);
             var watcher = new FileSystemWatcher(FolderPath)
             {
                 NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName
@@ -155,12 +188,15 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             {
                 watcher.EnableRaisingEvents = true;
                 var entries = StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(FolderPath)).ToHashSet(SourceDiscovery.PathComparer);
-                watch.Identity = storage.Identify(FolderPath);
-                return new(watcher, watch, entries);
+                var identity = storage.Identify(FolderPath);
+                // 存储可能恰好在这几步之间接上，列出来的和标识不是同一个文件夹的
+                if (!watch.Check()) throw new IOException("监控目录刚刚换成了另一个");
+                return new(watcher, watch, identity, entries);
             }
             catch
             {
                 watcher.Dispose();
+                watch.Abandon();
                 throw;
             }
         }
@@ -178,19 +214,30 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     {
         lock (_gate)
         {
-            var earlier = _renamings.Where(r => r.IsOpen && (r.Concerns(gone) || r.Concerns(arrived))).Select(r => (Task)r.Conclusion).ToArray();
-            foreach (var other in _renamings) other.Note(gone, arrived);
-            if (gone != null) watch.Forget(gone);
+            var related = _renamings.Where(r => IsHere(r, watch.Place)).ToArray();
+            var earlier = related.Where(r => r.IsOpen && (r.Concerns(gone) || r.Concerns(arrived))).Select(r => (Task)r.Conclusion).ToArray();
+            foreach (var other in related) other.Note(gone, arrived);
+            if (gone != null && watch.Place is { } place) place.Forget(gone, arrived);
+            else if (gone != null) watch.Early.Add((gone, arrived));
             if (gone == null || arrived == null) return (earlier, null);
-            var renaming = new Renaming(gone, arrived);
+            var renaming = new Renaming(gone, arrived) { Watch = watch };
             _renamings.Add(renaming);
             if (watch.IsOver) renaming.Miss();
             return (earlier, renaming);
         }
     }
 
+    /// <param name="Identity">是哪个文件夹。</param>
     /// <param name="Entries">第一层的内容。</param>
-    private sealed record Subscription(FileSystemWatcher Watcher, Watch Watch, HashSet<string> Entries);
+    private sealed record Subscription(FileSystemWatcher Watcher, Watch Watch, string? Identity, HashSet<string> Entries)
+    {
+        /// <summary>没有人要了。</summary>
+        public void Abandon()
+        {
+            Watcher.Dispose();
+            Watch.Abandon();
+        }
+    }
 
     /// <summary>
     /// 开始监听。它要访问文件夹，断开的网络盘可能一直不返回，所以有时限。超时或者停止监控之后才返回的监听器没有人要了，马上释放。
@@ -209,7 +256,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 lock (gate)
                 {
                     if (waiting) found = created;
-                    else created.Watcher.Dispose();
+                    else created.Abandon();
                 }
                 return true;
             }, ct, patient: true);
@@ -226,7 +273,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             lock (gate)
             {
                 waiting = false;
-                found?.Watcher.Dispose();
+                found?.Abandon();
             }
             throw;
         }
@@ -238,7 +285,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         }
         _problem = null;
         _hasContent |= found.Entries.Count > 0;
-        Begin(found.Watch, found.Entries);
+        Begin(found.Watch, found.Identity, found.Entries);
         return found.Watcher;
     }
 
@@ -296,7 +343,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 {
                     await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct);
                     retrySeconds = Math.Min(30, retrySeconds * 2);
-                    // 先订阅再补扫，两条路径共用这一次监听的稳定性检测器，避免漏掉枚举期间的新文件。
+                    // 先订阅再补扫，两条路径共用这个文件夹的稳定性检测器，避免漏掉枚举期间的新文件。
                     await HoldAsync(async () =>
                     {
                         if ((watcher = await TrySubscribeAsync(subscribe, ct)) != null) await ScanCoreAsync(reconcile);

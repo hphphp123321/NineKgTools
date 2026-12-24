@@ -60,6 +60,29 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         Assert.Equal((false, false), (FileIdentity.IsCopy(mine, second), FileIdentity.IsCopy(its, first)));
     }
 
+    /// <summary>Samba 没有真正的创建时间，往里放一个文件它就变了，监视不能因此重新来过。</summary>
+    [Fact]
+    public void WatchedFolder_IsStillTheSameWhenItsCreationTimeChanges()
+    {
+        var before = WatchRoot.Read(_folder.FullName);
+        Assert.NotNull(before);
+        Directory.SetCreationTimeUtc(_folder.FullName, new DateTime(2020, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+        Assert.Equal(before, WatchRoot.Read(_folder.FullName));
+        var (path, moved) = (_folder.FullName, _folder.FullName + "-moved"); // 移走之后又建了一个同名的，就不是同一个
+        Directory.Move(path, moved);
+        Directory.CreateDirectory(path);
+        Assert.NotEqual(before, WatchRoot.Read(path));
+        Directory.Delete(moved);
+    }
+
+    [Theory]
+    [InlineData("win:1:2:a", "win:1:2:b", true)]
+    [InlineData("win:1:2:a", "win:1:3:a", false)]
+    [InlineData("win:1:2:a", "win:9:2:a", false)] // 换了一块盘
+    [InlineData("mac:1:2:a:b", "mac:1:2:c:d", true)]
+    public void Object_IsTheVolumeAndTheNumber(string one, string other, bool isSame) =>
+        Assert.Equal(isSame, FileIdentity.GetObject(one) == FileIdentity.GetObject(other));
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

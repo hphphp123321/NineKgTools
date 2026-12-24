@@ -23,6 +23,9 @@ internal sealed class Renaming(string oldPath, string newPath)
     public string OldPath { get; } = oldPath;
     public string NewPath { get; } = newPath;
 
+    /// <summary>是哪一次监听收到的。改的是那个文件夹里的，换成了别的时要等它回来再看。</summary>
+    public Watch? Watch { get; init; }
+
     /// <summary>改名的那一个现在的名字。之后又改过名的话，和 <see cref="NewPath"/> 不一样。</summary>
     public string Path { get { lock (_gate) return _path; } }
 
@@ -74,6 +77,9 @@ internal sealed class Renaming(string oldPath, string newPath)
     {
         /// <summary>暂时读不到，还没有结论的位置。</summary>
         public ConcurrentBag<string> Unread { get; } = [];
+
+        /// <summary>看到的是不是改名的那个文件夹里的。看的时候存储可能断开，换成了挂载点里同名的，不算数。为空时不用看。</summary>
+        public Func<Task<bool>>? IsHere { get; init; }
 
         /// <summary>系统说新的名字也没有了。</summary>
         public bool IsMissing { get; set; }

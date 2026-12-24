@@ -1,18 +1,30 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Files;
 
-/// <summary>
-/// 文件/文件夹稳定性检测器 - 确保文件完全写入后再处理
-/// </summary>
-public class FileStabilityChecker(StorageProbe storage)
+/// <summary>等一个文件或文件夹写完，等到了什么。</summary>
+internal enum Stability
 {
-    private const int InitialDelayMs = 1500;
-    private const int PollingIntervalMs = 2000;
+    /// <summary>写完了。</summary>
+    Ready,
+
+    /// <summary>不在了，或者那里已经换成了别的文件夹。</summary>
+    Gone,
+
+    /// <summary>同一个位置已经有一个在等，由它继续。</summary>
+    AlreadyWaiting
+}
+
+/// <summary>
+/// 确认文件和文件夹完全写入之后再处理。大文件可能要拷几个小时，先建好文件夹、过一会儿才往里放的也很多，所以一直等到有结果，
+/// 时间长了就看得少一点。监视停止时取消。
+/// </summary>
+internal sealed class FileStabilityChecker(StorageProbe storage)
+{
+    private TimeSpan Interval => storage.SettleInterval;
     private const int RequiredStableChecks = 3;
-    private const int MaxStabilityChecks = 60;
-    private const int MaxLockRetries = 5;
 
     /// <summary>
     /// 防止同一路径重复检测
@@ -25,189 +37,107 @@ public class FileStabilityChecker(StorageProbe storage)
     /// <summary>
     /// 断开的网络盘可能一直没有答复。直接访问会把后台线程全部占住，别的页面打不开，程序也退不出。
     /// </summary>
-    private async Task<T> ReadAsync<T>(string path, Func<T> read, CancellationToken cancellationToken)
+    private async Task<T?> ReadAsync<T>(string path, Func<T> read, CancellationToken cancellationToken)
     {
         await _reading.WaitAsync(cancellationToken);
         try
         {
             var (answered, value) = await storage.ListAsync(path, read, cancellationToken);
-            return answered ? value! : throw new IOException("所在的存储没有答复");
+            return answered ? value : throw new IOException("所在的存储没有答复");
         }
         finally { _reading.Release(); }
     }
 
-    /// <summary>
-    /// 等待文件或文件夹稳定（完全写入）
-    /// </summary>
-    /// <param name="path">文件或文件夹路径</param>
-    /// <param name="cancellationToken">取消令牌</param>
-    /// <returns>true 表示稳定可处理，false 表示应跳过</returns>
-    public async Task<bool> WaitForStabilityAsync(string path, CancellationToken cancellationToken = default)
+    /// <param name="isOld">早就在那里的，空着的文件夹也算写完了。刚建好的多半是还没有往里放。</param>
+    public async Task<Stability> WaitAsync(string path, Func<bool> isOld, CancellationToken ct)
     {
         // 去重：同一路径只允许一个检测在进行
         if (!_pendingPaths.TryAdd(path, 0))
         {
             Log.Debug("路径已在稳定性检测中，跳过重复事件: {Path}", path);
-            return false;
+            return Stability.AlreadyWaiting;
         }
-
         try
         {
-            // 初始延迟，让操作系统完成基本的文件创建
-            await Task.Delay(InitialDelayMs, cancellationToken);
-
-            // 检查路径是否仍然存在（可能是临时文件已被删除）
-            var (isDirectory, isFile) = await ReadAsync(path, () => (Directory.Exists(path), File.Exists(path)), cancellationToken);
-
-            if (!isDirectory && !isFile)
+            await Task.Delay(Interval * 0.75, ct); // 让操作系统完成基本的文件创建
+            var (previous, stableCount, startedAt) = (default(Contents), 0, Stopwatch.GetTimestamp());
+            while (true)
             {
-                Log.Debug("路径不存在，跳过: {Path}", path);
-                return false;
-            }
-
-            // 大小稳定性轮询
-            if (!await WaitForSizeStabilityAsync(path, isDirectory, cancellationToken))
-            {
-                return false;
-            }
-
-            // 对单文件额外进行文件锁探测
-            if (isFile && !await WaitForFileLockReleaseAsync(path, cancellationToken))
-            {
-                return false;
-            }
-
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            Log.Debug("稳定性检测被取消: {Path}", path);
-            return false;
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "稳定性检测异常: {Path}", path);
-            return false;
-        }
-        finally
-        {
-            _pendingPaths.TryRemove(path, out _);
-        }
-    }
-
-    /// <summary>
-    /// 等待文件/文件夹大小稳定
-    /// </summary>
-    private async Task<bool> WaitForSizeStabilityAsync(string path, bool isDirectory,
-        CancellationToken cancellationToken)
-    {
-        long previousSize = -1;
-        int previousFileCount = -1;
-        int stableCount = 0;
-
-        for (int i = 0; i < MaxStabilityChecks; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            try
-            {
-                var (currentSize, currentFileCount) = await ReadAsync(path, () =>
+                var (now, lookedAt) = (default(Contents), Stopwatch.GetTimestamp());
+                try
                 {
-                    if (isDirectory) return GetDirectoryMetrics(path, cancellationToken);
-                    var fileInfo = new FileInfo(path);
-                    return fileInfo.Exists ? (fileInfo.Length, 1) : (0, 0);
-                }, cancellationToken);
-                if (!isDirectory && currentFileCount == 0)
-                {
-                    Log.Debug("文件在稳定性检测期间被删除: {Path}", path);
-                    return false;
-                }
-
-                // 检查是否与上次相同
-                if (currentSize == previousSize && currentFileCount == previousFileCount)
-                {
-                    stableCount++;
-                    if (stableCount >= RequiredStableChecks)
+                    now = await ReadAsync(path, () => Measure(path, ct), ct);
+                    if (now == null)
                     {
-                        Log.Debug("路径已稳定 (大小: {Size}, 文件数: {Count}): {Path}",
-                            currentSize, currentFileCount, path);
-                        return true;
+                        Log.Debug("等着写完的已经不在了: {Path}", path);
+                        return Stability.Gone;
+                    }
+                    stableCount = now == previous && (now.Newest != null || isOld()) ? stableCount + 1 : 0;
+                    previous = now;
+                    if (stableCount >= RequiredStableChecks && (now.Newest == null || await IsReleasedAsync(now.Newest, ct)))
+                    {
+                        Log.Debug("路径已稳定 (大小: {Size}, 文件数: {Count}): {Path}", now.Size, now.Count, path);
+                        return Stability.Ready;
                     }
                 }
-                else
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
+                    // 正在写入，或者存储暂时没有答复。读取失败的不能算稳定
                     stableCount = 0;
+                    Log.Debug(ex, "等着写完的暂时读不到: {Path}", path);
                 }
-
-                previousSize = currentSize;
-                previousFileCount = currentFileCount;
+                // 看到不再变了，按原来的间隔确认
+                await Task.Delay(stableCount is > 0 and < RequiredStableChecks ? Interval : GetDelay(now, Stopwatch.GetElapsedTime(startedAt), Stopwatch.GetElapsedTime(lookedAt)), ct);
             }
-            catch (UnauthorizedAccessException)
-            {
-                // 复制过程中目录可能暂时无法访问，重置稳定计数
-                stableCount = 0;
-            }
-            catch (IOException)
-            {
-                // 文件可能正在被写入，重置稳定计数
-                stableCount = 0;
-            }
-
-            await Task.Delay(PollingIntervalMs, cancellationToken);
         }
-
-        Log.Warning("路径稳定性检测超时 (等待 {Seconds} 秒): {Path}",
-            MaxStabilityChecks * PollingIntervalMs / 1000, path);
-        return false;
+        finally { _pendingPaths.TryRemove(path, out _); }
     }
 
     /// <summary>
-    /// 获取目录的总大小和文件数
+    /// 过多久再看。等得越久看得越少，还在拷的最长隔 10 秒，文件夹每次都要列一遍里面的，最长隔半分钟，列一遍就要很久的歇得更久。
+    /// 一直空着的可能不会再有人往里放东西，不设上限，不能让硬盘为它一直转着。
     /// </summary>
-    private static (long totalSize, int fileCount) GetDirectoryMetrics(string directoryPath, CancellationToken ct)
+    /// <param name="now">这次看到的，读不到时为空。</param>
+    /// <param name="waited">一共等了多久。</param>
+    /// <param name="took">这次看了多久。</param>
+    internal TimeSpan GetDelay(Contents? now, TimeSpan waited, TimeSpan took)
     {
-        long totalSize = 0;
-        var count = 0;
-        // 读取失败交给外层轮询重置计数，不能让连续三次不可读被当作稳定。
-        foreach (var file in StorageProbe.Reporting(new DirectoryInfo(directoryPath).EnumerateFiles("*", SearchOption.AllDirectories)))
+        var (delay, slowest) = (waited / 20, Interval * (now?.IsFolder == true ? 15 : 5));
+        if (now != null && took * 10 > slowest) slowest = took * 10;
+        if (now is not { Newest: null } && delay > slowest) delay = slowest;
+        return delay > Interval ? delay : Interval;
+    }
+
+    /// <param name="ModifiedAt">最近一次修改的时间。有的先占好全部的位置再往里写（往 Samba 上拷就是这样），大小从头到尾都不变，要看这个。</param>
+    /// <param name="Newest">最近修改过的文件，还在写的一般就是它。里面空着时没有。</param>
+    internal sealed record Contents(bool IsFolder, long Size, int Count, DateTime ModifiedAt, string? Newest);
+
+    /// <returns>不在了时为空。</returns>
+    private static Contents? Measure(string path, CancellationToken ct)
+    {
+        if (SourcePresence.Probe(path) is var state and not PathState.Present) return state == PathState.Missing ? null : throw new IOException("现在读不到");
+        var isFolder = Directory.Exists(path);
+        var contents = new Contents(isFolder, 0, 0, default, null);
+        foreach (var file in isFolder ? StorageProbe.Reporting(new DirectoryInfo(path).EnumerateFiles("*", SearchOption.AllDirectories)) : [new FileInfo(path)])
         {
             ct.ThrowIfCancellationRequested();
-            totalSize += file.Length;
-            count++;
+            contents = contents with { Size = contents.Size + file.Length, Count = contents.Count + 1 };
+            if (contents.Newest == null || file.LastWriteTimeUtc > contents.ModifiedAt) contents = contents with { ModifiedAt = file.LastWriteTimeUtc, Newest = file.FullName };
         }
-        return (totalSize, count);
+        return contents;
     }
 
-    /// <summary>
-    /// 等待文件锁释放（仅用于单文件）
-    /// </summary>
-    private async Task<bool> WaitForFileLockReleaseAsync(string filePath, CancellationToken cancellationToken)
+    /// <summary>Windows 上还在写的，修改时间要到写完才更新。打开时不允许别人写，打得开就是写的那一方已经放开了。只是有人在读的没有关系。</summary>
+    private async Task<bool> IsReleasedAsync(string path, CancellationToken ct)
     {
-        for (int i = 0; i < MaxLockRetries; i++)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            try
+            return await ReadAsync(path, () =>
             {
-                return await ReadAsync(filePath, () =>
-                {
-                    using var stream = File.Open(filePath, FileMode.Open, FileAccess.Read, FileShare.None);
-                    return true; // 成功打开，文件未被锁定
-                }, cancellationToken);
-            }
-            catch (IOException)
-            {
-                Log.Debug("文件仍被锁定，重试 ({Retry}/{Max}): {Path}", i + 1, MaxLockRetries, filePath);
-                await Task.Delay(PollingIntervalMs, cancellationToken);
-            }
-            catch (UnauthorizedAccessException)
-            {
-                // 没有访问权限，但不代表文件在被写入
+                using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
                 return true;
-            }
+            }, ct);
         }
-
-        Log.Warning("文件锁检测超时: {Path}", filePath);
-        return false;
+        catch (UnauthorizedAccessException) { return true; } // 没有访问权限，不代表文件在被写入
     }
 }
