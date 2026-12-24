@@ -116,6 +116,84 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>
+    /// 没有在监听的时候改了名，那块存储又重新挂载过，标识只剩编号或者创建时间对得上。原来的名字没有了，内容一点没有变，又只有一处对得上的就是它，
+    /// 专辑和里面单独登记的歌一起跟过去。差一样都留在原处。再重新挂载一次，也不会又跑到别处。
+    /// </summary>
+    [Theory]
+    [InlineData("number", "")]
+    [InlineData("creation time", "")]
+    [InlineData("creation time", "changed")] // 里面最大的那首换过了
+    [InlineData("creation time", "one gone")] // 少了一首
+    [InlineData("creation time", "old name taken")] // 原来的名字上又有了别的
+    [InlineData("number", "two alike")] // 旁边有一份连创建时间都一样的
+    [InlineData("none", "")] // 文件系统不提供标识，没有凭据
+    public async Task RenamedAndRemountedWhileNotListening_IsOnlyFollowedWithAllTheEvidence(string changed, string obstacle)
+    {
+        if (IsMac && changed == "number") return; // 编号变了的当作拷出来的另一份
+        void Put(params string[] parts) => File.SetLastWriteTimeUtc(Write(At(parts[..^1]), parts[^1]), new DateTime(2024, 5, 6, 7, 8, 10, DateTimeKind.Utc));
+        Mount(changed);
+        Put("旧名字", "01.mp3", "最大的那一首");
+        Put("旧名字", "02.mp3", "单独登记的");
+        Put("旧歌.mp3", "一首歌");
+        await ImportAsync(At("旧名字"), "专辑");
+        await ImportAsync(At("旧名字", "02.mp3"), "单曲");
+        await StageAsync(At("旧歌.mp3"), "候选");
+        var isProof = FileIdentity.IsProof(_storage.Identify(At("旧名字"))); // Windows 上会变的只有 FAT 和 exFAT，它们的编号和创建时间会给别的文件用，凭一半认不出来
+        MoveFolder(At("旧名字"), At("新名字"));
+        File.Move(At("旧歌.mp3"), At("新歌.mp3"));
+        if (obstacle == "changed") Write(At("新名字", "01.mp3"), "换成了别的，更大的一首");
+        if (obstacle == "one gone") File.Delete(At("新名字", "02.mp3"));
+        if (obstacle == "old name taken") Put("旧名字", "01.mp3", "后来放进来的");
+        foreach (var again in new[] { true, !isProof || obstacle.Length > 0 }) // 跟过去的又重新挂载一次，标识再变一次。没有跟过去的再核对一遍
+        {
+            Mount(changed, again);
+            if (obstacle == "two alike")
+            {
+                foreach (var (name, content) in new[] { ("01.mp3", "最大的那一首"), ("02.mp3", "单独登记的") }) Put("另一份", name, content);
+                var alter = _storage.Alter!;
+                _storage.Alter = (at, found) => alter(at, found) is { Identity: { } identity } now && at.StartsWith(At("另一份"))
+                    ? now with { Identity = string.Join(':', identity.Split(':', 4)[..3]) + ":" + alter(at.Replace(At("另一份"), At("新名字")), found with { Identity = FileIdentity.Read(at.Replace(At("另一份"), At("新名字"))) }).Identity!.Split(':', 4)[3] } : alter(at, found);
+            }
+            await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default));
+            var album = isProof && obstacle == "" ? "新名字" : "旧名字";
+            Assert.Equal(new[] { $"{album} = 专辑", $"{album}/02.mp3 = 单曲", (isProof ? "新歌.mp3" : "旧歌.mp3") + " = 候选" }.Order(), await RowsAsync());
+        }
+    }
+
+    /// <summary>
+    /// FAT32 上两张专辑都不见了，剩下的一张和它们都对得上：创建时间一样，里面最大的那首标识和内容也一样。分不清是哪一张，两条都留在原处。
+    /// 认得准的那一张照样跟过去，不能因为这两条就整批都不核对了。两张登记时标识就一样的，另一张还在也分不清。
+    /// </summary>
+    [Theory]
+    [InlineData("110", true)]
+    [InlineData("100", true)]
+    [InlineData("100", false)]
+    public async Task TwoAlbumsThatLookLikeTheSameOne_BothStayAndOthersAreFollowed(string number, bool areBothGone)
+    {
+        var numbers = new Dictionary<string, string> { ["A"] = "100", ["B"] = number, ["C"] = "120", ["D"] = "300", ["E"] = "320" };
+        _storage.Alter = (at, found) => found.Identity != null && Path.GetRelativePath(Folder, at).Split(Path.DirectorySeparatorChar) is [var album, ..] parts && numbers.TryGetValue(album, out var number)
+            ? found with { Identity = $"win:1:{(parts.Length == 1 ? number : album is "D" or "E" ? "310" : "200")}00000000:{(album is "D" or "E" ? "60" : "5f")}" } : found;
+        void Put(string album, string content)
+        {
+            Write(At(album, "01.mp3"), content);
+            File.SetLastWriteTimeUtc(At(album, "01.mp3"), new DateTime(2024, 5, 6, 7, 8, 10, DateTimeKind.Utc));
+        }
+        foreach (var album in new[] { "A", "B", "D" }) Put(album, album == "D" ? "另一张" : "一样的");
+        await ImportAsync(At("A"), "专辑 A");
+        await StageAsync(At("B"), "专辑 B 的候选");
+        await ImportAsync(At("D"), "专辑 D");
+        DeleteFolder(At("A"));
+        if (areBothGone) DeleteFolder(At("B"));
+        Put("C", "一样的");
+        MoveFolder(At("D"), At("E"));
+        for (var i = 0; i < 2; i++) // 再核对一遍也一样
+        {
+            await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default));
+            Assert.Equal(["A = 专辑 A", "B = 专辑 B 的候选", "E = 专辑 D"], await RowsAsync());
+        }
+    }
+
     /// <summary>FAT 和 exFAT 上，文件删掉之后，另一个文件可能用上它的编号和创建时间。内容不一样的不是它，收藏和候选都不能跟过去。</summary>
     [Theory]
     [InlineData("another file", false)]

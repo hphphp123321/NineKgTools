@@ -100,6 +100,11 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     public static bool IsMovedTo(string? seen, string path, Func<string, FoundFile> inspect) => Parse(seen) is { Name.Length: > 0 } before && before.HasLargest(path) &&
         FileIdentity.IsSame(before.MainIdentity, inspect(Path.Combine(path, before.Name)).Identity) && HasAll(seen, new PresentFiles(path, isFolder: true));
 
+    /// <summary>内容和看到的完全一样：最大的那个大小和修改时间都没有变，其余的一个不少。</summary>
+    /// <exception cref="IOException">没能读全里面的内容。</exception>
+    public static bool HasWholeContent(string? seen, string path, bool isFolder) =>
+        HasSameContent(seen, path) && (!isFolder || HasAll(seen, new PresentFiles(path, isFolder: true)));
+
     /// <summary>看到的那些一个不少都还在。</summary>
     public static bool HasAll(string? seen, PresentFiles now) => Parse(seen) is { } before && Except(before.Files, now.Of(before.Category).Select(file => file.Stamp)).Length == 0;
 

@@ -104,6 +104,9 @@ internal static class FileIdentity
     public static bool IsUnclear(string? before, string? now) => Split(before) is { } a
         ? Split(now) is { } b && a.System == b.System && (a.Index == b.Index || a.Created == b.Created) : Split(now) == null;
 
+    /// <summary>编号和创建时间。两个标识要有一样相同，<see cref="IsUnclear"/> 和 <see cref="HasSameCreationTime"/> 才可能成立，要在很多里面找时先用它查。</summary>
+    public static string[] GetHalves(string? identity) => Split(identity) is { } file ? [$"{file.System}#{file.Index}", $"{file.System}@{file.Created}"] : [];
+
     /// <summary>
     /// 改了名的可能还是它。Windows 上的 FAT 和 exFAT 改名之后文件编号会变，只有创建时间不变。
     /// 别的系统上文件编号不会变，编号不同、创建时间一样的是拷出来的另一份。
