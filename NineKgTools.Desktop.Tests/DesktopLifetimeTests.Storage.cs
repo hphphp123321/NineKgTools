@@ -607,11 +607,11 @@ public partial class DesktopLifetimeTests
     }
 
     /// <summary>
-    /// 两部作品各有一个启动程序，运行之后把自己是哪一部写进 started。窗口打开了第一部，之后两个文件夹互换了名字，窗口上还是原来的位置。
+    /// 两部作品各有一个启动程序，运行之后把自己是哪一部写进 started。窗口打开了第一部。
     /// </summary>
     /// <param name="otherEntry">第二部的启动程序叫什么，不带扩展名。第一部的叫 game。</param>
-    private Task RunWithSwappedGamesAsync(string otherEntry, Func<ServiceProvider, Window, MediaDetailViewModel, string, CancellationToken, Task> exercise) =>
-        RunWithEntriesAsync(new SilentStorage(patience: 1500), async (root, window, page, nas, ct) =>
+    private Task RunWithGamesAsync(string otherEntry, SilentStorage storage, Func<ServiceProvider, Window, MediaDetailViewModel, string, CancellationToken, Task> exercise) =>
+        RunWithEntriesAsync(storage, async (root, window, page, nas, ct) =>
         {
             var (extension, started) = (OperatingSystem.IsWindows() ? ".cmd" : ".sh", Path.Combine(nas, "started"));
             foreach (var (id, folder, name) in new[] { (1, "mine", "game"), (2, "other", otherEntry) })
@@ -629,9 +629,103 @@ public partial class DesktopLifetimeTests
             page.RequestOpenDetail(1);
             await page.OnEnterAsync();
             await WaitUntilAsync(() => page.FilePath == Path.Combine(nas, "mine"), ct);
-            foreach (var (from, to) in new[] { ("mine", "temp"), ("other", "mine"), ("temp", "other") }) Directory.Move(Path.Combine(nas, from), Path.Combine(nas, to));
             await exercise(root, window, page, nas, ct);
         });
+
+    /// <summary>同上，窗口打开之后两个文件夹互换了名字，窗口上还是原来的位置。</summary>
+    private Task RunWithSwappedGamesAsync(string otherEntry, Func<ServiceProvider, Window, MediaDetailViewModel, string, CancellationToken, Task> exercise) =>
+        RunWithGamesAsync(otherEntry, new SilentStorage(patience: 1500), (root, window, page, nas, ct) =>
+        {
+            SwapGames(nas);
+            return exercise(root, window, page, nas, ct);
+        });
+
+    private static void SwapGames(string nas)
+    {
+        foreach (var (from, to) in new[] { ("mine", "temp"), ("other", "mine"), ("temp", "other") }) Directory.Move(Path.Combine(nas, from), Path.Combine(nas, to));
+    }
+
+    /// <summary>
+    /// 点了打开，正在核对或者等磁盘的时候，两个文件夹互换了名字，后台把记录也对了过来，或者在另一个窗口里改选了入口。
+    /// 不管等在哪一步，都不能启动原来那个位置上的，那里现在是另一部的程序。
+    /// </summary>
+    [Theory]
+    [InlineData("folders swapped")]
+    [InlineData("folders swapped, records not moved yet")] // 后台还没有来得及把记录对过来
+    [InlineData("entry chosen again")]
+    public Task WorkThatChangesWhileItIsBeingOpened_IsNotStartedFromItsOldPlace(string change)
+    {
+        var storage = new SilentStorage(patience: 20000);
+        return RunWithGamesAsync("game", storage, async (root, _, page, nas, ct) =>
+        {
+            var sources = root.GetRequiredService<ScopedOperation<SourceService>>();
+            var (started, name) = (Path.Combine(nas, "started"), Path.GetFileName(page.EntryFilePath)!);
+            var (mine, other) = (Path.Combine(nas, "mine", name), Path.Combine(nas, "mine", "other-" + name));
+            await File.WriteAllTextAsync(other, "另外选的", ct);
+            async Task<string?> OpenAsync()
+            {
+                File.Delete(started);
+                await page.OpenEntryFileCommand.ExecuteAsync(null).WaitAsync(ct);
+                if (page.SaveError != null) return page.SaveError;
+                await WaitUntilAsync(() => File.Exists(started) && new FileInfo(started).Length > 0, ct);
+                await Task.Delay(100, ct);
+                return (await File.ReadAllTextAsync(started, ct)).Trim();
+            }
+
+            // 第一次访问入口时停下，改完再继续。下一轮在第二次访问时停，直到打开了都没有再停下
+            for (var stop = 1; ; stop++)
+            {
+                var (visits, reached, proceed) = (0, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new ManualResetEventSlim());
+                var entry = page.EntryFilePath!;
+                storage.Touching = path =>
+                {
+                    if (path != entry || Interlocked.Increment(ref visits) != stop) return;
+                    reached.SetResult();
+                    proceed.Wait(CancellationToken.None);
+                };
+                var opening = OpenAsync();
+                if (await Task.WhenAny(opening, reached.Task) == opening)
+                {
+                    Assert.Equal("mine", await opening);
+                    Assert.True(stop > 1);
+                    return;
+                }
+                if (change.StartsWith("folders")) SwapGames(nas);
+                if (change == "folders swapped")
+                {
+                    await root.GetRequiredService<ScopedOperation<UnnoticedRenames>>().RunAsync(s => s.FollowAsync(nas, _ => false, ct));
+                }
+                else if (change == "entry chosen again") await sources.RunAsync(async s =>
+                {
+                    var source = (await s.GetDetailsAsync((await root.GetRequiredService<ScopedOperation<MediaService>>().LoadEditAsync(1))!.Draft.Source!.Id))!;
+                    await s.SetEntryFileAsync(source, other);
+                });
+                proceed.Set();
+                if (change.EndsWith("not moved yet"))
+                {
+                    Assert.Matches("^没有打开：(这个位置上现在是“.+”的文件|核对的时候文件又变过，请再打开一次。)", await opening);
+                    await Task.Delay(300, ct);
+                    Assert.False(File.Exists(started));
+                    SwapGames(nas); // 换回来，下一轮接着试
+                    continue;
+                }
+                Assert.Equal("没有打开：它的位置或者入口刚刚变过，这里已经换成现在的。请核对之后再打开一次。", await opening);
+                await Task.Delay(300, ct);
+                Assert.False(File.Exists(started));
+                Assert.Equal(change == "folders swapped" ? Path.Combine(nas, stop % 2 == 1 ? "other" : "mine", name) : other, page.EntryFilePath); // 换成了现在的
+                if (change == "folders swapped") continue;
+
+                await sources.RunAsync(async s => // 选回来，下一轮接着试
+                {
+                    var source = (await s.GetDetailsAsync((await root.GetRequiredService<ScopedOperation<MediaService>>().LoadEditAsync(1))!.Draft.Source!.Id))!;
+                    await s.SetEntryFileAsync(source, mine);
+                });
+                page.RequestOpenDetail(1);
+                await page.OnEnterAsync();
+                await WaitUntilAsync(() => page.EntryFilePath == mine, ct);
+            }
+        });
+    }
 
     [Theory]
     [InlineData("game")]

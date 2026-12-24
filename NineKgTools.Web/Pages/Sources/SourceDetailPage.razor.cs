@@ -188,7 +188,7 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
             if (path == null)
             {
                 Snackbar.Add($"没有打开：{problem}。", Severity.Error);
-                if (_source == source) await LoadSourceAsync();
+                if (_source == source && problem != StorageProbe.NoAnswer) await LoadSourceAsync(); // 没有答复时重新读取只会什么都看不到
                 return;
             }
             var result = source.PossibleTopCategory == TopCategory.Game

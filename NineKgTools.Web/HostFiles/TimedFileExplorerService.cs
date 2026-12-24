@@ -15,11 +15,9 @@ internal sealed class TimedFileExplorerService(IFileExplorerService inner, Stora
     public Task<FileOperationResult> OpenFolderInExplorerAsync(string folderPath) =>
         OpenAsync(folderPath, () => inner.OpenFolderInExplorerAsync(folderPath));
 
-    public Task<FileOperationResult> OpenFileWithDefaultAppAsync(string filePath) =>
-        OpenAsync(filePath, () => inner.OpenFileWithDefaultAppAsync(filePath));
-
-    public Task<FileOperationResult> RunExecutableAsync(string executablePath, string? arguments = null) =>
-        OpenAsync(executablePath, () => inner.RunExecutableAsync(executablePath, arguments));
+    // 这两个只用来打开入口，刚刚限时核对过，见 SourceService.CheckEntryAsync。不能再等一次，等的时候那里可能换成了另一部作品的程序
+    public Task<FileOperationResult> OpenFileWithDefaultAppAsync(string filePath) => inner.OpenFileWithDefaultAppAsync(filePath);
+    public Task<FileOperationResult> RunExecutableAsync(string executablePath, string? arguments = null) => inner.RunExecutableAsync(executablePath, arguments);
 
     private async Task<FileOperationResult> OpenAsync(string path, Func<Task<FileOperationResult>> open)
     {

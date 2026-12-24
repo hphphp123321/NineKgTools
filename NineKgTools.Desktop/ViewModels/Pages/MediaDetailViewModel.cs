@@ -861,7 +861,6 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
         ShowEntryProblem(null);
         try
         {
-            // 先看这里是谁的文件。换成了另一部作品的，原来的入口多半也找不到，这时请用户重新选择，会把那一部的程序记成这一部的
             var (path, problem) = await _sources.RunAsync(service => service.CheckEntryAsync(source));
             if (!IsCurrent()) return;
             ShowPlace(source);
@@ -870,16 +869,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
                 ShowEntryProblem($"没有打开：{problem}。");
                 return;
             }
-            // 休眠的硬盘转起来要十秒左右，多等一会儿
-            var (answered, exists) = await _storage.ReadAsync(path, () => System.IO.File.Exists(path), patient: true);
-            if (!IsCurrent()) return;
-            if (!exists)
-            {
-                Log.Warning("读不到入口文件，无法打开：{Path}", path);
-                ShowEntryProblem(answered ? "没有打开：找不到入口文件，它可能改过名字或者移走了，请重新选择。" : $"没有打开：{StorageProbe.NoAnswer}。");
-                return;
-            }
-            // 系统启动它之前还要访问一次，存储可能恰好在这时断开，窗口不能跟着等
+            // 核对过之后马上打开，中间不能再等别的。系统启动它之前还要访问一次，存储可能恰好在这时断开，窗口不能跟着等
             await Task.Run(() => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = path,

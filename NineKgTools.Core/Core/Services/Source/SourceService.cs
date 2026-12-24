@@ -359,15 +359,43 @@ public class SourceService
         return now;
     }
 
-    /// <summary>打开入口之前核对。核对和打开的要是同一个，所以要打开的由这里给出，页面不要再用自己记着的。</summary>
+    /// <summary>
+    /// 打开入口之前核对：入口在不在，这里是不是另一部作品的文件。核对和打开的要是同一个，所以要打开的由这里给出，页面不要再用自己记着的。
+    /// 等磁盘答复都放在这里，拿到结果之后要马上打开，不能再等别的，不然等的时候又可能换过。
+    /// </summary>
     /// <param name="shown">页面上显示的来源。和库里的不一样时换成现在的，由用户看过之后再打开。</param>
-    /// <returns>可以打开时是 Path，不能打开时是给用户看的 Problem，前面接上什么没有做成。</returns>
+    /// <returns>可以打开时是 Path，不能打开时是给用户看的 Problem，前面接上什么没有做成。没有选过入口时两样都没有。</returns>
     public async Task<(string? Path, string? Problem)> CheckEntryAsync(MediaSource shown, CancellationToken ct = default)
     {
+        const string moved = "它的位置或者入口刚刚变过，这里已经换成现在的。请核对之后再打开一次";
         var before = (shown.FullPath, shown.EntryFilePath);
-        if (await ReadCurrentAsync(shown, ct) is not { } now) return (null, "它已经不在库里了，请刷新");
-        if (before != (now.FullPath, now.EntryFilePath)) return (null, "它的位置或者入口刚刚变过，这里已经换成现在的。请核对之后再打开一次");
-        return await _owners.FindOccupantAsync(now, ct) is { } occupant ? (null, occupant.Describe()) : (now.EntryFilePath, null);
+        if (await ReadCurrentAsync(shown, ct) is not { } source) return (null, "它已经不在库里了，请刷新");
+        if (before != (source.FullPath, source.EntryFilePath)) return (null, moved);
+
+        var entry = source.EntryFilePath is { Length: > 0 } path ? path : null;
+        var (answered, first) = await LookAsync();
+        var occupant = answered ? await _owners.FindOccupantAsync(source, ct) : null;
+        var (_, last) = answered ? await LookAsync() : default;
+        // 上面等磁盘可能等了很久。后台把记录对到了别的位置、在别的窗口里改选过入口的，刚才核对的就不算了
+        if (await ReadCurrentAsync(shown, ct) is not { } now || now with { Title = source.Title } != source) return (null, moved);
+        // 先说这里是谁的文件。换成了另一部作品的，原来的入口多半也找不到，这时请用户重新选择，会把那一部的程序记成这一部的
+        if (occupant != null) return (null, occupant.Describe());
+        if (last == null) return (null, StorageProbe.NoAnswer);
+        if (entry != null && last.Entry?.Stamp == null) return (null, "找不到入口文件，它可能改过名字或者移走了，请重新选择");
+        return first!.IsReplacedBy(last) ? (null, "核对的时候文件又变过，请再打开一次") : (entry, null);
+
+        // 休眠的硬盘转起来要十秒左右，多等一会儿
+        Task<(bool Answered, Opening? Value)> LookAsync() => _storage.ReadAsync(entry ?? source.FullPath,
+            () => new Opening(_storage.Identify(source.FullPath), entry == null ? null : FileMark.Read(entry, _storage.Inspect)), ct, patient: true);
+    }
+
+    /// <summary>要打开的来源和入口现在是哪一个。</summary>
+    /// <param name="Entry">不在了时为空。</param>
+    private sealed record Opening(string? Place, FileMark? Entry)
+    {
+        /// <summary>等磁盘的时候换过了。有的文件系统每次给的编号都可能不一样，标识说不清时只看大小和修改时间。</summary>
+        public bool IsReplacedBy(Opening now) => FileIdentity.IsCopy(Place, now.Place) ||
+            Entry != null && (now.Entry?.HasSameStamp(Entry) != true || FileIdentity.IsCopy(Entry.Identity, now.Entry.Identity));
     }
 
     /// <summary>作品登记的位置上，现在是不是另一部作品的文件，见 <see cref="FileOwners"/>。</summary>

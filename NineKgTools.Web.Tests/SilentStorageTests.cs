@@ -30,32 +30,10 @@ namespace NineKgTools.Web.Tests;
 public sealed class SilentStorageTests : WebTest
 {
     private readonly SilentStorage _storage = new(patience: 1500);
+
     private readonly Launcher _launcher = new();
 
-    /// <summary>不真的启动程序，只记下打开过什么。</summary>
-    private sealed class Launcher : IFileExplorerService
-    {
-        public List<string> Opened { get; } = [];
-        public bool IsLocalAccessSupported => true;
-
-        private Task<FileOperationResult> OpenAsync(string path)
-        {
-            Opened.Add(path);
-            return Task.FromResult(FileOperationResult.Ok());
-        }
-
-        public Task<FileOperationResult> ShowFileInExplorerAsync(string filePath) => OpenAsync(filePath);
-        public Task<FileOperationResult> OpenFolderInExplorerAsync(string folderPath) => OpenAsync(folderPath);
-        public Task<FileOperationResult> OpenFileWithDefaultAppAsync(string filePath) => OpenAsync(filePath);
-        public Task<FileOperationResult> RunExecutableAsync(string executablePath, string? arguments = null) => OpenAsync(executablePath);
-    }
-
-    protected override void ConfigureServices(IServiceCollection services)
-    {
-        services.RemoveAll<StorageProbe>();
-        services.AddSingleton<StorageProbe>(_storage);
-        services.AddScoped<IFileExplorerService>(sp => new TimedFileExplorerService(_launcher, sp.GetRequiredService<StorageProbe>()));
-    }
+    protected override void ConfigureServices(IServiceCollection services) => _launcher.Install(services, _storage);
 
     private Task<MediaDbContext> DbAsync() => Services.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync();
 

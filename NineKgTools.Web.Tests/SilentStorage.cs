@@ -22,9 +22,13 @@ internal sealed class SilentStorage : StorageProbe
         if (folder != null) SpinWait.SpinUntil(() => !IsStuck(folder), TimeSpan.FromSeconds(10));
     }
 
+    /// <summary>访问每一级目录和文件之前执行，可以在里面停下来，做完别的事再继续。</summary>
+    public Action<string>? Touching { get; set; }
+
     protected override void Touch(string path)
     {
         if (Folder is { } folder && SourcePresence.IsInside(folder, path)) _answer.Wait();
+        Touching?.Invoke(path);
         base.Touch(path);
     }
 }
