@@ -204,6 +204,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
             string? taskId;
             long number;
+            bool isNew;
             FileStabilityChecker.Contents? contents;
             if (!place.TrySubmit(filePath)) return;
             try
@@ -222,7 +223,9 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 // 提交识别任务
                 context.Token.ThrowIfCancellationRequested();
                 using var scope = scopes.CreateScope();
-                taskId = await scope.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(filePath, context.Options, arrival.Since ?? discovery.Now);
+                var files = scope.ServiceProvider.GetRequiredService<FilesService>();
+                isNew = await files.ReadBaselineAsync(filePath, context.Token) is { SourceId: 0 }; // 登记过的位置上又出现的，不一定是登记的那一个
+                taskId = await files.IdentifyDiscoveredAsync(filePath, context.Options, arrival.Since ?? discovery.Now);
                 number = place.MarkSeen(filePath, isTaken: true);
             }
             finally { place.EndSubmit(filePath); }
@@ -257,7 +260,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 if (contents == null || !await context.IsAtAsync(place, context.Token)) return;
                 Log.Information("收下之后又接着写完了，再识别一次: {FilePath}", filePath);
                 using var later = scopes.CreateScope();
-                await later.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(filePath, context.Options, since, hasGrown: true);
+                await later.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(filePath, context.Options, since, hasGrown: isNew);
             }
         }
         catch (OperationCanceledException)

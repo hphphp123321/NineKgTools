@@ -41,7 +41,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
     internal bool SkipKnownUnmatched { get; init; }
     internal int? ExpectedUnidentifiedId { get; init; }
 
-    /// <summary>监控收下之后又接着写完了，上次识别时看到的只有一半。已入库和等着确认的不再识别，只把记下的大小和内容换成写完之后的。</summary>
+    /// <summary>监控收下时这里没有登记过，之后一直看着，没有收到过改名和删除的通知，又接着写完了。上次识别时看到的只有一半。</summary>
     internal bool HasGrown { get; init; }
 
     /// <summary>
@@ -228,7 +228,8 @@ public class SingleSourceIdentificationTask : IExecutableTask
             preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched,
             baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual);
         ct.ThrowIfCancellationRequested();
-        if (HasGrown && outcome is IdentificationOutcome.Existing or IdentificationOutcome.Pending) await files.RefreshSeenAsync(_filePath, ct);
+        // 已入库和等着确认的不再识别，只把记下的换成现在的。macOS 上接着写的时候，系统会再说一次新增，不只是监控自己看出来的才有
+        if (IsDiscovery && ParentTaskId == null && outcome is IdentificationOutcome.Existing or IdentificationOutcome.Pending) await files.RefreshSeenAsync(_filePath, HasGrown, ct);
         // 查询期间另一个任务登记了它，用户又移除了。库里已经看不出来，不能再加回来。
         if (outcome is not IdentificationOutcome.Unavailable && files.IsDismissed(Baseline, _filePath))
             return new IdentificationOutcome.Unavailable(FilesService.SourceGone);

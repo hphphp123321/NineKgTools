@@ -121,7 +121,7 @@ public class FilesService
     /// <param name="since">什么时候开始处理的，见 <see cref="SourceDiscovery.Now"/>。等文件写完、看磁盘都可能要很久，用户这期间移除、丢弃的不能又被加回来。</param>
     /// <param name="failed">上次没有识别成、现在要再试的那一条。它已经不在了，或者同一个位置重新登记过的，不再处理。</param>
     /// <returns>任务编号，不用处理时为空。</returns>
-    /// <param name="hasGrown">收下之后又接着写完了，见 <see cref="SingleSourceIdentificationTask.HasGrown"/>。</param>
+    /// <param name="hasGrown">见 <see cref="SingleSourceIdentificationTask.HasGrown"/>。</param>
     internal async Task<string?> IdentifyDiscoveredAsync(string path, IdentificationOptions? options, long since, MediaSource? failed = null, bool hasGrown = false)
     {
         if (_discovery.IsDismissedSince(path, since) || failed != null && !await _sourceService.IsUnidentifiedAsync(failed, CancellationToken.None)) return null;
@@ -239,13 +239,8 @@ public class FilesService
         return source;
     }
 
-    /// <summary>收下的时候还没有写完，现在写完了，把记下的换成现在的，见 <see cref="SourceService.RefreshSeenAsync"/>。</summary>
-    internal async Task RefreshSeenAsync(string path, CancellationToken ct)
-    {
-        var look = await LookAsync(path, filter: false, mustExist: true, ct);
-        if (look.File == null || (await _storage.DescribeAsync(path, ct)).Value?.Content is not { IsPartial: false } content) return;
-        if (SeenFile.Describe(look.File.Identity, content) is { } seen) await _sourceService.RefreshSeenAsync(path, seen, content.Size, ct);
-    }
+    /// <summary>见 <see cref="SourceService.RefreshSeenAsync"/>。</summary>
+    internal Task RefreshSeenAsync(string path, bool hasGrown, CancellationToken ct) => _sourceService.RefreshSeenAsync(path, hasGrown, ct);
 
     /// <returns>不能扫描这个文件夹的原因，可以时为空。</returns>
     internal async Task<string?> FindFolderObstacleAsync(string folder, CancellationToken ct = default)

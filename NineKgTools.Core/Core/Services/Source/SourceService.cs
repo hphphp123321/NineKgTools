@@ -596,19 +596,39 @@ public class SourceService
     }
 
     /// <summary>
-    /// 监控收下的时候还没有写完，现在写完了：记下的内容和大小换成现在的。已入库和等着确认的不再识别，只换这些，不然以后会当成换过。
-    /// 监控一直看着这个位置，没有收到过改名和删除的通知，标识也没有变的才是收下的那一个。
+    /// 监控收下的时候还没有写完，现在写完了：记下的内容和大小换成现在的，不然以后会当成换过。只换还是那一个的，换过的留着原来的记录，请用户核对。
     /// </summary>
-    internal async Task RefreshSeenAsync(string path, string seen, long size, CancellationToken ct)
+    /// <param name="hasGrown">见 <see cref="SingleSourceIdentificationTask.HasGrown"/>。这时标识证明不了，没有变也算。</param>
+    internal async Task RefreshSeenAsync(string path, bool hasGrown, CancellationToken ct)
     {
         var source = await _dbContext.MediaSources.Include(s => s.MediaBase).SingleOrDefaultAsync(s => s.FullPath == path, ct);
-        var (before, now) = (SeenFile.ReadIdentity(source?.FileKey), SeenFile.ReadIdentity(seen));
-        if (source == null || !(FileIdentity.IsSame(before, now) || before == null && now == null)) return;
-        source.FileKey = seen;
-        if (source.EntryFileKey != null && source.EntryFilePath is { } entry)
-            source.EntryFileKey = (await _storage.ReadAsync(entry, () => FileMark.Read(entry, _storage.Inspect)?.TakePrint(entry), ct)).Value?.ToString() ?? source.EntryFileKey;
-        if (source.MediaBase != null) source.MediaBase.Size = size;
+        if (source?.FileKey == null) return;
+        try
+        {
+            if ((await _storage.ListAsync(path, () => See(source), ct)).Value is not { } now) return;
+            (source.FileKey, source.EntryFileKey) = (now.Seen, now.Entry);
+            if (source.MediaBase != null) source.MediaBase.Size = now.Size;
+        }
+        catch (IOException ex)
+        {
+            Log.Debug(ex, "看不出写完之后的内容: {Path}", path);
+            return;
+        }
         await _dbContext.SaveChangesAsync(ct);
+
+        (string Seen, long Size, string? Entry)? See(MediaSource source)
+        {
+            var (before, file) = (SeenFile.ReadIdentity(source.FileKey), _storage.Inspect(path));
+            var isSame = FileIdentity.IsSurelySame(before, file.Identity) || hasGrown && (FileIdentity.IsSame(before, file.Identity) || before == null && file.Identity == null);
+            if (file.State != PathState.Present || !isSame || _storage.DescribeWithIdentity(path).Content is not { IsPartial: false } content) return null;
+            // 文件夹没有换，里面的可能换了。先读再看，读完才换的也看得出来
+            if (file.IsFolder && SeenFile.FindReplacement(source.FileKey, file.Identity, path, _storage.Inspect) != null) return null;
+            return SeenFile.Describe(file.Identity, content) is { } seen ? (seen, content.Size, SeeEntry(source)) : null;
+        }
+
+        // 入口可能和另一部的互换过，标识能证明还是它才换
+        string? SeeEntry(MediaSource source) => source is { EntryFilePath: { } entry, EntryFileKey: { } key } && FileMark.Read(entry, _storage.Inspect) is { } file &&
+            (entry == path || FileIdentity.IsSurelySame(FileMark.Parse(key)?.Identity, file.Identity)) ? file.TakePrint(entry).ToString() : source.EntryFileKey;
     }
 
     // 界面列表可能早于另一个窗口的确认操作，不能直接删除从列表传来的实体。
