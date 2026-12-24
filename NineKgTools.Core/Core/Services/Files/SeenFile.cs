@@ -280,22 +280,36 @@ internal sealed class PresentFiles(string path, bool isFolder)
         SourceContent.Read(path, isFolder, category) is { IsPartial: false } content ? content : throw new IOException($"没能读全里面的内容: {path}"));
 }
 
-/// <summary>是哪一个文件。文件系统不提供标识，或者重新挂载之后标识变了的，靠大小和修改时间认。</summary>
-internal sealed record FileMark(string? Identity, FileStamp? Stamp)
+/// <summary>是哪一个文件。文件系统不提供标识，或者重新挂载之后标识变了的，靠大小和修改时间认。这两样也碰巧一样的，再看内容的样本。</summary>
+/// <param name="Print">见 <see cref="ContentPrint"/>。没有取过时为空，这时只看大小和修改时间。</param>
+internal sealed record FileMark(string? Identity, FileStamp? Stamp, string? Print = null)
 {
     /// <returns>不在了，或者读不到时为空。</returns>
     public static FileMark? Read(string path, Func<string, FoundFile> inspect) =>
         inspect(path) is { State: PathState.Present } found ? new(found.Identity, found.IsFolder ? null : FileStamp.Read(path)) : null;
 
-    public static FileMark? Parse(string? text) => text?.Split('|') is [var identity, .. var rest]
-        ? new(identity.Length > 0 ? identity : null, rest is [var stamp] ? FileStamp.Parse(stamp) : null) : null;
+    /// <summary>连同内容的样本一起读。</summary>
+    /// <param name="recorded">要和它比的。标识能证明就是它的，或者它没有取过样本的，不用读内容。</param>
+    public static FileMark? Read(string path, Func<string, FoundFile> inspect, FileMark? recorded)
+    {
+        var file = Read(path, inspect);
+        return file == null || recorded?.Print == null || FileIdentity.IsSurelySame(recorded.Identity, file.Identity) ? file : file.TakePrint(path);
+    }
 
-    public override string ToString() => $"{Identity}|{Stamp}";
+    public FileMark TakePrint(string path) => Stamp == null ? this : this with { Print = ContentPrint.Read(path) };
+
+    public static FileMark? Parse(string? text) => text?.Split('|') is [var identity, .. var rest]
+        ? new(identity.Length > 0 ? identity : null, rest is [var stamp, ..] ? FileStamp.Parse(stamp) : null, rest is [_, var print] ? print : null) : null;
+
+    public override string ToString() => $"{Identity}|{Stamp}" + (Print == null ? "" : "|" + Print);
 
     public bool HasSameStamp(FileMark? other) => Stamp is { } mine && other?.Stamp is { } its && mine.Matches(its);
 
+    /// <summary>大小和修改时间都一样，两边都取过样本的，样本也一样。</summary>
+    public bool HasSameContent(FileMark? other) => HasSameStamp(other) && (Print == null || other!.Print == null || Print == other.Print);
+
     /// <summary>就是它，或者和它一模一样。</summary>
-    public bool IsSame(FileMark? other) => other != null && (FileIdentity.IsSame(other.Identity, Identity) || HasSameStamp(other));
+    public bool IsSame(FileMark? other) => other != null && (FileIdentity.IsSurelySame(other.Identity, Identity) || HasSameContent(other));
 }
 
 /// <summary>一个文件的大小和修改时间。</summary>

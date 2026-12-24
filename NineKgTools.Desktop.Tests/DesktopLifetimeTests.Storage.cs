@@ -645,6 +645,45 @@ public partial class DesktopLifetimeTests
         foreach (var (from, to) in new[] { ("mine", "temp"), ("other", "mine"), ("temp", "other") }) Directory.Move(Path.Combine(nas, from), Path.Combine(nas, to));
     }
 
+    /// <summary>点的时候入口不在，核对到一半才出现，却是另一部的。不管是在哪一步，都不能启动它，再点一次说得出是谁的。放回来之后照常启动。</summary>
+    [Fact]
+    public Task EntryThatAppearsWhileItIsBeingOpened_IsNotStartedForTheOtherWork()
+    {
+        var storage = new SilentStorage(patience: 20000);
+        return RunWithGamesAsync("game", storage, async (_, _, page, nas, ct) =>
+        {
+            var (entry, started) = (page.EntryFilePath!, Path.Combine(nas, "started"));
+            var (its, away) = (Path.Combine(nas, "other", Path.GetFileName(entry)), Path.Combine(nas, "away"));
+            Task OpenAsync() => page.OpenEntryFileCommand.ExecuteAsync(null).WaitAsync(ct);
+            for (var step = 1; ; step++)
+            {
+                File.Move(entry, away);
+                var visits = 0;
+                storage.Touching = path => { if (path == entry && Interlocked.Increment(ref visits) == step) File.Move(its, entry); };
+                await OpenAsync();
+                storage.Touching = null;
+                Assert.StartsWith("没有打开：", page.SaveError);
+                if (page.SaveError!.Contains("找不到入口文件")) // 核对完了都没有出现
+                {
+                    Assert.True(step > 2);
+                    return;
+                }
+                await OpenAsync();
+                Assert.StartsWith("没有打开：入口文件现在是“", page.SaveError);
+                await Task.Delay(300, ct);
+                Assert.False(File.Exists(started));
+                File.Move(entry, its);
+                File.Move(away, entry);
+                await OpenAsync();
+                Assert.Null(page.SaveError);
+                await WaitUntilAsync(() => File.Exists(started) && new FileInfo(started).Length > 0, ct);
+                await Task.Delay(100, ct);
+                Assert.Equal("mine", (await File.ReadAllTextAsync(started, ct)).Trim());
+                File.Delete(started);
+            }
+        });
+    }
+
     /// <summary>
     /// 点了打开，正在核对或者等磁盘的时候，两个文件夹互换了名字，后台把记录也对了过来，或者在另一个窗口里改选了入口。
     /// 不管等在哪一步，都不能启动原来那个位置上的，那里现在是另一部的程序。

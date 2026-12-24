@@ -1,4 +1,6 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
@@ -6,12 +8,25 @@ using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
+using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>没有在监听的时候改的名，系统不会再通知。之后要自己把记录对到现在的位置上，对不准的留在原处。</summary>
-public sealed class UnnoticedRenameTests() : RenameFixture(patience: IsMac ? 3 : 1)
+public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixture(patience: IsMac ? 3 : 1)
 {
+    /// <summary>登记时记下的和现在磁盘上的都写到日志里。FAT32 和 exFAT 上靠它看出判断的依据。</summary>
+    private async Task ReportAsync(string when)
+    {
+        output.WriteLine($"{when}（{new DriveInfo(Folder).DriveFormat}）");
+        foreach (var source in await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).OrderBy(s => s.FullPath).ToListAsync()))
+        {
+            output.WriteLine($"  #{source.Id} {source.MediaBase?.Title ?? "待确认"}，{Path.GetRelativePath(Folder, source.FullPath)}：登记 {source.FileKey}，现在 {FileMark.Read(source.FullPath, _storage.Inspect)}");
+            if (source.IsFolder && SeenFile.ReadLargest(source.FileKey) is var (name, _)) output.WriteLine($"    最大的 {name} 现在 {FileMark.Read(Path.Combine(source.FullPath, name), _storage.Inspect)}");
+            if (source.EntryFilePath is { } entry && entry != source.FullPath) output.WriteLine($"    入口 {Path.GetFileName(entry)}：登记 {source.EntryFileKey}，现在 {FileMark.Read(entry, _storage.Inspect)?.TakePrint(entry)}");
+        }
+    }
+
     [Theory]
     [InlineData("outage")] // 监视期间存储断开，在另一台电脑上换的
     [InlineData("restart")] // 程序没有运行的时候换的
@@ -209,12 +224,14 @@ public sealed class UnnoticedRenameTests() : RenameFixture(patience: IsMac ? 3 :
         Assert.Equal(("2024 年的专辑", "2023 年的专辑"), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
     }
 
+    public static IEnumerable<object[]> MountKinds() => Mounts.Select(changed => new object[] { changed });
+
+    /// <param name="changed">启动程序换过之后标识怎么样，见 <see cref="RenameFixture.Mount"/>。文件夹还是自己的。</param>
     [Theory]
-    [InlineData("")] // 标识都没有变，文件夹还是自己的
-    [InlineData("number")]
-    [InlineData("none")]
+    [MemberData(nameof(MountKinds))]
     public async Task EntriesSwappedBetweenTwoGames_AreNotStartedForEachOther(string changed)
     {
+        Mount(changed);
         var (first, second) = (At("游戏 A", "start.exe"), At("游戏 B", "start.exe"));
         foreach (var (id, game) in new[] { (1, "游戏 A"), (2, "游戏 B") })
         {
@@ -222,9 +239,12 @@ public sealed class UnnoticedRenameTests() : RenameFixture(patience: IsMac ? 3 :
             await ImportAsync(Path.GetDirectoryName(Write(At(game, "start.exe"), game.PadRight(game[^1])))!, game);
             await ChooseAsync(id, At(game, "start.exe"));
         }
-        ForgetIdentities(changed);
-        async Task AssertAsync(Occupant? one, Occupant? other) =>
+        Mount(changed, again: true);
+        async Task AssertAsync(Occupant? one, Occupant? other)
+        {
+            await ReportAsync("现在");
             Assert.Equal((one, other), (await Use<SourceService>().RunAsync(s => s.FindOccupantAsync(1)), await Use<SourceService>().RunAsync(s => s.FindOccupantAsync(2))));
+        }
         await AssertAsync(null, null);
 
         Swap(first, second);
@@ -241,72 +261,130 @@ public sealed class UnnoticedRenameTests() : RenameFixture(patience: IsMac ? 3 :
         File.Copy(second, first, overwrite: true);
         await AssertAsync(null, null);
 
-        // 从另一部移过来的，说一声。确实要用它，重新选一次就行。同一个引擎的启动程序常常一模一样，认不准的不拦
+        // 从另一部移过来的，说一声。确实要用它，重新选一次就行。标识证明不了的，不说一定是那一部的
         File.Move(second, first, overwrite: true);
-        await AssertAsync(changed == "" ? new("游戏 B", IsEntryOnly: true) : null, null);
+        await AssertAsync(new("游戏 B", IsEntryOnly: true, IsUnsure: changed != "" || !FileIdentity.IsProof(FileIdentity.Read(Folder))), null);
         await ChooseAsync(1, first);
         await AssertAsync(null, null);
     }
 
-    /// <summary>几部的启动程序一样大，修改时间也一样，内容不同。大小和时间说明不了什么，标识说得清的要听它的。</summary>
-    /// <param name="changed">标识后来怎么变了，变了的说不清，照常打开。</param>
+    public static IEnumerable<object[]> EntryKinds() => from identities in Mounts.Append("fixed") from isSameContent in new[] { false, true } select new object[] { identities, isSameContent };
+
+    /// <summary>几部的启动程序一样大，修改时间也一样。先听标识的，标识说不清的看内容。两样都分不出来的，打开哪一个都一样。</summary>
+    /// <param name="identities">fixed 是各有各的编号，创建时间却都一样，跟着文件走。别的见 <see cref="RenameFixture.Mount"/>。</param>
     [Theory]
-    [InlineData("")]
-    [InlineData("number")]
-    [InlineData("none")]
-    public async Task EntriesOfTheSameSizeAndTime_AreToldApartByTheirIdentities(string changed)
+    [MemberData(nameof(EntryKinds))]
+    public async Task EntriesOfTheSameSizeAndTime_AreToldApart(string identities, bool isSameContent)
     {
+        var isProven = identities == "fixed" || identities == "" && FileIdentity.IsProof(FileIdentity.Read(Folder)); // FAT32 和 exFAT 的标识跟着位置走，证明不了什么
+        var isTold = isProven || !isSameContent;
         var time = DateTime.UtcNow.AddDays(-1);
         string[] games = ["游戏 A", "游戏 B", "游戏 C"];
         var entries = games.Select(game => At(game, "start.exe")).ToArray();
+        var numbers = new Dictionary<string, int>();
+        var count = 0;
+        if (identities != "fixed") Mount(identities);
+        else _storage.Alter = (path, found) => numbers.TryGetValue(path, out var number) ? found with { Identity = $"linux:1:{number:x}:5f000000:1" } : found;
         void Install(int game, string content)
         {
             File.Delete(entries[game]);
             File.SetLastWriteTimeUtc(Write(entries[game], content), time);
+            numbers[entries[game]] = ++count;
+        }
+        void MoveEntries(params (string From, string To)[] steps)
+        {
+            foreach (var (from, to) in steps)
+            {
+                File.Move(from, to, overwrite: true);
+                numbers.Remove(from, out var number);
+                numbers[to] = number;
+            }
+        }
+        void CopyEntry(int from, int to)
+        {
+            File.Delete(entries[to]);
+            File.Copy(entries[from], entries[to]);
+            File.SetLastWriteTimeUtc(entries[to], time);
+            numbers[entries[to]] = ++count;
         }
         for (var i = 0; i < games.Length; i++)
         {
             Write(At(games[i], "game.data"), new string('x', 100 * (i + 1)));
-            Install(i, $"启动程序 {i}");
+            Install(i, $"启动程序 {(isSameContent ? 0 : i)}");
             await ImportAsync(At(games[i]), games[i]);
             await ChooseAsync(i + 1, entries[i]);
         }
-        ForgetIdentities(changed);
-        async Task AssertAsync(params string?[] owners)
+        if (identities != "fixed") Mount(identities, again: true);
+        async Task AssertAsync(string when, params string?[] owners)
         {
+            await ReportAsync(when);
             for (var i = 0; i < owners.Length; i++)
-            {
-                var owner = changed == "" && owners[i] is { } title ? new Occupant(title, IsEntryOnly: true) : null;
-                Assert.Equal(owner == null ? (entries[i], null) : (null, owner.Describe()), await CheckEntryAsync(i + 1));
-            }
+                Assert.Equal(owners[i] is { } title ? (null, new Occupant(title, IsEntryOnly: true, IsUnsure: !isProven && when == "移过来之后").Describe()) : (entries[i], null), await CheckEntryAsync(i + 1));
         }
-        await AssertAsync(null, null, null);
+        string? Told(string title) => isTold ? title : null;
+        await AssertAsync("登记之后", null, null, null);
 
-        Swap(entries[0], entries[1]);
-        await AssertAsync("游戏 B", "游戏 A", null);
-        Swap(entries[0], entries[1]); // 换回来
-        await AssertAsync(null, null, null);
+        (string, string)[] swap = [(entries[0], At("临时")), (entries[1], entries[0]), (At("临时"), entries[1])];
+        MoveEntries(swap);
+        await AssertAsync("互换之后", Told("游戏 B"), Told("游戏 A"), null);
+        MoveEntries(swap);
+        await AssertAsync("换回来之后", null, null, null);
 
-        Move((entries[0], At("临时")), (entries[1], entries[0]), (entries[2], entries[1]), (At("临时"), entries[2])); // 三部轮换
-        await AssertAsync("游戏 B", "游戏 C", "游戏 A");
-        Move((entries[2], At("临时")), (entries[1], entries[2]), (entries[0], entries[1]), (At("临时"), entries[0]));
-        await AssertAsync(null, null, null);
+        MoveEntries((entries[0], At("临时")), (entries[1], entries[0]), (entries[2], entries[1]), (At("临时"), entries[2]));
+        await AssertAsync("三部轮换之后", Told("游戏 B"), Told("游戏 C"), Told("游戏 A"));
+        MoveEntries((entries[2], At("临时")), (entries[1], entries[2]), (entries[0], entries[1]), (At("临时"), entries[0]));
+        await AssertAsync("轮换回来之后", null, null, null);
 
         // 用户自己拷了另一部的过来，或者换上了新版
-        File.Delete(entries[0]);
-        File.Copy(entries[1], entries[0]);
-        File.SetLastWriteTimeUtc(entries[0], time);
-        await AssertAsync(null, null, null);
+        CopyEntry(1, 0);
+        await AssertAsync("拷过来一份之后", null, null, null);
         Install(0, "新版程序 0");
-        await AssertAsync(null, null, null);
+        await AssertAsync("换上新版之后", null, null, null);
         Install(1, "新版程序 1");
-        await AssertAsync(null, null, null);
+        await AssertAsync("都换上新版之后", null, null, null);
 
-        // 移过来之后，又给那一部拷了一份回去
-        File.Move(entries[2], entries[0], overwrite: true);
-        File.Copy(entries[0], entries[2]);
-        File.SetLastWriteTimeUtc(entries[2], time);
-        await AssertAsync(null, null, null);
+        // 从另一部移过来的，那里没有了。之后又给它拷了一份回去的，就是用户自己要用
+        MoveEntries((entries[2], entries[0]));
+        await AssertAsync("移过来之后", Told("游戏 C"), null);
+        CopyEntry(0, 2);
+        await AssertAsync("又拷了一份回去之后", null, null, null);
+    }
+
+    /// <summary>点打开的时候入口不在，核对到一半才出现，却是另一部的。不管是在哪一步，都不能打开它。</summary>
+    [Fact]
+    public async Task EntryThatAppearsDuringTheCheck_IsCheckedToo()
+    {
+        var (mine, its, away) = (At("游戏 A", "start.exe"), At("游戏 B", "start.exe"), At("挪开的.exe"));
+        foreach (var (id, entry) in new[] { (1, mine), (2, its) })
+        {
+            Write(At(Path.GetDirectoryName(entry)!, "game.data"), new string('x', 100 * id));
+            await ImportAsync(Path.GetDirectoryName(Write(entry, new string('x', 10 * id)))!, id == 1 ? "游戏 A" : "游戏 B");
+            await ChooseAsync(id, entry);
+        }
+        for (var step = 1; ; step++)
+        {
+            File.Move(mine, away);
+            var visits = 0;
+            _storage.Failing = at =>
+            {
+                if (at == mine && ++visits == step) File.Move(its, mine);
+                return null;
+            };
+            var (path, problem) = await CheckEntryAsync(1);
+            _storage.Failing = null;
+            Assert.Null(path);
+            if (visits < step) // 核对完了都没有出现
+            {
+                Assert.StartsWith("找不到入口文件", problem);
+                Assert.True(step > 2);
+                return;
+            }
+            var isProven = FileIdentity.IsProof(FileIdentity.Read(Folder));
+            Assert.Equal((null, new Occupant("游戏 B", IsEntryOnly: true, IsUnsure: !isProven).Describe()), await CheckEntryAsync(1)); // 再点一次，说得出是谁的
+            File.Move(mine, its);
+            File.Move(away, mine);
+            Assert.Equal((mine, null), await CheckEntryAsync(1)); // 放回来就能打开了
+        }
     }
 
     [Fact]
@@ -390,7 +468,7 @@ public sealed class UnnoticedRenameTests() : RenameFixture(patience: IsMac ? 3 :
         await ChooseAsync(1, Write(At("F", "另一个.exe"), "另一个")); // 在另一个窗口里换过入口
         Assert.Null((await CheckAsync()).Path);
         Assert.Equal((At("F", "另一个.exe"), null), await CheckAsync());
-        await Use<NineKgTools.Core.DbContexts.MediaDbContext>().RunAsync(async db =>
+        await Use<MediaDbContext>().RunAsync(async db =>
         {
             db.MediaSources.Remove((await db.MediaSources.FindAsync(1))!);
             return await db.SaveChangesAsync();

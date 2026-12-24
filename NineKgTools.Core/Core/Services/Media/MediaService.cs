@@ -301,7 +301,7 @@ public partial class MediaService
     /// <summary>文件夹里的入口文件，不在了时 File 为空。单个文件的来源就是它自己，不另外记。</summary>
     private sealed record EntryFile(FileMark? File);
 
-    private EntryFile? ReadEntry(MediaSource source, string? path) => source.IsFolder && path is { Length: > 0 } ? new(FileMark.Read(path, _storage.Inspect)) : null;
+    private EntryFile? ReadEntry(MediaSource source, string? path) => source.IsFolder && path is { Length: > 0 } ? new(FileMark.Read(path, _storage.Inspect)?.TakePrint(path)) : null;
 
     /// <param name="File">现在看到的来源。</param>
     /// <param name="Entry">现在看到的入口文件。</param>

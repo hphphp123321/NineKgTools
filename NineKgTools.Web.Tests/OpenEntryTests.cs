@@ -50,13 +50,10 @@ public sealed class OpenEntryTests : WebTest
 
     private Task<MediaDbContext> DbAsync() => Services.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync();
 
-    /// <summary>两个文件夹互换了名字，后台把记录也对了过来。不管等在哪一步，都不能打开原来那个位置上的，那里现在是另一部的程序。</summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task WorkMovedWhileItIsBeingOpened_IsNotOpenedAtItsOldPlace(bool onTheWorkPage)
+    /// <summary>两部都选好了启动程序的游戏。</summary>
+    /// <returns>前一部的来源和作品编号。</returns>
+    private async Task<(int Source, int Media)> AddGamesAsync(string mine, string other)
     {
-        var (root, mine, other) = (Folder("库"), Folder("库", "月下旅馆"), Folder("库", "星海旅人"));
         await using (var db = await DbAsync())
         {
             var works = await db.Medias.OrderBy(m => m.Id).Take(2).ToListAsync();
@@ -64,23 +61,82 @@ public sealed class OpenEntryTests : WebTest
             {
                 var entry = Path.Combine(folder, "game.exe");
                 await File.WriteAllTextAsync(entry, folder);
-                work.Source = new() { FullPath = folder, IsFolder = true, Identified = true, InDatabase = true, PossibleTopCategory = TopCategory.Game, FileKey = await _storage.SeeAsync(folder, default), EntryFilePath = entry };
+                work.Source = new()
+                {
+                    FullPath = folder, IsFolder = true, Identified = true, InDatabase = true, PossibleTopCategory = TopCategory.Game, FileKey = await _storage.SeeAsync(folder, default),
+                    EntryFilePath = entry, EntryFileKey = FileMark.Read(entry, _storage.Inspect)!.TakePrint(entry).ToString()
+                };
             }
             await db.SaveChangesAsync();
         }
-        (int Source, int Media) id;
         await using (var db = await DbAsync())
-            id = await db.MediaSources.Where(s => s.FullPath == mine).Select(s => new ValueTuple<int, int>(s.Id, s.MediaBase!.Id)).SingleAsync();
+            return await db.MediaSources.Where(s => s.FullPath == mine).Select(s => new ValueTuple<int, int>(s.Id, s.MediaBase!.Id)).SingleAsync();
+    }
+
+    private static IElement? FindOpenButton(IRenderedComponent<IComponent> page) => page.FindAll("button").SingleOrDefault(b => b.TextContent.Trim() is "启动游戏" or "启动" or "打开文件");
+
+    private async Task<IRenderedComponent<IComponent>> ShowAsync((int Source, int Media) id, bool onTheWorkPage, string place)
+    {
+        IRenderedComponent<IComponent> page = onTheWorkPage ? Render<MediaPage>(p => p.Add(x => x.Id, id.Media)) : Render<SourceDetailPage>(p => p.Add(x => x.Id, id.Source));
+        page.WaitForAssertion(() => Assert.False(FindOpenButton(page)?.HasAttribute("disabled") ?? true));
+        page.WaitForAssertion(() => Assert.Contains(place, page.Markup));
+        await Task.Delay(300); // 页面上别的读取先做完
+        return page;
+    }
+
+    /// <summary>点的时候入口不在，核对到一半才出现，却是另一部的。不管是在哪一步，都不能启动它，再点一次说得出是谁的。放回来之后照常启动。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EntryThatAppearsWhileItIsBeingOpened_IsNotStartedForTheOtherWork(bool onTheWorkPage)
+    {
+        var (mine, other) = (Folder("库", "月下旅馆"), Folder("库", "星海旅人"));
+        var page = await ShowAsync(await AddGamesAsync(mine, other), onTheWorkPage, mine);
+        var (entry, its, away) = (Path.Combine(mine, "game.exe"), Path.Combine(other, "game.exe"), Path.Combine(Folder("挪开的"), "game.exe"));
+        async Task<string?> OpenAsync()
+        {
+            Toasts.Clear();
+            _launcher.Opened.Clear();
+            await page.InvokeAsync(() => FindOpenButton(page)!.Click());
+            page.WaitForAssertion(() => Assert.True(_launcher.Opened.Count > 0 || Toasts.ShownSnackbars.Any()));
+            return _launcher.Opened.Count > 0 ? null : Toasts.ShownSnackbars.First().Message;
+        }
+        for (var step = 1; ; step++)
+        {
+            File.Move(entry, away);
+            var visits = 0;
+            _storage.Touching = path => { if (path == entry && Interlocked.Increment(ref visits) == step) File.Move(its, entry); };
+            var message = await OpenAsync();
+            _storage.Touching = null;
+            Assert.StartsWith("没有打开：", message);
+            Assert.Empty(_launcher.Opened);
+            if (message!.Contains("找不到入口文件")) // 核对完了都没有出现
+            {
+                Assert.True(step > 2);
+                return;
+            }
+            Assert.StartsWith("没有打开：入口文件现在是“", await OpenAsync());
+            File.Move(entry, its);
+            File.Move(away, entry);
+            Assert.Null(await OpenAsync());
+            Assert.Equal([entry], _launcher.Opened);
+        }
+    }
+
+    /// <summary>两个文件夹互换了名字，后台把记录也对了过来。不管等在哪一步，都不能打开原来那个位置上的，那里现在是另一部的程序。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkMovedWhileItIsBeingOpened_IsNotOpenedAtItsOldPlace(bool onTheWorkPage)
+    {
+        var (root, mine, other) = (Folder("库"), Folder("库", "月下旅馆"), Folder("库", "星海旅人"));
+        var id = await AddGamesAsync(mine, other);
 
         // 第一次访问入口时停下，改完再继续。下一轮在第二次访问时停，直到打开了都没有再停下
         for (var stop = 1; ; stop++)
         {
             var place = stop % 2 == 1 ? mine : other;
-            IRenderedComponent<IComponent> page = onTheWorkPage ? Render<MediaPage>(p => p.Add(x => x.Id, id.Media)) : Render<SourceDetailPage>(p => p.Add(x => x.Id, id.Source));
-            IElement? Button() => page.FindAll("button").SingleOrDefault(b => b.TextContent.Trim() is "启动游戏" or "启动" or "打开文件");
-            page.WaitForAssertion(() => Assert.False(Button()?.HasAttribute("disabled") ?? true));
-            page.WaitForAssertion(() => Assert.Contains(place, page.Markup));
-            await Task.Delay(300); // 页面上别的读取先做完
+            var page = await ShowAsync(id, onTheWorkPage, place);
             var (visits, reached, proceed) = (0, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new ManualResetEventSlim());
             _storage.Touching = path =>
             {
@@ -89,7 +145,7 @@ public sealed class OpenEntryTests : WebTest
                 proceed.Wait();
             };
             Toasts.Clear();
-            await page.InvokeAsync(() => Button()!.Click());
+            await page.InvokeAsync(() => FindOpenButton(page)!.Click());
             await Task.WhenAny(reached.Task, Task.Run(() => SpinWait.SpinUntil(() => _launcher.Opened.Count > 0, TimeSpan.FromSeconds(20))));
             if (_launcher.Opened.Count > 0)
             {

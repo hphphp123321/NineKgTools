@@ -375,29 +375,38 @@ public class SourceService
         if (before != (source.FullPath, source.EntryFilePath)) return (null, moved);
 
         var entry = source.EntryFilePath is { Length: > 0 } path ? path : null;
-        var (answered, first) = await LookAsync();
-        var occupant = answered ? await _owners.FindOccupantAsync(source, ct) : null;
-        var (_, last) = answered ? await LookAsync() : default;
+        var recorded = FileMark.Parse(source.EntryFileKey);
+        var (_, last) = await LookAsync();
+        var (occupant, isReplaced) = (default(Occupant), false);
+        // 核对的时候又变过的，对着现在的再核对一遍。例如入口是刚刚才出现的，核对的时候还没有它。有的文件系统每次给的编号都不一样，最多看三遍
+        for (var (i, isSettled) = (0, false); last != null && !isSettled && i < 3; i++)
+        {
+            var first = last;
+            occupant = await _owners.FindOccupantAsync(source, ct);
+            (_, last) = await LookAsync();
+            isReplaced = last != null && first.IsReplacedBy(last);
+            isSettled = last == first;
+        }
         // 上面等磁盘可能等了很久。后台把记录对到了别的位置、在别的窗口里改选过入口的，刚才核对的就不算了
         if (await ReadCurrentAsync(shown, ct) is not { } now || now with { Title = source.Title } != source) return (null, moved);
         // 先说这里是谁的文件。换成了另一部作品的，原来的入口多半也找不到，这时请用户重新选择，会把那一部的程序记成这一部的
         if (occupant != null) return (null, occupant.Describe());
         if (last == null) return (null, StorageProbe.NoAnswer);
         if (entry != null && last.Entry?.Stamp == null) return (null, "找不到入口文件，它可能改过名字或者移走了，请重新选择");
-        return first!.IsReplacedBy(last) ? (null, "核对的时候文件又变过，请再打开一次") : (entry, null);
+        return isReplaced ? (null, "核对的时候文件又变过，请再打开一次") : (entry, null);
 
         // 休眠的硬盘转起来要十秒左右，多等一会儿
         Task<(bool Answered, Opening? Value)> LookAsync() => _storage.ReadAsync(entry ?? source.FullPath,
-            () => new Opening(_storage.Identify(source.FullPath), entry == null ? null : FileMark.Read(entry, _storage.Inspect)), ct, patient: true);
+            () => new Opening(_storage.Identify(source.FullPath), entry == null ? null : FileMark.Read(entry, _storage.Inspect, recorded)), ct, patient: true);
     }
 
     /// <summary>要打开的来源和入口现在是哪一个。</summary>
     /// <param name="Entry">不在了时为空。</param>
     private sealed record Opening(string? Place, FileMark? Entry)
     {
-        /// <summary>等磁盘的时候换过了。有的文件系统每次给的编号都可能不一样，标识说不清时只看大小和修改时间。</summary>
-        public bool IsReplacedBy(Opening now) => FileIdentity.IsCopy(Place, now.Place) ||
-            Entry != null && (now.Entry?.HasSameStamp(Entry) != true || FileIdentity.IsCopy(Entry.Identity, now.Entry.Identity));
+        /// <summary>等磁盘的时候换过了，或者原来没有、刚刚才出现。有的文件系统每次给的编号都可能不一样，标识说不清时只看内容。</summary>
+        public bool IsReplacedBy(Opening now) => FileIdentity.IsCopy(Place, now.Place) || Entry == null != (now.Entry == null) ||
+            Entry != null && (!Entry.HasSameContent(now.Entry) || FileIdentity.IsCopy(Entry.Identity, now.Entry!.Identity));
     }
 
     /// <summary>作品登记的位置上，现在是不是另一部作品的文件，见 <see cref="FileOwners"/>。</summary>
@@ -556,7 +565,7 @@ public class SourceService
     public async Task SetEntryFileAsync(MediaSource snapshot, string path)
     {
         // 存储没有答复时照样保存用户的选择，只是以后认不出这个文件换过没有。来源就是这个文件时，来源上已经记着
-        var entryKey = SourceDiscovery.PathComparer.Equals(path, snapshot.FullPath) ? null : (await _storage.ReadAsync(path, () => FileMark.Read(path, _storage.Inspect))).Value?.ToString();
+        var entryKey = SourceDiscovery.PathComparer.Equals(path, snapshot.FullPath) ? null : (await _storage.ReadAsync(path, () => FileMark.Read(path, _storage.Inspect)?.TakePrint(path))).Value?.ToString();
         var changed = await _dbContext.MediaSources
             .Where(s => s.Id == snapshot.Id && s.FullPath == snapshot.FullPath && s.EntryFilePath == snapshot.EntryFilePath)
             .ExecuteUpdateAsync(set => set.SetProperty(s => s.EntryFilePath, path)

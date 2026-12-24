@@ -113,26 +113,38 @@ public abstract class RenameFixture(double patience) : LibraryFixture, IDisposab
     /// Windows 上会变的只有 FAT 和 exFAT，不变的就是 NTFS。
     /// </summary>
     /// <param name="changed">
-    /// 重新挂载之后标识里什么会变。为空时不变，none 是从来没有标识。另外两种是 Windows 上的 FAT 和 exFAT，别的系统上也照样模拟：
+    /// 重新挂载之后标识里什么会变。为空时不变，none 是从来没有标识。另外三种是 Windows 上的 FAT 和 exFAT，别的系统上也照样模拟：
     /// reused name 是在一个文件夹里互换，编号跟着文件走，创建时间却成了那个名字原来的。reused place 是在两个文件夹之间互换，编号也成了那个位置原来的，标识看上去一点没有变。
+    /// renumbered folders 是文件夹改了名，新名字占的目录项不一样多，挪了地方，编号就变了，创建时间不变，里面的文件也不变。
     /// </param>
     private protected void Mount(string changed, bool again = false) => _storage.Alter = (path, found) =>
     {
         if (found.Identity is not { } identity || changed == "none") return found with { Identity = null };
-        var (parts, fat) = (identity.Split(':', 4), changed.StartsWith("reused"));
+        var (parts, fat) = (identity.Split(':', 4), changed.StartsWith("reused") || changed == "renumbered folders");
         if (fat || changed.Length > 0 && OperatingSystem.IsWindows())
         {
             // 每个文件编一个号，里面没有用过几次的那一段。Windows 上互换名字时创建时间真的会换过来，只模拟别的变了的，要记着文件原来的
             var time = OperatingSystem.IsWindows() ? parts[3] : DateTime.UnixEpoch.AddSeconds(Convert.ToInt64(parts[3].Split(':')[0], 16)).AddTicks(Convert.ToInt64(parts[3].Split(':')[1], 16) / 100).ToFileTimeUtc().ToString("x");
-            var file = _seen.GetOrAdd(OperatingSystem.IsWindows() ? parts[2] : identity, _ => (Interlocked.Increment(ref _count), time));
-            var name = fat ? _seen.GetOrAdd(path, file) : file;
-            parts = ["win", "1", (changed == "reused place" ? name : file).Index.ToString("x"), name.Created];
+            // 真的在 FAT 上跑时，编号会给别的文件用，要连创建时间一起看
+            var file = _seen.GetOrAdd(OperatingSystem.IsWindows() && FileIdentity.IsProof(identity) ? parts[2] : identity, _ => (Interlocked.Increment(ref _count), time));
+            var place = changed switch
+            {
+                "reused place" => path, // 一个位置一个编号，同时在的不会有一样的
+                "renumbered folders" when Directory.Exists(path) => $"{path}|{file.Index}",
+                _ => null
+            };
+            var index = place == null ? file.Index : _seen.GetOrAdd("编号 " + place, _ => (Interlocked.Increment(ref _count), "")).Index;
+            var created = changed.StartsWith("reused") ? _seen.GetOrAdd(path, file).Created : file.Created;
+            parts = ["win", "1", index.ToString("x"), created];
         }
         if (again && changed == "number") parts[2] = "f" + parts[2];
         return found with { Identity = Shift(string.Join(':', parts), TimeSpan.FromHours(again && changed == "creation time" ? -2 : -1)) };
     };
 
     private int _count;
+
+    /// <summary><see cref="Mount"/> 的各种情况。macOS 上编号变了的当作拷出来的另一份，访达拷出来的会保留创建时间，所以没有 number。</summary>
+    public static IEnumerable<string> Mounts { get; } = new[] { "", "none", "creation time", "number", "reused name", "reused place" }.Where(changed => changed != "number" || !IsMac);
 
     /// <summary>删掉整个文件夹。Directory.Delete 在 FAT32 上删中文名字的文件夹时，不是中文的 Windows 会报编码错误，所以一个个删。</summary>
     private protected static void DeleteFolder(string path)

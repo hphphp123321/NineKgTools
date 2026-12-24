@@ -13,10 +13,13 @@ namespace NineKgTools.Core.Services.Source;
 /// <param name="Title">那一部的名字。</param>
 /// <param name="IsEntryOnly">文件夹还是自己的，只有入口换成了那一部的。</param>
 /// <param name="Place">这里的不知道是谁的，但是登记的那些现在在这个位置上，那里登记着的是那一部。</param>
-public sealed record Occupant(string Title, bool IsEntryOnly = false, string? Place = null)
+/// <param name="IsUnsure">入口的内容和那一部的一样，那边的却没有了。没有标识可以证明，挪过来的和先拷过来、再把那边的删掉的分不清，只说看到了什么。</param>
+public sealed record Occupant(string Title, bool IsEntryOnly = false, string? Place = null, bool IsUnsure = false)
 {
     /// <summary>给用户看的说明，前面接上什么没有做成。</summary>
-    public string Describe() => IsEntryOnly
+    public string Describe() => IsUnsure
+        ? $"入口文件和“{Title}”登记的入口一模一样，那边的却不见了，可能是从那里拿过来的。请核对一下，确实要用这个文件的话，重新选择一次入口"
+        : IsEntryOnly
         ? $"入口文件现在是“{Title}”的，可能是存储断开或者程序没有运行的时候换过。请核对之后把它们换回来。确实要用这个文件的话，重新选择一次入口"
         : Place != null
         ? $"登记的文件现在在“{Place}”，可能是存储断开或者程序没有运行的时候和“{Title}”换过名字。请核对之后把名字改回来。“{Title}”已经不在了的话，把它从库中移除，再重新扫描"
@@ -110,7 +113,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     /// <summary>打开这部作品，会不会打开另一部的文件。</summary>
     /// <returns>不会，或者说不清时为空。</returns>
     public async Task<Occupant?> FindOccupantAsync(Known source, CancellationToken ct) =>
-        await FindAsync(source, source.FullPath, ct) is { } found ? new(found.Owner.Name, found.IsEntryOnly, found.Place) : null;
+        await FindAsync(source, source.FullPath, ct) is { } found ? new(found.Owner.Name, found.IsEntryOnly, found.Place, found.IsUnsure) : null;
 
     /// <summary>
     /// 改了名的那一个现在在 <paramref name="place"/>，它是不是登记过的另一条来源，而不是原来的名字上登记着的。
@@ -121,7 +124,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     public async Task<string?> FindOwnerPathAsync(Known source, string place, CancellationToken ct) =>
         await FindAsync(source, place, ct) is { } found ? found.Place ?? found.Owner.FullPath : null;
 
-    private sealed record Finding(Known Owner, bool IsEntryOnly = false, string? Place = null);
+    private sealed record Finding(Known Owner, bool IsEntryOnly = false, string? Place = null, bool IsUnsure = false);
 
     /// <summary>要看来源自己、它的入口，还有上级文件夹。</summary>
     /// <param name="place">来源现在的位置。刚改了名的，和登记的不一样，这时不看入口。</param>
@@ -133,19 +136,21 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
             var path = oldPath == null && source.EntryFilePath is { Length: > 0 } entry ? entry : source.IsFolder ? null : place;
             var isItself = path != null && Paths.Equals(path, place);
             var recorded = isItself ? SeenFile.ReadFile(source.FileKey) : FileMark.Parse(source.EntryFileKey);
-            var file = path == null ? null : await ReadAsync(path, ct);
+            var file = path == null ? null : await ReadAsync(path, recorded, ct);
             // 就是登记的那个文件，旁边的换没换过都没有关系
             if (Compare(recorded, file) == Likeness.Same) return null;
 
             var (isPresent, isOwn, owner) = await FindOwnerAsync(new Place(place, source.IsFolder, [source.Id], source.FileKey) { OldPath = oldPath, Size = source.Size }, ct);
             if (owner != null) return new(owner);
-            var isUnchanged = file?.HasSameStamp(recorded) == true && !FileIdentity.IsCopy(recorded!.Identity, file.Identity); // 一样大的另一个，标识说得清的不算
-            if (file != null && !isUnchanged)
+            var isUnchanged = file?.HasSameContent(recorded) == true && !FileIdentity.IsCopy(recorded!.Identity, file.Identity); // 一样大的另一个，标识说得清的不算
+            if (file != null)
             {
                 // 选的入口可能是单独登记过的一首
-                if (!isItself) (_, _, owner) = await FindOwnerAsync(new Place(path!, IsFolder: false, [source.Id], SeenFile.Describe(recorded)) { IsEntry = true }, ct);
-                owner ??= await FindFileOwnerAsync(source.Id, isItself ? source.FullPath : path!, isItself ? Path.GetDirectoryName(source.FullPath)! : place, file, recorded, ct);
-                if (owner != null) return new(owner, IsEntryOnly: !isItself);
+                if (!isItself && !isUnchanged && (await FindOwnerAsync(new Place(path!, IsFolder: false, [source.Id], SeenFile.Describe(recorded)) { IsEntry = true }, ct)).Owner is { } song) return new(song, IsEntryOnly: true);
+                // 看上去没有变的，也可能是另一部一模一样的那一个，标识能证明时才算
+                if ((!isUnchanged || FileIdentity.IsProof(file.Identity)) &&
+                    await FindFileOwnerAsync(source.Id, isItself ? source.FullPath : path!, isItself ? Path.GetDirectoryName(source.FullPath)! : place, file, recorded, isUnchanged, ct) is { Other: { } other } claim)
+                    return new(other, IsEntryOnly: !isItself, IsUnsure: claim is { State: Home.Gone, Likeness: Likeness.Unclear });
             }
             if (isOwn || isUnchanged && isItself) return null;
 
@@ -319,45 +324,58 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     /// <summary>一个文件是哪一部作品里面的，或者是哪一部的入口。用同一个引擎做的游戏，启动程序常常一模一样，还会各自更新，所以只有两边换过了的才算。</summary>
     /// <param name="root">这个文件所在的作品，或者它旁边那些所在的文件夹。</param>
     /// <param name="recorded">应该在这里的是哪一个，没有记过时为空。</param>
-    private async Task<Known?> FindFileOwnerAsync(int source, string path, string root, FileMark file, FileMark? recorded, CancellationToken ct)
+    /// <param name="onlyProven">只看标识说明就是那一个的。</param>
+    private async Task<Claim?> FindFileOwnerAsync(int source, string path, string root, FileMark file, FileMark? recorded, bool onlyProven, CancellationToken ct)
     {
-        foreach (var claim in await FindClaimsAsync(source, file))
+        foreach (var claim in await FindClaimsAsync(source, file, onlyProven))
             if (claim.State == Home.Swapped || claim.Likeness == Likeness.Same && claim.State is not (Home.Kept or Home.Passed) && claim.Other.Title != null ||
-                claim is { State: Home.Replaced or Home.Passed, Likeness: not Likeness.Copy } && await IsRotatedAsync(claim)) return claim.Other;
+                claim is { State: Home.Replaced or Home.Passed, Likeness: not Likeness.Copy } && await IsRotatedAsync(claim) ||
+                claim is { State: Home.Gone, Likeness: Likeness.Unclear } && await IsMovedAsync(claim)) return claim;
         return null;
 
-        async Task<Claim[]> FindClaimsAsync(int except, FileMark file)
+        // 没有标识可以证明，但是内容就是那一部的入口，和应该在这里的不一样。那一部的文件夹还在，里面的入口却没有了，多半是从那里拿过来的
+        async Task<bool> IsMovedAsync(Claim claim) => file.Print != recorded?.Print && claim.Home == claim.Other.EntryFilePath && FileMark.Parse(claim.Other.EntryFileKey)?.Print == file.Print &&
+            (await storage.ReadAsync(claim.Home, () => SourcePresence.CanInspectParent(claim.Home), ct)).Value;
+
+        async Task<Claim[]> FindClaimsAsync(int except, FileMark file, bool onlyProven = false)
         {
             var others = FileIdentity.GetKey(file.Identity) is { } key ? await FindByIdentityAsync([except], key, ct) : [];
             if (SizeOf(file.Stamp) is { } size) others.AddRange(await FindAsync(s => s.Id != except && (s.IsFolder && s.FileKey!.Contains(size) || s.EntryFileKey!.Contains(size)), ct));
             var claims = others.DistinctBy(other => other.Id).SelectMany(other => ListClaims(other, file))
-                .Where(claim => recorded != null || claim.Likeness == Likeness.Same).ToArray(); // 没有记过应该是哪一个，看不出换没换
+                .Where(claim => recorded != null && !onlyProven || claim.Likeness == Likeness.Same).ToArray(); // 没有记过应该是哪一个的，看不出换没换
             // 用同一个启动程序的游戏可能有很多，一起看
             await Parallel.ForEachAsync(Enumerable.Range(0, claims.Length), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (i, token) =>
             {
                 FileMark? now = null;
-                var state = await LookAtHomeAsync(claims[i].Home, path, isFolder: false, () => (now = FileMark.Read(claims[i].Home, storage.Inspect)) == null ? Home.Unknown
-                    : claims[i].Likeness == Likeness.Same && !FileIdentity.IsSame(file.Identity, now.Identity) && now.HasSameStamp(file) ? JudgeByIdentity(now)
+                var state = await LookAtHomeAsync(claims[i].Home, path, isFolder: false, () => (now = ReadLike(claims[i].Home, file)) == null ? Home.Unknown
+                    : claims[i].Likeness == Likeness.Same && !FileIdentity.IsSame(file.Identity, now.Identity) && now.HasSameContent(file) ? JudgeByIdentity(now)
                     : now.IsSame(file) || IsItsOwn(claims[i], now) ? Home.Kept : now.IsSame(recorded) ? Home.Swapped : Home.Replaced, token);
                 claims[i] = claims[i] with { State = state, Now = now };
             });
             return claims;
         }
 
-        // 那一部的到了这里，它的位置上是另一个一样大、时间也一样的，只能听标识的：就是应该在这里的，或者是第三部的，也可能是用户移过来之后又拷了一份回去
-        Home JudgeByIdentity(FileMark now) => FileIdentity.IsSame(now.Identity, recorded?.Identity) ? Home.Swapped
-            : FileIdentity.IsCopy(file.Identity, now.Identity) ? Home.Passed : Home.Kept;
+        // 和要比的大小、时间都一样的，内容也要看一眼
+        FileMark? ReadLike(string home, FileMark file) => FileMark.Read(home, storage.Inspect) is not { } now ? null
+            : file.Print != null && now.HasSameStamp(file) || recorded?.Print != null && now.HasSameStamp(recorded) ? now.TakePrint(home) : now;
+
+        // 那一部的到了这里，它的位置上是另一个一模一样的，只能听标识的：就是应该在这里的，或者是第三部的，也可能是用户移过来之后又拷了一份回去
+        Home JudgeByIdentity(FileMark now) => FileIdentity.IsSame(now.Identity, recorded?.Identity) ? Home.Swapped : Home.Passed;
 
         // 和应该在这里的一样，但是那一部登记时就有，或者标识说明是另一份，是它自己的。两边都成了另一份的不算，是整个库搬到新硬盘之后又换过
         bool IsItsOwn(Claim claim, FileMark now) => now.IsSame(recorded) && !FileIdentity.IsSame(now.Identity, recorded?.Identity) &&
-            (SeenFile.HasFile(claim.Other.FileKey, recorded!) || claim.Likeness != Likeness.Copy && FileIdentity.IsCopy(recorded!.Identity, now.Identity));
+            (HadFile(claim.Other, recorded!) || claim.Likeness != Likeness.Copy && FileIdentity.IsCopy(recorded!.Identity, now.Identity));
 
         IEnumerable<Claim> ListClaims(Known other, FileMark file)
         {
             if (other.EntryFilePath is { Length: > 0 } entry && Compare(FileMark.Parse(other.EntryFileKey), file) is { } launcher) yield return new(other, entry, launcher);
             // 没有选过入口，或者登记的是它所在的整张专辑
-            else if (other.IsFolder && SeenFile.HasFile(other.FileKey, file)) yield return new(other, SourcePresence.Rebase(path, root, other.FullPath)!, Likeness.Unclear);
+            else if (other.IsFolder && HadFile(other, file)) yield return new(other, SourcePresence.Rebase(path, root, other.FullPath)!, Likeness.Unclear);
         }
+
+        // 那一部登记的时候，文件夹里就有这一个。里面的只记了大小和修改时间，入口也是这么大、内容却不同的，说的是它自己的入口
+        static bool HadFile(Known other, FileMark file) => SeenFile.HasFile(other.FileKey, file) &&
+            (FileMark.Parse(other.EntryFileKey) is not { } launcher || !launcher.HasSameStamp(file) || launcher.HasSameContent(file));
 
         // 几部一起轮换的，它的位置上放着的是第三部的。顺着一直找下去，最后找到了应该在这里的
         async Task<bool> IsRotatedAsync(Claim first)
@@ -549,7 +567,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     {
         if (recorded == null || now == null) return null;
         if (FileIdentity.IsSurelySame(recorded.Identity, now.Identity)) return Likeness.Same;
-        if (!now.HasSameStamp(recorded)) return null;
+        if (!now.HasSameContent(recorded)) return null;
         if (FileIdentity.IsSame(recorded.Identity, now.Identity)) return Likeness.Same;
         return FileIdentity.IsCopy(recorded.Identity, now.Identity) ? Likeness.Copy : Likeness.Unclear;
     }
@@ -565,8 +583,8 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         return FindAsync(s => !own.Contains(s.Id) && (s.FileKey!.Contains(part) || s.EntryFileKey!.Contains(part)), ct);
     }
 
-    private async Task<FileMark?> ReadAsync(string path, CancellationToken ct) =>
-        (await storage.ReadAsync(path, () => FileMark.Read(path, storage.Inspect), ct, patient: true)).Value;
+    private async Task<FileMark?> ReadAsync(string path, FileMark? recorded, CancellationToken ct) =>
+        (await storage.ReadAsync(path, () => FileMark.Read(path, storage.Inspect, recorded), ct, patient: true)).Value;
 
     // 记录里大小后面接着修改时间。修改时间的精度可能不一样，所以只按大小找，再逐个比较
     private static string? SizeOf(FileStamp? stamp) => stamp is { } file ? $"{file.Size:x}:" : null;
