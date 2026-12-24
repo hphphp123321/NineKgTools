@@ -1,5 +1,4 @@
 using System.IO.Pipes;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -15,7 +14,7 @@ namespace NineKgTools.Desktop.Services;
 /// 协议：JSON-Lines（每行一个 <see cref="IpcCommand"/>）
 /// 平台：
 /// - Windows → NamedPipe `NineKgTools.Desktop.IPC.{username}`
-/// - macOS / Linux → Unix Domain Socket（临时目录下的短名称）
+/// - macOS / Linux → Unix Domain Socket `/tmp/nkg-{用户名和数据目录编号的摘要}`
 /// </summary>
 public class IpcService : IDisposable
 {
@@ -57,19 +56,13 @@ public class IpcService : IDisposable
     }
 
     /// <summary>
-    /// 当前进程的 IPC 通道名（每用户独立）。
+    /// 当前进程的 IPC 通道名，由 <see cref="SingleInstance"/> 决定。
     /// </summary>
-    public static string PipeName => ChannelForUser(Environment.UserName);
+    public static string PipeName => Program.Instance.Channel;
 
-    internal static string ChannelForUser(string user)
-    {
-        if (OperatingSystem.IsWindows()) return $"NineKgTools.Desktop.IPC.{user}";
-
-        // macOS 的套接字路径最多 103 字节，临时目录和 CoreFxPipe_ 已占去大半。
-        // 限定为 20 个 ASCII 字节，避免长用户名或多字节字符挤掉剩余空间。
-        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(user));
-        return "nkg-" + Convert.ToHexString(digest.AsSpan(0, 8));
-    }
+    // .NET 默认把套接字放在 TMPDIR 下，不同会话的 TMPDIR 可能不同，后来的进程就找不到已有实例。
+    // 也不能放进数据目录，它可能在不支持套接字的 U 盘（exFAT）上。给出绝对路径时 .NET 会原样使用。
+    internal static string PipePath(string channel) => OperatingSystem.IsWindows() ? channel : "/tmp/" + channel;
 
     /// <summary>
     /// 启动后台 server——监听新连接，反序列化命令，调度到对应 handler。
@@ -102,7 +95,7 @@ public class IpcService : IDisposable
             try
             {
                 server = new NamedPipeServerStream(
-                    _pipeName,
+                    PipePath(_pipeName),
                     PipeDirection.In,
                     NamedPipeServerStream.MaxAllowedServerInstances,
                     PipeTransmissionMode.Byte,
@@ -231,7 +224,7 @@ public class IpcService : IDisposable
         timeout ??= TimeSpan.FromSeconds(2);
         try
         {
-            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out, ChannelOptions);
+            using var client = new NamedPipeClientStream(".", PipePath(pipeName), PipeDirection.Out, ChannelOptions);
             using var connectCts = new CancellationTokenSource(timeout.Value);
             await client.ConnectAsync(connectCts.Token);
 

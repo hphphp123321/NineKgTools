@@ -1434,12 +1434,40 @@ SourcesPage 是监视文件夹**唯一**编辑入口——Settings 不再有"媒
 
 **`IStorageItem.TryGetLocalPath()`** 是 Avalonia.Platform.Storage 命名空间的扩展方法——容易漏 using，导致编译报"未包含定义"。
 
-### 命令行 + IPC 单实例（IpcService）
+### 命令行 + IPC 单实例（SingleInstance / IpcService）
 
-**单实例**：Program.Main 用 `Mutex(initiallyOwned: true, name: "Local\\NineKgTools.Desktop.{user}")` 检查；Mutex 已存在 → 转发命令到现有进程后退出。
+**单实例**：`Program.Main` 在读写数据目录之前先取 `SingleInstance` 锁。取不到说明已有实例，转发命令后退出，不读配置，也不打开数据库。
+
+| 平台 | 锁 | IPC 通道 | 范围 |
+|---|---|---|---|
+| Windows | 命名互斥量 `Local\NineKgTools.Desktop.{username}` | 命名管道 `NineKgTools.Desktop.IPC.{username}` | 每个用户一个实例，不区分数据目录。互斥量只在同一个登录会话内有效 |
+| macOS / Linux | 用 `flock` 锁住数据目录本身 | 套接字 `/tmp/nkg-{摘要}` | 每个数据目录一个实例，不区分会话，也不管经哪条路径打开 |
+
+- **锁和通道取自同一个目录句柄**，范围才一致，否则命令会送错实例，或者没有进程接收。打开数据目录后，对这个句柄加锁，再从它读出设备号和 inode。通道名是用户名、设备号和 inode 的 SHA-256 前 16 位十六进制字符。经符号链接、bind mount，或在不区分大小写的卷上换一种写法打开，都是同一个目录。经 FUSE（如 `bindfs`）或网络另外挂载的同一个目录，设备号和 inode 都不同，认不出来。
+- **锁对所有系统用户有效，通道只给同一个用户**。换一个系统用户使用同一个数据目录时，命令送不到已有实例，等满 30 秒后退出。
+- **两份便携版**：macOS / Linux 上各用各的数据目录时可以同时运行。Windows 上仍会互相挡住，后启动的一份把命令交给先启动的那份，`--identify` 也会进先启动那份的媒体库。
+- **用硬链接复制的数据目录**（如 `cp -al`）是另一个目录，有自己的锁和通道。但里面的数据库还是同一个文件，而 SQLite 的 WAL 按路径各存一份，两份同时运行会损坏数据库，而且没有任何报错。`HardLinkedDatabase` 在 macOS / Linux 上检查这一点。Windows 上每个用户只能运行一份，不需要检查。
+  - 检查放在连接打开以后、执行第一条语句之前。这时 SQLite 能报告实际打开的是哪个文件，`file:` 形式、`..` 和符号链接都不用自己解释。它也只读过文件头，还没有加锁或碰 WAL，关闭后不留痕迹。
+  - 连同 `-wal`、`-shm`、`-journal` 一起检查。程序运行时或异常退出后复制，这些文件也会被链接。只把数据库换成独立的文件，两份仍会共用同一个 WAL。
+  - 主库挂在 EF 的连接回调上。还有其他硬链接就说明原因并退出，原来那份和副本都一样，删掉整个副本后即可启动，需要时用普通复制重新做一份。链接数暂时读不到，或者文件系统报告为 0 时重试几次，仍然核实不了也不启动。
+  - 主库只查第一次打开。运行期间数据目录被复制时，不能启动的是那份副本，正在运行的这份不受影响。
+  - 向量库可以重建，也可能在运行中才启用，所以在每次创建向量服务时检查。有问题或者打不开时记下原因，不使用向量功能，主程序照常运行。处理好以后重新启动即可恢复。
+  - 链接数只按路径读取，不能自己打开数据库文件：关闭它的任意一个句柄，都会释放 SQLite 在本进程里对它持有的锁。
+  - 用 ntfs-3g 挂载 NTFS 时，带 8.3 短名的文件会多算一个链接，名字较长的自定义数据库可能因此被拦下，普通复制一次就能解决。
+- **异常结束**：两种锁都由系统在进程结束时释放，不需要清理，也不在数据目录里留文件。
+- **无法确认独占时不启动**：目录打不开、读不到 inode 或文件系统不支持 `flock` 时，说明原因并退出，不碰配置、数据库、日志和 IPC 通道。
+
+**退出码**：命令已送达、没有带命令或 `--autostart` 时为 0。带了命令但没有送达时为 2。数据目录不可用、无法锁定或主库不能安全打开等启动失败为 1。
+
+**macOS / Linux 直接锁目录的原因**（按 .NET 10.0.16 核实）：
+- 命名互斥量 `Local\` 只在同一个会话（`getsid`）内可见。从另一个终端启动，或桌面环境给每次启动分配独立会话时，看不到已有实例。后来的进程会打开同一个数据库，还会删掉并重建已有实例的套接字，让它收不到命令。
+- 命名互斥量 `Global\` 跨会话有效，但 Linux 上它的文件放在 `$HOME/.dotnet/corefx/Runtime/SharedMemory` 下。两边的 `HOME` 不同就互相看不见，目录不可用时直接抛异常。
+- 锁文件可以有硬链接，用硬链接复制的数据目录会和原来的共用一把锁。用 `FileShare.None` 打开时，.NET 还会忽略占用以外的加锁错误，设置了 `DOTNET_SYSTEM_IO_DISABLEFILELOCKING` 时完全不加锁。
+- 直接对目录调用 `flock(LOCK_EX | LOCK_NB)` 没有这些问题。目录用 `O_CLOEXEC` 打开，子进程不会继承锁。被占用时 errno 是 `EAGAIN`（Linux 为 11，macOS 为 35），其他错误按启动失败处理，不能当成已有实例。
 
 **IPC 通道**：NamedPipe（跨平台 .NET 抽象，Win / Mac / Linux 都能用）：
-- Windows 使用 `NineKgTools.Desktop.IPC.{username}`。Unix 使用 `nkg-` 和用户名 SHA-256 的前 16 位十六进制字符，为套接字目录留出空间。两端均限制当前用户访问。
+- 各平台都只允许当前用户连接。
+- 套接字固定放在 `/tmp`。.NET 默认放在 `TMPDIR` 下，不同会话的 `TMPDIR` 可能不同。也不能放进数据目录，exFAT 一类的 U 盘不支持套接字，路径也可能超过 macOS 的 103 字节上限。
 - 协议：JSON-Lines，`IpcCommand { Cmd, Path }`
 - Server 在 UI 调度器、退出处理和主窗就绪后启动。后台 `Task` loop，`NamedPipeServerStream.WaitForConnectionAsync` → 读一行 → 反序列化 → 调 handler
 - 命令行转发通过 `NamedPipeClientStream` 等待启动中的实例，最长 30 秒。普通连通性检查默认等待 2 秒。
@@ -1447,6 +1475,12 @@ SourcesPage 是监视文件夹**唯一**编辑入口——Settings 不再有"媒
 **支持命令**：`--identify <path>` / `--show-main` / `--quit`。
 
 **启动时携带的命令** 走 `Program.Pending` 静态字段；`App.OnFrameworkInitializationCompleted` 在主窗 `Opened` 后消费，避免在 IpcService 还没起来时就调度。
+
+**单实例的验证范围**：
+- Linux x64：用真实应用验证了从另一个会话转发命令、8 个会话同时启动、强制结束后重新启动、两份数据目录同时运行、经符号链接和 bind mount 访问同一个数据目录，以及拒绝用硬链接复制的数据库。
+- macOS x64 和 arm64：自动化测试覆盖了从另一个会话转发命令、强制结束后释放锁，经符号链接和另一种大小写访问同一个数据目录，以及拒绝用硬链接复制的数据库。真实应用只在同一个会话内验证过。
+- Windows x64：自动化测试确认锁和通道的名称、范围不变。真实应用验证了启动、转发和退出，包括安装版和便携版。
+- 尚未验证：在 Linux 桌面环境里双击图标，以及真正不支持 `flock` 的文件系统。前者用 `setsid` 模拟，后者用 seccomp 让 `flock` 返回不支持来模拟。
 
 ### Windows Shell 右键集成（ShellIntegrationService）
 

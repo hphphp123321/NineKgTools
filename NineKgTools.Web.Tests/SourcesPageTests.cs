@@ -46,7 +46,8 @@ public sealed class SourcesPageTests : WebTest
         page.WaitForAssertion(() => Assert.Equal([folder], Settings.Current.Source.WatchFolders));
         page.WaitForAssertion(() => Assert.Contains(folder, File.ReadAllText(Settings.ConfigPath)));
         Assert.Single(Jobs.Submitted);
-        Assert.Contains("新作品", page.Markup);
+        // 配置写好以后页面才重新渲染
+        page.WaitForAssertion(() => Assert.Equal([folder], page.FindAll(".sources-folder-path").Select(p => p.TextContent.Trim())));
     }
 
     [Fact]
