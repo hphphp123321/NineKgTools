@@ -216,18 +216,16 @@ public partial class MediaService
         if (source.Revision?.MediaId == null)
         {
             var isManual = origin == ImportOrigin.Manual;
-            var before = await CheckFileAsync(source, source.EntryFilePath, acceptedFile, isManual, cancellationToken);
+            var before = await CheckFileAsync(source, source.EntryFilePath, acceptedFile, isManual, isFinal: false, cancellationToken);
             movedCandidate = await FindMovedCandidateAsync(media, isSeparate, before.File.Identity, acceptedFile != null, cancellationToken);
             // 确认是不是移动时可能等了很久，开始写之前从头再核对一遍，这期间换掉的不能用原来的资料入库
-            var now = await CheckFileAsync(source, movedCandidate == null ? source.EntryFilePath : movedCandidate.Entry, acceptedFile, isManual, cancellationToken);
+            var now = await CheckFileAsync(source, movedCandidate == null ? source.EntryFilePath : movedCandidate.Entry, acceptedFile, isManual, isFinal: true, cancellationToken);
             if (now.File != before.File || now.Entry != (movedCandidate == null ? before.Entry : movedCandidate.EntryFile))
                 throw new MediaConflictException("要入库的文件刚刚变化过，没有入库。请稍后再试。");
             entryKey = now.Entry?.File?.ToString();
-            // 入库之后改名、移动时靠它认出来。用刚刚核对过的那一份。没有记过的用刚才读到的内容，较早留下的候选两样都没有，看现在的
-            var seen = now.Seen ?? (source.Content is { } read ? SeenFile.Describe(now.File.Identity, read) : await _storage.SeeAsync(source.FullPath, cancellationToken));
-            fileKey = SeenFile.Follow(seen, now.File.Identity);
-            // 用户认定的是换上来的这一份，大小也按它的
-            if (acceptedFile != null && now.Seen == acceptedFile && (await _storage.DescribeAsync(source.FullPath, cancellationToken)).Value?.Content is { IsPartial: false } content) media.Size = content.Size;
+            // 入库之后改名、移动时靠它认出来。用刚刚核对过的那一份，没有记过的用识别时读到的内容。之后不能再读，这时换上来的没有核对过
+            fileKey = SeenFile.Follow(now.Seen ?? (source.Content is { } read ? SeenFile.Describe(now.File.Identity, read) : null), now.File.Identity);
+            if (now.Size is { } size) media.Size = size;
         }
         // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
         LibraryConflict? conflict = null;
@@ -305,34 +303,45 @@ public partial class MediaService
 
     private EntryFile? ReadEntry(MediaSource source, string? path) => source.IsFolder && path is { Length: > 0 } ? new(FileMark.Read(path, _storage.Inspect)) : null;
 
+    /// <param name="File">现在看到的来源。</param>
+    /// <param name="Entry">现在看到的入口文件。</param>
+    /// <param name="Seen">核对时用的是哪一份记录。较早留下的候选没有记过，是现在看到的。</param>
+    /// <param name="Size">用户认定的是换上来的那一份时，它一共多大。</param>
+    private sealed record CheckedFile(FoundFile File, EntryFile? Entry = null, string? Seen = null, long? Size = null);
+
     /// <summary>要入库的还是识别时的那个，或者用户核对过的那个。不是的话说明原因，不入库。</summary>
     /// <param name="isManual">资料是用户自己填的，来源上记着的是打开表单时看到的文件。</param>
-    /// <returns>现在看到的来源和入口文件，以及核对时用的是哪一份记录。</returns>
-    private async Task<(FoundFile File, EntryFile? Entry, string? Seen)> CheckFileAsync(MediaSource source, string? entry, string? acceptedFile, bool isManual, CancellationToken ct)
+    /// <param name="isFinal">核对完就要写入了，要写入的都在这一次里读好。</param>
+    private async Task<CheckedFile> CheckFileAsync(MediaSource source, string? entry, string? acceptedFile, bool isManual, bool isFinal, CancellationToken ct)
     {
-        var (file, change, entryFile, seen) = await ReadFileAsync<(FoundFile, string?, EntryFile?, string?)>(source, () =>
+        var (now, change) = await ReadFileAsync<(CheckedFile, string?)>(source, () =>
         {
-            var found = _storage.Inspect(source.FullPath);
-            if (found.State != PathState.Present || found.IsFolder != source.IsFolder) return (found, null, null, null);
+            var found = new FoundFile(PathState.Unknown, source.IsFolder, null);
             try
             {
+                // 先读内容再核对。反过来的话，核对之后换上来的没有人看过，它的大小却会记到用户认定的这一份上
+                var content = isFinal && (acceptedFile != null || source is { FileKey: null, Content: null }) ? _storage.DescribeWithIdentity(source.FullPath).Content! : null;
+                found = _storage.Inspect(source.FullPath);
+                if (found.State != PathState.Present || found.IsFolder != source.IsFolder) return (new(found), null);
                 // 用户核对过的，只认他看着的那一个。和最初的那个长得一样也不行，除非能证明就是它又放了回来
                 if (acceptedFile != null && (acceptedFile == source.FileKey || !SeenFile.IsProven(source.FileKey, found.Identity, source.FullPath, _storage.Inspect)))
-                    return (found, SeenFile.IsStill(acceptedFile, found.Identity, source.FullPath, _storage.Inspect) ? null
-                        : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。", ReadEntry(source, entry), acceptedFile);
-                return (found, SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect, isManual ? "填写" : "识别") is { } replacement
-                    ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。")
-                    : null, ReadEntry(source, entry), source.FileKey);
+                {
+                    if (content is { IsPartial: true }) throw new IOException("没能读全里面的内容");
+                    return (new(found, ReadEntry(source, entry), acceptedFile, content?.Size), SeenFile.IsStill(acceptedFile, found.Identity, source.FullPath, _storage.Inspect) &&
+                        (content == null || SeenFile.HasSameFiles(acceptedFile, content)) ? null : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。");
+                }
+                return (new(found, ReadEntry(source, entry), source.FileKey ?? SeenFile.Describe(found.Identity, content)), SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect, isManual ? "填写" : "识别") is { } replacement
+                    ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。") : null);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Log.Warning(ex, "没能核对要入库的内容: {Path}", source.FullPath);
-                return (found with { State = PathState.Unknown }, null, null, null);
+                return (new(found with { State = PathState.Unknown }), null);
             }
         }, ct, list: true);
-        EnsureFound(source, file);
-        if (change != null) await ReportReplacedAsync(source, file, change, ct);
-        return (file, entryFile, seen);
+        EnsureFound(source, now.File);
+        if (change != null) await ReportReplacedAsync(source, now.File, change, ct);
+        return now;
     }
 
     /// <summary>不入库，请用户核对。记下现在是哪个文件，他看到说明之后核对的就是它。这时又读不到了，等能读到再说。</summary>

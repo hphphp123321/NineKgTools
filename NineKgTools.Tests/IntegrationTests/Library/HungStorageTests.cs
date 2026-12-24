@@ -6,6 +6,7 @@ using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services;
@@ -546,6 +547,103 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         var saved = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
         Assert.True(SeenFile.HasSameContent(saved.Source!.FileKey, path)); // 记下的就是入库的这一个
         if (!kind.StartsWith("the first")) Assert.Equal(new FileInfo(folder ? Directory.GetFiles(path).Single() : path).Length, saved.Size);
+    }
+
+    [Theory]
+    [InlineData("before the size is read", true)] // 文件夹没有变，里面的歌换掉了
+    [InlineData("before the size is read", false)]
+    [InlineData("after the size is read", true)]
+    [InlineData("after the size is read", false)]
+    [InlineData("one track", true)] // 最大的那首还在
+    [InlineData("silent", true)] // 正要读的时候断开了
+    [InlineData("silent", false)]
+    [InlineData("partial", true)] // 只列出来一部分
+    [InlineData("after the last check", true)] // 这时已经核对完，照常入库，记下的仍然是 B
+    [InlineData("after the last check", false)]
+    public async Task AcceptedFileThatChangesInTheLastCheck_IsNotMixedWithTheNewOne(string what, bool folder)
+    {
+        // 用户核对过换上来的 B。写入之前还要最后核对一遍，记下 B 有多大，正好在这时又变了
+        var path = Path.Combine(Nas, folder ? "专辑" : "作品.mp3");
+        if (folder) Directory.CreateDirectory(path);
+        var count = 0;
+        void Put(int size, bool onlyTheSmallOne = false)
+        {
+            foreach (var (name, length) in folder ? new[] { ("01.mp3", size), ("02.mp3", size / 2) } : [("", size)])
+            {
+                if (onlyTheSmallOne && name == "01.mp3") continue;
+                var file = Path.Combine(path, name);
+                if (File.Exists(file)) File.Move(file, Path.Combine(Nas, $"移走的 {++count}.mp3"));
+                File.WriteAllText(file, new string('x', length));
+            }
+        }
+        Put(100);
+        var draft = await StageAsync(path, "作品", Page);
+        Put(200);
+        Assert.False(Assert.Single((await Batch.ApproveAsync([draft])).Items).Success);
+        var review = new DraftReview(draft, Use<FilesService>(), Use<MediaService>(), Use<SourceService>());
+        Task<bool> AcceptAsync() => review.ImportAsync(d => Use<FilesService>().RunAsync(s => s.CommitAsync(d))).WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.Delay(1100);
+        Task<MediaBase> SavedAsync() => Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+        if (what == "after the last check")
+        {
+            var (accepted, listings) = (await _storage.SeeAsync(path, default), 0);
+            _storage.AlterListing = source =>
+            {
+                if (++listings == 1) return source;
+                Put(300); // 核对过之后又去读的话，读到的是换上来的 C
+                return new MediaSource(path);
+            };
+            Assert.True(await AcceptAsync(), review.Error);
+            var imported = await SavedAsync();
+            Assert.Equal((accepted, folder ? 300 : 200), (imported.Source!.FileKey, imported.Size));
+            return;
+        }
+
+        // 每核对一遍，先看它有没有答复，再读
+        var (visits, changed) = (0, false);
+        _storage.Failing = at =>
+        {
+            if (at != path || ++visits != 4 || what is not ("before the size is read" or "one track")) return null;
+            changed = true;
+            Put(300, onlyTheSmallOne: what == "one track");
+            return null;
+        };
+        _storage.Alter = (_, found) =>
+        {
+            if (visits != 2 || what != "silent" || changed) return found;
+            changed = true;
+            _storage.Hang(Nas);
+            return found;
+        };
+        _storage.AlterListing = source =>
+        {
+            if (what == "partial") source.Content = source.Content! with { IsPartial = changed = true };
+            if (what == "after the size is read" && !changed)
+            {
+                changed = true;
+                Put(300);
+            }
+            return source;
+        };
+        Assert.False(await AcceptAsync());
+        Assert.True(changed);
+        Assert.StartsWith(what switch
+        {
+            "silent" => "这个作品所在的存储没有答复，没有入库。",
+            "partial" => "暂时读不到要入库的文件，没有入库。",
+            _ => "你核对之后，这个位置的内容又变了，没有入库。"
+        }, review.Error);
+        Assert.Empty(await PathsAsync());
+        Assert.Single((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts); // 候选还在
+
+        // 恢复之后、再核对过之后，大小和记录都是同一份的
+        (_storage.Failing, _storage.Alter, _storage.AlterListing) = (null, null, null);
+        _storage.Recover();
+        await Task.Delay(1100);
+        Assert.True(await AcceptAsync(), review.Error);
+        var saved = await SavedAsync();
+        Assert.Equal(await _storage.SeeAsync(path, default), saved.Source!.FileKey);
+        Assert.Equal((folder ? Directory.GetFiles(path) : [path]).Sum(file => new FileInfo(file).Length), saved.Size);
     }
 
     [Theory]

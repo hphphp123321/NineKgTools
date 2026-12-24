@@ -73,7 +73,8 @@ public class StorageProbe
     internal async Task<string?> SeeAsync(string path, CancellationToken ct) => (await ListAsync(path, () =>
         Inspect(path) is { State: PathState.Present } file ? SeenFile.Describe(file.Identity, DescribeWithIdentity(path).Content) : null, ct)).Value;
 
-    private MediaSource DescribeWithIdentity(string path)
+    /// <summary>按磁盘上现在的样子描述这个来源。在限时的读取里调用。</summary>
+    internal MediaSource DescribeWithIdentity(string path)
     {
         var source = Describe(path);
         if (source is { IsFolder: true, Content: { MainFiles: [var largest, ..] files } content })

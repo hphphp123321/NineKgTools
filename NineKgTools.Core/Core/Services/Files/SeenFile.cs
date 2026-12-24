@@ -80,6 +80,10 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         return !FileIdentity.IsAnother(before.Identity, identity, before.Files[0].Modified);
     }
 
+    /// <summary>里面代表作品的文件一个都没有变。</summary>
+    public static bool HasSameFiles(string? seen, SourceContent now) => Parse(seen) is { } before &&
+        before.Category == now.Category && before.Files.Length == now.MainFiles.Count && before.GetKept(now.MainFiles) == before.Files.Sum(file => file.Size);
+
     /// <summary>能证明就是看到的那一个，换掉之后又放了回来：标识一样，内容也没有变。文件系统不提供标识时证明不了。</summary>
     public static bool IsProven(string? seen, string? identity, string path, Func<string, FoundFile> inspect) =>
         Parse(seen) is { } before && before.HasLargest(path) && (before.Name.Length == 0 ? FileIdentity.IsSame(before.Identity, identity)
