@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace NineKgTools.Core.Services.Files;
 
 /// <summary>
@@ -5,22 +7,30 @@ namespace NineKgTools.Core.Services.Files;
 /// 所以用收到的通知之前，要再看一眼监听着的还是不是 <see cref="Place"/>。
 /// </summary>
 /// <param name="fault">断开时有结果。</param>
-internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSource<Exception> fault)
+internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSource<Exception> fault, StorageProbe storage)
 {
     private readonly TaskCompletionSource<WatchedFolder?> _begun = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private DateTime _modified; // 上次看的时候，第一层最近一次变化的时间
-    private int _notices, _counted; // 收到过几条通知，上次看的时候有几条
-    private bool _isDoubtful; // 上次看的时候有变化，通知还没有到
+    private readonly Lock _gate = new();
+    private readonly List<(string? Gone, string? Arrived)> _early = []; // 列完第一层之前收到的通知
+    private HashSet<string>? _known; // 第一层应该有哪些：开始监听时列出来的，再按收到的通知增减。还没有列完时为空
+    private HashSet<string> _doubtful = []; // 上次核对时，实际的和 _known 对不上的
+    private DateTime _settled, _modified; // 文件夹的修改时间：到这时为止的变化都清楚了，上次核对时看到的
+    private bool _isSure; // 同一个时间核对过两遍
+    private int _notices, _counted; // 收到过几条通知，变化都清楚了的那时有几条
+    private (long At, TimeSpan Took) _listing; // 上次核对是什么时候，列了多久
 
     public WatchRoot Root => root;
     public TaskCompletionSource<Exception> Fault => fault;
+
+    /// <summary>见 <see cref="StorageProbe.IsShared"/>。</summary>
+    public bool IsShared { get; init; }
     public bool IsOver => fault.Task.IsCompleted;
 
     /// <summary>监听着的是哪个文件夹。订阅之后就会收到通知，列完里面有什么才知道，在这之前为空。</summary>
     public WatchedFolder? Place => _begun.Task.IsCompleted ? _begun.Task.Result : null;
 
-    /// <summary>知道是哪个文件夹之前，已经收到过的删除和改名。</summary>
-    public List<(string Gone, string? Renamed)> Early { get; } = [];
+    /// <summary>知道是哪个文件夹之前，已经收到过的通知。</summary>
+    public List<(string? Gone, string? Arrived)> Early { get; } = [];
 
     /// <summary>等到知道是哪个文件夹。没能开始的为空。</summary>
     public Task<WatchedFolder?> WhenBegun => _begun.Task;
@@ -30,24 +40,69 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     /// <summary>没能开始，或者没有人要了。</summary>
     public void Abandon() => _begun.TrySetResult(null);
 
-    /// <summary>已经订阅了，从现在起的变化都应该有通知。</summary>
-    public void StartCounting() => _modified = Directory.GetLastWriteTimeUtc(folderPath);
+    /// <summary>已经订阅了，也列出了第一层有什么，从现在起的变化都应该有通知。</summary>
+    /// <param name="modified">列之前看到的修改时间。这是第一遍，过一会儿再核对一遍才算数。</param>
+    public void Expect(DateTime modified, IEnumerable<string> entries)
+    {
+        lock (_gate)
+        {
+            (_settled, _modified, _known) = (modified, modified, entries.ToHashSet(SourceDiscovery.PathComparer));
+            foreach (var (gone, arrived) in _early) Follow(gone, arrived);
+            _early.Clear();
+        }
+    }
 
     /// <summary>收到了一条通知。</summary>
-    public void Count() => Interlocked.Increment(ref _notices);
+    public void Note(string? gone, string? arrived)
+    {
+        lock (_gate)
+        {
+            _notices++;
+            if (_known == null) _early.Add((gone, arrived));
+            else Follow(gone, arrived);
+        }
+    }
+
+    private void Follow(string? gone, string? arrived)
+    {
+        if (gone != null) _known!.Remove(gone);
+        if (arrived != null) _known!.Add(arrived);
+    }
+
+    /// <summary>第一层有过变化，还没有核对过。文件特别多的、很慢的，列一遍就歇得久一点。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
+    public bool IsChanged() => (!_isSure || Directory.GetLastWriteTimeUtc(folderPath) != _settled) && Stopwatch.GetElapsedTime(_listing.At) >= _listing.Took * 20;
 
     /// <summary>
-    /// 第一层有过变化，系统却没有通知。一种是存储卸载之后马上又挂载上，看上去还是原来那个，监听其实已经失效了。
-    /// 另一种是网络盘，在 Linux 和 macOS 上，系统只通知这台电脑自己做的改动。
-    /// 每隔几秒看一次，连着两次都这样才算，通知可能正在路上。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。
+    /// 第一层有什么变了，系统却没有通知。一种是存储卸载之后马上又挂载上，看上去还是原来那个，监听其实已经失效了。
+    /// 另一种是网络盘，在 Linux 和 macOS 上，系统只通知这台电脑自己做的改动。两边可能同时在放，所以要一个个地比，不能因为收到了别的通知就算数。
+    /// 每隔几秒看一次，连着两次都对不上的才算，通知可能正在路上。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。
     /// </summary>
     public bool HasUnnoticedChange()
     {
-        var (modified, notices) = (Directory.GetLastWriteTimeUtc(folderPath), Volatile.Read(ref _notices));
-        var isUnnoticed = _isDoubtful && notices == _counted;
-        (_isDoubtful, _modified, _counted) = (modified != _modified && notices == _counted, modified, notices);
-        return isUnnoticed;
+        var notices = Volatile.Read(ref _notices);
+        var (modified, startedAt) = (Directory.GetLastWriteTimeUtc(folderPath), Stopwatch.GetTimestamp());
+        var differing = storage.List(folderPath).ToHashSet(SourceDiscovery.PathComparer);
+        _listing = (Stopwatch.GetTimestamp(), Stopwatch.GetElapsedTime(startedAt));
+        lock (_gate)
+        {
+            differing.SymmetricExceptWith(_known!);
+            var isUnnoticed = differing.Overlaps(_doubtful);
+            // 有的文件系统时间只精确到一两秒，刚看完又有变化，时间也还是一样，所以同一个时间要核对两遍
+            if (differing.Count == 0 && modified == _modified)
+            {
+                IsVague = isUnnoticed = modified != _settled && (_notices == _counted || Place?.IsShared == true);
+                (_settled, _isSure, _counted) = (modified, true, notices);
+            }
+            (_doubtful, _modified) = (differing, modified);
+            return isUnnoticed;
+        }
     }
+
+    /// <summary>
+    /// 名字都对得上，只有时间变了，又一条通知都没有。可能是互换了名字、换上了同名的，也可能是时间自己会变，什么都没有发生。
+    /// 别的电脑也会改的（<see cref="WatchedFolder.IsShared"/>），有通知也说明不了全部，同样算。
+    /// </summary>
+    public bool IsVague { get; private set; }
 
     /// <summary>监听着的还是现在这个文件夹。换掉了的，这一次到此为止。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     public bool Check() => IsStillThere() && !IsOver;

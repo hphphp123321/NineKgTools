@@ -254,6 +254,14 @@ public class SourceService
         return isCertain && (wasThere || !source.IsImported && SeenFile.HasSameContent(source.FileKey, path));
     }
 
+    /// <summary>文件夹第一层的这些名字里，有没有自己登记过，或者里面有登记过的。</summary>
+    internal async Task<bool> IsAnyRegisteredAsync(string folder, IReadOnlySet<string> names, CancellationToken ct)
+    {
+        var start = Path.EndsInDirectorySeparator(folder) ? folder.Length : folder.Length + 1;
+        return (await Inside(_dbContext, folder).Select(s => s.FullPath).ToListAsync(ct))
+            .Any(path => names.Contains(path.IndexOf(Path.DirectorySeparatorChar, start) is > 0 and var end ? path[..end] : path));
+    }
+
     internal static IQueryable<MediaSource> Inside(MediaDbContext db, string folder)
     {
         var prefix = Path.EndsInDirectorySeparator(folder) ? folder : folder + Path.DirectorySeparatorChar;

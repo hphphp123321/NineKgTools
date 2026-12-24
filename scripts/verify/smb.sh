@@ -67,17 +67,20 @@ for attempt in {1..3000}; do
         mount_share
         [[ -f $volume/A.mp3 && ! -e $volume/README.txt ]]
         touch "$SMB_WORK/reconnect.done"
-    elif taken remote; then
-        echo 'put in on the server' > "$SMB_WORK/share/remote.mp3"
-        chmod 666 "$SMB_WORK/share/remote.mp3"
-        echo 'Put a file in on the server. The client gets no notification.'
-        touch "$SMB_WORK/remote.done"
     elif taken remount; then
         sudo umount "$volume"
         mount_share
         echo 'Unmounted and mounted again at once.'
         touch "$SMB_WORK/remount.done"
     fi
+    for request in "$SMB_WORK"/put-*.mp3; do
+        if [[ ! -f $request || -f $request.done ]]; then continue; fi
+        file="$SMB_WORK/share/$(<"$request")"
+        echo 'put in on the server' > "$file"
+        chmod 666 "$file"
+        echo "Put ${file##*/} in on the server. The client gets no notification."
+        touch "$request.done"
+    done
     sleep 0.2
 done
 wait "$pid"

@@ -17,9 +17,11 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
     /// <summary>存储接上了。挂载点里原来放着的被盖在下面，不会收到删除的通知。</summary>
     private void Attach()
     {
-        if (Directory.Exists(Folder)) MoveFolder(Folder, Folder + "-leftovers");
+        if (Directory.Exists(Folder)) MoveFolder(Folder, $"{Folder}-leftovers{++_times}");
         MoveFolder(Detached, Folder);
     }
+
+    private int _times;
 
     private async Task WatchedAgainAsync()
     {
@@ -90,7 +92,9 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
     [InlineData("none", false)]
     [InlineData("none", true)]
     [InlineData("number", false)] // 重新挂载之后标识变了一半，内容没有变
+    [InlineData("number", true)]
     [InlineData("creation time", false)]
+    [InlineData("creation time", true)]
     public async Task FolderRenamedRightBeforeTheStorageIsLost_KeepsItsRecords(string changed, bool isNameInTheMountPoint)
     {
         if (IsMac && changed == "number") return; // 编号变了的当作拷出来的另一份
@@ -115,6 +119,16 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         Attach();
         await WatchedAgainAsync();
         await UntilRowsAsync("新名字 = 专辑", "新名字/02.mp3 = 单曲");
+
+        // 又断开、恢复了一次，标识再变一次，也不会跑到别处
+        MoveFolder(Folder, Detached);
+        Write(At("新名字", "02.mp3"), "挂载点里同名的");
+        await WatchedAgainAsync();
+        Mount(changed);
+        Attach();
+        await WatchedAgainAsync();
+        await Task.Delay(1000);
+        Assert.Equal(["新名字 = 专辑", "新名字/02.mp3 = 单曲"], await RowsAsync());
         await Monitor.StopAsync(Folder);
     }
 
@@ -163,6 +177,44 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         Assert.DoesNotContain("作品的名字.mp3", QueuedNames());
         Attach();
         await UntilAsync(() => QueuedNames().Contains("作品的名字.mp3"));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 开始监听的那一下，挂载点里刚好放进来一个和架子同名的、又有一个改成了作品的名字，存储接着就接上了。这一次没有监听成，
+    /// 收到的通知说的是挂载点里的，不能算到存储上：架子不是刚放进来的，作品的记录也没有变。
+    /// </summary>
+    [Fact]
+    public async Task NoticesFromAWatchThatNeverBegan_AreNotTakenForTheStorage()
+    {
+        Write(At("按年份整理", "2024", "某张专辑", "01.mp3"), "架子上的");
+        await ImportAsync(Path.GetDirectoryName(Write(At("某部作品", "01.mp3"), "作品"))!, "作品");
+        Write(At("别的作品.mp3"), "别的");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        MoveFolder(Folder, Detached);
+        Directory.CreateDirectory(At("新建文件夹"));
+        var isAttached = false;
+        _storage.Alter = (path, found) =>
+        {
+            if (path != Folder || isAttached) return found;
+            isAttached = true;
+            Write(At("按年份整理", "01.mp3"), "挂载点里同名的");
+            MoveFolder(At("新建文件夹"), At("某部作品"));
+            Thread.Sleep(IsMac ? 2500 : 500); // 等系统的通知
+            Attach();
+            return found;
+        };
+        await UntilAsync(() => isAttached);
+        await UntilAsync(() => QueuedNames().Contains("别的作品.mp3"));
+        await UntilAsync(() => !IsRecovering);
+        // 之后放进来的分成两碟，里面没有直接放着歌，看上去和架子一样。它是新的，要识别，而且只识别一次
+        Write(At("两碟专辑", "Disc 1", "01.mp3"), "第一碟");
+        Write(At("两碟专辑", "Disc 2", "01.mp3"), "第二碟");
+        await UntilAsync(() => QueuedNames().Contains("两碟专辑"));
+        await Task.Delay(Settled);
+        Assert.Equal(new[] { "两碟专辑", "别的作品.mp3" }.Order(), QueuedNames().Order());
+        Assert.Equal(["某部作品 = 作品"], await RowsAsync());
         await Monitor.StopAsync(Folder);
     }
 

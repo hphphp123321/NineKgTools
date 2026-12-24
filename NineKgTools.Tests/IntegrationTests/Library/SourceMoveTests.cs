@@ -769,10 +769,11 @@ public class SourceMoveTests : LibraryFixture
     // scripts/verify/smb.sh 在独立虚拟机里控制挂载，测试进程只以普通用户身份操作媒体库。
     private static readonly string SmbWork = Environment.GetEnvironmentVariable("SMB_WORK")!;
 
-    private static async Task RequestAsync(string action)
+    private static async Task RequestAsync(string action, string argument = "")
     {
         var marker = Path.Combine(SmbWork, action);
-        await File.WriteAllTextAsync(marker, "");
+        await File.WriteAllTextAsync(marker + ".new", argument);
+        File.Move(marker + ".new", marker);
         await UntilAsync(() => Task.FromResult(File.Exists(marker + ".done")), 90);
     }
 
@@ -783,17 +784,35 @@ public class SourceMoveTests : LibraryFixture
         var volume = Path.Combine(SmbWork, "volume");
         var monitor = Root.GetRequiredService<MonitorService>();
         var tasks = Root.GetRequiredService<TaskMetadataStore>();
-        Task UntilQueuedAsync(string name) => UntilAsync(() => Task.FromResult(tasks.GetActiveTaskIds().Any(id =>
-            tasks.Find(id)?.Task is SingleSourceIdentificationTask { SourcePath: var path } && path == Path.Combine(volume, name))), 60);
+        var expected = new List<string>();
+        Task PutOnTheServerAsync(string name) => RequestAsync("put-" + name, name);
+        async Task QueuedAsync(params string[] names)
+        {
+            expected.AddRange(names);
+            string[] Queued() => tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Select(task => Path.GetFileName(task.SourcePath)).ToArray();
+            await UntilAsync(() => Task.FromResult(names.All(Queued().Contains)), 90);
+            Assert.All(expected, name => Assert.Single(Queued(), name)); // 以前的也没有又提交一遍
+        }
+        Task PutHereAsync(string name) => File.WriteAllTextAsync(Path.Combine(volume, name), "这台电脑放进来的");
+
         Assert.True(await monitor.StartAsync(volume, "watch", new IdentificationOptions()));
         await monitor.AlignAsync(volume, again: false, default);
-        await RequestAsync("remote"); // 在服务器那边放进 remote.mp3
-        await UntilQueuedAsync("remote.mp3");
+        await PutOnTheServerAsync("remote.mp3");
+        await QueuedAsync("remote.mp3");
+        // 两边同时在放。这台电脑放的有通知，不能因此当作都知道了
+        await PutOnTheServerAsync("remote-together.mp3");
+        await PutHereAsync("local-together.mp3");
+        await QueuedAsync("remote-together.mp3", "local-together.mp3");
+        await Task.Delay(TimeSpan.FromSeconds(25)); // 刚补扫过，要歇一会儿才看
+        await PutOnTheServerAsync("remote-before.mp3");
+        await Task.Delay(TimeSpan.FromSeconds(6));
+        await PutHereAsync("local-after.mp3");
+        await QueuedAsync("remote-before.mp3", "local-after.mp3");
         await RequestAsync("remount");
-        await File.WriteAllTextAsync(Path.Combine(volume, "remounted.mp3"), "重新挂载之后放进来的");
-        await UntilQueuedAsync("remounted.mp3");
+        await PutHereAsync("remounted.mp3");
+        await QueuedAsync("remounted.mp3");
         await monitor.StopAsync(volume);
-        foreach (var name in new[] { "remote.mp3", "remounted.mp3" }) File.Delete(Path.Combine(volume, name));
+        foreach (var name in expected) File.Delete(Path.Combine(volume, name));
     }
 
     [Fact]

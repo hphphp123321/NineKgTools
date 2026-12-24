@@ -11,7 +11,7 @@ using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>放进监视文件夹的，写完之后都要识别，不管写了多久、等的时候发生了什么。早就在那里的架子不算。</summary>
-public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, settle: 0.4)
+public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, settle: 0.4, check: 1)
 {
     private async Task StartAsync()
     {
@@ -36,7 +36,7 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
     {
         await UntilAsync(() => names.All(QueuedNames().Contains));
         await Task.Delay(Settled);
-        Assert.Equal(names, QueuedNames().Where(name => name != "说明.txt")); // 早就在那里的，补扫时也会收
+        Assert.Equal(names.Order(), QueuedNames().Where(name => name != "说明.txt")); // 早就在那里的，补扫时也会收
         await Monitor.StopAsync(Folder);
     }
 
@@ -93,14 +93,20 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
                 await Task.Delay(100);
             }
         });
-        await Task.Delay(1500);
-        if (hasPause) await PauseAsync();
-        await Task.Delay(1500);
-        await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(old.Id));
-        await Task.Delay(1500);
-        Assert.DoesNotContain("作品.mp3", QueuedNames());
-        await done.CancelAsync();
-        await copying;
+        try
+        {
+            await Task.Delay(1500);
+            if (hasPause) await PauseAsync();
+            await Task.Delay(1500);
+            await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(old.Id));
+            await Task.Delay(1500);
+            Assert.DoesNotContain("作品.mp3", QueuedNames());
+        }
+        finally
+        {
+            await done.CancelAsync();
+            await copying;
+        }
         await AssertQueuedAsync("作品.mp3");
     }
 
@@ -196,9 +202,11 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         var place = new WatchedFolder(Folder, _storage);
         Assert.True(place.IsOld(At("架子"))); // 还没有监听过，分不清
         place.Remember(null, new(SourceDiscovery.PathComparer) { At("架子"), At("空的"), At("专辑") });
-        place.Forget(At("架子"), At("书架"));
-        place.Forget(At("临时"), At("空的")); // 改名盖掉了空文件夹，系统只通知改名
+        place.Note(At("架子"), At("书架"));
+        place.Note(At("临时"), At("空的")); // 改名盖掉了空文件夹，系统只通知改名
+        var takes = place.Takes;
         place.MarkSeen(At("专辑"), isTaken: true);
+        Assert.Equal((true, false), (place.IsTakenAfter(At("专辑"), takes), place.IsTakenAfter(At("专辑"), place.Takes))); // 补扫开始看之后才收下的，不用又提交一次
         Assert.Equal((false, true, false, false), (place.IsOld(At("架子")), place.IsOld(At("书架")), place.IsOld(At("空的")), place.IsOld(At("专辑"))));
     }
 
@@ -221,44 +229,31 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         await Monitor.StopAsync(Folder);
     }
 
-    /// <summary>里面有变化，系统却没有通知，过几秒自己会发现，重新监听并补扫。之后没有再变的，不能一直重新来过。</summary>
+    /// <summary>macOS 上文件夹的创建时间改了，会当作换成了另一个，重新监听。里面的都还在：记录不能丢，提交过的、早就在那里的架子也不能又提交一遍。</summary>
     [Fact]
-    public async Task ChangeWithoutANotification_IsNoticed()
+    public async Task FolderWhoseCreationTimeIsChanged_LosesNothingAndQueuesNothingTwice()
     {
+        await ImportAsync(Write(At("登记过的.mp3"), "登记过的"), "登记过的");
+        Write(At("按年份整理", "2024", "某张专辑", "01.mp3"), "架子上的");
         await StartAsync();
-        bool IsRecovering() => Monitor.GetStatus(Folder)!.IsRecovering;
-        Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow.AddMinutes(1)); // 只改时间，没有通知
-        await UntilAsync(IsRecovering);
-        await UntilAsync(() => !IsRecovering());
-        for (var i = 0; i < 120; i++)
+        Write(At("新来的.mp3"), "内容");
+        await UntilAsync(() => QueuedNames().Contains("新来的.mp3"));
+        for (var times = 1; times <= 2; times++)
         {
-            Assert.False(IsRecovering());
-            await Task.Delay(100);
+            var by = TimeSpan.FromDays(-times);
+            if (OperatingSystem.IsMacOS())
+            {
+                Directory.SetCreationTimeUtc(Folder, DateTime.UtcNow + by);
+                await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+                await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
+            }
+            else // 别的系统上不会因此重新监听，让存储停顿一下
+                await PauseAsync(() => _storage.Alter = (path, found) => path == Folder && found.Identity is { } identity ? found with { Identity = Shift(identity, by) } : found);
+            await Task.Delay(Settled);
         }
-        await Monitor.StopAsync(Folder);
-    }
-
-    /// <summary>通知可能正在路上，要连着两次看到有变化、又都没有通知才算。</summary>
-    [Fact]
-    public void ChangeIsOnlyUnnoticed_IfNoNotificationFollows()
-    {
-        var watch = new Watch(Folder, WatchRoot.Read(Folder)!.Value, new TaskCompletionSource<Exception>());
-        void Change(int minutes) => Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow.Date.AddMinutes(minutes));
-        Change(1);
-        watch.StartCounting();
-        Assert.False(watch.HasUnnoticedChange());
-        Change(2);
-        watch.Count();
-        Assert.False(watch.HasUnnoticedChange()); // 已经通知了
-        Change(3);
-        Assert.False(watch.HasUnnoticedChange());
-        watch.Count(); // 晚了一点才到
-        Assert.False(watch.HasUnnoticedChange());
-        Assert.False(watch.HasUnnoticedChange());
-        Change(4);
-        Assert.False(watch.HasUnnoticedChange());
-        Assert.True(watch.HasUnnoticedChange());
-        Assert.False(watch.HasUnnoticedChange());
+        Write(At("又来的.mp3"), "内容");
+        await AssertQueuedAsync("新来的.mp3", "又来的.mp3");
+        Assert.Equal(["登记过的.mp3 = 登记过的"], await RowsAsync());
     }
 
     /// <summary>里面有一个没有权限的子文件夹（群晖的 @eaDir、别的账号拷来的），识别时跳过它，等写完时也要跳过，不然永远等不到。</summary>

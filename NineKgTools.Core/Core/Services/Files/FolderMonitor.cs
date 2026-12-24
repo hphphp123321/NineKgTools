@@ -22,8 +22,12 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private volatile Watch? _watch; // 现在的这一次监听，第一次开始之前为空
     private readonly List<WatchedFolder> _folders = [new(folderPath, storage)]; // 监听过的几个文件夹，最近的在前面。还没有监听过时不知道是哪个
     private const int MaxFolders = 4;
-    private HashSet<string> _listed = []; // 上次开始监听时第一层里有的
-    private int _vain; // 说有变化却没有收到通知，重新监听之后里面还是一样，连着几次了
+    private static readonly TimeSpan MaxRest = TimeSpan.FromMinutes(10);
+    private readonly List<Changes> _changes = []; // 通知里提到过、还没有核对完的名字，只有通知不太准的系统上才有
+
+    /// <summary>同时看几个早就在那里的，见 <see cref="MonitorService"/>。</summary>
+    public SemaphoreSlim Looks { get; } = new(8);
+
     private volatile bool _recovering = true; // 第一次开始监听之前也算
     private volatile bool _hasContent; // 监听以来里面有过东西
     private volatile string? _problem;
@@ -80,25 +84,28 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     /// </summary>
     /// <param name="identity">见 <see cref="FileIdentity"/>。</param>
     /// <param name="entries">第一层里现在有的。</param>
-    private void Begin(Watch watch, string? identity, HashSet<string> entries)
+    /// <param name="isSame">刚才一直看着，知道还是那个文件夹，不用认。没有标识、里面又换了大半的，认不出来。</param>
+    private void Begin(Watch watch, string? identity, HashSet<string> entries, bool isSame)
     {
         lock (_gate)
         {
             // 标识说明就是它的最好，其次看哪一个里面现在还在的最多
             var known = _folders.Where(folder => folder.IsKnown).ToArray();
-            var place = known.Where(folder => IsSameFolder(folder.Identity, folder.Seen, identity, entries))
+            var place = isSame ? _folders[0] : known.Where(folder => IsSameFolder(folder.Identity, folder.Seen, identity, entries))
                 .MaxBy(folder => (FileIdentity.IsSame(folder.Identity, identity), folder.Seen.Count(entries.Contains)));
-            var isUnsure = place is { Seen.Count: 0 } && !FileIdentity.IsSame(place.Identity, identity); // 空着的和什么都对得上，说明不了是哪一个
-            foreach (var (gone, renamed) in watch.Early) // 收到时还不知道是哪个文件夹
+            var isUnsure = !isSame && place is { Seen.Count: 0 } && !FileIdentity.IsSame(place.Identity, identity); // 空着的和什么都对得上，说明不了是哪一个
+            foreach (var (gone, arrived) in watch.Early) // 收到时还不知道是哪个文件夹
             {
-                place?.Forget(gone, renamed);
-                WatchedFolder.Follow(entries, gone, renamed);
+                place?.Note(gone, arrived);
+                if (gone != null) WatchedFolder.Follow(entries, gone, arrived);
             }
             var before = place != null && !isUnsure ? place.Seen
                 : isUnsure && known.Any(folder => folder.Seen.Count > 0) ? known.SelectMany(folder => folder.Seen) // 不知道是哪一个时，以前在哪里看过的都不算新的
                 : isNew && known.All(folder => folder.Seen.Count == 0) ? [] : entries; // 以前没有看过里面有什么，分不出来
             place ??= known.Length == 0 ? _folders[0] : new WatchedFolder(FolderPath, storage);
             place.Remember(identity, before.Where(entries.Contains).ToHashSet(SourceDiscovery.PathComparer));
+            foreach (var (_, arrived) in watch.Early) place.Note(gone: null, arrived);
+            place.IsShared |= watch.IsShared || isSame && !storage.HasLooseNotices; // 通知不太准的系统上，多半只是本机的通知没有说全
             _folders.Remove(place);
             _folders.Insert(0, place);
             if (_folders.Count > MaxFolders) _folders.RemoveAt(MaxFolders);
@@ -146,17 +153,18 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <param name="align">第一次开始监听时，把登记过的来源对到现在的位置上。</param>
-    /// <param name="reconcile">重新监听之后的补扫，里面也要先对一遍。</param>
+    /// <param name="reconcile">重新监听之后的补扫，里面也要先对一遍。参数是没有断开过，只是里面有变化没有通知。</param>
+    /// <param name="check">通知里提到过这些名字，安静下来之后再核对一次。只有通知不太准的系统上才有。</param>
     /// <param name="isReady">文件夹现在读得到。读不到时先登记，等它恢复后再监听和补扫。</param>
     /// <returns>已经在监听，或者现在还不能监听、转为等它恢复时完成。</returns>
     public async Task StartAsync(Func<string, Watch, Task> created, Func<string, Task> deleted, Func<Renaming, Task> renamed,
-        Func<Task> align, Func<Task> reconcile, bool isReady)
+        Func<Task> align, Func<bool, Task> reconcile, Func<IReadOnlySet<string>, Task> check, bool isReady)
     {
         // 每次订阅独占一个信号。旧监听器迟到的事件不能影响新监听器。
         Subscription Subscribe(TaskCompletionSource<Exception> fault)
         {
             var root = WatchRoot.Read(FolderPath) ?? throw new DirectoryNotFoundException($"找不到这个文件夹: {FolderPath}");
-            var watch = new Watch(FolderPath, root, fault);
+            var watch = new Watch(FolderPath, root, fault, storage) { IsShared = storage.IsShared(FolderPath) };
             var watcher = new FileSystemWatcher(FolderPath)
             {
                 NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName
@@ -164,18 +172,19 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             // gone 是没有了的名字，arrived 是出现的名字，两个都有就是改名
             void Dispatch(string? gone, string? arrived)
             {
-                watch.Count();
+                watch.Note(gone, arrived);
                 if (watch.IsOver) return;
                 _hasContent = true;
                 // FSEvents 按路径投递。根目录被快速替换时，旧订阅可能先收到新卷的文件事件，
                 // 早于后台轮询。此时只能重新订阅并补扫，不能把原有来源当成新增或改名。
-                if (OperatingSystem.IsMacOS() && !watch.Check()) return;
+                if (storage.HasLooseNotices && !watch.Check()) return;
                 var (earlier, renaming) = Notice(gone, arrived, watch);
                 _ = TrackAsync(async () =>
                 {
                     if (earlier.Length > 0) await Task.WhenAll(earlier).WaitAsync(renaming != null ? CancellationToken.None : Token); // 停止时，收到了通知的改名都要做完
                     await (renaming != null ? renamed(renaming) : arrived != null ? created(arrived, watch) : deleted(gone!));
                 });
+                if (storage.HasLooseNotices) CheckWhenQuiet(gone, arrived, check);
             }
             watcher.Created += (_, e) => Dispatch(null, e.FullPath);
             watcher.Deleted += (_, e) => Dispatch(e.FullPath, null);
@@ -192,8 +201,9 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             try
             {
                 watcher.EnableRaisingEvents = true;
-                watch.StartCounting();
-                var entries = StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(FolderPath)).ToHashSet(SourceDiscovery.PathComparer);
+                var modified = Directory.GetLastWriteTimeUtc(FolderPath);
+                var entries = storage.List(FolderPath).ToHashSet(SourceDiscovery.PathComparer);
+                watch.Expect(modified, entries);
                 var identity = storage.Identify(FolderPath);
                 // 存储可能恰好在这几步之间接上，列出来的和标识不是同一个文件夹的
                 if (!watch.Check()) throw new IOException("监控目录刚刚换成了另一个");
@@ -223,14 +233,71 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             var related = _renamings.Where(r => IsHere(r, watch.Place)).ToArray();
             var earlier = related.Where(r => r.IsOpen && (r.Concerns(gone) || r.Concerns(arrived))).Select(r => (Task)r.Conclusion).ToArray();
             foreach (var other in related) other.Note(gone, arrived);
-            if (gone != null && watch.Place is { } place) place.Forget(gone, arrived);
-            else if (gone != null) watch.Early.Add((gone, arrived));
+            if (watch.Place is { } place) place.Note(gone, arrived);
+            else watch.Early.Add((gone, arrived));
             if (gone == null || arrived == null) return (earlier, null);
             var renaming = new Renaming(gone, arrived) { Watch = watch };
             _renamings.Add(renaming);
             if (watch.IsOver) renaming.Miss();
             return (earlier, renaming);
         }
+    }
+
+    /// <summary>攒在一起核对的几条通知。</summary>
+    private sealed class Changes
+    {
+        public HashSet<string> Names { get; } = new(SourceDiscovery.PathComparer);
+        public long FirstAt { get; } = Stopwatch.GetTimestamp();
+        public long LastAt { get; set; }
+        public bool IsClosed { get; set; }
+        public TaskCompletionSource Checked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>
+    /// 改名的通知可能不全，看不出谁变成了谁，见 <see cref="StorageProbe.HasLooseNotices"/>。安静三秒之后再核对一次，一直有变化时也最多等五秒：
+    /// 新的名字七秒多就会当作新放进来的提交，那时记录还没有跟过来的话，就登记成另一条了。
+    /// </summary>
+    private void CheckWhenQuiet(string? gone, string? arrived, Func<IReadOnlySet<string>, Task> check)
+    {
+        Changes? started = null;
+        lock (_gate)
+        {
+            if (_changes.LastOrDefault() is not { IsClosed: false } changes) _changes.Add(started = changes = new Changes());
+            foreach (var name in new[] { gone, arrived }.OfType<string>()) changes.Names.Add(name);
+            changes.LastAt = Stopwatch.GetTimestamp();
+        }
+        if (started != null && !TryTrack(() => CheckAsync(started))) lock (_gate) _changes.Remove(started);
+
+        async Task CheckAsync(Changes changes)
+        {
+            try
+            {
+                while (true)
+                {
+                    TimeSpan left;
+                    lock (_gate)
+                    {
+                        var (quiet, all) = (TimeSpan.FromSeconds(3) - Stopwatch.GetElapsedTime(changes.LastAt), TimeSpan.FromSeconds(5) - Stopwatch.GetElapsedTime(changes.FirstAt));
+                        left = quiet < all ? quiet : all;
+                        if (left <= TimeSpan.Zero) changes.IsClosed = true;
+                    }
+                    if (changes.IsClosed) break;
+                    await Task.Delay(left, Token);
+                }
+                if (!Status.IsRecovering) await check(changes.Names); // 正在恢复的，补扫时会整个对一遍
+            }
+            finally
+            {
+                lock (_gate) _changes.Remove(changes);
+                changes.Checked.TrySetResult();
+            }
+        }
+    }
+
+    /// <summary>到现在为止提到过的名字都核对完了。</summary>
+    public Task WhenCheckedAsync()
+    {
+        lock (_gate) return Task.WhenAll(_changes.Select(changes => changes.Checked.Task));
     }
 
     /// <summary>见 <see cref="Watch.HasUnnoticedChange"/>。</summary>
@@ -252,7 +319,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     /// 开始监听。它要访问文件夹，断开的网络盘可能一直不返回，所以有时限。超时或者停止监控之后才返回的监听器没有人要了，马上释放。
     /// </summary>
     /// <returns>现在不能监听时为空。</returns>
-    private async Task<FileSystemWatcher?> TrySubscribeAsync(Func<TaskCompletionSource<Exception>, Subscription> subscribe, CancellationToken ct)
+    /// <param name="isUnnoticed">没有断开过，只是里面有变化没有通知，见 <see cref="UnnoticedChange"/>。</param>
+    private async Task<FileSystemWatcher?> TrySubscribeAsync(Func<TaskCompletionSource<Exception>, Subscription> subscribe, bool isUnnoticed, CancellationToken ct)
     {
         var (gate, fault) = (new Lock(), NewSignal());
         Subscription? found = null;
@@ -294,23 +362,22 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         }
         _problem = null;
         _hasContent |= found.Entries.Count > 0;
-        _vain = _watch?.Fault.Task is { IsCompletedSuccessfully: true, Result: UnnoticedChange } && _listed.SetEquals(found.Entries) ? _vain + 1 : 0;
-        _listed = found.Entries.ToHashSet(SourceDiscovery.PathComparer);
-        Begin(found.Watch, found.Identity, found.Entries);
+        Begin(found.Watch, found.Identity, found.Entries, isSame: isUnnoticed && found.Watch.Root == _watch?.Root);
         return found.Watcher;
     }
 
-    private async Task WatchAsync(Func<TaskCompletionSource<Exception>, Subscription> subscribe, Func<Task> align, Func<Task> reconcile, bool isReady, TaskCompletionSource started)
+    private async Task WatchAsync(Func<TaskCompletionSource<Exception>, Subscription> subscribe, Func<Task> align, Func<bool, Task> reconcile, bool isReady, TaskCompletionSource started)
     {
         var ct = Token;
         var retrySeconds = 1;
         FileSystemWatcher? watcher = null;
+        var (rest, isUnnoticed, vague) = (TimeSpan.Zero, false, 0);
         try
         {
             // 开始监控时另外安排了扫描，第一次就能监听时不用补扫。从订阅之前占到对完为止，这中间收到的改名才不会和它同时改记录。
             if (isReady) await HoldAsync(async () =>
             {
-                if ((watcher = await TrySubscribeAsync(subscribe, ct)) == null) return;
+                if ((watcher = await TrySubscribeAsync(subscribe, isUnnoticed: false, ct)) == null) return;
                 _recovering = false;
                 started.TrySetResult();
                 await ScanCoreAsync(align);
@@ -322,44 +389,56 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 if (watcher != null)
                 {
                     var (watch, fault) = (_watch!, _watch!.Fault);
-                    var (isUnnoticed, startedAt) = (false, Stopwatch.GetTimestamp());
-                    // 有的文件系统上文件夹的修改时间自己会变，重新监听之后什么都没有变的，隔得越来越久，最长十分钟
-                    var trustedFor = _vain == 0 ? TimeSpan.Zero : TimeSpan.FromSeconds(Math.Min(600, 10 << Math.Min(_vain, 6)));
-                    // 根目录移走时部分平台不会发送 Error。正常轮询只检查目录，不枚举文件。
+                    var startedAt = Stopwatch.GetTimestamp();
+                    // 根目录移走时部分平台不会发送 Error。里面没有变化时只看一眼目录，不列出来
                     while (!fault.Task.IsCompleted)
                     {
-                        await Task.WhenAny(fault.Task, Task.Delay(TimeSpan.FromSeconds(5), ct));
+                        await Task.WhenAny(fault.Task, Task.Delay(storage.CheckInterval, ct));
                         ct.ThrowIfCancellationRequested();
                         if (fault.Task.IsCompleted) break;
                         try
                         {
                             // 断开的网络盘可能一直没有答复，访问它没有时限。先确认有答复，停止监控和退出程序时才不会跟着等
-                            var (isThere, hasChanged) = (await storage.ReadAsync(FolderPath, () => watch.Check() ? (true, watch.HasUnnoticedChange()) : default, ct, patient: true)).Value;
-                            isUnnoticed |= hasChanged;
+                            var (isThere, isChanged) = (await storage.ReadAsync(FolderPath, () => watch.Check() ? (true, watch.IsChanged()) : default, ct, patient: true)).Value;
                             if (isThere) retrySeconds = 1;
                             if (!watcher.EnableRaisingEvents) fault.TrySetResult(new IOException("系统监听已停止"));
                             else if (!isThere) fault.TrySetResult(new IOException("监控目录所在的存储没有答复"));
-                            else if (isUnnoticed && Stopwatch.GetElapsedTime(startedAt) >= trustedFor) fault.TrySetResult(new UnnoticedChange());
+                            else if (isChanged && Stopwatch.GetElapsedTime(startedAt) >= rest && (await storage.ListAsync(FolderPath, watch.HasUnnoticedChange, ct)).Value)
+                                fault.TrySetResult(new UnnoticedChange());
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException) { fault.TrySetResult(ex); } // 不管是什么原因都重新来过，不能就此不再监视
                     }
 
                     (_recovering, _hasContent) = (true, false);
                     foreach (var renaming in Renamings) renaming.Miss(); // 从现在起收不到通知了
-                    if (await fault.Task is UnnoticedChange) Log.Information("里面有变化，系统却没有通知，重新监听并补扫: {Path}", FolderPath);
+                    isUnnoticed = await fault.Task is UnnoticedChange;
+                    vague = isUnnoticed && watch.IsVague ? vague + 1 : 0;
+                    if (isUnnoticed) Log.Information("里面有变化，系统却没有通知，重新监听并补扫: {Path}", FolderPath);
                     else Log.Warning(await fault.Task, "文件监控中断，将重试并补扫，保留库记录: {Path}", FolderPath);
                     watcher.Dispose();
                     watcher = null;
                 }
                 while (watcher is null)
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct);
+                    if (!isUnnoticed) await Task.Delay(TimeSpan.FromSeconds(retrySeconds), ct); // 文件夹好好的，不用等它恢复
                     retrySeconds = Math.Min(30, retrySeconds * 2);
+                    var took = TimeSpan.Zero;
                     // 先订阅再补扫，两条路径共用这个文件夹的稳定性检测器，避免漏掉枚举期间的新文件。
                     await HoldAsync(async () =>
                     {
-                        if ((watcher = await TrySubscribeAsync(subscribe, ct)) != null) await ScanCoreAsync(reconcile);
+                        var startedAt = Stopwatch.GetTimestamp();
+                        if ((watcher = await TrySubscribeAsync(subscribe, isUnnoticed, ct)) != null) await ScanCoreAsync(() => reconcile(isUnnoticed));
+                        took = Stopwatch.GetElapsedTime(startedAt);
                     }, ct);
+                    rest = TimeSpan.Zero;
+                    if (isUnnoticed)
+                    {
+                        // 别的电脑可能一直在往里放，每次都要把登记过的来源对一遍，不能让硬盘为它一直转着。至少歇半分钟，时间自己会变的歇得越来越久，最长十分钟
+                        rest = storage.CheckInterval * (6 << Math.Min(vague, 5));
+                        if (took * 10 > rest) rest = took * 10;
+                        if (rest > MaxRest) rest = MaxRest;
+                    }
+                    isUnnoticed = false;
                 }
 
                 if (!_watch!.IsOver)

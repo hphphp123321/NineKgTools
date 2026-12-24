@@ -127,6 +127,9 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         // 真的在 FAT 和 exFAT 上跑时，没有凭据说明这里的不是从那边挪过来的，只说看到了什么
         var isUnsure = (kind, what) == ("launcher of an updated game", "deleted") && !FileIdentity.IsProof(FileIdentity.Read(Folder));
         Assert.Equal(isUnsure ? (null, new Occupant("另一个游戏", IsEntryOnly: true, IsUnsure: true).Describe()) : (mine, null), await CheckEntryAsync(1));
+        if (!isUnsure) return;
+        await ChooseAsync(1, mine); // 用户照说明核对过，重新选一次就能打开
+        Assert.Equal((mine, null), await CheckEntryAsync(1));
     }
 
     /// <summary>系统说改了名，收藏和评分就要跟过去。只有这一次通知，错过了不会再来。</summary>

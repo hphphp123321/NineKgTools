@@ -18,12 +18,13 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 /// <summary>在监视文件夹里登记好作品，再改名，看记录跟到了哪里。</summary>
 /// <param name="patience">存储没有答复时等几秒。</param>
 /// <param name="settle">等文件写完时，隔几秒看一次。</param>
-public abstract class RenameFixture(double patience, double settle = 2) : LibraryFixture, IDisposable
+/// <param name="check">隔几秒看一次监视着的文件夹还在不在。</param>
+public abstract class RenameFixture(double patience, double settle = 2, double check = 5) : LibraryFixture, IDisposable
 {
     protected static readonly bool IsMac = OperatingSystem.IsMacOS(); // 通知来得慢，挨得很近的几次改名还会合并成一条
 
     // 再看一次的间隔设得很长，测试里能跟过去就说明不是碰巧等到的
-    private protected readonly HungStorage _storage = new() { Limit = TimeSpan.FromSeconds(1), PatientLimit = TimeSpan.FromSeconds(patience), RetryAfter = TimeSpan.FromMinutes(5), SettleInterval = TimeSpan.FromSeconds(settle) };
+    private protected readonly HungStorage _storage = new() { Limit = TimeSpan.FromSeconds(1), PatientLimit = TimeSpan.FromSeconds(patience), RetryAfter = TimeSpan.FromMinutes(5), SettleInterval = TimeSpan.FromSeconds(settle), CheckInterval = TimeSpan.FromSeconds(check) };
 
     private protected ScopedOperation<T> Use<T>() where T : notnull => Root.GetRequiredService<ScopedOperation<T>>();
     private protected MonitorService Monitor => Root.GetRequiredService<MonitorService>();

@@ -3,7 +3,8 @@ namespace NineKgTools.Core.Services.Files;
 /// <summary>放进来的一个文件或文件夹，等它写完之后识别。</summary>
 /// <param name="Since">扫描和核对改名找到的，从开始看磁盘之前算起，见 <see cref="FilesService.IdentifyDiscoveredAsync"/>。刚放进来的为空。</param>
 /// <param name="MayBeOld">可能早就在那里，见 <see cref="WatchedFolder.IsOld"/>。</param>
-internal sealed record Arrival(string Path, long? Since, bool MayBeOld);
+/// <param name="Takes">补扫找到的，开始看之前的 <see cref="WatchedFolder.Takes"/>。</param>
+internal sealed record Arrival(string Path, long? Since, bool MayBeOld, long? Takes = null);
 
 /// <summary>
 /// 监视的位置上实际的那一个文件夹。存储断开时露出来的挂载点是另一个，接回来的还是原来那一个，见 <see cref="FolderMonitor.IsSameFolder"/>。
@@ -15,7 +16,10 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Arrival> _left = new(SourceDiscovery.PathComparer);
     private HashSet<string>? _seen; // 还没有监听过时为空
-    private readonly HashSet<string> _taken = new(SourceDiscovery.PathComparer); // 看过的里面当作作品收下了的
+    private readonly Dictionary<string, long> _taken = new(SourceDiscovery.PathComparer); // 看过的里面当作作品收下了的，是第几个收下的
+    private long _takes; // 收下过几个
+    private readonly HashSet<string> _submitting = new(SourceDiscovery.PathComparer); // 写完了，正在提交的
+    private readonly HashSet<string> _noticed = new(SourceDiscovery.PathComparer); // 通知说出现了的名字，看过没有已经按通知改好了
     private bool _isBack; // 以前监听过，不是第一次看到里面有什么
 
     public FileStabilityChecker StabilityChecker { get; } = new(storage);
@@ -35,7 +39,8 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
         lock (_gate)
         {
             (Identity, _seen, _isBack) = (identity, seen, _seen != null);
-            _taken.IntersectWith(seen);
+            foreach (var gone in _taken.Keys.Except(seen, SourceDiscovery.PathComparer).ToArray()) _taken.Remove(gone);
+            _noticed.IntersectWith(seen);
         }
     }
 
@@ -44,10 +49,23 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     /// 早就在那里又不像作品的，多半是按年份、社团整理的架子。后来放进来的一般就是一部作品，媒体文件都在下一层的（分成几张碟、几季）也要收。
     /// 当作作品收下过的不算：识别任务轮到它的时候存储可能正好断开，没有登记成，还要再收一次。
     /// </summary>
-    public bool IsOld(string entry) { lock (_gate) return _seen == null || _seen.Contains(entry) && !_taken.Contains(entry); }
+    public bool IsOld(string entry) { lock (_gate) return _seen == null || _seen.Contains(entry) && !_taken.ContainsKey(entry); }
 
     /// <summary>上次监听时就在那里，之后也没有收到过它不在了的通知。</summary>
     public bool HasSeen(string entry) { lock (_gate) return _isBack && _seen!.Contains(entry); }
+
+    /// <summary>写完了，准备提交。收到通知的和补扫找到的可能同时走到这一步，只要一边提交。</summary>
+    /// <returns>已经有一边在提交了时为 false。</returns>
+    public bool TrySubmit(string entry) { lock (_gate) return _submitting.Add(entry); }
+
+    public void EndSubmit(string entry) { lock (_gate) _submitting.Remove(entry); }
+
+    /// <summary>到现在为止收下过几个。</summary>
+    public long Takes { get { lock (_gate) return _takes; } }
+
+    /// <summary>在那之后收下的。补扫看的时候还没有，轮到提交时，收到通知的那一边可能已经提交了。</summary>
+    /// <param name="takes">那时的 <see cref="Takes"/>。</param>
+    public bool IsTakenAfter(string entry, long takes) { lock (_gate) return _taken.GetValueOrDefault(entry) > takes; }
 
     /// <summary>看过了。只记第一层的。</summary>
     /// <param name="isTaken">当作作品收下了。</param>
@@ -58,18 +76,34 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
         {
             if (_seen == null) return;
             _seen.Add(entry);
-            if (isTaken) _taken.Add(entry);
+            if (isTaken) _taken[entry] = ++_takes;
         }
     }
 
     /// <summary>
-    /// 不在了，再出现的是另一个。架子改了名还是那个架子。收下了的换了名字要再看一次：识别任务可能还在排队，没有登记过，记录跟不过去。
+    /// 收到了通知。不在了的，再出现的是另一个。架子改了名还是那个架子。收下了的换了名字要再看一次：识别任务可能还在排队，没有登记过，记录跟不过去。
     /// </summary>
-    public void Forget(string gone, string? renamed)
+    public void Note(string? gone, string? arrived)
     {
         lock (_gate)
-            if (_seen != null) Follow(_seen, gone, _taken.Remove(gone) ? null : renamed);
+        {
+            if (_seen != null && gone != null) Follow(_seen, gone, _taken.Remove(gone) ? null : arrived);
+            if (arrived != null) _noticed.Add(arrived);
+        }
     }
+
+    /// <summary>
+    /// 核对时发现记录从这里跟到了别处，这里现在有的是后来放进来的，例如把旧版改名留着、放进来的新版，不是早就在那里的那一个。
+    /// 收到过通知的不用管，看过的那些已经按通知改好了，现在也可能是刚改成这个名字的架子。
+    /// </summary>
+    public void Vacate(string entry)
+    {
+        lock (_gate)
+            if (_seen != null && !_noticed.Contains(entry)) Follow(_seen, entry, renamed: null);
+    }
+
+    /// <summary>别的电脑也会改这里，系统不会通知。网络盘上是这样，本机的磁盘上发现过一次没有通知的变化也算。</summary>
+    public bool IsShared { get; set; }
 
     /// <summary>第一层的内容按收到的通知更新。</summary>
     /// <param name="renamed">改成了这个名字。原来叫这个名字的（被盖掉的空文件夹）已经没有了。</param>

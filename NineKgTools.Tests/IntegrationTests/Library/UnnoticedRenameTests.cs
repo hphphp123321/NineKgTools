@@ -106,11 +106,6 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         if (isQuick) Swap(At("E"), At("F"));
         else await RenameAsync(("E", "临时"), ("F", "E"), ("临时", "F"));
         if (!isRunning) await StartUpAsync();
-        else if (IsMac && isQuick) // 挨得这么近的几次改名，系统合并成了一条通知，下次扫描之前会核对
-        {
-            await Task.Delay(3000);
-            await Monitor.AlignAsync(Folder, again: true, default);
-        }
         await UntilRowsAsync(rows);
         for (var id = 1; id <= rows.Length; id++) Assert.Null(await FindOccupantAsync(id));
         await Monitor.StopAsync(Folder);
@@ -879,6 +874,61 @@ public sealed class RenamesDuringTheCheckTests() : RenameFixture(patience: 30)
         await UntilRowsAsync("B = 作品 A");
         await Task.Delay(1500);
         Assert.Equal(["B = 作品 A"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 刚开始监视，正在把记录对到现在的位置上，作品和架子互换了名字，通知也到了。记录对过去之后，作品原来的名字上现在是架子。
+    /// 它是改名改过去的，不是后来放进来的，不能当成作品。
+    /// </summary>
+    [Fact]
+    public async Task ShelfSwappedWithAWorkWhileTheRecordsAreBeingChecked_IsStillAShelf()
+    {
+        PretendTheyAreOld();
+        Write(At("按年份整理", "2024", "某张专辑", "01.mp3"), "架子上的");
+        Write(At("作品", "01.mp3"), "作品里的");
+        await ImportAsync(At("作品"), "作品");
+        var (looking, go) = PauseAt("作品");
+        var checking = Monitor.StartAsync(Folder, "watch", null);
+        await looking.WaitAsync(TimeSpan.FromSeconds(20));
+        await RenameAsync(("作品", "临时"), ("按年份整理", "作品"), ("临时", "按年份整理"));
+        await Task.Delay(500);
+        go.Set();
+        await checking;
+        await UntilRowsAsync("按年份整理 = 作品");
+        await Task.Delay(Settled);
+        Assert.DoesNotContain("作品", QueuedNames());
+        Assert.Equal(["按年份整理 = 作品"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 作品移到了外面，架子改成了作品的名字（都有通知），作品又以架子原来的名字放了回来。记录要到下次核对才跟过去，那时作品原来的名字上是架子，它还是架子。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // 不是扫描，是里面有变化没有通知，重新监听了
+    public async Task ShelfThatTookTheNameOfAWork_IsStillAShelfAfterTheNextCheck(bool isWatchedAgain)
+    {
+        PretendTheyAreOld();
+        Write(At("按年份整理", "2024", "某张专辑", "01.mp3"), "架子上的");
+        Write(At("作品", "01.mp3"), "作品里的");
+        await ImportAsync(At("作品"), "作品");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        var outside = Folder + "-outside";
+        foreach (var (from, to) in new[] { (At("作品"), outside), (At("按年份整理"), At("作品")), (outside, At("按年份整理")) })
+        {
+            MoveFolder(from, to);
+            await Task.Delay(IsMac ? 2000 : 300);
+        }
+        await Task.Delay(Settled);
+        if (isWatchedAgain) Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow.AddMinutes(-1));
+        else await Monitor.AlignAsync(Folder, again: true, default);
+        await UntilRowsAsync("按年份整理 = 作品");
+        await Monitor.ReconcileAsync(Folder);
+        await Task.Delay(Settled);
+        Assert.DoesNotContain("作品", QueuedNames());
         await Monitor.StopAsync(Folder);
     }
 }

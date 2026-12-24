@@ -60,6 +60,16 @@ internal sealed class HungStorage : StorageProbe
     internal override string? Identify(string folder) =>
         Alter == null ? base.Identify(folder) : Alter(folder, new FoundFile(PathState.Present, IsFolder: true, base.Identify(folder))).Identity;
 
+    /// <summary>改写文件夹第一层有什么，模拟别的电脑放进来的，系统不会通知。</summary>
+    public Func<string, IEnumerable<string>, IEnumerable<string>>? AlterEntries { get; set; }
+
+    /// <summary>当作网络盘，别的电脑也会改。</summary>
+    public bool IsOnNetwork { get; set; }
+
+    internal override bool IsShared(string folder) => IsOnNetwork;
+
+    internal override IEnumerable<string> List(string folder) => AlterEntries?.Invoke(folder, base.List(folder)) ?? base.List(folder);
+
     /// <summary>改写列出来的内容，模拟列到一半出错。</summary>
     public Func<MediaSource, MediaSource>? AlterListing { get; set; }
 

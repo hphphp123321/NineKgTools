@@ -68,6 +68,24 @@ public class StorageProbe
     public async Task<(bool Answered, T? Value)> ListAsync<T>(string path, Func<T> read, CancellationToken ct = default) =>
         (await ReadAsync(path, () => true, ct, patient: true)).Answered ? await ReadAsync(path, read, ListLimit, ct) : (false, default);
 
+    /// <summary>多久看一次监视着的文件夹还在不在，见 <see cref="FolderMonitor"/>。</summary>
+    internal TimeSpan CheckInterval { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// 系统的通知不太准，macOS 就是这样：来得慢，挨得很近的几次改名合并成一条，说出来的可能只有一半，开始监听之前刚建好的也补发一条。
+    /// </summary>
+    internal bool HasLooseNotices { get; set; } = OperatingSystem.IsMacOS();
+
+    /// <summary>别的电脑也会改这里，而且系统不会通知：挂载在 Linux 和 macOS 上的网络盘。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
+    internal virtual bool IsShared(string folder)
+    {
+        try { return !OperatingSystem.IsWindows() && new DriveInfo(folder).DriveType == DriveType.Network; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
+
+    /// <summary>一个文件夹的第一层有什么。在限时的读取里调用。测试用它模拟别的电脑放进来的，系统不会通知。</summary>
+    internal virtual IEnumerable<string> List(string folder) => Reporting(Directory.EnumerateFileSystemEntries(folder));
+
     /// <summary>按磁盘上现在的样子描述这个来源。文件夹的分类要看里面的全部文件。</summary>
     internal Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct) =>
         ListAsync(path, () => DescribeWithIdentity(path), ct);
