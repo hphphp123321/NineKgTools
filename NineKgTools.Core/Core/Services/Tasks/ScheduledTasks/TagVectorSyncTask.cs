@@ -16,6 +16,7 @@ public sealed class TagVectorSyncTask(TagVectorIndex index, Config config) : Sch
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!index.Enabled) return TaskResult.CreateSuccess(TaskId, TaskName, "向量存储未启用，跳过标签同步任务");
+        if (!index.Available) return TaskResult.CreateFailure(TaskId, TaskName, "向量库不可用，标签没有同步。原因见日志。");
         if (Options is not { } options)
             return TaskResult.CreateFailure(TaskId, TaskName, "标签向量同步参数无效。");
         try

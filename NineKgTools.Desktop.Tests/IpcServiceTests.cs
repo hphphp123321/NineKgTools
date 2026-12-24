@@ -7,20 +7,22 @@ namespace NineKgTools.Desktop.Tests;
 // 右键菜单和命令行通过这条通道把命令交给已经在运行的进程。命令不能因为时机不巧就丢掉。
 public class IpcServiceTests
 {
-    private static string NewChannel() => IpcService.ChannelForUser($"ninekg-test-{Guid.NewGuid():N}");
+    private static string NewChannel() => $"ninekg-test-{Guid.NewGuid():N}";
 
     [Fact]
     public void ChannelNames_AreStableDistinctAndFitUnixSocketPaths()
     {
         var user = new string('测', 60);
-        var name = IpcService.ChannelForUser(user);
-        Assert.Equal(name, IpcService.ChannelForUser(user));
-        Assert.NotEqual(name, IpcService.ChannelForUser(user + "2"));
-        if (!OperatingSystem.IsWindows())
-            Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(name), 1, 20);
+        var name = SingleInstance.ChannelFor(user, 1, 2);
+        Assert.Equal(name, SingleInstance.ChannelFor(user, 1, 2));
+        Assert.NotEqual(name, SingleInstance.ChannelFor(user + "2", 1, 2));
+        Assert.NotEqual(name, SingleInstance.ChannelFor(user, 2, 2));
+        Assert.NotEqual(name, SingleInstance.ChannelFor(user, 1, 3));
+        // macOS 的套接字路径最多 103 字节。
+        Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(IpcService.PipePath(name)), 1, 103);
     }
 
-    private static async Task UntilAsync(Func<bool> condition, int seconds = 15)
+    internal static async Task UntilAsync(Func<bool> condition, int seconds = 15)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
         while (!condition()) await Task.Delay(25, timeout.Token);

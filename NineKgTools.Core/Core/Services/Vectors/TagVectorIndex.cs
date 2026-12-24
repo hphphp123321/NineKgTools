@@ -11,11 +11,15 @@ public sealed class TagVectorIndex(MediaDbContext db, Config config,
     VectorService? store = null, VectorEmbeddingService? embeddings = null)
 {
     internal bool Enabled => config.Ai is { UseAi: true, Vector.Enable: true, Vector.Tag.Enable: true };
+
+    /// <summary>已启用但向量库不可用时，原因在创建它时已经记入日志。这时不要读取记录，否则每条都会失败。</summary>
+    internal bool Available => store != null;
+
     private IQueryable<Tag> Records => db.Tags.AsNoTracking().Include(t => t.TopTag);
 
     internal async Task AfterCommitAsync(int id)
     {
-        if (!Enabled) return;
+        if (!Enabled || !Available) return;
         try
         {
             var tag = await Records.SingleOrDefaultAsync(t => t.Id == id);
@@ -36,7 +40,7 @@ public sealed class TagVectorIndex(MediaDbContext db, Config config,
 
     internal async Task InitializeAsync()
     {
-        if (!Enabled) return;
+        if (!Enabled || !Available) return;
         try
         {
             await SyncAllAsync(Math.Clamp(config.Ai.Vector.Db.BatchSize, 1, 1000), false, CancellationToken.None);
@@ -52,6 +56,8 @@ public sealed class TagVectorIndex(MediaDbContext db, Config config,
 
     internal async Task<(int Written, int Failed, int Changed)> SyncAllAsync(int size, bool force, CancellationToken ct)
     {
+        // 先确认向量库能打开。否则要读完全部标签，每个各失败一次。
+        await (store ?? throw new InvalidOperationException("标签向量库不可用。")).InitializeAsync(ct);
         int after = 0, written = 0, failed = 0, changed = 0;
         while (true)
         {

@@ -16,15 +16,22 @@ public sealed class MediaVectorIndex(MediaDbContext db, Config config, VectorSer
 {
     internal bool Enabled => config.Ai is { UseAi: true, Vector.Enable: true, Vector.Media.Enable: true };
 
+    /// <summary>已启用但向量库不可用时，原因在创建它时已经记入日志。这时不要读取记录，否则每条都会失败。</summary>
+    internal bool Available => store != null;
+
     private IQueryable<MediaBase> Records => db.Medias.AsNoTracking().AsSingleQuery()
         .Include(m => m.Category).Include(m => m.Circle).Include(m => m.Tags);
+
+    /// <summary>批量同步之前先确认向量库能打开。否则要读完全部媒体，每部各失败一次。</summary>
+    internal Task OpenAsync(CancellationToken ct) =>
+        (store ?? throw new InvalidOperationException("媒体向量库不可用。")).InitializeAsync(ct);
 
     internal Task<List<MediaBase>> ReadBatchAsync(int afterId, int size, CancellationToken ct) =>
         Records.Where(m => m.Id > afterId).OrderBy(m => m.Id).Take(size).ToListAsync(ct);
 
     internal async Task AfterCommitAsync(int id)
     {
-        if (!Enabled) return;
+        if (!Enabled || !Available) return;
         try
         {
             var media = await Records.SingleOrDefaultAsync(m => m.Id == id);

@@ -17,12 +17,15 @@ public sealed class MediaVectorSyncTask(MediaVectorIndex index, Config config) :
         cancellationToken.ThrowIfCancellationRequested();
         if (!index.Enabled)
             return TaskResult.CreateSuccess(TaskId, TaskName, "向量存储未启用，跳过媒体同步任务");
+        if (!index.Available)
+            return TaskResult.CreateFailure(TaskId, TaskName, "向量库不可用，媒体没有同步。原因见日志。");
         if (Options is not { } options)
             return TaskResult.CreateFailure(TaskId, TaskName, "媒体向量同步参数无效。清理孤立向量须使用全量同步。");
         var (batchSize, force, cleanup, type) = options;
         int added = 0, updated = 0, current = 0, changed = 0, failed = 0, removed = 0;
         try
         {
+            await index.OpenAsync(cancellationToken);
             // 按最后读取的主键推进。每一批仅读取生成向量所需的关系，不加载封面和图库。
             int after = 0;
             while (true)
