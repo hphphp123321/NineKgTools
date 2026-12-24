@@ -41,6 +41,9 @@ public class SingleSourceIdentificationTask : IExecutableTask
     internal bool SkipKnownUnmatched { get; init; }
     internal int? ExpectedUnidentifiedId { get; init; }
 
+    /// <summary>监控收下之后又接着写完了，上次识别时看到的只有一半。已入库和等着确认的不再识别，只把记下的大小和内容换成写完之后的。</summary>
+    internal bool HasGrown { get; init; }
+
     /// <summary>
     /// 这个路径上的来源在提交时的样子。没有指定时，以第一次执行时读到的为准。之后用户可能把它移除、改选了别的结果，
     /// 同一路径也可能登记成了新的来源，排队的和重试的都不能再碰：移除的会被加回来，改选的会被盖掉，重新登记的归登记它的操作处理。
@@ -225,6 +228,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
             preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched,
             baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual);
         ct.ThrowIfCancellationRequested();
+        if (HasGrown && outcome is IdentificationOutcome.Existing or IdentificationOutcome.Pending) await files.RefreshSeenAsync(_filePath, ct);
         // 查询期间另一个任务登记了它，用户又移除了。库里已经看不出来，不能再加回来。
         if (outcome is not IdentificationOutcome.Unavailable && files.IsDismissed(Baseline, _filePath))
             return new IdentificationOutcome.Unavailable(FilesService.SourceGone);

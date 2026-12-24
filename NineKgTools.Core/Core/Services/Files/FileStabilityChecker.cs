@@ -99,6 +99,41 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
         finally { _pendingPaths.TryRemove(path, out _); }
     }
 
+    /// <summary>现在里面有什么。读不到、不在了时为空。</summary>
+    public async Task<Contents?> MeasureAsync(string path, Func<FileInfo, bool> isIgnored, CancellationToken ct)
+    {
+        try { return await ReadAsync(path, () => Measure(path, isIgnored, ct), ct); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>
+    /// 收下之后再看十分钟，越看越少。Linux 和 macOS 上看不出还有程序开着写，写的一边停下来久一点就会当作写完了，这时收下的只有一半。
+    /// </summary>
+    /// <param name="taken">收下时里面有什么。</param>
+    /// <param name="quiet">又变过的，安静多久才算真的写完，是 <see cref="Interval"/> 的多少倍。</param>
+    /// <param name="isTaken">还是收下的那一个。换过、改过名的由收到通知的那一边管。</param>
+    /// <returns>又接着写完的，现在里面有什么。一直没有变的为空。</returns>
+    public async Task<Contents?> WaitForMoreAsync(string path, Contents taken, int quiet, Func<bool> isTaken, Func<FileInfo, bool> isIgnored, CancellationToken ct)
+    {
+        Contents? now = taken;
+        for (var times = 5; now == taken; times *= 2)
+        {
+            if (times > 160) return null;
+            await Task.Delay(Interval * times, ct);
+            if (!isTaken()) return null;
+            now = await MeasureAsync(path, isIgnored, ct) ?? taken; // 这次读不到的下次再看
+        }
+        for (var changedAt = Stopwatch.GetTimestamp(); Stopwatch.GetElapsedTime(changedAt) < Interval * quiet;)
+        {
+            await Task.Delay(Interval * 5, ct);
+            if (!isTaken()) return null;
+            var again = await MeasureAsync(path, isIgnored, ct);
+            if (again != null && again == now) continue;
+            (now, changedAt) = (again ?? now, Stopwatch.GetTimestamp());
+        }
+        return now == taken ? null : now; // 存储断开了一会儿，看到的是挂载点里同名的，又接上了
+    }
+
     /// <summary>
     /// 过多久再看。等得越久看得越少，还在拷的最长隔 10 秒，文件夹每次都要列一遍里面的，最长隔半分钟，列一遍就要很久的歇得更久。
     /// 一直空着的可能不会再有人往里放东西，不设上限，不能让硬盘为它一直转着。

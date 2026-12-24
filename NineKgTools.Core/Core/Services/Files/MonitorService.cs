@@ -203,6 +203,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             }
 
             string? taskId;
+            long number;
+            FileStabilityChecker.Contents? contents;
             if (!place.TrySubmit(filePath)) return;
             try
             {
@@ -215,12 +217,13 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 if (arrival.Takes is { } takes && place.IsTakenAfter(filePath, takes)) return; // 补扫看过之后，收到通知的那一边已经提交了
 
                 Log.Information("文件夹监控检测到新媒体源: {FilePath}", filePath);
+                contents = await place.StabilityChecker.MeasureAsync(filePath, IsIgnored, context.Token);
 
                 // 提交识别任务
                 context.Token.ThrowIfCancellationRequested();
                 using var scope = scopes.CreateScope();
                 taskId = await scope.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(filePath, context.Options, arrival.Since ?? discovery.Now);
-                place.MarkSeen(filePath, isTaken: true);
+                number = place.MarkSeen(filePath, isTaken: true);
             }
             finally { place.EndSubmit(filePath); }
             if (taskId == null)
@@ -244,6 +247,18 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             }
 
             Log.Debug("文件识别任务已提交: {FilePath}, TaskId: {TaskId}", filePath, taskId);
+
+            // 停下来久一点又接着写的，写完之后再识别一次。第一次等一分钟，还没有写完的等十分钟
+            var since = discovery.Now;
+            foreach (var quiet in new[] { 30, 300 })
+            {
+                if (contents == null) return;
+                contents = await place.StabilityChecker.WaitForMoreAsync(filePath, contents, quiet, () => place.IsStillTaken(filePath, number), IsIgnored, context.Token);
+                if (contents == null || !await context.IsAtAsync(place, context.Token)) return;
+                Log.Information("收下之后又接着写完了，再识别一次: {FilePath}", filePath);
+                using var later = scopes.CreateScope();
+                await later.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(filePath, context.Options, since, hasGrown: true);
+            }
         }
         catch (OperationCanceledException)
         {

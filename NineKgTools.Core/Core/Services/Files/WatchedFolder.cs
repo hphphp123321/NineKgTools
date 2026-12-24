@@ -68,16 +68,20 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     /// <param name="takes">那时的 <see cref="Takes"/>。</param>
     public bool IsTakenAfter(string entry, long takes) { lock (_gate) return _taken.GetValueOrDefault(entry) > takes; }
 
+    /// <summary>还是那时收下的那一个，之后没有改过名、删掉过，也没有又收下过一次。</summary>
+    public bool IsStillTaken(string entry, long number) { lock (_gate) return _taken.GetValueOrDefault(entry) == number; }
+
     /// <summary>看过了。只记第一层的。</summary>
     /// <param name="isTaken">当作作品收下了。</param>
-    public void MarkSeen(string entry, bool isTaken)
+    /// <returns>是第几个收下的，见 <see cref="IsStillTaken"/>。</returns>
+    public long MarkSeen(string entry, bool isTaken)
     {
-        if (!SourceDiscovery.PathComparer.Equals(Path.GetDirectoryName(entry), path)) return;
+        if (!SourceDiscovery.PathComparer.Equals(Path.GetDirectoryName(entry), path)) return 0;
         lock (_gate)
         {
-            if (_seen == null) return;
+            if (_seen == null) return 0;
             _seen.Add(entry);
-            if (isTaken) _taken[entry] = ++_takes;
+            return isTaken ? _taken[entry] = ++_takes : 0;
         }
     }
 

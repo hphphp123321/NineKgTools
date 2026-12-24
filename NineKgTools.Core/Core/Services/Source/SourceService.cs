@@ -595,6 +595,22 @@ public class SourceService
         if (changed != 1) throw new MediaConflictException("来源入口已变更，请刷新后重试。");
     }
 
+    /// <summary>
+    /// 监控收下的时候还没有写完，现在写完了：记下的内容和大小换成现在的。已入库和等着确认的不再识别，只换这些，不然以后会当成换过。
+    /// 监控一直看着这个位置，没有收到过改名和删除的通知，标识也没有变的才是收下的那一个。
+    /// </summary>
+    internal async Task RefreshSeenAsync(string path, string seen, long size, CancellationToken ct)
+    {
+        var source = await _dbContext.MediaSources.Include(s => s.MediaBase).SingleOrDefaultAsync(s => s.FullPath == path, ct);
+        var (before, now) = (SeenFile.ReadIdentity(source?.FileKey), SeenFile.ReadIdentity(seen));
+        if (source == null || !(FileIdentity.IsSame(before, now) || before == null && now == null)) return;
+        source.FileKey = seen;
+        if (source.EntryFileKey != null && source.EntryFilePath is { } entry)
+            source.EntryFileKey = (await _storage.ReadAsync(entry, () => FileMark.Read(entry, _storage.Inspect)?.TakePrint(entry), ct)).Value?.ToString() ?? source.EntryFileKey;
+        if (source.MediaBase != null) source.MediaBase.Size = size;
+        await _dbContext.SaveChangesAsync(ct);
+    }
+
     // 界面列表可能早于另一个窗口的确认操作，不能直接删除从列表传来的实体。
     public async Task RemoveUnidentifiedAsync(int id, CancellationToken ct = default)
     {

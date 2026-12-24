@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
@@ -108,6 +110,68 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
             await copying;
         }
         await AssertQueuedAsync("作品.mp3");
+    }
+
+    /// <summary>
+    /// 写的一边停下来很久，流一直开着，之后又接着写完。Windows 上看得出还有程序开着写，写完才收。Linux 和 macOS 上看不出来，会先收下一半，
+    /// 写完之后要再核对一次：没有匹配上的重新识别，已入库和等着确认的换成写完之后的大小和内容，不能一直记着一半的样子。
+    /// </summary>
+    [Theory]
+    [InlineData("unidentified")]
+    [InlineData("pending")]
+    [InlineData("imported")]
+    public async Task FileWhoseWriterStopsForAWhile_IsCheckedAgainWhenItIsComplete(string state)
+    {
+        await StartAsync();
+        var path = At("作品.mp3");
+        var tasks = Root.GetRequiredService<TaskMetadataStore>();
+        string[] Queued(bool hasGrown) => tasks.GetActiveTaskIds().Where(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask task && task.SourcePath == path && task.HasGrown == hasGrown).ToArray();
+        await using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite))
+        {
+            await file.WriteAsync(new byte[1000]);
+            await file.FlushAsync();
+            if (OperatingSystem.IsWindows())
+            {
+                await Task.Delay(Settled * 2);
+                Assert.Empty(QueuedNames());
+            }
+            else
+            {
+                await UntilAsync(() => Queued(hasGrown: false).Length == 1);
+                if (state == "imported") await ImportAsync(path, "作品");
+                else if (state == "pending") await StageAsync(path, "候选");
+                else await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(Queued(hasGrown: false).Single(), null);
+            }
+            await file.WriteAsync(new byte[5000]);
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            await AssertQueuedAsync("作品.mp3");
+            return;
+        }
+        await UntilAsync(() => Queued(hasGrown: true).Length == 1);
+        await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(Queued(hasGrown: true).Single(), null);
+        var source = await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync(s => s.FullPath == path));
+        Assert.True(SeenFile.HasSameContent(source.FileKey, path));
+        Assert.Equal(state == "imported" ? 6000 : null, source.MediaBase?.Size);
+        await Task.Delay(Settled);
+        Assert.Empty(Queued(hasGrown: true)); // 之后没有再变，不用又来一次
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>收下之后换成了另一个同名的。收到通知的那一边会识别它，原来那一个不用再看着，不能又提交一次。</summary>
+    [Fact]
+    public async Task FileReplacedAfterItWasTaken_IsIdentifiedOnceMore()
+    {
+        await StartAsync();
+        Write(At("作品.mp3"), "旧版");
+        await UntilAsync(() => QueuedNames().Contains("作品.mp3"));
+        File.Delete(At("作品.mp3"));
+        await Task.Delay(IsMac ? 1500 : 300);
+        Write(At("作品.mp3"), "换上来的新版");
+        await Task.Delay(TimeSpan.FromSeconds(22)); // 收下之后又变过的，十几秒之后会再识别一次
+        Assert.Equal(["作品.mp3", "作品.mp3"], QueuedNames().Where(name => name != "说明.txt"));
+        await Monitor.StopAsync(Folder);
     }
 
     /// <summary>先建好文件夹、起好名字，过一会儿才把几张碟拖进去。</summary>
