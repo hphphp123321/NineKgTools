@@ -42,13 +42,8 @@ public class UnsavedChangesTests : WebTest
     // 跳转和通知浏览器都发生在渲染之后，不会再触发渲染，所以隔一会儿看一次，不能等下一次渲染。
     private static async Task EventuallyAsync(Func<bool> condition)
     {
-        for (var i = 0; ; i++)
-        {
-            try { if (condition()) return; }
-            catch (InvalidOperationException) { } // 正在数的时候，界面那边又记了一条
-            Assert.True(i < 100, "等了五秒还没有");
-            await Task.Delay(50);
-        }
+        for (var i = 0; i < 100 && !condition(); i++) await Task.Delay(50);
+        Assert.True(condition());
     }
 
     private async Task LeavesQuietlyAsync(string target = "/elsewhere")
@@ -71,9 +66,21 @@ public class UnsavedChangesTests : WebTest
     }
 
     /// <summary>刷新和关闭标签页时由浏览器询问，页面只负责打开或关掉它。</summary>
-    private Task BrowserPromptAsync(bool enabled) => EventuallyAsync(() => enabled ==
-        JSInterop.Invocations.Count(i => i.Identifier.EndsWith("enableNavigationPrompt")) >
-        JSInterop.Invocations.Count(i => i.Identifier.EndsWith("disableNavigationPrompt")));
+    private async Task BrowserPromptAsync(bool enabled)
+    {
+        // 调用记录是界面的线程写的，也在那里数，不会数到一半又多一条
+        async Task<bool> IsEnabledAsync()
+        {
+            var calls = Array.Empty<string>();
+            await Dialogs.InvokeAsync(() => calls = [.. JSInterop.Invocations.Select(call => call.Identifier)]);
+            return calls.Count(name => name.EndsWith("enableNavigationPrompt")) > calls.Count(name => name.EndsWith("disableNavigationPrompt"));
+        }
+        for (var i = 0; await IsEnabledAsync() != enabled; i++)
+        {
+            Assert.True(i < 100, "等了五秒还没有");
+            await Task.Delay(50);
+        }
+    }
 
     private static Task FillAsync<T>(IRenderedComponent<T> page, string label, string value) where T : IComponent =>
         page.ActAsync("label", label, e => page.Find($"#{e.GetAttribute("for")}").Change(value));
