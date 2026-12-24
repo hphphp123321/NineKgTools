@@ -77,8 +77,10 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         lock (_gate)
         {
             if (_watch != null) _earlier.Insert(0, _watch);
-            var last = _earlier.Find(earlier => IsSameFolder(earlier.Identity, earlier.Seen, watch.Identity, entries));
-            if (last != null) entries.IntersectWith(last.Seen);
+            // 标识说明就是它的最好，其次看哪一次的里面现在还在的最多。空着的和什么都对得上，说明不了是哪一个，这时以前在哪一次里看过的都不算新的
+            var last = _earlier.Where(earlier => IsSameFolder(earlier.Identity, earlier.Seen, watch.Identity, entries))
+                .MaxBy(earlier => (FileIdentity.IsSame(earlier.Identity, watch.Identity), earlier.Seen.Count(entries.Contains)));
+            if (last != null) entries.IntersectWith(last.Seen.Count > 0 || FileIdentity.IsSame(last.Identity, watch.Identity) ? last.Seen : _earlier.SelectMany(earlier => earlier.Seen));
             else if (isNew && _earlier.TrueForAll(earlier => earlier.Seen.Count == 0)) entries.Clear();
             watch.Remember(entries);
             if (last != null) _earlier.Remove(last);
