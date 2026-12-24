@@ -20,7 +20,8 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 /// <summary>存储断开一阵再恢复：漏掉的都要补上，不能认错，存储没有问题时也不能说成断开。</summary>
 public sealed class OutageTests : LibraryFixture, IDisposable
 {
-    private readonly HungStorage _storage = new() { Limit = TimeSpan.FromSeconds(1), PatientLimit = TimeSpan.FromSeconds(1) };
+    private readonly HungStorage _storage = new() { Limit = TimeSpan.FromSeconds(1), PatientLimit = TimeSpan.FromSeconds(1), CheckInterval = TimeSpan.FromSeconds(1), SettleInterval = TimeSpan.FromSeconds(0.5) };
+    private static readonly TimeSpan Settled = TimeSpan.FromSeconds(OperatingSystem.IsMacOS() ? 6 : 4); // 收到通知、等到写完、提交识别，一共要多久
     private string Nas => Folder + "-nas";
     private Config Config => Root.GetRequiredService<Config>();
     private UnifiedTaskService Tasks => Root.GetRequiredService<UnifiedTaskService>();
@@ -28,6 +29,21 @@ public sealed class OutageTests : LibraryFixture, IDisposable
     private TaskMetadataStore Metadata => Root.GetRequiredService<TaskMetadataStore>();
     private ScopedOperation<T> Use<T>() where T : notnull => Root.GetRequiredService<ScopedOperation<T>>();
     private Task StartUpAsync() => Use<FilesService>().RunAsync(s => s.StartProcessConfiguredFolders());
+
+    /// <summary>启动，执行启动时的扫描。</summary>
+    private async Task ScanAtStartUpAsync()
+    {
+        await StartUpAsync();
+        await ScanAsync();
+    }
+
+    /// <summary>执行排着队的那一次扫描。机器很忙时存储一秒之内可能没有答复，启动时的扫描等它答复了才会补上。</summary>
+    private async Task ScanAsync()
+    {
+        await UntilAsync(() => Queued<BatchSourceIdentificationTask>().Length > 0);
+        await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
+    }
+
     private T[] Queued<T>() where T : class => Metadata.GetActiveTaskIds().Select(id => Metadata.Find(id)!.Task).OfType<T>().ToArray();
     private string[] QueuedNames() => Queued<SingleSourceIdentificationTask>().Select(t => t.TaskName).Order().ToArray();
     private Task<List<MediaSource>> SourcesAsync() => Use<MediaDbContext>().RunAsync(db => db.MediaSources.AsNoTracking().ToListAsync());
@@ -47,6 +63,12 @@ public sealed class OutageTests : LibraryFixture, IDisposable
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         while (!condition()) await Task.Delay(50, stop.Token);
+    }
+
+    private async Task WatchedAgainAsync()
+    {
+        await UntilAsync(() => Monitor.GetStatus(Nas)!.IsRecovering);
+        await UntilAsync(() => !Monitor.GetStatus(Nas)!.IsRecovering);
     }
 
     private async Task<string> AddAsync(string name, string file)
@@ -172,23 +194,16 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         Directory.Move(Nas, Nas + "-detached");
         await AddAsync("", "残留的单曲.mp3");
         await AddAsync("Thumbs", "01.jpg");
-        await StartUpAsync();
-        await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
+        await ScanAtStartUpAsync();
         Assert.Equal(["识别: Thumbs", "识别: 残留的单曲.mp3"], QueuedNames());
         foreach (var task in Queued<SingleSourceIdentificationTask>()) await Tasks.ExecuteTaskAsync(task.TaskId, null);
         await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(removed.Id));
         await Tasks.SubmitTaskAsync(Identify(queued.FullPath));
-
-        async Task RecoveredAsync()
-        {
-            await UntilAsync(() => Monitor.GetStatus(Nas)!.IsRecovering);
-            await UntilAsync(() => !Monitor.GetStatus(Nas)!.IsRecovering);
-        }
         Directory.Move(Nas, Nas + "-leftovers"); // 接上存储之后，原来放着的被盖在下面，不会收到删除的通知
         Directory.Move(Nas + "-detached", Nas);
-        await RecoveredAsync();
+        await WatchedAgainAsync();
         await UntilAsync(() => QueuedNames().Contains("识别: 别的作品.mp3"));
-        await Task.Delay(9000); // 整理用的文件夹不收，看它要等好几秒
+        await Task.Delay(Settled); // 整理用的文件夹不收
         Assert.Equal(["识别: 上次连不上站点", "识别: 分成两碟", "识别: 别的作品.mp3", "识别: 单独加的.mp3", "识别: 已经在排队", "识别: 等的时候移除了"], QueuedNames());
         Assert.Empty(Queued<BatchSourceIdentificationTask>());
         while (Queued<SingleSourceIdentificationTask>() is [var next, ..]) await Tasks.ExecuteTaskAsync(next.TaskId, null);
@@ -196,10 +211,10 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         // 站点仍然连不上的，存储再断开、恢复时不用又试一遍
         Directory.Move(Nas, Nas + "-detached");
         await AddAsync("", "残留的单曲.mp3");
-        await RecoveredAsync();
+        await WatchedAgainAsync();
         Directory.Delete(Nas, true);
         Directory.Move(Nas + "-detached", Nas);
-        await RecoveredAsync();
+        await WatchedAgainAsync();
         await Task.Delay(1000);
         Assert.Empty(QueuedNames());
         await Monitor.StopAsync(Nas);
@@ -213,12 +228,13 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         Directory.Move(Nas, Nas + "-detached");
         await AddAsync("", "残留的单曲.mp3");
         await StartUpAsync();
+        await UntilAsync(() => Queued<BatchSourceIdentificationTask>().Length > 0);
         Directory.Move(Nas, Nas + "-leftovers");
         Directory.Move(Nas + "-detached", Nas);
-        await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
-        await UntilAsync(() => Monitor.GetStatus(Nas)!.IsRecovering);
-        await UntilAsync(() => !Monitor.GetStatus(Nas)!.IsRecovering);
-        await Task.Delay(9000); // 等写入完成要好几秒
+        var watching = WatchedAgainAsync();
+        await ScanAsync();
+        await watching;
+        await Task.Delay(Settled); // 等写入完成
         Assert.Equal(["识别: 别的作品.mp3"], QueuedNames());
         await Monitor.StopAsync(Nas);
     }
@@ -293,7 +309,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         pause.Continue();
         await scan;
         await UntilAsync(() => QueuedNames().Contains("识别: 别的作品.mp3"));
-        await Task.Delay(9000); // 等写入完成要好几秒
+        await Task.Delay(Settled); // 等写入完成
         Assert.Equal(["识别: 别的作品.mp3"], QueuedNames());
         await Monitor.StopAsync(Nas);
     }
@@ -536,14 +552,12 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         // 网络盘卸载之后，监视的是空的挂载点。文件夹一直是同一个，但是里面从来没有过东西，不能说作品找不到了。
         var album = await AddAsync("专辑", "01.mp3");
         await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(album) { SiteFailures = [new SiteFailure("Test", SiteProblem.Timeout)] }));
-        await StartUpAsync();
-        await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
+        await ScanAtStartUpAsync();
         var tasks = Queued<SingleSourceIdentificationTask>();
         Assert.Equal(2, tasks.Length);
         Directory.Move(Nas, Nas + "-detached");
         Directory.CreateDirectory(Nas);
-        await UntilAsync(() => Monitor.GetStatus(Nas)!.IsRecovering);
-        await UntilAsync(() => !Monitor.GetStatus(Nas)!.IsRecovering);
+        await WatchedAgainAsync();
 
         foreach (var task in tasks) await Tasks.ExecuteTaskAsync(task.TaskId, null);
         Assert.All(tasks, task => Assert.Equal(1, Metadata.GetRetryCount(task.TaskId))); // 等恢复了再试
@@ -562,8 +576,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
     {
         await AddAsync("按年份整理", Path.Combine("2024", "某张专辑", "01.mp3"));
         await AddAsync("@eaDir", Path.Combine("别的作品.mp3", "SYNOAUDIO_01APIC_03.jpg"));
-        await StartUpAsync();
-        await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
+        await ScanAtStartUpAsync();
         for (var i = 1; i <= 2; i++) // 排队的还没有轮到，又断开了两次
         {
             Directory.Move(Nas, Nas + "-detached");
@@ -618,7 +631,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         await UntilAsync(() => QueuedNames().Contains("识别: 专辑"));
         var isNew = isOutage || when == "added";
         if (isNew) await UntilAsync(() => QueuedNames().Contains("识别: 两碟专辑"));
-        await Task.Delay(isNew ? 1000 : 9000); // 早就在那里的，等写入完成也要好几秒
+        await Task.Delay(isNew ? TimeSpan.FromSeconds(1) : Settled); // 早就在那里的，也要等写入完成
         string[] expected = ["识别: 专辑", .. isNew ? ["识别: 两碟专辑"] : Array.Empty<string>(), .. when == "added" ? ["识别: 正在拷的专辑"] : Array.Empty<string>(),
             .. File.Exists(Path.Combine(Nas, "别的作品.mp3")) ? ["识别: 别的作品.mp3"] : Array.Empty<string>()];
         Assert.Equal(expected.Order(), QueuedNames());
@@ -656,7 +669,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
             _storage.Alter = (_, found) => found with { Identity = null };
             await StartUpAsync();
         }
-        await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
+        await ScanAsync();
         if (newDisk) await UntilAsync(() => QueuedNames().Contains("识别: 原来的两碟专辑"));
         while (Queued<SingleSourceIdentificationTask>() is [var next, ..]) await Tasks.ExecuteTaskAsync(next.TaskId, null);
 
@@ -678,8 +691,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         // 用户单独加进来的两碟专辑，识别时存储断开，说明里写着恢复之后自己再试。扫描的规则不收它，补扫时也不能漏掉
         var album = await AddAsync("两碟专辑", Path.Combine("Disc 1", "01.mp3"));
         Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork(query.Name));
-        await StartUpAsync();
-        await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
+        await ScanAtStartUpAsync();
         foreach (var other in Queued<SingleSourceIdentificationTask>()) await Tasks.ExecuteTaskAsync(other.TaskId, null);
         var task = await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(album, new IdentificationOptions()));
         _storage.Hang(Nas);
@@ -697,8 +709,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         Assert.True(await Monitor.StartAsync(Nas, "watch", null));
         var failed = 0;
         _storage.Failing = path => path == Nas && Interlocked.Exchange(ref failed, 1) == 0 ? new InvalidOperationException("没有想到的错误") : null;
-        await UntilAsync(() => Monitor.GetStatus(Nas)!.IsRecovering);
-        await UntilAsync(() => !Monitor.GetStatus(Nas)!.IsRecovering);
+        await WatchedAgainAsync();
         await File.WriteAllTextAsync(Path.Combine(Nas, "后来放进去的.mp3"), "test");
         await UntilAsync(() => QueuedNames().Contains("识别: 后来放进去的.mp3"));
         await Monitor.StopAsync(Nas);

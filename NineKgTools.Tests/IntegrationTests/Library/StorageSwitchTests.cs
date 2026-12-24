@@ -12,7 +12,7 @@ using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>等文件写完的时候、扫描到一半的时候，监视着的恰好换成了另一个文件夹：存储刚刚接上，或者断开之后又接上。整理用的文件夹早就在那里，不能当成刚放进来的作品。</summary>
-public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0.4)
+public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0.4, check: 1)
 {
     private string Detached => Folder + "-detached";
     private bool IsRecovering => Monitor.GetStatus(Folder)!.IsRecovering;
@@ -129,14 +129,15 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         }
         if (!isStartedLater) await StartAsync();
         MoveFolder(Folder, Detached);
+        var watching = isStartedLater ? Task.CompletedTask : WatchedAgainAsync(); // macOS 上马上就发现换了文件夹，晚一点才等就错过了
         Put("A/01.mp3", "挂载点里的");
         Put("A/02.mp3", "也是挂载点里的");
         Put("歌.mp3", "另一首");
         Put("D/01.mp3", "另一张");
         Put("G/01.mp3", "另一首歌");
         await Task.Delay(4000); // 改名之前早就在那里了
+        await watching;
         if (isStartedLater) await StartAsync();
-        else await WatchedAgainAsync();
         MoveFolder(At("A"), At("B"));
         MoveFolder(At("D"), At("E"));
         MoveFolder(At("G"), At("H"));
