@@ -83,9 +83,10 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
             Swap(first, second);
             Assert.Equal((null, new Occupant("乙").Describe()), await CheckEntryAsync(1));
             // 甲改过的，乙的位置上的和甲登记的不一样了，但是大小差不多，乙的那些又在甲的位置上。文件夹的标识没有变的，里面改过也认得出来。
-            // 升级之前入库的甲没有记过是哪些文件，但是知道一共多大
-            var isKnown = change == "nothing" || (kind, changed) == ("folder", "") && change != "old record" && FileIdentity.IsProof(FileIdentity.Read(Folder));
-            Assert.Equal(isKnown ? new Occupant("甲") : new Occupant("甲", Place: SourceOf(kind, "甲")), await Use<SourceService>().RunAsync(s => s.FindOccupantAsync(2)));
+            // 升级之前入库的甲没有记过是哪些文件，但是知道一共多大。真的在 FAT 和 exFAT 上跑时标识可能变也可能不变，没有变、登记的又一个不少的也认得出来
+            var (occupant, isProof) = (await Use<SourceService>().RunAsync(s => s.FindOccupantAsync(2)), FileIdentity.IsProof(FileIdentity.Read(Folder)));
+            var isKnown = change == "nothing" || (kind, changed) == ("folder", "") && change != "old record" && (isProof || change == "grown" && occupant?.Place == null);
+            Assert.Equal(isKnown ? new Occupant("甲") : new Occupant("甲", Place: SourceOf(kind, "甲")), occupant);
 
             await RenameAsync(isQuick, (one, away), (other, one), (away, other));
             Assert.Equal(RowsOf(kind, "甲", "乙"), await RowsAsync());
