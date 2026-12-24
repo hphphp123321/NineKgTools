@@ -81,6 +81,9 @@ internal sealed class Renaming(string oldPath, string newPath)
         /// <summary>看到的是不是改名的那个文件夹里的。看的时候存储可能断开，换成了挂载点里同名的，不算数。为空时不用看。</summary>
         public Func<Task<bool>>? IsHere { get; init; }
 
+        /// <summary>改名之前，那里的是不是登记过的这一条来源，见 <see cref="WatchedFolder.Recognises"/>。为空时不知道，相信通知。</summary>
+        public Func<string, bool>? Recognises { get; init; }
+
         /// <summary>系统说新的名字也没有了。</summary>
         public bool IsMissing { get; set; }
 

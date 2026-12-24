@@ -21,6 +21,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     private readonly HashSet<string> _submitting = new(SourceDiscovery.PathComparer); // 写完了，正在提交的
     private readonly HashSet<string> _noticed = new(SourceDiscovery.PathComparer); // 通知说出现了的名字，看过没有已经按通知改好了
     private bool _isBack; // 以前监听过，不是第一次看到里面有什么
+    private HashSet<string>? _strangers; // 登记在这里、最近一次核对时却认不出来的来源。还没有核对过时为空
 
     public FileStabilityChecker StabilityChecker { get; } = new(storage);
 
@@ -113,6 +114,20 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
         if (renamed == null) return;
         if (isKnown) entries.Add(renamed);
         else entries.Remove(renamed);
+    }
+
+    /// <summary>
+    /// 最近一次核对时，这里的就是登记的那一个，或者是之后才登记的。监视的位置上可能是另一个文件夹（存储断开时露出来的挂载点），里面同名的是别的东西：
+    /// 给它改名的通知是真的，说的却不是这条记录。
+    /// </summary>
+    public bool Recognises(string source) { lock (_gate) return _strangers?.Contains(source) == false; }
+
+    /// <summary>核对过登记过的来源了。</summary>
+    /// <param name="strangers">在这里认不出来的。没能核对时为空，都当作认不出来。</param>
+    /// <param name="skipped">没有核对的，照上次的。</param>
+    public void Recognise(IEnumerable<string>? strangers, IEnumerable<string> skipped)
+    {
+        lock (_gate) _strangers = strangers?.Concat(skipped.Where(source => _strangers?.Contains(source) != false).ToArray()).ToHashSet(SourceDiscovery.PathComparer);
     }
 
     /// <summary>还没有结论，等它回来再看。</summary>

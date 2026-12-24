@@ -376,11 +376,12 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     private async Task AlignCoreAsync(FolderMonitor context, Renaming[]? noticed = null)
     {
         var (since, place) = (discovery.Now, context.Place);
-        var (moved, renamed) = await FollowUnnoticedAsync(context.FolderPath, context, context.Token);
+        var found = await FollowUnnoticedAsync(context.FolderPath, context, context.Token);
+        place.Recognise(found?.Strangers, found?.Skipped ?? []);
         // 断开之前收到过通知的，看过的那些已经按改了之后的名字记着了
-        foreach (var path in moved) place.Vacate(noticed?.FirstOrDefault(r => SourceDiscovery.PathComparer.Equals(r.OldPath, path))?.Path ?? path);
-        context.EndHold(hasMoved: moved.Count > 0);
-        foreach (var path in renamed) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: false), context, place));
+        foreach (var path in found?.Moved ?? []) place.Vacate(noticed?.FirstOrDefault(r => SourceDiscovery.PathComparer.Equals(r.OldPath, path))?.Path ?? path);
+        context.EndHold(hasMoved: found?.Moved.Count > 0);
+        foreach (var path in found?.Renamed ?? []) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: false), context, place));
     }
 
     /// <summary>通知里提到过的名字里有登记过的，它可能换了名字，通知却没有说全。把登记过的来源再对一遍。下载用的临时文件之类没有登记过的不用。</summary>
@@ -391,8 +392,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         await context.HoldAsync(() => AlignCoreAsync(context), context.Token);
     }
 
-    /// <returns>见 <see cref="UnnoticedRenames.FollowAsync"/>。</returns>
-    private async Task<(IReadOnlyList<string> Moved, IReadOnlyList<string> Renamed)> FollowUnnoticedAsync(string folder, FolderMonitor? context, CancellationToken ct)
+    /// <returns>没能核对时为空。</returns>
+    private async Task<UnnoticedRenames.Result?> FollowUnnoticedAsync(string folder, FolderMonitor? context, CancellationToken ct)
     {
         folder = SourceDiscovery.Normalize(folder);
         // 改名还没有处理完的由它们自己去跟，里面单独监视着的文件夹由那一个去对
@@ -406,7 +407,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             Log.Warning(ex, "没能核对登记过的来源是不是换过名字: {Path}", folder);
-            return ([], []);
+            return null;
         }
     }
 
@@ -533,7 +534,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             while (true)
             {
                 if (!await IsHereAsync()) return false;
-                look = renaming.LookNow() with { IsHere = IsHereAsync };
+                look = renaming.LookNow() with { IsHere = IsHereAsync, Recognises = place == null ? null : place.Recognises };
                 using var scope = scopes.CreateScope();
                 var services = scope.ServiceProvider;
                 // 与扫描、新增事件共用同一路径的识别窗口，避免移动和识别同时改写新路径的来源记录。已经开始的要做完

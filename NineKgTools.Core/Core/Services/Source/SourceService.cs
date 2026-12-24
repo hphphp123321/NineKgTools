@@ -135,7 +135,7 @@ public class SourceService
             var wasThere = IsBefore(created, renamedAt == DateTime.MinValue && !FileIdentity.IsProof(key) ? look.NoticedAt : renamedAt) || FileIdentity.CanBeRenamed(SeenFile.ReadIdentity(seen?.FileKey), key);
             return new
             {
-                IsFolder = Directory.Exists(place), Key = key, RenamedAt = renamedAt, IsSame = seen == null ? look.IsCertain : IsRenamed(seen, key, place, look.IsCertain, wasThere)
+                IsFolder = Directory.Exists(place), Key = key, RenamedAt = renamedAt, IsSame = seen == null ? look.IsCertain : IsRenamed(seen, key, place, look.IsCertain && look.Recognises?.Invoke(oldPath) != false, wasThere)
             };
         }, ct, patient: true);
         if (!answered || state == PathState.Unknown) look.Unread.Add(look.Path);
@@ -240,7 +240,7 @@ public class SourceService
     /// 系统说改了名，之后又没有别的东西放到这个名字上，改名时已经在那里的就是它，不管识别之后重新保存过没有、换过更好的版本没有。
     /// 分不清是不是改名之后才换上的，要就是那个文件才算。还没入库的，内容没有变也算，已入库的不行：刚拷出来的另一份不能接管原来的记录。
     /// </summary>
-    /// <param name="isCertain">那里的就是改名的那一个，或者在它里面。</param>
+    /// <param name="isCertain">那里的就是改名的那一个，或者在它里面，而且记录说的本来就是它。</param>
     /// <param name="wasThere">改名的时候已经在那里了。</param>
     /// <param name="isInside">改名的是它上面的文件夹，系统的通知没有提到它。</param>
     private static bool IsRenamed(SeenSource source, string? identity, string path, bool isCertain, bool wasThere, bool isInside = false)
@@ -302,7 +302,7 @@ public class SourceService
                 now = new FoundFile(state = PathState.Present, IsFolder: true, _storage.Identify(place));
             if (state == PathState.Unknown || source.FileKey != null && now.IsFolder != source.IsFolder) return null;
             var wasThere = isSameFolder && IsUntouched(Path.GetDirectoryName(place)!);
-            return IsRenamed(source, now.Identity, place, isSameFolder, wasThere, isInside: true) ? now : null;
+            return IsRenamed(source, now.Identity, place, isSameFolder && look.Recognises?.Invoke(source.FullPath) != false, wasThere, isInside: true) ? now : null;
         }
 
         var found = new FoundFile?[sources.Length];

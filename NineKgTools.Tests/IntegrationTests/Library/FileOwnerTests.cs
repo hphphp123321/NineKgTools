@@ -132,7 +132,10 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         Assert.Equal((mine, null), await CheckEntryAsync(1));
     }
 
-    /// <summary>系统说改了名，收藏和评分就要跟过去。只有这一次通知，错过了不会再来。</summary>
+    /// <summary>
+    /// 系统说改了名，收藏和评分就要跟过去，只有这一次通知，错过了不会再来。开始监视之前它自己换过内容，凭标识和内容都认不出来，
+    /// 但是登记在这里的别的都在，说明还是原来那块存储，不是露出来的挂载点。
+    /// </summary>
     [Theory]
     [InlineData("original of a backup", "silent")]
     [InlineData("original of a backup", "unplugged")]
@@ -180,6 +183,7 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
             CopyOver(mine, other);
         }
         await ImportAsync(other, "另一部");
+        foreach (var number in new[] { 1, 2 }) await ImportAsync(Put(At($"没有动过的 {number}.mp3"), '别', 10 * number), $"没有动过的 {number}");
         if (Directory.Exists(mine)) Directory.SetLastWriteTimeUtc(mine, DateTime.UtcNow.AddHours(-1));
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);

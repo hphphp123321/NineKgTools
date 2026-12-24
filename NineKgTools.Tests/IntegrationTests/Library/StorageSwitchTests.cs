@@ -1,4 +1,7 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
@@ -81,6 +84,77 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         Assert.Empty(Monitor.FindBeingRenamed());
         await Task.Delay(Settled);
         Assert.Equal([.. others, "某部作品"], QueuedNames().Order(StringComparer.Ordinal));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 露出来的挂载点里有和存储上的作品同名的，内容是别的。给它们改名，通知是真的，说的却不是记录里的那些，存储上的作品的收藏、入口和候选都不能跟着走。
+    /// 接回来之后还在原处，在存储上真的改名时照样跟过去。
+    /// </summary>
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("", true)] // 存储还没有接上时启动
+    [InlineData("none", false)]
+    [InlineData("none", true)]
+    [InlineData("old record", true)] // 升级之前入库的，没有记过是哪个文件
+    public async Task FolderRenamedInTheMountPoint_DoesNotTakeTheRecordsOfTheStorage(string kind, bool isStartedLater)
+    {
+        if (kind == "none") Mount("none");
+        void Put(string name, string content) => File.SetLastWriteTimeUtc(Write(At(name.Split('/')), content), DateTime.UtcNow.AddDays(-content.Length));
+        Put("A/01.mp3", "存储上的专辑里最大的一首");
+        Put("A/02.mp3", "存储上单独登记的");
+        Put("歌.mp3", "存储上等着确认的一首歌");
+        Put("D/01.mp3", "存储上等着确认的一张专辑");
+        Put("G/01.mp3", "存储上没有整张登记的专辑里的一首");
+        await ImportAsync(At("A"), "专辑");
+        await ImportAsync(At("A", "02.mp3"), "单曲");
+        await StageAsync(At("歌.mp3"), "候选");
+        await StageAsync(At("D"), "专辑的候选");
+        await ImportAsync(At("G", "01.mp3"), "只登记了这一首");
+        await ChooseAsync(1, At("A", "01.mp3"));
+        await Use<MediaDbContext>().RunAsync(async db =>
+        {
+            if (kind == "old record") await db.MediaSources.ForEachAsync(source => source.FileKey = source.EntryFileKey = null);
+            foreach (var media in await db.Medias.ToListAsync()) media.Favorites = [new Favorite { Name = "收藏 " + media.Title }];
+            return await db.SaveChangesAsync();
+        });
+        Task<string[]> ReadAsync() => Use<MediaDbContext>().RunAsync(async db => (await db.MediaSources.AsNoTracking().Include(s => s.MediaBase!.Favorites).Where(s => s.Id <= 5).ToListAsync())
+            .Select(s => $"{s.Id} {s.FullPath} {s.EntryFilePath} {s.FileKey} {s.MediaBase?.Favorites.Single().Name}").ToArray());
+        var (before, rows) = (await ReadAsync(), await RowsAsync());
+
+        async Task StartAsync()
+        {
+            Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+            await Monitor.AlignAsync(Folder, again: false, default);
+        }
+        if (!isStartedLater) await StartAsync();
+        MoveFolder(Folder, Detached);
+        Put("A/01.mp3", "挂载点里的");
+        Put("A/02.mp3", "也是挂载点里的");
+        Put("歌.mp3", "另一首");
+        Put("D/01.mp3", "另一张");
+        Put("G/01.mp3", "另一首歌");
+        await Task.Delay(4000); // 改名之前早就在那里了
+        if (isStartedLater) await StartAsync();
+        else await WatchedAgainAsync();
+        MoveFolder(At("A"), At("B"));
+        MoveFolder(At("D"), At("E"));
+        MoveFolder(At("G"), At("H"));
+        File.Move(At("歌.mp3"), At("另一首歌.mp3"));
+        await UntilAsync(() => new[] { "B", "E", "H", "另一首歌.mp3" }.All(QueuedNames().Contains)); // 当作新放进来的
+        Assert.Equal(before, await ReadAsync());
+
+        Attach();
+        await WatchedAgainAsync();
+        await Task.Delay(1000);
+        Assert.Equal(before, await ReadAsync());
+        Assert.Equal(rows, await RowsAsync());
+        Assert.Equal((At("A", "01.mp3"), null), await CheckEntryAsync(1));
+        MoveFolder(At("A"), At("C"));
+        MoveFolder(At("D"), At("F"));
+        MoveFolder(At("G"), At("I"));
+        File.Move(At("歌.mp3"), At("新歌.mp3"));
+        await UntilRowsAsync("C = 专辑", "C/02.mp3 = 单曲", "F = 专辑的候选", "I/01.mp3 = 只登记了这一首", "新歌.mp3 = 候选");
         await Monitor.StopAsync(Folder);
     }
 
