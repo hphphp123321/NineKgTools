@@ -1,6 +1,5 @@
 using System.Reflection;
 using Bunit;
-using Bunit.TestDoubles;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -29,9 +28,6 @@ namespace NineKgTools.Web.Tests;
 /// <summary>带“保存”按钮的页面，有没保存的修改时离开前先询问，没有修改或已经保存时不打扰。</summary>
 public class UnsavedChangesTests : WebTest
 {
-    private BunitNavigationManager Navigation => Services.GetRequiredService<BunitNavigationManager>();
-    private string Location => Uri.UnescapeDataString(new Uri(Navigation.Uri).AbsolutePath);
-
     private readonly PauseSave _save = new();
     private readonly PauseIndex _index = new();
 
@@ -129,7 +125,7 @@ public class UnsavedChangesTests : WebTest
         var results = Render<SearchResultPreview>(p => p.Add(x => x.SearchResult, new GlobalSearchResult { MediaResults = [new() { Entity = other }] }));
         await results.InvokeAsync(() => results.Find(".media-result-card").Click());
         await EventuallyAsync(() => Location == "/media/3");
-        Assert.DoesNotContain(Navigation.History, entry => entry.Options.ForceLoad); // 不能接着刷新整个页面，那样会留在原处
+        Assert.DoesNotContain(Navigation.History, entry => entry.ForceLoad); // 不能接着刷新整个页面，那样会留在原处
     }
     [Fact]
     public async Task HalfFilledInfo_CountsAsUnsavedAndIsSavedTogether()
@@ -432,7 +428,9 @@ public class UnsavedChangesTests : WebTest
         await editor.Page.ClickAsync("button", editor.Button);
         await editor.FillAsync(editor.Second);
         finish(true);
-        await AsksAsync(); // 有了结果才会问。写完之前不能去读，Windows 上正打开着的配置文件换不掉
+        // 有了结果才会问，没有保存成功时问的不一样。写完之前不能去读，Windows 上正打开着的配置文件换不掉
+        Assert.Contains("改过之后还没有保存", await AsksAsync());
+        Assert.Empty(Toasts.ShownSnackbars.Where(toast => toast.Severity == Severity.Error).Select(toast => toast.Message));
         Assert.Equal(editor.First, await editor.ReadAsync());
 
         await GoAsync("/elsewhere");
@@ -612,7 +610,7 @@ public class UnsavedChangesTests : WebTest
             await second;
             await EventuallyAsync(() => Location == "/elsewhere");
             Assert.Empty(Dialogs.FindAll(".mud-dialog"));
-            Assert.Single(Navigation.History, entry => entry.Uri.EndsWith("elsewhere") && entry.State == NavigationState.Succeeded);
+            Assert.Single(Navigation.History, entry => entry.Uri.EndsWith("elsewhere") && entry.Succeeded);
             return;
         }
         files.SetException(new IOException("disk full"));

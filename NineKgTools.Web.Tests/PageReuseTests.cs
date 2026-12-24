@@ -1,6 +1,5 @@
 using System.Data.Common;
 using Bunit;
-using Bunit.TestDoubles;
 using Microsoft.AspNetCore.Components;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -36,7 +35,6 @@ public sealed class PageReuseTests : WebTest
     }
 
     private readonly PauseRead _read = new();
-    private BunitNavigationManager Navigation => Services.GetRequiredService<BunitNavigationManager>();
 
     protected override void ConfigureServices(IServiceCollection services) =>
         services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(_read));
@@ -72,13 +70,14 @@ public sealed class PageReuseTests : WebTest
         {
             var box = $".{css}-description-card textarea";
             page.WaitForElement(box);
+            string Shown() => page.Find(box).TextContent + page.Find(box).GetAttribute("value");
             await page.InvokeAsync(() => page.Find(box).Input("写给第一个的"));
-            // 在询问框里选了不保存。
-            await Dialogs.InvokeAsync(() => Navigation.NavigateTo($"/{css}/{ids[1]}"));
-            await Dialogs.ClickAsync("button", "不保存，离开");
-            Dialogs.WaitForAssertion(() => Assert.Empty(Dialogs.FindAll(".mud-dialog")));
+            // 先留下来，写了一半的还在。再去一次，在询问框里选了不保存
+            await AnswerLeavingAsync($"/{css}/{ids[1]}", "继续编辑", leaves: false);
+            Assert.Contains("写给第一个的", Shown());
+            await AnswerLeavingAsync($"/{css}/{ids[1]}", "不保存，离开", leaves: true);
             open(page);
-            page.WaitForAssertion(() => Assert.Contains("简介 1", page.Find(box).TextContent + page.Find(box).GetAttribute("value")));
+            page.WaitForAssertion(() => Assert.Contains("简介 1", Shown()));
             Assert.DoesNotContain("写给第一个的", page.Markup);
 
             await page.ClickAsync("button", "保存修改");

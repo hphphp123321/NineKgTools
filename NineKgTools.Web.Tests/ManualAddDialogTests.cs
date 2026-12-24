@@ -1,5 +1,4 @@
 using Bunit;
-using Bunit.TestDoubles;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
@@ -39,6 +38,6 @@ public class ManualAddDialogTests : WebTest
         await SubmitAsync();
         await adding.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(1, await CountAsync());
-        Assert.StartsWith("/media/", new Uri(Services.GetRequiredService<BunitNavigationManager>().Uri).AbsolutePath);
+        Assert.StartsWith("/media/", new Uri(Navigation.Uri).AbsolutePath);
     }
 }
