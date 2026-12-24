@@ -34,6 +34,24 @@ internal sealed class HungStorage : StorageProbe
     /// <summary>访问一个位置时直接报错，为空时正常。</summary>
     public Func<string, Exception?>? Failing { get; set; }
 
+    /// <summary>第一次访问一个位置时停下，等着继续。</summary>
+    public Pause PauseAt(string path) => new(this, path);
+
+    public sealed class Pause
+    {
+        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _continue = new();
+
+        internal Pause(HungStorage storage, string path) => storage.Failing = at =>
+        {
+            if (at == path && _reached.TrySetResult()) _continue.Wait();
+            return null;
+        };
+
+        public Task Reached => _reached.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        public void Continue() => _continue.Set();
+    }
+
     /// <summary>改写读到的结果，模拟系统报错、文件系统不提供标识。</summary>
     public Func<string, FoundFile, FoundFile>? Alter { get; set; }
 

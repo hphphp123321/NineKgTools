@@ -247,7 +247,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         var failed = await AddFailedAsync();
         Assert.True(await Monitor.StartAsync(Nas, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Nas, again: false, default); // 开始监视时的核对已经做完
-        var pause = new Pause(_storage, album);
+        var pause = _storage.PauseAt(album);
         Monitor.RetryWhenSeen(Nas, [failed.Id]);
         await pause.Reached;
         if (what == "imported") await Use<FilesService>().RunAsync(async s => await s.CommitAsync((await s.BeginManualAddAsync(album)).CreateDraft("作品", TopCategory.Audio)));
@@ -286,7 +286,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         var failed = await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(album)));
         Assert.True(await Monitor.StartAsync(Nas, "watch", new IdentificationOptions(), isNew: how == "scan"));
         await Monitor.AlignAsync(Nas, again: false, default); // 开始监视时的核对已经做完
-        var pause = new Pause(_storage, how == "scan" ? album : Nas);
+        var pause = _storage.PauseAt(how == "scan" ? album : Nas);
         var scan = how == "scan" ? Tasks.ExecuteParentTaskAsync(await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas, new IdentificationOptions(), startMonitoring: false)), null) : Monitor.ReconcileAsync(Nas);
         await pause.Reached;
         await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(failed.Id));
@@ -318,22 +318,6 @@ public sealed class OutageTests : LibraryFixture, IDisposable
             }
         await UntilAsync(() => QueuedNames().SequenceEqual(["识别: 作品.mp3"]));
         await Monitor.StopAsync(Nas);
-    }
-
-    /// <summary>第一次访问一个位置时停下，等着继续。</summary>
-    private sealed class Pause
-    {
-        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly ManualResetEventSlim _continue = new();
-
-        public Pause(HungStorage storage, string path) => storage.Failing = at =>
-        {
-            if (at == path && _reached.TrySetResult()) _continue.Wait();
-            return null;
-        };
-
-        public Task Reached => _reached.Task.WaitAsync(TimeSpan.FromSeconds(30));
-        public void Continue() => _continue.Set();
     }
 
     [Theory]

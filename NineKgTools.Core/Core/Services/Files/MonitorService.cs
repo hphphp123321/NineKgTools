@@ -38,7 +38,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 if (_shutdown || !_activeMonitors.TryAdd(folderPath, context)) return false;
             }
             await context.StartAsync(
-                path => OnFileCreatedAsync(path, context),
+                (path, watch) => OnFileCreatedAsync(path, context, watch: watch),
                 path => OnFileDeletedAsync(path, context),
                 renaming => OnFileRenamedAsync(renaming, context),
                 () => AlignCoreAsync(context), () => ReconcileCoreAsync(context, recovered: true), isReady);
@@ -134,16 +134,17 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// 扫描和核对改名找到的，从开始看磁盘之前算起，见 <see cref="FilesService.IdentifyDiscoveredAsync"/>。刚放进来的不用给：
     /// 大文件要拷好几分钟，用户这时移除的是原来那个文件的记录，新的拷完了还是要识别。
     /// </param>
-    /// <param name="isExisting">早就在那里，不是刚放进来的，见 <see cref="FolderMonitor.HasSeen"/>。和扫描用同样的规则：没有直接放着媒体文件的文件夹（例如按年份整理的架子）不是作品。</param>
-    private async Task OnFileCreatedAsync(string filePath, FolderMonitor context, long? since = null, bool isExisting = false)
+    /// <param name="isExisting">早就在那里，不是刚放进来的，见 <see cref="Watch.HasSeen"/>。和扫描用同样的规则：没有直接放着媒体文件的文件夹（例如按年份整理的架子）不是作品。</param>
+    /// <param name="watch">是哪一次监听发现的，默认是现在的这一次。</param>
+    private async Task OnFileCreatedAsync(string filePath, FolderMonitor context, long? since = null, bool isExisting = false, Watch? watch = null)
     {
-        if (FilesService.IsReserved(filePath)) return;
+        if (FilesService.IsReserved(filePath) || (watch ??= context.Current) == null) return;
         try
         {
             Log.Debug("检测到新文件/文件夹: {FilePath}，等待写入完成...", filePath);
 
             // 等待文件/文件夹完全写入
-            var isStable = await context.StabilityChecker.WaitForStabilityAsync(filePath, context.Token);
+            var isStable = await watch.StabilityChecker.WaitForStabilityAsync(filePath, context.Token);
             if (!isStable)
             {
                 Log.Debug("文件/文件夹未能稳定或重复事件，跳过: {FilePath}", filePath);
@@ -156,11 +157,17 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
 
             // 验证文件是否有效。存储恰好在这时没有答复的，留给识别任务去重试
-            if (await storage.ListAsync(filePath, () => filesService.IsValidMediaSource(filePath) &&
-                    (!isExisting || !Directory.Exists(filePath) || BatchSourceIdentificationTask.IsWorkFolder(filePath)), context.Token) is (true, false))
+            var (answered, (isSource, isCurrent)) = await storage.ListAsync(filePath, () => (filesService.IsValidMediaSource(filePath) &&
+                    (!isExisting || !Directory.Exists(filePath) || BatchSourceIdentificationTask.IsWorkFolder(filePath)), watch.Check()), context.Token);
+            if (answered ? !isCurrent : watch.IsOver)
+            {
+                Log.Debug("等的时候文件夹断开过或者换成了另一个，重新监听之后再看: {FilePath}", filePath);
+                return;
+            }
+            if (answered && !isSource)
             {
                 Log.Debug("文件不符合媒体源要求，跳过: {FilePath}", filePath);
-                context.MarkSeen(filePath);
+                watch.MarkSeen(filePath);
                 return;
             }
 
@@ -169,7 +176,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             // 提交识别任务
             context.Token.ThrowIfCancellationRequested();
             var taskId = await filesService.IdentifyDiscoveredAsync(filePath, context.Options, since ?? discovery.Now);
-            context.MarkSeen(filePath);
+            watch.MarkSeen(filePath);
             if (taskId == null)
             {
                 Log.Information("用户刚刚移除了这个来源，不再识别: {FilePath}", filePath);
@@ -274,6 +281,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             await Task.WhenAll(started.Select(r => LookAsync(r, context, context.Token, isHeld: recovered)));
         if (recovered) await AlignCoreAsync(context);
         if (await ScanMissedCoreAsync(context, recovered)) return; // 扫描会收下现有的全部内容，不用再逐个补交
+        if (context.Current is not { } watch) return; // 还没有开始监听，开始之后会补扫
         var ct = context.Token;
         using var scope = scopes.CreateScope();
         var sources = scope.ServiceProvider.GetRequiredService<SourceService>();
@@ -286,8 +294,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             ct.ThrowIfCancellationRequested();
             var known = await sources.FindSettledAsync(paths, ct);
             foreach (var path in paths)
-                if (!known.TryGetValue(path, out var isSettled)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, since, isExisting: context.HasSeen(path)));
-                else if (!isSettled) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, since)); // 登记过的，不用再看像不像作品
+                if (!known.TryGetValue(path, out var isSettled)) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, since, isExisting: watch.HasSeen(path), watch));
+                else if (!isSettled) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, since, watch: watch)); // 登记过的，不用再看像不像作品
         }
     }
 
@@ -485,10 +493,10 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// <param name="since">扫描是什么时候开始的。</param>
     internal async Task CheckScannedAsync(string folder, IEnumerable<string> taken, IEnumerable<string> others, long since, CancellationToken ct)
     {
-        if (!_activeMonitors.TryGetValue(SourceDiscovery.Normalize(folder), out var context) ||
-            !(await storage.ReadAsync(context.FolderPath, () => context.IsCurrent, ct, patient: true)).Value) return;
-        foreach (var path in taken) context.MarkSeen(path);
-        foreach (var path in others.Where(path => !context.HasSeen(path))) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, since));
+        if (!_activeMonitors.TryGetValue(SourceDiscovery.Normalize(folder), out var context) || context.Current is not { } watch ||
+            !(await storage.ReadAsync(context.FolderPath, watch.Check, ct, patient: true)).Value) return;
+        foreach (var path in taken) watch.MarkSeen(path);
+        foreach (var path in others.Where(path => !watch.HasSeen(path))) _ = context.TrackAsync(() => OnFileCreatedAsync(path, context, since, watch: watch));
     }
 
     private async Task OnFileDeletedAsync(string filePath, FolderMonitor context)
