@@ -488,20 +488,17 @@ public class SourceService
         {
             // 查询期间可能已由另一个窗口入库或暂存，只改仍未识别的来源。
             var current = Unidentified(_dbContext).Where(s => s.FullPath == path && (sourceId == 0 || s.Id == sourceId));
-            var updated = await current.ExecuteUpdateAsync(set => set.SetProperty(s => s.SiteFailures, failures), ct);
-            var id = updated == 0 ? 0 : await current.Select(s => s.Id).SingleAsync(ct);
-            // 登记时读不到磁盘的，类型是按名字猜的。这次看到了就更正，用户自己选过的分类不动。
-            if (id != 0 && found != null)
+            if (await current.AsNoTracking().SingleOrDefaultAsync(ct) is not { } now) return 0;
+            // 登记时读不到磁盘的，类型是按名字猜的，这次看到了就更正。文件也可能已经换过。
+            if (found != null)
             {
-                if (found.FileKey is { } key) await current.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, key), ct); // 文件可能已经换过
-                await current.Where(s => s.IsFolder != found.IsFolder).ExecuteUpdateAsync(set => set.SetProperty(s => s.IsFolder, found.IsFolder)
-                    .SetProperty(s => s.PossibleTopCategory, found.PossibleTopCategory)
-                    .SetProperty(s => s.EntryFilePath, found.EntryFilePath).SetProperty(s => s.EntryFileKey, (string?)null), ct);
-                await current.Where(s => s.PossibleTopCategory == TopCategory.Unknown)
-                    .ExecuteUpdateAsync(set => set.SetProperty(s => s.PossibleTopCategory, found.PossibleTopCategory), ct);
+                now.CorrectType(found);
+                now.FileKey = found.FileKey ?? now.FileKey;
             }
+            await current.ExecuteUpdateAsync(set => set.SetProperty(s => s.SiteFailures, failures).SetProperty(s => s.IsFolder, now.IsFolder).SetProperty(s => s.PossibleTopCategory, now.PossibleTopCategory)
+                .SetProperty(s => s.EntryFilePath, now.EntryFilePath).SetProperty(s => s.EntryFileKey, now.EntryFileKey).SetProperty(s => s.FileKey, now.FileKey), ct);
             await transaction.CommitAsync(ct);
-            return id;
+            return now.Id;
         }
         _dbContext.MediaSources.Add(added);
         await _dbContext.SaveChangesAsync(ct);

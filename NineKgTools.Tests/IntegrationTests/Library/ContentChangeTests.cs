@@ -324,6 +324,25 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         else Assert.Equal(TopCategory.Game, await Database.RunAsync(db => db.MediaSources.Select(s => s.PossibleTopCategory).SingleAsync()));
     }
 
+    /// <summary>先拷完封面，停了一会儿就识别了，分类是按图片猜的。歌拷完之后再识别，要按现在的内容去找音声的站点。用户自己选过分类的不动。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FolderThatOnlyHadACover_IsLookedUpByWhatItHasNow(bool isChosen)
+    {
+        var folder = Path.Combine(Folder, "专辑");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        Task IdentifyAsync() => Tasks.ExecuteTaskImmediatelyAsync(new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), folder, new IdentificationOptions()));
+        Task<MediaSource> FindAsync() => Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        Write(Path.Combine(folder, "cover.jpg"), 10);
+        await IdentifyAsync();
+        Assert.Equal((TopCategory.Picture, 0), ((await FindAsync()).PossibleTopCategory, Website.Calls));
+        if (isChosen) await Sources.RunAsync(async s => await s.SetCategoryAsync(await FindAsync(), TopCategory.Game));
+        Write(Path.Combine(folder, "01.mp3"), 100);
+        await IdentifyAsync();
+        Assert.Equal(isChosen ? (TopCategory.Game, 0) : (TopCategory.Audio, 1), ((await FindAsync()).PossibleTopCategory, Website.Calls));
+    }
+
     [Theory]
     [InlineData("copied to a new disk", true)] // 创建时间全变了，内容没有变
     [InlineData("saved again", true)] // 登记之后换过更好的版本，后来才改名

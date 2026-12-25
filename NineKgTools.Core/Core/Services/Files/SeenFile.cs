@@ -40,6 +40,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>看到的时候里面一共多大，不知道时为空。</summary>
     public static long? ReadSize(string? seen) => Parse(seen)?.Size;
 
+    /// <summary>看到的时候按里面的内容算是哪一类，不知道时为空。</summary>
+    public static TopCategory? ReadCategory(string? seen) => Parse(seen)?.Category;
+
     /// <returns>没能读全内容时为空。</returns>
     public static string? Describe(string? identity, SourceContent? content) => content?.MainFiles is not [var largest, ..] files ? null
         : string.Join('|', identity, largest.Identity, content.Category, $"{content.Size:x}", string.Join(',', files.Select(f => f.Stamp)), largest.Path);
