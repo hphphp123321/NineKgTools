@@ -99,39 +99,61 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
         finally { _pendingPaths.TryRemove(path, out _); }
     }
 
-    /// <summary>现在里面有什么。读不到、不在了时为空。</summary>
-    public async Task<Contents?> MeasureAsync(string path, Func<FileInfo, bool> isIgnored, CancellationToken ct)
+    /// <summary>现在是什么样。读不到、不在了时为空。</summary>
+    public async Task<Taken?> SeeAsync(string path, Func<FileInfo, bool> isIgnored, CancellationToken ct)
     {
-        try { return await ReadAsync(path, () => Measure(path, isIgnored, ct), ct); }
+        try
+        {
+            return await ReadAsync(path, () =>
+            {
+                if (Measure(path, isIgnored, ct) is not { } contents) return null;
+                // 刚开始写的还很小，排不进最大的那些，但是最近才改过
+                var latest = !contents.IsFolder ? [] : SourceContent.List(path).Select(file => (file.FullName, Stamp: SourceContent.Follow(file)))
+                    .OrderByDescending(file => file.Stamp.LastWriteTimeUtc).Take(100).Select(file => new MainFile(Path.GetRelativePath(path, file.FullName), new(file.Stamp.Length, file.Stamp.LastWriteTimeUtc)));
+                return new Taken(contents, storage.Identify(path), (storage.Describe(path).Content?.MainFiles ?? []).UnionBy(latest, file => file.Path)
+                    .Select(file => file with { Identity = storage.Inspect(Path.Combine(path, file.Path)).Identity }).ToArray());
+            }, ct);
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>
     /// 收下之后再看十分钟，越看越少。Linux 和 macOS 上看不出还有程序开着写，写的一边停下来久一点就会当作写完了，这时收下的只有一半。
     /// </summary>
-    /// <param name="taken">收下时里面有什么。</param>
+    /// <param name="taken">收下时是什么样。</param>
     /// <param name="quiet">又变过的，安静多久才算真的写完，是 <see cref="Interval"/> 的多少倍。</param>
     /// <param name="isTaken">还是收下的那一个。换过、改过名的由收到通知的那一边管。</param>
-    /// <returns>又接着写完的，现在里面有什么。一直没有变的为空。</returns>
-    public async Task<Contents?> WaitForMoreAsync(string path, Contents taken, int quiet, Func<bool> isTaken, Func<FileInfo, bool> isIgnored, CancellationToken ct)
+    /// <param name="isHere">看到的是不是原来那个文件夹里的。存储断开时露出来的挂载点里可能有同名的，等它接回来再看。</param>
+    /// <returns>又变过，现在安静下来了。一直没有变的为 false。</returns>
+    public async Task<bool> WaitForMoreAsync(string path, Taken taken, int quiet, Func<bool> isTaken, Func<Task<bool>> isHere, Func<FileInfo, bool> isIgnored, CancellationToken ct)
     {
-        Contents? now = taken;
-        for (var times = 5; now == taken; times *= 2)
+        for (var times = 5; times <= 160; times *= 2)
         {
-            if (times > 160) return null;
             await Task.Delay(Interval * times, ct);
-            if (!isTaken()) return null;
-            now = await MeasureAsync(path, isIgnored, ct) ?? taken; // 这次读不到的下次再看
+            if (!isTaken()) return false;
+            if (await MeasureAsync() is not { } now || now == taken.Contents) continue; // 这次读不到的下次再看
+            // 可能一直在变，例如正在玩的游戏不断地写存档，看得越久歇得越久
+            var (startedAt, took) = (Stopwatch.GetTimestamp(), TimeSpan.Zero);
+            for (var changedAt = startedAt; Stopwatch.GetElapsedTime(changedAt) < Interval * quiet;)
+            {
+                var rest = GetDelay(now, Stopwatch.GetElapsedTime(startedAt), took);
+                await Task.Delay(rest > Interval * 5 ? rest : Interval * 5, ct);
+                if (!isTaken()) return false;
+                var lookedAt = Stopwatch.GetTimestamp();
+                var again = await MeasureAsync();
+                took = Stopwatch.GetElapsedTime(lookedAt);
+                if (again != null && again == now) continue;
+                (now, changedAt) = (again ?? now, Stopwatch.GetTimestamp());
+            }
+            if (now != taken.Contents) return true;
         }
-        for (var changedAt = Stopwatch.GetTimestamp(); Stopwatch.GetElapsedTime(changedAt) < Interval * quiet;)
+        return false;
+
+        async Task<Contents?> MeasureAsync()
         {
-            await Task.Delay(Interval * 5, ct);
-            if (!isTaken()) return null;
-            var again = await MeasureAsync(path, isIgnored, ct);
-            if (again != null && again == now) continue;
-            (now, changedAt) = (again ?? now, Stopwatch.GetTimestamp());
+            try { return await ReadAsync(path, () => Measure(path, isIgnored, ct), ct) is { } found && await isHere() ? found : null; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
         }
-        return now == taken ? null : now; // 存储断开了一会儿，看到的是挂载点里同名的，又接上了
     }
 
     /// <summary>
@@ -152,6 +174,11 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
     /// <param name="Modified">全部文件的修改时间加在一起。有的先占好全部的位置再往里写（往 Samba 上拷就是这样），大小从头到尾都不变，要看这个。</param>
     /// <param name="IsEmpty">文件夹里还没有放东西。</param>
     internal sealed record Contents(bool IsFolder, long Size, int Count, long Modified, bool IsEmpty);
+
+    /// <summary>收下的时候是什么样。</summary>
+    /// <param name="Identity">它自己的标识，见 <see cref="FileIdentity"/>。</param>
+    /// <param name="Files">代表作品的和最近改过的文件，连同各自的标识。来源就是单个文件时只有它自己。再看的时候变过的，以前看到的样子在前面。</param>
+    internal sealed record Taken(Contents Contents, string? Identity, IReadOnlyList<MainFile> Files);
 
     /// <returns>不在了时为空。</returns>
     private static Contents? Measure(string path, Func<FileInfo, bool> isIgnored, CancellationToken ct)

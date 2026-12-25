@@ -225,7 +225,7 @@ public partial class MediaService
             entryKey = now.Entry?.File?.ToString();
             // 入库之后改名、移动时靠它认出来。用刚刚核对过的那一份，没有记过的用识别时读到的内容。之后不能再读，这时换上来的没有核对过
             fileKey = SeenFile.Follow(now.Seen ?? (source.Content is { } read ? SeenFile.Describe(now.File.Identity, read) : null), now.File.Identity);
-            if (now.Size is { } size) media.Size = size;
+            if ((now.Size ?? SeenFile.ReadSize(fileKey)) is { } size) media.Size = size;
         }
         // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
         LibraryConflict? conflict = null;
@@ -238,6 +238,12 @@ public partial class MediaService
                     .SingleOrDefaultAsync(p => p.MediaSourceId == current.Id, cancellationToken);
                 SourceService.ValidateSnapshot(source, current, pending);
                 if (pending != null) PendingIdentificationService.EnsureReadable(pending);
+                // 页面打开之后，监控看到它写完了，记下的已经换成了写完之后的，不能又换回去
+                if (fileKey != null && acceptedFile == null && source.FileKey != null && current?.FileKey is { } whole && whole != source.FileKey)
+                {
+                    fileKey = SeenFile.Follow(whole, SeenFile.ReadIdentity(fileKey));
+                    media.Size = SeenFile.ReadSize(fileKey) ?? media.Size;
+                }
                 if (movedCandidate is { } candidate &&
                     await ConfirmMovedAsync(candidate, media, current, cancellationToken) is { Source: { } old } moved)
                 {

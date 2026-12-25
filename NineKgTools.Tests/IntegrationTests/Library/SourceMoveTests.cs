@@ -141,7 +141,7 @@ public class SourceMoveTests : LibraryFixture
         var key = seen[0].Split(':');
         if (kind == "remounted") (key[1], key[2]) = ("7f", "7f");
         else key[3] = "7f";
-        if (kind == "another") (key[2], seen[3]) = ("7f", "1" + seen[3]); // 编号和大小也不一样
+        if (kind == "another") (key[2], seen[4]) = ("7f", "1" + seen[4]); // 编号和大小也不一样
         seen[0] = string.Join(':', key);
         await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, string.Join('|', seen))));
 
@@ -149,6 +149,25 @@ public class SourceMoveTests : LibraryFixture
         var state = await Sources.RunAsync(s => s.MoveAsync(path, target, default));
         Assert.Equal(follows ? SourceState.Pending : null, state);
         Assert.Equal(follows ? target : path, await Database.RunAsync(db => db.MediaSources.Select(s => s.FullPath).SingleAsync()));
+    }
+
+    /// <summary>正在核对改名的时候，监控看到它写完了，把记下的换成了写完之后的。还是那一个，照样跟过去，换过的也留着。</summary>
+    [Fact]
+    public async Task MoveAsync_FollowsASourceWhoseContentWasRefreshedMeanwhile()
+    {
+        Respond("待确认的");
+        var path = Source("old.mp3").FullPath;
+        Assert.True((await IdentifyAsync(path, autoAdd: false)).Success);
+        var target = Move("old.mp3", "new.mp3");
+        File.AppendAllText(target, "，写完了");
+        var whole = SeenFile.Describe(FileIdentity.Read(target), new MediaSource(target).Content);
+        var look = new Renaming(path, target).LookNow() with
+        {
+            IsHere = async () => await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, whole))) == 1
+        };
+        Assert.Equal(SourceState.Pending, await Sources.RunAsync(s => s.MoveAsync(path, target, default, look)));
+        var source = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        Assert.Equal((target, whole), (source.FullPath, source.FileKey));
     }
 
     [Fact]

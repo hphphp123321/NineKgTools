@@ -17,13 +17,15 @@ namespace NineKgTools.Core.Services.Files;
 /// <param name="Identity">来源自己的标识，见 <see cref="FileIdentity"/>。文件系统不提供时为空字符串。</param>
 /// <param name="MainIdentity">文件夹里最大的那个文件的标识。</param>
 /// <param name="Category">按哪一类挑的代表作品的文件。</param>
+/// <param name="Size">里面全部的文件一共多大，封面这些也算。</param>
 /// <param name="Files">代表作品的文件，从大到小。来源就是单个文件时只有它自己。</param>
 /// <param name="Name">最大的那个文件的相对路径，来源就是单个文件时为空字符串。</param>
-internal sealed record SeenFile(string Identity, string MainIdentity, TopCategory Category, FileStamp[] Files, string Name)
+internal sealed record SeenFile(string Identity, string MainIdentity, TopCategory Category, long Size, FileStamp[] Files, string Name)
 {
-    private static SeenFile? Parse(string? seen) => seen?.Split('|', 5) is [var identity, var main, var category, var files, var name] &&
-        Enum.TryParse<TopCategory>(category, out var kind) && files.Split(',').Select(FileStamp.Parse).ToArray() is { Length: > 0 } stamps && stamps.All(s => s != null)
-            ? new SeenFile(identity, main, kind, stamps.Select(s => s!.Value).ToArray(), name) : null;
+    private static SeenFile? Parse(string? seen) => seen?.Split('|', 6) is [var identity, var main, var category, var size, var files, var name] &&
+        Enum.TryParse<TopCategory>(category, out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
+        files.Split(',').Select(FileStamp.Parse).ToArray() is { Length: > 0 } stamps && stamps.All(s => s != null)
+            ? new SeenFile(identity, main, kind, length, stamps.Select(s => s!.Value).ToArray(), name) : null;
 
     /// <summary>来源就是单个文件时，看到的是哪个文件。</summary>
     public static FileMark? ReadFile(string? seen) => ReadIdentity(seen) is var identity && Parse(seen) is { Name.Length: 0 } before ? new(identity, before.Files[0]) : identity == null ? null : new(identity, null);
@@ -35,12 +37,15 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>来源自己的标识，不知道时为空。</summary>
     public static string? ReadIdentity(string? seen) => seen?.Split('|', 2)[0] is { Length: > 0 } identity ? identity : null;
 
+    /// <summary>看到的时候里面一共多大，不知道时为空。</summary>
+    public static long? ReadSize(string? seen) => Parse(seen)?.Size;
+
     /// <returns>没能读全内容时为空。</returns>
     public static string? Describe(string? identity, SourceContent? content) => content?.MainFiles is not [var largest, ..] files ? null
-        : string.Join('|', identity, largest.Identity, content.Category, string.Join(',', files.Select(f => f.Stamp)), largest.Path);
+        : string.Join('|', identity, largest.Identity, content.Category, $"{content.Size:x}", string.Join(',', files.Select(f => f.Stamp)), largest.Path);
 
     /// <summary>单个文件的记录。</summary>
-    public static string? Describe(FileMark? file) => file == null ? null : file.Stamp is { } stamp ? $"{file.Identity}||{TopCategory.Unknown}|{stamp}|" : file.Identity;
+    public static string? Describe(FileMark? file) => file == null ? null : file.Stamp is { } stamp ? $"{file.Identity}||{TopCategory.Unknown}|{stamp.Size:x}|{stamp}|" : file.Identity;
 
     /// <summary>还是那个文件，只是改了名或者刚入库，记下它现在的标识。</summary>
     public static string? Follow(string? seen, string? identity) => identity == null ? seen : seen?.IndexOf('|') is >= 0 and var i ? identity + seen[i..] : identity;
@@ -104,6 +109,39 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <exception cref="IOException">没能读全里面的内容。</exception>
     public static bool HasWholeContent(string? seen, string path, bool isFolder) =>
         HasSameContent(seen, path) && (!isFolder || HasAll(seen, new PresentFiles(path, isFolder: true)));
+
+    /// <summary>
+    /// 看到的那些都还是原来的，有的又写长了，其余的是后来放进来的。收下的时候还没有写完、写完之后再看就是这样。
+    /// 变过的要标识能证明还是它，而且没有变短，写完之后改了名字的也算。标识对不上的、证明不了的、不在了的都不算，分不清是写完了还是换成了别的。
+    /// 比全部的百分之一还小的不管：下载工具会在旁边放一个记着进度的文件，写完了自己删掉。
+    /// </summary>
+    /// <param name="identity">来源现在的标识。</param>
+    /// <param name="taken">那时里面有哪些，连同标识。同一个文件看到过几次的，最早的在前面。记录里只有最大的那个有标识，其余的要靠它。</param>
+    /// <exception cref="IOException">没能读全里面的内容。</exception>
+    public static bool HasOnlyGrown(string? seen, string? identity, string path, IReadOnlyList<MainFile> taken, Func<string, FoundFile> inspect)
+    {
+        if (Parse(seen) is not { } before) return false;
+        if (before.Name.Length == 0) return FileIdentity.IsSurelySame(before.Identity, identity) && FileStamp.Read(path)?.Size >= before.Files[0].Size;
+        if (FileIdentity.IsCopy(before.Identity, identity)) return false;
+        var now = SourceContent.List(path).Select(file => (Path: Path.GetRelativePath(path, file.FullName), File: SourceContent.Follow(file)))
+            .Select(file => new MainFile(file.Path, new(file.File.Length, file.File.LastWriteTimeUtc))).ToArray();
+        var largest = new Lazy<MainFile[]>(() => now.OrderByDescending(file => file.Stamp.Size).Take(100).Select(file => file with { Identity = Identify(file.Path) }).ToArray());
+        if (!(FindSize(before.Name, before.MainIdentity) >= before.Files[0].Size) &&
+            !(before.HasLargest(path) && !FileIdentity.IsAnother(before.MainIdentity, Identify(before.Name), before.Files[0].Modified))) return false;
+        // 其余的不知道叫什么，也没有标识。对不上的，每一个都要在收下时的那些里找得到，那时比它短，现在比它长。从小的开始，先用掉只够得着小的
+        var gone = Except(before.Files.Skip(1), now.Select(file => file.Stamp)).OrderBy(file => file.Size).ToArray();
+        if (gone.Length == 0) return true;
+        var grown = taken.Where(file => FileIdentity.GetKey(file.Identity) is { } key && key != FileIdentity.GetKey(before.MainIdentity)).DistinctBy(file => FileIdentity.GetKey(file.Identity))
+            .Select(file => (From: file.Stamp.Size, To: FindSize(file.Path, file.Identity) ?? -1)).OrderBy(file => file.To).ToList();
+        var lost = gone.Where(file => grown.FindIndex(other => other.From <= file.Size && file.Size <= other.To) is var i && (i < 0 || !grown.Remove(grown[i])));
+        return SizeOf(lost.ToArray()) * 100 <= SizeOf(before.Files);
+
+        string? Identify(string name) => inspect(Path.Combine(path, name)).Identity;
+
+        // 标识说明是它的那一个现在多大。不在原来的名字上的，可能是写完之后改了名
+        long? FindSize(string name, string? identity) => FileIdentity.IsSurelySame(identity, Identify(name)) ? FileStamp.Read(Path.Combine(path, name))?.Size
+            : largest.Value.FirstOrDefault(file => FileIdentity.IsSurelySame(identity, file.Identity))?.Stamp.Size;
+    }
 
     /// <summary>看到的那些一个不少都还在。</summary>
     public static bool HasAll(string? seen, PresentFiles now) => Parse(seen) is { } before && Except(before.Files, now.Of(before.Category).Select(file => file.Stamp)).Length == 0;

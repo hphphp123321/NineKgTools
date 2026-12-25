@@ -16,7 +16,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Arrival> _left = new(SourceDiscovery.PathComparer);
     private HashSet<string>? _seen; // 还没有监听过时为空
-    private readonly Dictionary<string, long> _taken = new(SourceDiscovery.PathComparer); // 看过的里面当作作品收下了的，是第几个收下的
+    private readonly Dictionary<string, (long Number, FileStabilityChecker.Taken? As)> _taken = new(SourceDiscovery.PathComparer); // 看过的里面当作作品收下了的，是第几个收下的，那时是什么样
     private long _takes; // 收下过几个
     private readonly HashSet<string> _submitting = new(SourceDiscovery.PathComparer); // 写完了，正在提交的
     private readonly HashSet<string> _renamed = new(SourceDiscovery.PathComparer); // 通知说改成了这个名字，看过没有已经跟着改好了
@@ -69,34 +69,43 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
 
     /// <summary>在那之后收下的。补扫看的时候还没有，轮到提交时，收到通知的那一边可能已经提交了。</summary>
     /// <param name="takes">那时的 <see cref="Takes"/>。</param>
-    public bool IsTakenAfter(string entry, long takes) { lock (_gate) return _taken.GetValueOrDefault(entry) > takes; }
+    public bool IsTakenAfter(string entry, long takes) { lock (_gate) return _taken.GetValueOrDefault(entry).Number > takes; }
 
     /// <summary>还是那时收下的那一个，之后没有改过名、删掉过，也没有又收下过一次。</summary>
-    public bool IsStillTaken(string entry, long number) { lock (_gate) return _taken.GetValueOrDefault(entry) == number; }
+    /// <param name="taken">那时是什么样，见 <see cref="MarkSeen"/>。</param>
+    public bool IsStillTaken(string entry, FileStabilityChecker.Taken taken) { lock (_gate) return ReferenceEquals(_taken.GetValueOrDefault(entry).As, taken); }
+
+    /// <summary>不用再看着了，里面有哪些文件不用一直记着。</summary>
+    public void EndLook(string entry, FileStabilityChecker.Taken taken)
+    {
+        lock (_gate)
+            if (_taken.TryGetValue(entry, out var last) && ReferenceEquals(last.As, taken)) _taken[entry] = (last.Number, taken with { Files = [] });
+    }
 
     /// <summary>看过了。只记第一层的。</summary>
     /// <param name="isTaken">当作作品收下了。</param>
-    /// <returns>是第几个收下的，见 <see cref="IsStillTaken"/>。</returns>
-    public long MarkSeen(string entry, bool isTaken)
+    /// <param name="taken">收下的时候是什么样。扫描收下的不知道，以前收下时看到过的留着，还在接着写的要接着看。</param>
+    public void MarkSeen(string entry, bool isTaken, FileStabilityChecker.Taken? taken = null)
     {
-        if (!SourceDiscovery.PathComparer.Equals(Path.GetDirectoryName(entry), path)) return 0;
+        if (!SourceDiscovery.PathComparer.Equals(Path.GetDirectoryName(entry), path)) return;
         lock (_gate)
         {
-            if (_seen == null) return 0;
+            if (_seen == null) return;
             _seen.Add(entry);
-            return isTaken ? _taken[entry] = ++_takes : 0;
+            if (isTaken) _taken[entry] = (++_takes, taken ?? _taken.GetValueOrDefault(entry).As);
         }
     }
 
     /// <summary>
     /// 收到了通知。不在了的，再出现的是另一个。架子改了名还是那个架子。收下了的换了名字要再看一次：识别任务可能还在排队，没有登记过，记录跟不过去。
     /// </summary>
-    public void Note(string? gone, string? arrived)
+    /// <returns>没有了的那一个收下时是什么样，不知道时为空。</returns>
+    public FileStabilityChecker.Taken? Note(string? gone, string? arrived)
     {
         lock (_gate)
         {
-            if (gone == null) return;
-            var wasTaken = _taken.Remove(gone);
+            if (gone == null) return null;
+            var wasTaken = _taken.Remove(gone, out var taken);
             _renamed.Remove(gone);
             if (arrived != null)
             {
@@ -104,6 +113,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
                 _renamed.Add(arrived);
             }
             if (_seen != null) Follow(_seen, gone, wasTaken ? null : arrived);
+            return taken.As;
         }
     }
 

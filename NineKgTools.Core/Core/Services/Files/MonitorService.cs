@@ -169,8 +169,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 if (isSource == true || isSource == null && tries >= 3) break; // 一直读不到的，留给识别任务去重试，还不行会留下说明
             }
 
-            // 访达、资源管理器和 NAS 自己放的，里面只有这些时还算空着
-            bool IsIgnored(FileInfo file) => FilesService.IsIgnoredInside(config.Files, filePath, file.FullName);
+            bool IsIgnored(FileInfo file) => this.IsIgnored(filePath, file);
 
             // 早就在那里的和扫描用同样的规则：没有直接放着媒体文件的文件夹（例如按年份整理的架子）不是作品。读不到时为空
             async Task<bool?> IsSourceAsync()
@@ -198,12 +197,11 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             }
 
             string? taskId;
-            long number;
-            bool isNew;
-            FileStabilityChecker.Contents? contents;
+            FileStabilityChecker.Taken? taken;
             if (!place.TrySubmit(filePath)) return;
             try
             {
+                using var scope = scopes.CreateScope();
                 // 通知不太准的系统上，它可能是登记过的改了名。先等记录跟过来，不然会登记成另一条
                 if (context.WhenCheckedAsync() is { IsCompleted: false } check)
                 {
@@ -211,17 +209,13 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                     if (!await context.IsAtAsync(place, context.Token) && context.TryLeave(place, arrival)) return; // 等的时候又断开了
                 }
                 if (arrival.Takes is { } takes && place.IsTakenAfter(filePath, takes)) return; // 补扫看过之后，收到通知的那一边已经提交了
-
+                taken = await place.StabilityChecker.SeeAsync(filePath, IsIgnored, context.Token);
                 Log.Information("文件夹监控检测到新媒体源: {FilePath}", filePath);
-                contents = await place.StabilityChecker.MeasureAsync(filePath, IsIgnored, context.Token);
 
                 // 提交识别任务
                 context.Token.ThrowIfCancellationRequested();
-                using var scope = scopes.CreateScope();
-                var files = scope.ServiceProvider.GetRequiredService<FilesService>();
-                isNew = await files.ReadBaselineAsync(filePath, context.Token) is { SourceId: 0 }; // 登记过的位置上又出现的，不一定是登记的那一个
-                taskId = await files.IdentifyDiscoveredAsync(filePath, context.Options, arrival.Since ?? discovery.Now);
-                number = place.MarkSeen(filePath, isTaken: true);
+                taskId = await scope.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(filePath, context.Options, arrival.Since ?? discovery.Now);
+                place.MarkSeen(filePath, isTaken: true, taken);
             }
             finally { place.EndSubmit(filePath); }
             if (taskId == null)
@@ -246,17 +240,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
             Log.Debug("文件识别任务已提交: {FilePath}, TaskId: {TaskId}", filePath, taskId);
 
-            // 停下来久一点又接着写的，写完之后再识别一次。第一次等一分钟，还没有写完的等十分钟
-            var since = discovery.Now;
-            foreach (var quiet in new[] { 30, 300 })
-            {
-                if (contents == null) return;
-                contents = await place.StabilityChecker.WaitForMoreAsync(filePath, contents, quiet, () => place.IsStillTaken(filePath, number), IsIgnored, context.Token);
-                if (contents == null || !await context.IsAtAsync(place, context.Token)) return;
-                Log.Information("收下之后又接着写完了，再识别一次: {FilePath}", filePath);
-                using var later = scopes.CreateScope();
-                await later.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(filePath, context.Options, since, hasGrown: isNew);
-            }
+            if (taken != null) await LookLaterAsync(filePath, taken, context, place);
         }
         catch (OperationCanceledException)
         {
@@ -278,6 +262,28 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 );
             }
         }
+    }
+
+    /// <summary>访达、资源管理器和 NAS 自己放的，里面只有这些时还算空着。</summary>
+    private bool IsIgnored(string path, FileInfo file) => FilesService.IsIgnoredInside(config.Files, path, file.FullName);
+
+    /// <summary>收下之后再看一段时间，见 <see cref="FileStabilityChecker.WaitForMoreAsync"/>。停下来久一点又接着写的，写完之后再识别一次。</summary>
+    /// <param name="taken">收下的时候是什么样。</param>
+    private async Task LookLaterAsync(string path, FileStabilityChecker.Taken taken, FolderMonitor context, WatchedFolder place)
+    {
+        var since = discovery.Now;
+        foreach (var quiet in new[] { 30, 300 }) // 第一次等安静一分钟，还没有写完的等十分钟
+        {
+            var last = taken;
+            if (!await place.StabilityChecker.WaitForMoreAsync(path, last, quiet, () => place.IsStillTaken(path, last), () => context.IsAtAsync(place, context.Token), file => IsIgnored(path, file), context.Token) ||
+                await place.StabilityChecker.SeeAsync(path, file => IsIgnored(path, file), context.Token) is not { } now) break;
+            Log.Information("收下之后又变过，再识别一次: {FilePath}", path);
+            taken = now with { Files = [.. last.Files, .. now.Files] }; // 记录里可能还是最早看到的样子，一直带着
+            using var scope = scopes.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(path, context.Options, since, taken: taken.Files);
+            place.MarkSeen(path, isTaken: true, taken);
+        }
+        place.EndLook(path, taken);
     }
 
     // 仅补交没有来源记录的新文件，以及上次因为存储读不到而没识别的。沿用创建事件的稳定性检测，避免和正常回调重复提交。
@@ -490,7 +496,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             return;
         }
 
-        place.MarkSeen(newPath, isTaken: true);
+        place.MarkSeen(newPath, isTaken: true, renaming.Taken);
         context.RecordActivity();
         Log.Information("媒体源已改名，库记录跟随到新路径: {OldPath} -> {NewPath}", oldPath, newPath);
         try
@@ -505,6 +511,12 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
 
         // 此前没匹配上的来源换了名字，值得按新名字再识别一次。已入库和待确认的保持原样。
         if (moved == SourceState.Unidentified) await OnArrivedAsync(new(newPath, since, MayBeOld: false), context, place);
+        else if (renaming.Taken is { } taken)
+        {
+            // 下载工具写完之后才改成真正的名字。再识别一次的可能已经提交了，按原来的名字找不到，先换成现在的
+            using (var scope = scopes.CreateScope()) await scope.ServiceProvider.GetRequiredService<SourceService>().RefreshSeenAsync(newPath, taken.Files, context.Token);
+            await LookLaterAsync(newPath, taken, context, place);
+        }
     }
 
     /// <summary>核对一次，让库记录跟随到新路径。</summary>

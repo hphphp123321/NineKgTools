@@ -26,6 +26,25 @@ public sealed class EditedElsewhereTests : LibraryFixture
         return tag;
     });
 
+    /// <summary>页面打开之后，监控看到文件写完了，更新了大小。用户改不了它，照样能保存，也不会把旧的写回去。移除之前的核对也不受影响。</summary>
+    [Fact]
+    public async Task Media_CanBeSavedAfterItsSizeWasUpdatedInTheBackground()
+    {
+        var album = Audio("album.mp3", "专辑");
+        await SaveAsync(album);
+        var media = Use<MediaService>();
+        Task WriteAsync(int size) => Use<MediaDbContext>().RunAsync(db => db.Medias.ExecuteUpdateAsync(set => set.SetProperty(m => m.Size, size)));
+        var edit = (await media.LoadEditAsync(album.Id))!;
+        await WriteAsync(6000);
+        edit.Draft.Summary = "用户写了很久的简介";
+        edit = await media.SaveEditAsync(edit);
+        Assert.Equal(("用户写了很久的简介", 6000), (edit.Draft.Summary, (await media.LoadEditAsync(album.Id))!.Draft.Size));
+        var removal = await media.BeginRemovalAsync(edit);
+        await WriteAsync(7000);
+        await media.ConfirmRemovalAsync(removal);
+        Assert.Null(await media.LoadEditAsync(album.Id));
+    }
+
     [Fact]
     public async Task Creator_KeepsWhatWasMergedMeanwhile()
     {

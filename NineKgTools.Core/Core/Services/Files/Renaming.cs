@@ -26,6 +26,9 @@ internal sealed class Renaming(string oldPath, string newPath)
     /// <summary>是哪一次监听收到的。改的是那个文件夹里的，换成了别的时要等它回来再看。</summary>
     public Watch? Watch { get; init; }
 
+    /// <summary>监视收下它的时候是什么样。它可能还在接着写，跟到新的名字上之后要接着看。不是监视收下的时候为空。</summary>
+    public FileStabilityChecker.Taken? Taken { get; init; }
+
     /// <summary>改名的那一个现在的名字。之后又改过名的话，和 <see cref="NewPath"/> 不一样。</summary>
     public string Path { get { lock (_gate) return _path; } }
 

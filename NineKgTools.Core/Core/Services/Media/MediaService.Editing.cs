@@ -56,13 +56,13 @@ public sealed class MediaEdit
         && (!FavoritesChanged || _originalFavorites.SequenceEqual(current.Entity.Favorites.Select(f => f.Id).Order()));
 
     // 标量含分类、社团、海报等外键。多对多只比较成员 ID，避免 EF 返回顺序造成误报。
-    // 相关媒体、来源入口和打开时间有独立写入入口，保存详情时不覆盖。
+    // 相关媒体、来源入口和打开时间有独立写入入口，大小由监控按磁盘上的更新，保存详情时不覆盖。
     internal static string Snapshot(EntityEntry<MediaBase> entry)
     {
         var media = entry.Entity;
         return JsonSerializer.Serialize(new
         {
-            Values = entry.Properties.Where(p => p.Metadata.Name != nameof(MediaBase.LastOpenDate))
+            Values = entry.Properties.Where(p => p.Metadata.Name is not (nameof(MediaBase.LastOpenDate) or nameof(MediaBase.Size)))
                 // SQLite 的 DateTime 列不保存 Kind。按原始刻度比较，避免本地日期回读后误报冲突。
                 .ToDictionary(p => p.Metadata.Name, p => p.CurrentValue is DateTime date ? date.Ticks : p.CurrentValue),
             Tags = media.Tags.Select(t => t.Id).Order(),
@@ -131,9 +131,9 @@ public partial class MediaService
 
                 // 在改动任何职责（包括文本作者外键）之前，区分直接建立的关联。
                 var independent = MediaEdit.IndependentCreators(entry).ToArray();
-                var lastOpened = current.LastOpenDate;
+                var kept = (current.LastOpenDate, current.Size);
                 entry.CurrentValues.SetValues(draft);
-                current.LastOpenDate = lastOpened;
+                (current.LastOpenDate, current.Size) = kept;
                 current.Category = category;
                 current.Circle = draft.Circle == null ? null : await RequireAsync<Circle>(draft.Circle.Id);
                 current.Poster = poster;

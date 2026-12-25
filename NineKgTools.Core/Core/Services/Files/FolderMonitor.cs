@@ -95,25 +95,24 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             var place = isSame ? _folders[0] : known.Where(folder => IsSameFolder(folder.Identity, folder.Seen, identity, entries))
                 .MaxBy(folder => (FileIdentity.IsSame(folder.Identity, identity), folder.Seen.Count(entries.Contains)));
             var isUnsure = !isSame && place is { Seen.Count: 0 } && !FileIdentity.IsSame(place.Identity, identity); // 空着的和什么都对得上，说明不了是哪一个
-            foreach (var (gone, arrived) in watch.Early) // 收到时还不知道是哪个文件夹
+            var early = watch.Early.Select(notice => (notice.Gone, notice.Arrived, Taken: place?.Note(notice.Gone, notice.Arrived))).ToArray(); // 收到时还不知道是哪个文件夹
+            foreach (var (gone, arrived, _) in early.Where(notice => notice.Gone != null)) // 可能是先列出来的，也可能已经是改了之后的
             {
-                place?.Note(gone, arrived);
-                if (gone == null) continue;
-                entries.Remove(gone); // 可能是先列出来的，也可能已经是改了之后的
+                entries.Remove(gone!);
                 if (arrived != null) entries.Add(arrived);
             }
             var before = place != null && !isUnsure ? place.Seen
                 : isUnsure && known.Any(folder => folder.Seen.Count > 0) ? known.SelectMany(folder => folder.Seen) // 不知道是哪一个时，以前在哪里看过的都不算新的
                 : isNew && known.All(folder => folder.Seen.Count == 0) ? [] : entries; // 以前没有看过里面有什么，分不出来
             place ??= known.Length == 0 ? _folders[0] : new WatchedFolder(FolderPath, storage);
-            place.Remember(identity, before.Where(entries.Contains).ToHashSet(SourceDiscovery.PathComparer), watch.Early.Where(notice => notice.Gone != null).Select(notice => notice.Arrived).OfType<string>());
+            place.Remember(identity, before.Where(entries.Contains).ToHashSet(SourceDiscovery.PathComparer), early.Where(notice => notice.Gone != null).Select(notice => notice.Arrived).OfType<string>());
             place.IsShared |= watch.IsShared || isSame && !storage.HasLooseNotices; // 通知不太准的系统上，多半只是本机的通知没有说全
             _folders.Remove(place);
             _folders.Insert(0, place);
             if (_folders.Count > MaxFolders) _folders.RemoveAt(MaxFolders);
             watch.Begin(place, _watch is { } last && last.Place == place && last.Root == watch.Root && watch.Root != default ? last : null);
             _watch = watch;
-            return watch.Early.Select(notice => Tell(notice.Gone, notice.Arrived, watch, place)).ToArray();
+            return early.Select(notice => Tell(notice.Gone, notice.Arrived, notice.Taken, watch, place)).ToArray();
         }
     }
 
@@ -188,8 +187,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                         watch.Early.Add((gone, arrived));
                         return;
                     }
-                    place.Note(gone, arrived);
-                    notice = Tell(gone, arrived, watch, place);
+                    notice = Tell(gone, arrived, place.Note(gone, arrived), watch, place);
                 }
                 Handle(notice);
             }
@@ -248,13 +246,14 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     private sealed record Notice(string? Gone, string? Arrived, WatchedFolder Place, Task[] Earlier, Renaming? Renaming);
 
     /// <summary>把一条通知告诉同一个文件夹里还没有处理完的改名。在锁里按先后调用。</summary>
-    private Notice Tell(string? gone, string? arrived, Watch watch, WatchedFolder place)
+    /// <param name="taken">改名的那一个收下时是什么样，见 <see cref="WatchedFolder.Note"/>。</param>
+    private Notice Tell(string? gone, string? arrived, FileStabilityChecker.Taken? taken, Watch watch, WatchedFolder place)
     {
         var related = _renamings.Where(r => IsHere(r, place)).ToArray();
         var earlier = related.Where(r => r.IsOpen && (r.Concerns(gone) || r.Concerns(arrived))).Select(r => (Task)r.Conclusion).ToArray();
         foreach (var other in related) other.Note(gone, arrived);
         if (gone == null || arrived == null) return new(gone, arrived, place, earlier, null);
-        var renaming = new Renaming(gone, arrived) { Watch = watch };
+        var renaming = new Renaming(gone, arrived) { Watch = watch, Taken = taken };
         _renamings.Add(renaming);
         if (watch.IsOver) renaming.Miss();
         return new(gone, arrived, place, earlier, renaming);
