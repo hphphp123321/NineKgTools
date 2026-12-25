@@ -134,13 +134,13 @@ public class MediaSource
     /// <summary>
     /// 登记之后文件换成了同名的文件夹（或者反过来），或者登记时存储断开、分不出是哪一种时，改成 <paramref name="found"/> 的样子。
     /// 不改的话名称、分类和入口都不对，入库时也永远对不上磁盘。登记时不知道分类的也补上，否则会到所有站点上去找，认成别的类型的作品。
-    /// 登记时里面只有封面、后来才放进来音频的，也按现在的内容改。用户自己选过分类的和那时的内容不一样，不动。
+    /// 登记时里面只有封面、后来才放进来音频的，也按现在的内容改。用户自己选过分类的和那时的内容不一样，不动；这次没能读全的说明不了，也不动。
     /// </summary>
     internal void CorrectType(MediaSource found)
     {
         if (IsFolder != found.IsFolder)
             (IsFolder, PossibleTopCategory, EntryFilePath, EntryFileKey) = (found.IsFolder, found.PossibleTopCategory, found.EntryFilePath, null);
-        else if (PossibleTopCategory == TopCategory.Unknown || IsFolder && PossibleTopCategory == SeenFile.ReadCategory(FileKey)) PossibleTopCategory = found.PossibleTopCategory;
+        else if (PossibleTopCategory == TopCategory.Unknown || IsFolder && found.FileKey != null && PossibleTopCategory == SeenFile.ReadCategory(FileKey)) PossibleTopCategory = found.PossibleTopCategory;
     }
 
     public void Update(MediaSource target)

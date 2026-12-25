@@ -24,11 +24,11 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         public string? Identity { get; } = SeenFile.ReadIdentity(FileKey);
     }
 
-    /// <param name="Moved">改过的记录原来的位置。</param>
+    /// <param name="Moved">改过的记录原来的位置，和现在的位置。</param>
     /// <param name="Renamed">换了名字、还没有识别成的来源现在的位置，值得按新名字再识别一次。</param>
     /// <param name="Strangers">登记的位置上现在认不出是它的，见 <see cref="FindStrangersAsync"/>。</param>
     /// <param name="Skipped">由别处去管、没有看的。</param>
-    public sealed record Result(IReadOnlyList<string> Moved, IReadOnlyList<string> Renamed, IReadOnlyList<string> Strangers, IReadOnlyList<string> Skipped);
+    public sealed record Result(IReadOnlyDictionary<string, string> Moved, IReadOnlyList<string> Renamed, IReadOnlyList<string> Strangers, IReadOnlyList<string> Skipped);
 
     /// <param name="Size">入库时一共多大，不知道时为 0。0.3.0 之前从 DLsite 入库的，记的是作品页上写的容量，不是磁盘上的大小，也当作不知道。</param>
     private sealed record Row(int Id, string Path, bool IsFolder, string? FileKey, long Size);
@@ -117,8 +117,9 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
 
         async Task<Result> FinishAsync(IReadOnlyDictionary<int, string> gone, IReadOnlyList<string> toRetry)
         {
+            var moved = sources.Where(source => gone.ContainsKey(source.Id)).ToDictionary(source => source.Path, source => moves[source], Paths);
             var skipped = rows[true].Select(row => row.Path).ToArray();
-            if (!hasDoubts) return new([.. gone.Values], toRetry, [], skipped);
+            if (!hasDoubts) return new(moved, toRetry, [], skipped);
             var same = sources.Select(source => (Source: source, Path: gone.ContainsKey(source.Id) ? moves[source] : source.Path)).Where(found => places.GetValueOrDefault(found.Path) == found.Source.Key).ToArray();
             var known = same.Select(found => found.Source.Id).Concat(gone.Keys).ToHashSet();
             // 登记在一块存储上、现在还有东西的，大多数标识都证明得了，这里就是那块存储。只有一两个的不算，存储断开的时候，挂载点里残留的可能也登记过
@@ -129,7 +130,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             var present = places.Values.ToHashSet();
             known.UnionWith(sources.Where(source => !present.Contains(source.Key) && identities.TryGetValue(source.Path, out var now) &&
                 storages.ContainsKey((FileIdentity.GetDevice(source.Identity)!, FileIdentity.GetDevice(now)!))).Select(source => source.Id));
-            return new([.. gone.Values], toRetry, await FindStrangersAsync([.. rows[false]], known, storages.Values.Sum(), ct), skipped);
+            return new(moved, toRetry, await FindStrangersAsync([.. rows[false]], known, storages.Values.Sum(), ct), skipped);
         }
 
         async Task LookAsync(IEnumerable<string> paths) =>

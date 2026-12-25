@@ -343,6 +343,44 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         Assert.Equal(isChosen ? (TopCategory.Game, 0) : (TopCategory.Audio, 1), ((await FindAsync()).PossibleTopCategory, Website.Calls));
     }
 
+    /// <summary>等着确认的也一样：监控在后台把记下的内容换成了写完之后的，类别要跟着换，之后重新识别才会去问音声的站点。用户自己选过的不动。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CandidateThatOnlyHadACover_IsLookedUpByWhatItHasNow(bool isChosen)
+    {
+        var folder = Path.Combine(Folder, "专辑");
+        Write(Path.Combine(folder, "cover.jpg"), 10);
+        var draft = await StageAsync(folder);
+        if (isChosen) await Sources.RunAsync(async s => await s.SetCategoryAsync((await s.GetDetailsAsync(draft.Source.Id))!, TopCategory.Game));
+        Write(Path.Combine(folder, "01.mp3"), 100);
+        Assert.True(await Sources.RunAsync(s => s.RefreshSeenAsync(folder, [], default)));
+        await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(folder, new IdentificationOptions { SkipCache = true }));
+        Assert.Equal(isChosen ? 0 : 1, Website.Calls);
+    }
+
+    /// <summary>没匹配上的专辑，有一次里面的一个文件夹读不出来，只看得到旁边的封面。不能按看到的这一部分改分类，读得到之后还是去问音声的站点。</summary>
+    [Fact]
+    public async Task FolderThatCannotBeReadInFullOnce_KeepsItsCategory()
+    {
+        var folder = Path.Combine(Folder, "专辑");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        Task IdentifyAsync() => Tasks.ExecuteTaskImmediatelyAsync(new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), folder, new IdentificationOptions()));
+        Write(Path.Combine(folder, "cover.jpg"), 10);
+        Write(Path.Combine(folder, "Disc 1", "01.mp3"), 100);
+        await IdentifyAsync();
+        _storage.AlterListing = source =>
+        {
+            source.Content = new SourceContent(0, new Dictionary<TopCategory, int> { [TopCategory.Picture] = 1 }) { IsPartial = true };
+            source.PossibleTopCategory = source.Content.Category;
+            return source;
+        };
+        await IdentifyAsync();
+        _storage.AlterListing = null;
+        await IdentifyAsync();
+        Assert.Equal((TopCategory.Audio, 3), (await Database.RunAsync(db => db.MediaSources.Select(s => s.PossibleTopCategory).SingleAsync()), Website.Calls));
+    }
+
     [Theory]
     [InlineData("copied to a new disk", true)] // 创建时间全变了，内容没有变
     [InlineData("saved again", true)] // 登记之后换过更好的版本，后来才改名

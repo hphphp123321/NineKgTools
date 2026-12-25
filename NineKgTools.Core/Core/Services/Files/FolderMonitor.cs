@@ -117,8 +117,12 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     }
 
     /// <summary>那里现在还是这个文件夹，监听正在重新开始也算。一直没能监听的（系统的监听数量用完了）分不清，就当没有换过。</summary>
-    public async Task<bool> IsAtAsync(WatchedFolder place, CancellationToken ct) =>
-        _watch is not { } watch ? Place == place : watch.Place == place && (await storage.ReadAsync(FolderPath, watch.IsStillThere, ct, patient: true)).Value;
+    public async Task<bool> IsAtAsync(WatchedFolder place, CancellationToken ct)
+    {
+        if (_watch is not { } watch) return Place == place;
+        try { return watch.Place == place && (await storage.ReadAsync(FolderPath, watch.IsStillThere, ct, patient: true)).Value; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
 
     /// <summary>那里换成了别的文件夹，还没有结论的先记着，见 <see cref="WatchedFolder.Leave"/>。</summary>
     /// <returns>又接上了时为 false，接着处理。</returns>

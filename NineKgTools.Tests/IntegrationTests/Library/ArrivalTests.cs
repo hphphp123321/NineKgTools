@@ -375,11 +375,12 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         Assert.Equal(Stability.Gone, await WaitAsync(checker, At("不在的")));
     }
 
-    /// <summary>收下之后临时放进来一个文件又删掉了，和收下的时候一样，不用再识别。接着看，之后真的又写了照样看得出来。</summary>
+    /// <summary>收下之后临时放进来一个文件又删掉了，和收下的时候一样，不用再识别。接着看，之后真的又写了照样看得出来，要记下来的那一刻读不到也还要再看。</summary>
     [Fact]
     public async Task FolderThatIsBackToWhatItWas_IsStillLookedAtLater()
     {
-        var checker = new FileStabilityChecker(new StorageProbe { SettleInterval = TimeSpan.FromMilliseconds(40) });
+        var storage = new HungStorage { SettleInterval = TimeSpan.FromMilliseconds(40) };
+        var checker = new FileStabilityChecker(storage);
         Write(At("专辑", "01.mp3"), "第一首");
         var taken = (await checker.SeeAsync(At("专辑"), _ => false, default))!;
         var waiting = checker.WaitForMoreAsync(At("专辑"), taken, 20, () => true, () => Task.FromResult(true), _ => false, default); // 过 200 毫秒看第一次，再安静 800 毫秒
@@ -388,8 +389,10 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         File.Delete(At("专辑", "临时.tmp"));
         await Task.Delay(1500);
         Assert.False(waiting.IsCompleted);
+        var tries = 0;
+        storage.AlterListing = source => ++tries == 1 ? throw new IOException("网络断了一下") : source;
         Write(At("专辑", "02.mp3"), "第二首");
-        Assert.True(await waiting.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal(2, (await waiting.WaitAsync(TimeSpan.FromSeconds(30)))?.Files.Count);
     }
 
     /// <summary>去看的那一刻存储正好断开，确认是哪个文件夹时又接上了，监视都没有发现。看到的“不在了”不算数。</summary>

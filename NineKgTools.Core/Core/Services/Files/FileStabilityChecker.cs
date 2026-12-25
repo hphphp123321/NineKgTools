@@ -123,14 +123,15 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
     /// <param name="taken">收下时是什么样。</param>
     /// <param name="quiet">又变过的，安静多久才算真的写完，是 <see cref="Interval"/> 的多少倍。</param>
     /// <param name="isTaken">还是收下的那一个。换过、改过名的由收到通知的那一边管。</param>
-    /// <param name="isHere">看到的是不是原来那个文件夹里的。存储断开时露出来的挂载点里可能有同名的，等它接回来再看。</param>
-    /// <returns>又变过，现在安静下来了。一直没有变的为 false。</returns>
-    public async Task<bool> WaitForMoreAsync(string path, Taken taken, int quiet, Func<bool> isTaken, Func<Task<bool>> isHere, Func<FileInfo, bool> isIgnored, CancellationToken ct)
+    /// <param name="isHere">看到的是不是原来那个文件夹里的。存储断开时露出来的挂载点里可能有同名的，等它接回来再看，断开的时间不算在里面。</param>
+    /// <returns>又变过、安静下来之后是什么样。一直没有变的为空。</returns>
+    public async Task<Taken?> WaitForMoreAsync(string path, Taken taken, int quiet, Func<bool> isTaken, Func<Task<bool>> isHere, Func<FileInfo, bool> isIgnored, CancellationToken ct)
     {
         for (var times = 5; times <= 160; times *= 2)
         {
             await Task.Delay(Interval * times, ct);
-            if (!isTaken()) return false;
+            while (isTaken() && !await isHere()) await Task.Delay(Interval * 15, ct);
+            if (!isTaken()) return null;
             if (await MeasureAsync() is not { } now || now == taken.Contents) continue; // 这次读不到的下次再看
             // 可能一直在变，例如正在玩的游戏不断地写存档，看得越久歇得越久
             var (startedAt, took) = (Stopwatch.GetTimestamp(), TimeSpan.Zero);
@@ -138,16 +139,16 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
             {
                 var rest = GetDelay(now, Stopwatch.GetElapsedTime(startedAt), took);
                 await Task.Delay(rest > Interval * 5 ? rest : Interval * 5, ct);
-                if (!isTaken()) return false;
+                if (!isTaken()) return null;
                 var lookedAt = Stopwatch.GetTimestamp();
                 var again = await MeasureAsync();
                 took = Stopwatch.GetElapsedTime(lookedAt);
                 if (again != null && again == now) continue;
                 (now, changedAt) = (again ?? now, Stopwatch.GetTimestamp());
             }
-            if (now != taken.Contents) return true;
+            if (now != taken.Contents && await SeeAsync(path, isIgnored, ct) is { } seen && await isHere()) return seen;
         }
-        return false;
+        return null;
 
         async Task<Contents?> MeasureAsync()
         {

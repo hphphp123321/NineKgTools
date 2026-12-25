@@ -160,9 +160,10 @@ public sealed class PausedWriterTests() : RenameFixture(patience: IsMac ? 5 : 1,
         await UntilTakenAsync(path);
         if (state == "imported") await ImportAsync(path, "作品");
         else await StageAsync(path, "候选");
-        var (before, queued) = (await FindAsync(path), QueuedAt(path));
+        var queued = QueuedAt(path);
         File.AppendAllText(path, "，又接着写完了");
         var task = await UntilQueuedAgainAsync(path, queued);
+        var before = await FindAsync(path); // macOS 上接着写的时候又通知了一遍，记下的可能已经是写完之后的
         if (look == 0)
         {
             Cover(path, "短");
@@ -217,6 +218,35 @@ public sealed class PausedWriterTests() : RenameFixture(patience: IsMac ? 5 : 1,
         var source = await FindAsync(work);
         Assert.True(SeenFile.HasSameFiles(source.FileKey, new MediaSource(work).Content!));
         Assert.Equal(new FileInfo(whole).Length, source.MediaBase!.Size);
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 下载工具在另一台电脑上，或者存储正好停顿了一下，写完之后改成真正的名字时没有通知。核对时记录跟了过去，大小和内容也要换成全部的，之后又接着写的还要再看。
+    /// </summary>
+    [Theory]
+    [InlineData("imported")]
+    [InlineData("pending")]
+    public async Task DownloadRenamedWithoutANotice_IsRememberedAsAWhole(string state)
+    {
+        await StartAsync();
+        var (part, whole) = (At("电影.mkv.part"), At("电影.mkv"));
+        Write(part, new string('一', 1000));
+        await UntilTakenAsync(part);
+        if (state == "imported") await ImportAsync(part, "电影");
+        else await StageAsync(part, "电影");
+        _storage.Failing = path => path == Folder ? new IOException("网络断了一下") : null;
+        await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        File.AppendAllText(part, new string('二', 2000));
+        File.Move(part, whole);
+        _storage.Failing = null;
+        Task<bool> IsWholeAsync() => Use<MediaDbContext>().RunAsync(async db => (await db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync()) is { FullPath: var path } source &&
+            path == whole && SeenFile.HasSameContent(source.FileKey, whole) && (source.MediaBase == null || source.MediaBase.Size == new FileInfo(whole).Length));
+        await UntilAsync(IsWholeAsync);
+        var queued = QueuedAt(whole);
+        File.AppendAllText(whole, "，最后一点");
+        await IdentifyAgainAsync(whole, queued);
+        Assert.True(await IsWholeAsync());
         await Monitor.StopAsync(Folder);
     }
 

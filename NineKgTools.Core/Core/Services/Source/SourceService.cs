@@ -598,38 +598,53 @@ public class SourceService
     /// 只换能证明还是原来那些、只是写长了的，见 <see cref="SeenFile.HasOnlyGrown"/>。换过的、证明不了的留着原来的记录，请用户核对。
     /// </summary>
     /// <param name="taken">见 <see cref="SingleSourceIdentificationTask.Taken"/>。</param>
-    internal async Task RefreshSeenAsync(string path, IReadOnlyList<MainFile> taken, CancellationToken ct)
+    /// <returns>存储没有答复、没能看的为 false，之后可以再试。没有登记过的、不能更新的不用再试。</returns>
+    internal async Task<bool> RefreshSeenAsync(string path, IReadOnlyList<MainFile> taken, CancellationToken ct)
     {
         for (var tries = 0; tries < 3; tries++)
         {
             var source = await _dbContext.MediaSources.AsNoTracking().SingleOrDefaultAsync(s => s.FullPath == path, ct);
-            if (source?.FileKey == null) return;
-            (string Seen, long Size, string? Entry) now;
+            if (source?.FileKey == null) return true;
+            (MediaSource File, string? Entry) now;
             try
             {
-                if ((await _storage.ListAsync(path, () => See(source), ct)).Value is not { } found) return;
-                now = found;
+                var (answered, found) = await _storage.ListAsync(path, () => See(source), ct);
+                if (!answered || found == null) return answered;
+                now = found.Value;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Log.Debug(ex, "看不出写完之后的内容: {Path}", path);
-                return;
+                return false;
             }
-            // 读磁盘的时候用户可能改选了入口、移除了来源，监控可能又改了它的位置。和读之前不一样的，看到的不算数，重新看
+            var size = now.File.Content!.Size;
+            var updated = source.Copy();
+            updated.CorrectType(now.File); // 类别是按那时的内容猜的，也换成写完之后的
+            // 读磁盘的时候用户可能改选了入口、类别，移除了来源，监控可能又改了它的位置。和读之前不一样的，看到的不算数，重新看
             await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
-            if (await _dbContext.MediaSources.Where(s => s.Id == source.Id && s.FullPath == path && s.FileKey == source.FileKey && s.EntryFilePath == source.EntryFilePath && s.EntryFileKey == source.EntryFileKey)
-                    .ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, now.Seen).SetProperty(s => s.EntryFileKey, now.Entry), ct) != 1) continue;
-            await _dbContext.Medias.Where(m => m.Source!.Id == source.Id).ExecuteUpdateAsync(set => set.SetProperty(m => m.Size, now.Size), ct);
+            if (await _dbContext.MediaSources.Where(s => s.Id == source.Id && s.FullPath == path && s.FileKey == source.FileKey && s.PossibleTopCategory == source.PossibleTopCategory &&
+                        s.EntryFilePath == source.EntryFilePath && s.EntryFileKey == source.EntryFileKey)
+                    .ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, now.File.FileKey).SetProperty(s => s.EntryFileKey, now.Entry).SetProperty(s => s.PossibleTopCategory, updated.PossibleTopCategory), ct) != 1) continue;
+            await _dbContext.Medias.Where(m => m.Source!.Id == source.Id).ExecuteUpdateAsync(set => set.SetProperty(m => m.Size, size), ct);
             await transaction.CommitAsync(ct);
-            return;
+            return true;
         }
+        return false;
 
         // 标识、大小和时间是分几次读的，读到一半可能就换成了另一个。核对前后各读一遍，不一样的不算数，不能把两个文件的拼在一起记下来
-        (string, long, string?)? See(MediaSource source) => Read(source) is { } now &&
-            SeenFile.HasOnlyGrown(source.FileKey, _storage.Inspect(path).Identity, path, taken, _storage.Inspect) && Read(source) == now ? now : null;
+        (MediaSource File, string? Entry)? See(MediaSource source) => Read(source) is { } now && SeenFile.HasOnlyGrown(source.FileKey, _storage.Inspect(path).Identity, path, taken, _storage.Inspect) &&
+            Read(source) is { } again && (again.File.FileKey, again.Entry) == (now.File.FileKey, now.Entry) ? now : null;
 
-        (string, long, string?)? Read(MediaSource source) => _storage.Inspect(path) is { State: PathState.Present } file && file.IsFolder == source.IsFolder &&
-            _storage.DescribeWithIdentity(path).Content is { IsPartial: false } content && SeenFile.Describe(file.Identity, content) is { } seen ? (seen, content.Size, ReadEntry(source)) : null;
+        (MediaSource File, string? Entry)? Read(MediaSource source)
+        {
+            var (state, isFolder, identity) = _storage.Inspect(path);
+            if (state == PathState.Unknown) throw new IOException("现在读不到");
+            if (state == PathState.Missing || isFolder != source.IsFolder) return null;
+            var file = _storage.DescribeWithIdentity(path);
+            if (file.Content is not { IsPartial: false }) throw new IOException("没能读全里面的内容");
+            file.FileKey = SeenFile.Describe(identity, file.Content);
+            return file.FileKey == null ? null : (file, ReadEntry(source));
+        }
 
         // 入口也要能证明还是它，可能和另一部的互换过
         string? ReadEntry(MediaSource source) => source.EntryFilePath is { } entry && FileMark.Parse(source.EntryFileKey) is { Stamp: { } then } launcher && FileMark.Read(entry, _storage.Inspect) is { Stamp: { } now } file &&
