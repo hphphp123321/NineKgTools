@@ -246,10 +246,9 @@ public class FilesService
             (answered, found) = await _storage.DescribeAsync(source.FullPath, ct);
         }
         if (!answered) return null;
-        found!.FileKey = SeenFile.Describe(look.File?.Identity, found.Content);
         if (source.Id == 0)
         {
-            found.Revision = source.Revision;
+            found!.Revision = source.Revision;
             return found;
         }
         source.Content = found.Content;
@@ -279,7 +278,7 @@ public class FilesService
     /// <param name="skipKnownUnmatched">例行扫描遇到此前没有匹配结果的来源时不再联网重查。</param>
     /// <param name="baseline">后台任务提交时来源的版本。它已被移除、同一路径登记成了另一条，或者识别结果已经换过时不再识别。</param>
     /// <param name="mustExist">见 <see cref="LookAsync"/>。</param>
-    /// <param name="skipRenamed">还没有登记过的，识别期间改了名、移走了就不用结果了。</param>
+    /// <param name="skipRenamed">识别期间改了名、移走了就不用结果了。</param>
     /// <param name="requestedAt">见 <see cref="SingleSourceIdentificationTask.RequestedAt"/>。</param>
     internal async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options,
         IProgressReporter? reporter, CancellationToken cancellationToken, int? expectedUnidentifiedId,
@@ -349,9 +348,10 @@ public class FilesService
         if (outcome is IdentificationOutcome.NoMatch && query != null) _discovery.RecordAsked(path, query);
         return await SkipRenamedAsync(outcome with { HadResult = hadResult, Found = source });
 
-        // 列里面的文件、问站点的时候改了名的，新的名字自己会来识别。还按原来的名字登记的话，同一个文件就有两条，之后再改名分不清该跟哪一条
+        // 列里面的文件、问站点的时候改了名的，新的名字自己会来识别。还按原来的名字登记的话，同一个文件就有两条，之后再改名分不清该跟哪一条。
+        // 登记过的也不用：记录跟着改了名的，没有匹配上时会按新的名字再识别一次。没有跟着的，登记的是原来叫这个名字的另一个
         async Task<IdentificationOutcome> SkipRenamedAsync(IdentificationOutcome result) =>
-            skipRenamed && source.Id == 0 && result is IdentificationOutcome.Matched or IdentificationOutcome.NoMatch or IdentificationOutcome.SitesFailed && await IsGoneSinceAsync(path, look, cancellationToken)
+            skipRenamed && result is IdentificationOutcome.Matched or IdentificationOutcome.NoMatch or IdentificationOutcome.SitesFailed && await IsGoneSinceAsync(path, look, cancellationToken)
                 ? new IdentificationOutcome.Skipped("识别期间它改了名或者移走了，没有按原来的名字登记") : result;
     }
 

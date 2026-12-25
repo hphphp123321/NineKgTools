@@ -152,6 +152,30 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>登记着的是原来叫这个名字的另一个，换上来的这一个正在问站点的时候改了名。结果是这一个的，不能记在原来的名字上，不然同一个文件就有两条。</summary>
+    [Fact]
+    public async Task ReplacementRenamedWhileTheSiteIsAsked_IsRegisteredOnce()
+    {
+        var path = Write(At("A.mp3"), "原来叫这个名字的");
+        var seen = await _storage.SeeAsync(path, default);
+        if (!FileIdentity.IsProof(SeenFile.ReadIdentity(seen))) return;
+        await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(path) { FileKey = seen }));
+        File.Move(path, Folder + "-拿走的.mp3");
+        await StartAsync();
+        var site = HoldSite(_ => AudioWork("作品", "1"));
+        Write(path, "作品");
+        var identifying = Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync((await Use<FilesService>().RunAsync(s => s.IdentifyDiscoveredAsync(path, new IdentificationOptions(), 0)))!, null);
+        await site.UntilAskedAsync();
+        MoveFolder(path, At("B.mp3"));
+        await UntilAsync(() => QueuedNames().Contains("B.mp3"));
+        site.Answer();
+        await identifying;
+        await ExecuteQueuedAsync();
+        // 原来的那一条还没有匹配上。改名时这一个放进来还不到三秒的，它留在原处，久一点的跟着改名
+        Assert.Equal(["B.mp3 = 作品"], (await RowsAsync()).Where(row => row is not "A.mp3 = " and not "说明.txt = "));
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>列里面有哪些文件的时候改了名，只列到一半。这不是存储读不到，不能按原来的名字登记成等着重试的，新的名字自己会来识别。</summary>
     [Fact]
     public async Task WorkRenamedWhileItsFilesAreListed_IsRegisteredOnce()

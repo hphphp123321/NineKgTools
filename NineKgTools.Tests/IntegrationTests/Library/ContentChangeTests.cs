@@ -505,6 +505,53 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         Assert.Equal((TopCategory.Audio, 3), (await Database.RunAsync(db => db.MediaSources.Select(s => s.PossibleTopCategory).SingleAsync()), Website.Calls));
     }
 
+    /// <summary>识别的时候，标识和内容是分开读的，中间换成了另一个文件。记下来的要是同一个的，不能拼在一起：以后会跟到原来那个去了的地方。</summary>
+    [Fact]
+    public async Task FileReplacedWhileItIsLookedAt_IsRecordedAsOneFile()
+    {
+        var (path, isReplaced) = (Path.Combine(Folder, "作品.mp3"), false);
+        Write(path, 10);
+        Write(Path.Combine(Folder, "另一个.mp3"), 20);
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        _storage.AlterListing = source =>
+        {
+            if (isReplaced) return source;
+            isReplaced = true;
+            File.Move(Path.Combine(Folder, "另一个.mp3"), path, overwrite: true);
+            return new MediaSource(path);
+        };
+        await Tasks.ExecuteTaskImmediatelyAsync(new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), path, new IdentificationOptions()));
+        Assert.True(isReplaced);
+        var seen = await Database.RunAsync(db => db.MediaSources.Select(s => s.FileKey).SingleAsync());
+        Assert.Equal((FileIdentity.Read(path), new FileInfo(path).Length), (SeenFile.ReadIdentity(seen), SeenFile.ReadSize(seen)));
+    }
+
+    /// <summary>往 Samba 的文件夹里放东西，它自己的标识也会变。一直在变的不能一直重看。</summary>
+    [Fact]
+    public async Task IdentityThatKeepsChanging_DoesNotHoldUpTheLook()
+    {
+        var (path, count) = (Path.Combine(Folder, "作品.mp3"), 0);
+        Write(path, 10);
+        _storage.Alter = (_, found) => found with { Identity = $"linux:1:{Interlocked.Increment(ref count):x}:1:0" };
+        Assert.Equal(new FileInfo(path).Length, SeenFile.ReadSize(await _storage.SeeAsync(path, default).WaitAsync(TimeSpan.FromSeconds(10))));
+    }
+
+    /// <summary>核对改名的时候，存储正好报了读写错误。和没有答复一样，过一会儿再核对，不能当作新放进来的另一个。</summary>
+    [Fact]
+    public async Task RenameCheckedWhileTheStorageFails_IsFollowedLater()
+    {
+        var (before, after, fails) = (Path.Combine(Folder, "原来的名字.mp3"), Path.Combine(Folder, "改过的名字.mp3"), 0);
+        Write(before, 10);
+        await ImportAsync(before, "作品");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        _storage.Failing = path => path == after && Interlocked.Increment(ref fails) == 1 ? new IOException("网络断了一下") : null;
+        File.Move(before, after);
+        for (var i = 0; i < 100 && !(await PathsAsync()).SequenceEqual([after]); i++) await Task.Delay(100);
+        Assert.Equal([after], await PathsAsync());
+        Assert.True(fails > 1);
+        await Monitor.StopAsync(Folder);
+    }
+
     [Theory]
     [InlineData("copied to a new disk", true)] // 创建时间全变了，内容没有变
     [InlineData("saved again", true)] // 登记之后换过更好的版本，后来才改名

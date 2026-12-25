@@ -92,13 +92,32 @@ public class StorageProbe
     /// <summary>一个文件夹的第一层有什么。在限时的读取里调用。测试用它模拟别的电脑放进来的，系统不会通知。</summary>
     internal virtual IEnumerable<string> List(string folder) => Reporting(Directory.EnumerateFileSystemEntries(folder));
 
-    /// <summary>按磁盘上现在的样子描述这个来源。文件夹的分类要看里面的全部文件。</summary>
-    internal Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct) =>
-        ListAsync(path, () => DescribeWithIdentity(path), ct);
+    /// <summary>按磁盘上现在的样子描述这个来源，记下看到的是哪个文件。文件夹的分类要看里面的全部文件。</summary>
+    internal Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct) => ListAsync(path, () => See(path), ct);
 
     /// <summary>这个位置现在是什么，记下来以后核对，见 <see cref="SeenFile"/>。没有答复、不在了或者没能读全时为空。</summary>
-    internal async Task<string?> SeeAsync(string path, CancellationToken ct) => (await ListAsync(path, () =>
-        Inspect(path) is { State: PathState.Present } file ? SeenFile.Describe(file.Identity, DescribeWithIdentity(path).Content) : null, ct)).Value;
+    internal async Task<string?> SeeAsync(string path, CancellationToken ct) =>
+        (await ListAsync(path, () => Inspect(path).State == PathState.Present ? See(path).FileKey : null, ct)).Value;
+
+    /// <summary>
+    /// 标识和内容是分开读的，中间可能换成了另一个，不能把两个文件的拼在一起记下来。前后两次的标识不一样的重新看。
+    /// 往 Samba 的文件夹里放东西，它自己的标识也会变，看了三遍还在变的照最后一遍的。现在读不到标识的，多半是刚刚断开了，再看也没有用。
+    /// </summary>
+    private MediaSource See(string path)
+    {
+        var identity = Identify(path);
+        for (var tries = 1; ; tries++)
+        {
+            var source = DescribeWithIdentity(path);
+            if (Identify(path) is { } now && now != identity)
+            {
+                (var isChanged, identity) = (identity != null, now);
+                if (isChanged && tries < 3) continue;
+            }
+            source.FileKey = SeenFile.Describe(identity, source.Content);
+            return source;
+        }
+    }
 
     /// <summary>按磁盘上现在的样子描述这个来源。在限时的读取里调用。</summary>
     internal MediaSource DescribeWithIdentity(string path)

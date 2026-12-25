@@ -365,6 +365,28 @@ public sealed class LooseNoticeTests : RenameFixture
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>扫描列出来的已经是新的名字，改名的通知还没有到，或者没有说全。等记录跟过来，不能把新的名字当作另一个去识别。</summary>
+    [Theory]
+    [InlineData("旧的名字.mp3", "新的名字.mp3")]
+    [InlineData("旧的名字.mp3", "新的名字.mp3", true)]
+    [InlineData("Song.mp3", "SONG.mp3")]
+    public async Task RenameNoticedAfterTheScanListedTheFolder_IsFollowed(string from, string to, bool isHalf = false)
+    {
+        await StageAsync(Write(At(from), "歌"), "作品");
+        await StartAsync();
+        _storage.Watcher?.Hold();
+        if (isHalf) MoveFolder(At(from), Outside + ".mp3");
+        MoveFolder(isHalf ? Outside + ".mp3" : At(from), At(to));
+        // 例行扫描，开始之前不会把记录再对一遍
+        var scan = new BatchSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), Folder, new IdentificationOptions(), maxDepth: 0) { SkipKnownUnmatched = true };
+        var listing = scan.CreateChildTasksAsync();
+        await Task.Delay(500);
+        _storage.Watcher?.Continue();
+        foreach (var task in await listing) await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(task);
+        await UntilRowsAsync($"{to} = 作品");
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>刚放进来、还没有登记的删掉了，又放进来一个只有大小写不一样的。原来的写法也找得到，可是已经没有这一个了，只登记现在的。</summary>
     [Fact]
     public async Task ArrivalReplacedInAnotherCase_IsRegisteredOnce()
@@ -380,6 +402,24 @@ public sealed class LooseNoticeTests : RenameFixture
         await ExecuteQueuedAsync();
         Assert.Equal(["SONG.mp3 = "], await RowsAsync());
         await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>上次没能识别的那一个删掉了，又放进来一个只有大小写不一样的。再试的时候原来的写法也找得到，那是另一个，不能把它的结果记在原来的上面。</summary>
+    [Fact]
+    public async Task FailedSourceReplacedInAnotherCase_DoesNotTakeItsResult()
+    {
+        var path = Write(At("Song.mp3"), "歌");
+        var seen = await _storage.SeeAsync(path, default);
+        if (!FileIdentity.IsProof(SeenFile.ReadIdentity(seen))) return;
+        var failed = await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(path) { FileKey = seen, SiteFailures = [SiteFailure.Storage] }));
+        Write(At("另一首.mp3"), "另一首"); // 编号不会正好用回原来的
+        File.Delete(path);
+        File.Move(At("另一首.mp3"), At("SONG.mp3"));
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("作品", "1"));
+        Assert.NotNull(await Use<FilesService>().RunAsync(s => s.IdentifyDiscoveredAsync(path, new IdentificationOptions(), 0, failed)));
+        Assert.NotNull(await Use<FilesService>().RunAsync(s => s.IdentifyDiscoveredAsync(At("SONG.mp3"), new IdentificationOptions(), 0)));
+        await ExecuteQueuedAsync();
+        await UntilRowsAsync("SONG.mp3 = 作品", "Song.mp3 = ");
     }
 
     /// <summary>区分大小写的系统上，只有大小写不一样的是两个文件。放进来第二个，不是第一个改了名。</summary>

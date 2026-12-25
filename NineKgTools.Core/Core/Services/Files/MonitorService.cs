@@ -706,6 +706,12 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             Log.Information("改名之后有 {Count} 个位置暂时读不到，恢复之后再核对: {OldPath} -> {NewPath}", look.Unread.Count, renaming.OldPath, look.Path);
             return false;
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && !context.Token.IsCancellationRequested)
+        {
+            // 看的时候正好断开了，和没有答复一样
+            Log.Information(ex, "改名之后暂时读不到，恢复之后再核对: {OldPath} -> {NewPath}", renaming.OldPath, renaming.Path);
+            return false;
+        }
         catch (Exception ex) when (!context.Token.IsCancellationRequested)
         {
             Log.Warning(ex, "来源改名后更新库记录失败，按新增文件处理: {Path}", renaming.Path);
@@ -747,7 +753,14 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// <param name="since">扫描是什么时候开始的。</param>
     internal async Task CheckScannedAsync(string folder, WatchedFolder? scanned, IEnumerable<string> taken, IEnumerable<string> others, long since, CancellationToken ct)
     {
-        if (scanned == null || !_activeMonitors.TryGetValue(SourceDiscovery.Normalize(folder), out var context) || !await context.IsAtAsync(scanned, ct)) return;
+        if (scanned == null || !_activeMonitors.TryGetValue(SourceDiscovery.Normalize(folder), out var context)) return;
+        if (storage.HasLooseNotices)
+        {
+            // 刚改了名的，列出来的是新的名字，通知可能还在路上，也可能没有说全。等记录都跟过来，不然新的名字会登记成另一条
+            await Task.Delay(1000, ct);
+            await context.WhenCheckedAsync().WaitAsync(ct);
+        }
+        if (!await context.IsAtAsync(scanned, ct)) return;
         // 扫描不等写完。后来放进来、监视自己还没有看过的，再由它等写完了看一次。不能只等通知：网络盘上别的电脑放进来的没有，正在等着的也可能随着存储断开丢掉了
         var renamed = FindBeingRenamed(); // 有了结论之后自己会接着识别
         foreach (var path in taken.Where(path => !renamed.Contains(path)))
