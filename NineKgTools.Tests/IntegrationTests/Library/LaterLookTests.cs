@@ -5,11 +5,12 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
+using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>收下之后要再看十分钟，存储可能正好在这时断开、没有答复。这里的十分钟只有六秒多。</summary>
-public sealed class LaterLookTests() : RenameFixture(patience: IsMac ? 5 : 1, settle: 0.02, check: 1)
+public sealed class LaterLookTests(ITestOutputHelper output) : RenameFixture(patience: IsMac ? 5 : 1, settle: 0.02, check: 1, output)
 {
     private string[] QueuedAt(string path)
     {

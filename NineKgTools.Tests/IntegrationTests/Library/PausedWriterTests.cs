@@ -8,11 +8,13 @@ using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
+using Serilog;
+using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>监视收下之后，那个位置上又变了：接着写完了，或者换成了别的。</summary>
-public sealed class PausedWriterTests() : RenameFixture(patience: IsMac ? 5 : 1, settle: 0.2, check: 1)
+public sealed class PausedWriterTests(ITestOutputHelper output) : RenameFixture(patience: IsMac ? 5 : 1, settle: 0.2, check: 1, output)
 {
     private async Task StartAsync()
     {
@@ -71,6 +73,7 @@ public sealed class PausedWriterTests() : RenameFixture(patience: IsMac ? 5 : 1,
         for (var i = 0; ; i++)
             try
             {
+                Log.Debug("测试：盖住 {Path}", path);
                 File.Move(other, path, overwrite: true);
                 return;
             }

@@ -12,6 +12,8 @@ using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
+using Serilog;
+using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
@@ -19,8 +21,10 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 /// <param name="patience">存储没有答复时等几秒。</param>
 /// <param name="settle">等文件写完时，隔几秒看一次。</param>
 /// <param name="check">隔几秒看一次监视着的文件夹还在不在。</param>
-public abstract class RenameFixture(double patience, double settle = 2, double check = 5) : LibraryFixture, IDisposable
+/// <param name="output">失败时附上日志，见 <see cref="TestLog"/>。</param>
+public abstract class RenameFixture(double patience, double settle = 2, double check = 5, ITestOutputHelper? output = null) : LibraryFixture, IDisposable
 {
+    private TestLog? _log;
     protected static readonly bool IsMac = OperatingSystem.IsMacOS(); // 通知来得慢，挨得很近的几次改名还会合并成一条
 
     // 再看一次的间隔设得很长，测试里能跟过去就说明不是碰巧等到的
@@ -34,14 +38,20 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
         services.RemoveAll<StorageProbe>();
         services.AddSingleton<StorageProbe>(_storage);
         Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        if (output != null) _log = new TestLog(Folder, output);
     }
 
-    public void Dispose() => _storage.Recover();
+    public void Dispose()
+    {
+        _storage.Recover();
+        _log?.Dispose();
+    }
 
     private protected string At(params string[] parts) => Path.Combine([Folder, .. parts]);
 
     private protected static string Write(string path, string content)
     {
+        Log.Debug("测试：写入 {Path}", path);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, content);
         return path;

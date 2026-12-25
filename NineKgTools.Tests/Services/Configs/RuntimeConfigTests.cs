@@ -54,7 +54,7 @@ public class RuntimeConfigTests : LibraryFixture
         {
             LogTypes = [], LogPath = "", LogServer = "", LogTemplate = "{Message}", LogLevel = LogEventLevel.Warning
         };
-        var service = Root.GetRequiredService<LoggerService>();
+        var (service, others) = (Root.GetRequiredService<LoggerService>(), Log.Logger); // 同时在跑的别的测试用的
         try
         {
             service.ConfigureLogger();
@@ -75,6 +75,7 @@ public class RuntimeConfigTests : LibraryFixture
         finally
         {
             Log.CloseAndFlush();
+            Log.Logger = others;
         }
     }
 

@@ -214,16 +214,26 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                     var sources = scope.ServiceProvider.GetRequiredService<SourceService>();
                     if ((await sources.FindSettledAsync([filePath], context.Token)).GetValueOrDefault(filePath))
                     {
+                        Log.Debug("看过了又通知了一遍，登记过的只更新记下的内容: {FilePath}", filePath);
                         await sources.RefreshSeenAsync(filePath, [], context.Token);
                         return;
                     }
-                    if (discovery.IsDismissedSince(filePath, 0) || FindQueued(scope.ServiceProvider).Contains(filePath)) return;
+                    if (discovery.IsDismissedSince(filePath, 0) || FindQueued(scope.ServiceProvider).Contains(filePath))
+                    {
+                        Log.Debug("看过了又通知了一遍，移除过或者已经在排队，不再识别: {FilePath}", filePath);
+                        return;
+                    }
                 }
                 if (arrival.Takes is { } takes && place.IsTakenAfter(filePath, takes)) return; // 补扫看过之后，收到通知的那一边已经提交了
                 taken = await place.StabilityChecker.SeeAsync(filePath, IsIgnored, context.Token);
                 // macOS 上过了一会儿，或者只是改了别的属性，系统也会再说一次新增。收下之后没有变过的不用再来
-                if (arrival.Since == null && taken != null && place.IsUnchanged(filePath, taken)) return;
+                if (arrival.Since == null && taken != null && place.IsUnchanged(filePath, taken))
+                {
+                    Log.Debug("收下之后没有变过，不用再识别: {FilePath}", filePath);
+                    return;
+                }
                 Log.Information("文件夹监控检测到新媒体源: {FilePath}", filePath);
+                Log.Debug("看到的内容: {FilePath}，{Contents}，标识 {Identity}，{Origin}", filePath, taken?.Contents, taken?.Identity, arrival.Since == null ? "收到通知" : "核对时发现");
 
                 // 提交识别任务
                 context.Token.ThrowIfCancellationRequested();
@@ -291,6 +301,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             if (await place.StabilityChecker.WaitForMoreAsync(path, last, quiet, () => place.IsStillTaken(path, last), () => context.IsAtAsync(place, context.Token),
                     file => IsIgnored(path, file), context.Token) is not { } now) break;
             Log.Information("收下之后又变过，再识别一次: {FilePath}", path);
+            Log.Debug("看到的内容: {FilePath}，{Contents}，标识 {Identity}，原来是 {Before}，标识 {IdentityBefore}", path, now.Contents, now.Identity, last.Contents, last.Identity);
             taken = now with { Files = [.. last.Files, .. now.Files] }; // 记录里可能还是最早看到的样子，一直带着
             using var scope = scopes.CreateScope();
             await scope.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(path, context.Options, since, taken: taken.Files);

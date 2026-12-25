@@ -9,11 +9,12 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
+using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>监视文件夹里改名。系统的通知只有一次，处理却可能晚一点，这期间又有别的变化时，记录要跟到对的文件上，跟不准的留在原处。</summary>
-public sealed class WatchedRenameTests() : RenameFixture(patience: IsMac ? 3 : 1)
+public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture(patience: IsMac ? 3 : 1, output: output)
 {
     [Theory]
     [InlineData(true)] // 手动添加的作品，没有作品页，补扫时认不出来

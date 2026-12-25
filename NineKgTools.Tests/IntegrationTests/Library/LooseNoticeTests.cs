@@ -8,6 +8,7 @@ using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
+using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
@@ -17,7 +18,7 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 /// </summary>
 public sealed class LooseNoticeTests : RenameFixture
 {
-    public LooseNoticeTests() : base(patience: IsMac ? 5 : 1, settle: 0.4) => _storage.HasLooseNotices = true;
+    public LooseNoticeTests(ITestOutputHelper output) : base(patience: IsMac ? 5 : 1, settle: 0.4, output: output) => _storage.HasLooseNotices = true;
 
     private string Outside => Folder + "-outside";
 

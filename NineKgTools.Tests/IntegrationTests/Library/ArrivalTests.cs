@@ -9,11 +9,12 @@ using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
+using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>放进监视文件夹的，写完之后都要识别，不管写了多久、等的时候发生了什么。早就在那里的架子不算。</summary>
-public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, settle: 0.4, check: 1)
+public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patience: IsMac ? 5 : 1, settle: 0.4, check: 1, output)
 {
     private async Task StartAsync()
     {

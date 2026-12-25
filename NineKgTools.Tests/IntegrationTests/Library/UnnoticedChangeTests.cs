@@ -7,6 +7,7 @@ using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
+using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
@@ -14,7 +15,7 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 /// 系统没有通知的变化：网络盘上别的电脑做的，或者监听失效了。每隔几秒把第一层实际有什么和知道的比一遍，自己发现。
 /// 这里别的电脑做的改动用替身模拟：文件其实早就在了，先不让看见，到时候再露出来，文件夹的修改时间也变一下。
 /// </summary>
-public sealed class UnnoticedChangeTests() : RenameFixture(patience: IsMac ? 10 : 5, settle: 0.4, check: 1)
+public sealed class UnnoticedChangeTests(ITestOutputHelper output) : RenameFixture(patience: IsMac ? 10 : 5, settle: 0.4, check: 1, output)
 {
     private readonly ConcurrentDictionary<string, byte> _hidden = [];
 

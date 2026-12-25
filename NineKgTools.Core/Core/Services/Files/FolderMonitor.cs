@@ -178,6 +178,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             // gone 是没有了的名字，arrived 是出现的名字，两个都有就是改名
             void Dispatch(string? gone, string? arrived)
             {
+                Log.Debug("系统通知：没有了 {Gone}，出现了 {Arrived}", gone, arrived);
                 watch.Note(gone, arrived);
                 if (watch.IsOver) return;
                 // FSEvents 按路径投递。根目录被快速替换时，旧订阅可能先收到新卷的文件事件，

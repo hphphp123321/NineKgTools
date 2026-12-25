@@ -9,11 +9,12 @@ using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
+using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>等文件写完的时候、扫描到一半的时候，监视着的恰好换成了另一个文件夹：存储刚刚接上，或者断开之后又接上。整理用的文件夹早就在那里，不能当成刚放进来的作品。</summary>
-public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0.4, check: 1)
+public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture(patience: 30, settle: 0.4, check: 1, output)
 {
     private string Detached => Folder + "-detached";
     private bool IsRecovering => Monitor.GetStatus(Folder)!.IsRecovering;
