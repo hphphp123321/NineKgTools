@@ -206,8 +206,8 @@ public sealed class MediaPageTests : WebTest
         (_commit.Armed, _commit.Blocking) = (true, true);
         var save = Task.Run(() => ClickAsync("保存"));
         await _commit.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        // 页面线程正被数据库占着，这次输入只能排在后面，写入完成才轮到它。
-        var late = _page.InvokeAsync(() => title.Change("第二次的标题"));
+        // 浏览器在输入框还在的时候就把这次输入发过来了。页面线程正被数据库占着，只能排在后面，写入完成才轮到它，这时还不能退出编辑。
+        var late = title.ChangeAsync("第二次的标题");
         Assert.False(late.IsCompleted);
         _commit.Release.SetResult();
         await Task.WhenAll(save, late).WaitAsync(TimeSpan.FromSeconds(10));
