@@ -173,4 +173,34 @@ public sealed class GrownContentTests : IDisposable
         Put("歌.mp3", size, number);
         Assert.Equal(expected, SeenFile.HasOnlyGrown(seen, _identities["歌.mp3"], path, [], Inspect));
     }
+
+    /// <summary>来源上记着的，和草稿里识别时看到的不一样，入库时用记得准的那一份。两份都不全对的，看哪一份说的还在的多。</summary>
+    [Theory]
+    [InlineData("half", "whole", true)]
+    [InlineData("whole", "half", false)]
+    [InlineData("half", "half", false)] // 一样的不用换
+    [InlineData("three songs", "whole", true)] // 前三首都还在，也不如全部的
+    [InlineData("cover", "whole", true)] // 类别也不一样，扫描图比歌还大
+    [InlineData("whole", "cover", false)]
+    [InlineData("without cover", "whole", true)] // 歌一样，一共的大小更接近
+    [InlineData("old version", "half", true)] // 换过版本，以前的那一份一共的大小碰巧更接近
+    public void RecordThatFitsBetter_IsTheOneToKeep(string draft, string recorded, bool isBetter)
+    {
+        var (seen, cover, elsewhere) = (new Dictionary<string, string>(), Path.Combine(_folder.FullName, "00.jpg"), _folder.FullName + ".jpg");
+        Put("00.jpg", 9000, 9);
+        seen["cover"] = Remember();
+        File.Move(cover, elsewhere);
+        Put("01.mp3", 14000, 8);
+        seen["old version"] = Remember();
+        Put("01.mp3", 1000, 1);
+        Put("02.mp3", 50, 2);
+        seen["half"] = Remember();
+        for (var i = 2; i <= 3; i++) Put($"0{i}.mp3", 1000 + i, i);
+        seen["three songs"] = Remember();
+        for (var i = 4; i <= 6; i++) Put($"0{i}.mp3", 1000 + i, i);
+        seen["without cover"] = Remember();
+        File.Move(elsewhere, cover);
+        seen["whole"] = Remember();
+        Assert.Equal(isBetter, SeenFile.IsMoreAccurate(seen[recorded], seen[draft], new(_folder.FullName, isFolder: true)));
+    }
 }

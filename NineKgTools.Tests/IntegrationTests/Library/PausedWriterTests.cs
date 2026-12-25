@@ -250,6 +250,26 @@ public sealed class PausedWriterTests() : RenameFixture(patience: IsMac ? 5 : 1,
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>专辑只拷进来半首歌的时候就收下了，没有匹配上。拷完之后再识别一次，匹配上了自动入库，库里的大小是整张专辑的。</summary>
+    [Fact]
+    public async Task AlbumTakenHalfway_IsImportedAsAWhole()
+    {
+        Write(At("说明.txt"), "x");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = true }));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        Write(At("专辑", "01.mp3"), new string('一', 100));
+        await UntilTakenAsync(At("专辑"));
+        await IdentifyAgainAsync(At("专辑"), []);
+        var queued = QueuedAt(At("专辑"));
+        File.AppendAllText(At("专辑", "01.mp3"), new string('一', 2900));
+        Write(At("专辑", "02.mp3"), new string('二', 2000));
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("专辑", "1"));
+        await IdentifyAgainAsync(At("专辑"), queued);
+        var (source, now) = (await FindAsync(At("专辑")), new MediaSource(At("专辑")).Content!);
+        Assert.Equal((now.Size, true), (source.MediaBase?.Size, SeenFile.HasSameFiles(source.FileKey, now)));
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>收下一半之后存储断开了一会儿，露出来的挂载点里有一个同名的。那不是它，等接回来、写完了，照样要再核对一次。</summary>
     [Fact]
     public async Task FileTakenHalfway_IsCheckedAgainEvenIfTheStorageWasAwayForAWhile()

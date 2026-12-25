@@ -324,6 +324,72 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         else Assert.Equal(TopCategory.Game, await Database.RunAsync(db => db.MediaSources.Select(s => s.PossibleTopCategory).SingleAsync()));
     }
 
+    /// <summary>
+    /// 没有匹配上、或者放进待入库之后，又换过版本、放进来很多。重新识别再入库，记下的大小和内容是这次看到的，不是以前登记的，不然以后会当成换过，改名也跟不过去。
+    /// </summary>
+    [Theory]
+    [InlineData("background")] // 后台识别之后自动入库
+    [InlineData("page")] // 在页面上重新识别
+    [InlineData("page, had a candidate")]
+    [InlineData("by hand")] // 手动添加
+    public async Task SourceRegisteredEarlier_IsImportedAsItIsNow(string how)
+    {
+        var folder = Path.Combine(Folder, "专辑");
+        void Answer(bool isFound) => Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(isFound ? AudioWork("专辑", "1") : null);
+        Task IdentifyAsync(bool isAutomatic) => Tasks.ExecuteTaskImmediatelyAsync(
+            new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), folder, new IdentificationOptions { AutoAddToDatabase = isAutomatic }));
+        Write(Path.Combine(folder, "01.mp3"), 10);
+        Answer(how.EndsWith("candidate"));
+        await IdentifyAsync(isAutomatic: false);
+        Write(Path.Combine(folder, "01.mp3"), 1000);
+        Write(Path.Combine(folder, "02.mp3"), 900);
+        Answer(isFound: true);
+        if (how == "background") await IdentifyAsync(isAutomatic: true);
+        else await Use<FilesService>().RunAsync(async s => await s.CommitAsync(how == "by hand" ? (await s.BeginManualAddAsync(folder)).CreateDraft("专辑", TopCategory.Audio)
+            : (await s.IdentifyForPreviewAsync(folder, new IdentificationOptions { SkipCache = true })).Draft!));
+        var (source, now) = (await Database.RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync()), new MediaSource(folder).Content!);
+        Assert.Equal(now.Size, source.MediaBase?.Size);
+        Assert.True(SeenFile.HasSameFiles(source.FileKey, now));
+    }
+
+    /// <summary>入库之前核对完了，还没有写进去，监控看到它写完了，来源上记着的已经是写完之后的。这时写进去的话又成了写到一半的，所以先不入库，再点一次就好。</summary>
+    [Fact]
+    public async Task SourceRefreshedWhileItIsImported_IsNotPutBack()
+    {
+        var path = Write(Path.Combine(Folder, "作品.mp3"), 10);
+        if (!FileIdentity.IsProof(FileIdentity.Read(path))) return; // 证明不了还是它的，监控不会更新
+        var (draft, looks) = (await StageAsync(path), 0);
+        _storage.Alter = (place, found) =>
+        {
+            if (place != path || ++looks != 2) return found; // 写进去之前最后一次核对
+            File.AppendAllText(path, "写完了");
+            Assert.True(Sources.RunAsync(s => s.RefreshSeenAsync(path, [], default)).GetAwaiter().GetResult());
+            return found;
+        };
+        Assert.Contains("刚刚变化过", (await ApproveAsync(draft)).Message);
+        Assert.Empty(await Database.RunAsync(db => db.Medias.ToListAsync()));
+        var result = await ApproveAsync(draft);
+        Assert.True(result.Success, result.Message);
+        var source = await Database.RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync());
+        Assert.Equal((new FileInfo(path).Length, true), (source.MediaBase!.Size, SeenFile.HasSameContent(source.FileKey, path)));
+    }
+
+    /// <summary>同一部作品在两个窗口里同时点了入库，这一边写进去之前，另一边刚刚写完。两边都算成功，库里只有一部。</summary>
+    [Fact]
+    public async Task WorkImportedTwiceAtOnce_IsImportedOnce()
+    {
+        var (mine, other, looks) = (Audio("作品.mp3", "作品"), Audio("作品.mp3", "作品"), 0);
+        var path = mine.Source!.FullPath;
+        _storage.Alter = (place, found) =>
+        {
+            if (place == path && ++looks == 2) SaveAsync(other).GetAwaiter().GetResult();
+            return found;
+        };
+        await SaveAsync(mine);
+        Assert.Equal([mine.Id], await Database.RunAsync(db => db.Medias.Select(m => m.Id).ToArrayAsync()));
+        Assert.Equal(mine.Id, other.Id);
+    }
+
     /// <summary>先拷完封面，停了一会儿就识别了，分类是按图片猜的。歌拷完之后再识别，要按现在的内容去找音声的站点。用户自己选过分类的不动。</summary>
     [Theory]
     [InlineData(false)]

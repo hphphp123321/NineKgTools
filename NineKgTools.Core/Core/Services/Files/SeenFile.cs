@@ -53,6 +53,19 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>还是那个文件，只是改了名或者刚入库，记下它现在的标识。</summary>
     public static string? Follow(string? seen, string? identity) => identity == null ? seen : seen?.IndexOf('|') is >= 0 and var i ? identity + seen[i..] : identity;
 
+    /// <summary>一个位置上现在的，<paramref name="seen"/> 比 <paramref name="other"/> 记得准：一点不差的，其次是还在的更多的，再其次是一共的大小更接近的。</summary>
+    /// <exception cref="IOException">没能读全里面的内容。</exception>
+    public static bool IsMoreAccurate(string? seen, string? other, PresentFiles now)
+    {
+        return Parse(seen) is { } before && (Parse(other) is not { } its || Rank(before).CompareTo(Rank(its)) > 0);
+
+        (bool, long, long) Rank(SeenFile file)
+        {
+            var (kept, difference) = (GetKept(file.Files, now.Of(file.Category)), Math.Abs(now.Size - file.Size));
+            return (difference == 0 && kept == SizeOf(file.Files), kept, -difference);
+        }
+    }
+
     /// <summary>识别之后，这个位置上的内容怎么变了。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     /// <param name="seen">识别时的记录。没有记录时看不出来，不算换过。</param>
     /// <param name="identity">来源现在的标识。</param>
