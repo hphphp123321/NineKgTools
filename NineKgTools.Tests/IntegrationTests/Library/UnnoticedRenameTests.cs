@@ -425,22 +425,14 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     /// <summary>
     /// 升级之前入库的没有记过是哪些文件。开始监视的时候不去把它们里面都列一遍，作品多、放在网络盘上时要好几分钟，这期间改名和扫描都要等。改了名的时候再看，还和入库时一样大的跟过去。
     /// </summary>
-    /// <param name="isKnown">知道入库时一共多大。从 DLsite 入库的不知道，看还在的有多少，别的对不对得上，也只看一部分。</param>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task OldLibrary_IsNotListedWhenTheWatchStarts(bool isKnown)
+    [Fact]
+    public async Task OldLibrary_IsNotListedWhenTheWatchStarts()
     {
         for (var i = 1; i <= 60; i++)
         {
             await ImportAsync(Path.GetDirectoryName(Write(At($"作品 {i}", "01.mp3"), $"作品 {i} 里的歌"))!, $"作品 {i}");
             await ForgetRecordAsync(i);
         }
-        if (!isKnown) await Use<MediaDbContext>().RunAsync(async db =>
-        {
-            foreach (var media in await db.Medias.Where(m => m.Id % 2 == 0).ToListAsync()) (media.Size, media.Links) = (1, [new Uri("https://www.dlsite.com/maniax/work/=/product_id/RJ000000.html")]);
-            return await db.SaveChangesAsync();
-        });
         if (IsMac) await Task.Delay(2000); // 刚建好的，开始监听之后也会补发通知，等它过去
         var looks = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(SourceDiscovery.PathComparer);
         _storage.Failing = path =>
@@ -450,9 +442,29 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         };
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
-        Assert.InRange(looks.Count, 0, isKnown ? 0 : 50);
-        foreach (var i in new[] { 1, 2 }) MoveFolder(At($"作品 {i}"), At($"改过的名字 {i}"));
-        await UntilAsync(async () => (await RowsAsync()).Count(row => row.StartsWith("改过的名字")) == 2);
+        Assert.Empty(looks);
+        MoveFolder(At("作品 1"), At("改过的名字"));
+        await UntilAsync(async () => (await RowsAsync()).Contains("改过的名字 = 作品 1"));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>升级之前登记的候选，资料已经读不出来了，不知道识别时有多大，留在原处。和它放在一起的照常跟过去。</summary>
+    [Fact]
+    public async Task OldCandidateThatCannotBeRead_StaysWhereItWas()
+    {
+        foreach (var (name, id) in new[] { ("读不出来的", 1), ("好的", 2) })
+        {
+            await StageAsync(Path.GetDirectoryName(Write(At("架子", name, "01.mp3"), name))!, name);
+            await ForgetRecordAsync(id);
+        }
+        await Use<MediaDbContext>().RunAsync(db => db.PendingIdentifications.Where(p => p.MediaSourceId == 1).ExecuteUpdateAsync(set => set.SetProperty(p => p.MediaBaseJson, "{")));
+        Directory.SetLastWriteTimeUtc(At("架子"), DateTime.UtcNow.AddHours(-1)); // 改名之前早就在里面了
+        if (IsMac) await Task.Delay(2000); // 刚建好的，开始监听之后也会补发通知，等它过去
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        MoveFolder(At("架子"), At("改过的架子"));
+        await UntilAsync(async () => (await Use<MediaDbContext>().RunAsync(db => db.MediaSources.OrderBy(s => s.Id).Select(s => s.FullPath).ToListAsync()))
+            .SequenceEqual([At("架子", "读不出来的"), At("改过的架子", "好的")]));
         await Monitor.StopAsync(Folder);
     }
 

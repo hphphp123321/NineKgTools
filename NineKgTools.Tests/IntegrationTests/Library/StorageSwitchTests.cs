@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
@@ -196,9 +197,7 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
             foreach (var media in await db.Medias.ToListAsync()) media.Favorites = [new Favorite { Name = "收藏 " + media.Title }];
             return await db.SaveChangesAsync();
         });
-        Task<string[]> ReadAsync() => Use<MediaDbContext>().RunAsync(async db => (await db.MediaSources.AsNoTracking().Include(s => s.MediaBase!.Favorites).Where(s => s.Id <= others + 1).ToListAsync())
-            .Select(s => $"{s.Id} {s.FullPath} {s.EntryFilePath} {s.FileKey} {s.MediaBase?.Favorites.Single().Name}").ToArray());
-        var (before, rows) = (await ReadAsync(), await RowsAsync());
+        var (before, rows) = (await ReadSourcesAsync(others + 1), await RowsAsync());
 
         MoveFolder(Folder, Detached);
         foreach (var (name, content) in copied) Put(At(name, "01.mp3"), content);
@@ -208,12 +207,12 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         await Monitor.AlignAsync(Folder, again: false, default);
         MoveFolder(At("A"), At("B"));
         await UntilAsync(() => QueuedNames().Contains("B")); // 当作新放进来的
-        Assert.Equal(before, await ReadAsync());
+        Assert.Equal(before, await ReadSourcesAsync(others + 1));
 
         Attach();
         await WatchedAgainAsync();
         await Task.Delay(1000);
-        Assert.Equal(before, await ReadAsync());
+        Assert.Equal(before, await ReadSourcesAsync(others + 1));
         Assert.Equal(rows, await RowsAsync());
         MoveFolder(At("A"), At("C"));
         await UntilRowsAsync([state == "pending" ? "C = 候选" : "C = 作品 A", .. copied.Select(copy => $"{copy.Name} = 作品 {copy.Name}")]);
@@ -221,45 +220,92 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>编号、位置、入口、凭据和收藏。</summary>
+    /// <param name="count">最先登记的几条。</param>
+    private Task<string[]> ReadSourcesAsync(int count) => Use<MediaDbContext>().RunAsync(async db =>
+        (await db.MediaSources.AsNoTracking().Include(s => s.MediaBase!.Favorites).Where(s => s.Id <= count).ToListAsync())
+            .Select(s => $"{s.Id} {s.FullPath} {s.EntryFilePath} {s.FileKey} {s.MediaBase?.Favorites.Single().Name}").ToArray());
+
+    /// <summary>改成升级之前入库的，没有记过是哪些文件。都收藏了。</summary>
+    /// <param name="hasSize">知道入库时有多大。0.3.0 之前从 DLsite 入库的不知道，记的是作品页上写的容量。</param>
+    private Task MakeOldRecordsAsync(Func<MediaBase, bool> hasSize) => Use<MediaDbContext>().RunAsync(async db =>
+    {
+        await db.MediaSources.ForEachAsync(source => source.FileKey = source.EntryFileKey = null);
+        foreach (var media in await db.Medias.ToListAsync())
+        {
+            media.Favorites = [new Favorite { Name = "收藏 " + media.Title }];
+            if (!hasSize(media)) MakeUnknown(media);
+        }
+        foreach (var pending in await db.PendingIdentifications.ToListAsync())
+        {
+            var media = MediaBaseJsonSerializer.Deserialize(pending.MediaBaseJson)!;
+            if (hasSize(media)) continue;
+            MakeUnknown(media);
+            pending.MediaBaseJson = MediaBaseJsonSerializer.Serialize(media);
+        }
+        return await db.SaveChangesAsync();
+
+        static void MakeUnknown(MediaBase media) => (media.Size, media.Links) = (300_000_000, [new Uri("https://www.dlsite.com/maniax/work/=/product_id/RJ000000.html")]);
+    });
+
     /// <summary>
-    /// 0.3.0 之前从 DLsite 入库的，没有记过是哪些文件，大小也是作品页上写的容量，和磁盘上的对不上。这说明不了什么，在原来的存储上改名照样跟过去。
-    /// 登记的位置上大多都没有东西的，才是没有接上存储的挂载点，给那里同名的改名不算数。
+    /// 0.3.0 之前从 DLsite 入库的，没有记过是哪些文件，大小也是作品页上写的容量，没有凭据可以比。存储断开时，挂载点里同名的还有几个、别的作品是不是一模一样，都说明不了它。
+    /// 给它改名，记录、入口和收藏都不能跟着走，新的名字当作新放进来的。接回来之后也还在原来的位置上。
     /// </summary>
-    /// <param name="isAnotherDeleted">升级之后又加了一部，已经从磁盘上删掉了，说明不了什么。</param>
+    /// <param name="others">挂载点里还有哪几部同名的。</param>
+    /// <param name="isOnlyOne">别的作品知道入库时有多大，挂载点里的是它们的拷贝。</param>
+    /// <param name="isPending">还没有入库，等着用户确认。</param>
     [Theory]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    public async Task OldRecordsWithTheSizeFromTheSite_AreFollowedOnTheStorageOnly(bool isAttached, bool isAnotherDeleted)
+    [InlineData("")]
+    [InlineData("X")]
+    [InlineData("XY")]
+    [InlineData("XY", true)]
+    [InlineData("XY", true, true)]
+    public async Task OldRecordWithoutASize_DoesNotFollowInAMountPoint(string others, bool isOnlyOne = false, bool isPending = false)
     {
         foreach (var name in new[] { "A", "X", "Y" })
         {
             Write(At(name, "01.mp3"), "存储上的 " + name);
-            await ImportAsync(At(name), "作品 " + name);
+            await (isPending && name == "A" ? StageAsync(At(name), "作品 A") : ImportAsync(At(name), "作品 " + name));
         }
-        await Use<MediaDbContext>().RunAsync(async db =>
-        {
-            await db.MediaSources.ForEachAsync(source => source.FileKey = source.EntryFileKey = null);
-            foreach (var media in await db.Medias.ToListAsync()) (media.Size, media.Links) = (300_000_000, [new Uri($"https://www.dlsite.com/maniax/work/=/product_id/RJ0{media.Id}.html")]);
-            return await db.SaveChangesAsync();
-        });
-        if (isAnotherDeleted)
-        {
-            await ImportAsync(Write(At("看完就删了.mp3"), "新的"), "看完就删了");
-            File.Delete(At("看完就删了.mp3"));
-        }
-        if (!isAttached)
-        {
-            MoveFolder(Folder, Detached);
-            Write(At("A", "01.mp3"), "挂载点里的");
-        }
+        if (!isPending) await ChooseAsync(1, At("A", "01.mp3"));
+        await MakeOldRecordsAsync(media => isOnlyOne && media.Title != "作品 A");
+        var before = await ReadSourcesAsync(3);
+        MoveFolder(Folder, Detached);
+        foreach (var name in "A" + others) Write(At(name.ToString(), "01.mp3"), (isOnlyOne && name != 'A' ? "存储上的 " : "挂载点里的，不是同一部 ") + name);
         await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
         MoveFolder(At("A"), At("B"));
-        if (!isAttached) await UntilAsync(() => QueuedNames().Contains("B")); // 当作新放进来的
-        string[] deleted = isAnotherDeleted ? ["看完就删了.mp3 = 看完就删了"] : [];
-        await UntilRowsAsync([isAttached ? "B = 作品 A" : "A = 作品 A", "X = 作品 X", "Y = 作品 Y", .. deleted]);
+        await UntilAsync(() => QueuedNames().Contains("B"));
+        Assert.Equal(before, await ReadSourcesAsync(3));
+        Attach();
+        await WatchedAgainAsync();
+        await Task.Delay(1000);
+        Assert.Equal(before, await ReadSourcesAsync(3));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>不知道大小的，升级之后又在同一个文件夹里登记过三部，能证明这里就是原来的存储，改名照样跟过去，入口和收藏都在。只有两部的不够，记录留在原处。</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task OldRecordWithoutASize_FollowsWhenTheStorageIsKnown(int added)
+    {
+        Write(At("A", "01.mp3"), "存储上的 A");
+        await ImportAsync(At("A"), "作品 A");
+        await ChooseAsync(1, At("A", "01.mp3"));
+        await MakeOldRecordsAsync(_ => false);
+        for (var i = 1; i <= added; i++) await ImportAsync(Write(At($"新的 {i}.mp3"), "新的"), $"新的 {i}");
+        var before = await ReadSourcesAsync(1);
+        await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        MoveFolder(At("A"), At("B"));
+        if (added < 3) await UntilAsync(() => QueuedNames().Contains("B")); // 当作新放进来的
+        else await UntilAsync(async () => (await RowsAsync()).Contains("B = 作品 A"));
+        var links = (await ReadSourcesAsync(1)).Select(row => row.Split(' ', 5) is [var id, var path, var entry, _, var favorite] ? $"{id} {path} {entry} {favorite}" : row);
+        Assert.Equal([$"1 {At(added < 3 ? "A" : "B")} {At(added < 3 ? "A" : "B", "01.mp3")} 收藏 作品 A"], links);
         await Monitor.StopAsync(Folder);
     }
 
