@@ -212,7 +212,7 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
                 Directory.Move(from, to);
                 return;
             }
-            catch (IOException) when (OperatingSystem.IsWindows() && i < 100 && Path.Exists(from) && !Path.Exists(to)) { Thread.Sleep(10); }
+            catch (IOException) when (OperatingSystem.IsWindows() && i < 100 && Path.Exists(from) && (!Path.Exists(to) || from.Equals(to, StringComparison.OrdinalIgnoreCase))) { Thread.Sleep(10); }
     }
 
     /// <summary>程序开着时改一次名，等记录跟完。</summary>

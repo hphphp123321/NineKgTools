@@ -343,6 +343,86 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     }
 
     /// <summary>
+    /// 只改了大小写。不区分大小写的系统上，按登记的写法也找得到，标识也对，看不出来改过。记录不跟过去，扫描时就会登记成第二条。
+    /// </summary>
+    /// <param name="identity">升级之前登记的没有记过是哪个文件，有的存储不提供标识。不区分大小写时用不着它们，还在原来的位置上。</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("old record")]
+    [InlineData("none")]
+    public async Task NamesChangedInCaseOnlyWhileNotRunning_AreFollowed(string identity)
+    {
+        if (identity == "none") Mount("none");
+        await ImportAsync(Write(At("Song.mp3"), "一首歌"), "单曲");
+        await ImportAsync(Path.GetDirectoryName(Write(At("Album", "01.mp3"), "专辑里的"))!, "专辑");
+        await ImportAsync(Path.GetDirectoryName(Write(At("Shelf", "Album", "01.mp3"), "架子上的"))!, "架子上的");
+        foreach (var id in new[] { 1, 2, 3 }) if (identity == "old record") await ForgetRecordAsync(id);
+        var isCaseBlind = File.Exists(At("SONG.MP3"));
+        if (identity.Length > 0 && !isCaseBlind) return; // 区分大小写的，和别的改名一样，没有凭据就不跟
+        Move((At("Song.mp3"), At("SONG.mp3")), (At("Album"), At("ALBUM")));
+        if (isCaseBlind) Move((At("Shelf"), At("SHELF")), (At("SHELF", "Album"), At("SHELF", "ALBUM"))); // 没有登记过的架子和里面的一起改了
+        await StartUpAsync();
+        var (tasks, metadata) = (Root.GetRequiredService<UnifiedTaskService>(), Root.GetRequiredService<TaskMetadataStore>());
+        await tasks.ExecuteParentTaskAsync(Assert.Single(metadata.GetActiveTaskIds()), null);
+        foreach (var id in metadata.GetActiveTaskIds().Where(id => metadata.Find(id)?.Task is SingleSourceIdentificationTask).ToArray()) await tasks.ExecuteTaskAsync(id, null);
+        Assert.Equal(["ALBUM = 专辑", $"{(isCaseBlind ? "SHELF/ALBUM" : "Shelf/Album")} = 架子上的", "SONG.mp3 = 单曲"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 程序没有运行的时候换过名字，换成的名字只有大小写和别的登记过的不一样。认准了是哪一个的，照它现在的写法跟过去。看得出是另一个的，不当作原来那一个改了写法。
+    /// </summary>
+    [Fact]
+    public async Task NamesSwappedWithTheCaseChanged_AreFollowed()
+    {
+        foreach (var name in new[] { "Song.mp3", "Tune.mp3", "Other.mp3", "Gone.mp3" }) await ImportAsync(Write(At(name), $"{name} 里的"), name[..^4]);
+        Move((At("Song.mp3"), At("临时")), (At("Tune.mp3"), At("SONG.mp3")), (At("临时"), At("TUNE.mp3")), (At("Other.mp3"), At("换了名字.mp3")));
+        Write(At("后来的"), "后来放进来的另一个，长一些"); // 先建好，编号就不会用到删掉的那一个的
+        File.Delete(At("Gone.mp3"));
+        MoveFolder(At("后来的"), At("GONE.mp3"));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        Assert.Equal(["Gone.mp3 = Gone", "SONG.mp3 = Tune", "TUNE.mp3 = Song", "换了名字.mp3 = Other"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>区分大小写的系统上，只有大小写不一样的是两个文件。登记过的删掉了，记录不能改到另一个上，别的名字两种写法都有也一样。</summary>
+    [Fact]
+    public async Task NamesDifferingInCaseOnly_AreDifferentWorks()
+    {
+        await ImportAsync(Write(At("Song.mp3"), "一首歌"), "还在的");
+        await ImportAsync(Write(At("Gone.mp3"), "另一首歌"), "删掉的");
+        if (File.Exists(At("GONE.mp3"))) return;
+        await ForgetRecordAsync(2);
+        File.Delete(At("Gone.mp3"));
+        foreach (var name in new[] { SourcePresence.FlipCase("Song.mp3"), "GONE.mp3" }) Write(At(name), $"{name} 是别的");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        Assert.Equal(["Gone.mp3 = 删掉的", "Song.mp3 = 还在的"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>升级之前登记的，换成了大小写不一样的另一个。写法照现在的，但是不能当作认得出来：再给它改名时大小对不上，记录不跟。</summary>
+    [Fact]
+    public async Task OldRecordWhoseCaseChanged_IsStillCheckedWhenItIsRenamed()
+    {
+        var path = Write(At("Song.mp3"), "一首歌");
+        await ImportAsync(path, "单曲");
+        await ForgetRecordAsync(1);
+        Write(At("别的.mp3"), "监视文件夹里还有别的");
+        if (!File.Exists(At("SONG.MP3"))) return; // 区分大小写的，那是两个文件
+        File.Delete(path);
+        Write(At("SONG.mp3"), "完全不一样的另一首，比原来的长得多，大小对不上");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        Assert.Contains("SONG.mp3 = 单曲", await RowsAsync());
+        MoveFolder(At("SONG.mp3"), At("改过的名字.mp3"));
+        await Task.Delay(Settled);
+        Assert.Contains("SONG.mp3 = 单曲", await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
     /// 升级之前入库的没有记过是哪些文件。开始监视的时候不去把它们里面都列一遍，作品多、放在网络盘上时要好几分钟，这期间改名和扫描都要等。改了名的时候再看，还和入库时一样大的跟过去。
     /// </summary>
     /// <param name="isKnown">知道入库时一共多大。从 DLsite 入库的不知道，看还在的有多少，别的对不对得上，也只看一部分。</param>

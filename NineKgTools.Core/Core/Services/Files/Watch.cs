@@ -75,6 +75,12 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
         if (arrived != null) _known!.Add(arrived);
     }
 
+    /// <summary>第一层里和它只有大小写不一样的另一个名字。没有时为空。</summary>
+    public string? FindTwin(string entry)
+    {
+        lock (_gate) return _known?.FirstOrDefault(other => other != entry && string.Equals(other, entry, StringComparison.OrdinalIgnoreCase));
+    }
+
     /// <summary>第一层有过变化，还没有核对过。文件特别多的、很慢的，列一遍就歇得久一点。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     public bool IsChanged() => (!_isSure || Directory.GetLastWriteTimeUtc(folderPath) != _settled) && Stopwatch.GetElapsedTime(_listing.At) >= _listing.Took * 20;
 

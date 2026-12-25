@@ -4,7 +4,7 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>
 /// 在别的系统上照 macOS 的样子通知。那里的标记按文件累计，几条合在一起说，.NET 再按现在有没有这个文件去猜：
-/// 从外面移进来盖住同名的，说成自己改成了自己；在里面改名盖住的，除了改名还会再说一次新增；接着写、改了属性的，也再说一次新增。
+/// 从外面移进来盖住同名的，说成自己改成了自己；在里面改名盖住的，除了改名还会再说一次新增；接着写、改了属性的，也再说一次新增；只改了大小写的，说成两个新增。
 /// 移进来的一直带着改过名的标记，之后接着写时，说法可能和盖住同名的一样。
 /// </summary>
 internal sealed class LooseWatcher : FileSystemWatcher
@@ -40,6 +40,14 @@ internal sealed class LooseWatcher : FileSystemWatcher
         {
             _go.Wait();
             lock (_gate) _names.Remove(e.OldName!);
+            // 只改了大小写时，那里两种写法都找得到，不在同一批里的就说成两个新增
+            if (string.Equals(e.OldName, e.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                Add(e.Name!, isMoved: true);
+                Create(e.OldName!);
+                Create(e.Name!);
+                return;
+            }
             OnRenamed(e);
             if (!Add(e.Name!, isMoved: true)) Create(e.Name!);
         };

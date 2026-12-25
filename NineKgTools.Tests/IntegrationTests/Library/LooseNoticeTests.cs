@@ -241,14 +241,160 @@ public sealed class LooseNoticeTests : RenameFixture
         await Monitor.StopAsync(Folder);
     }
 
-    /// <summary>只改了大小写的是真的改名，不是自己改成了自己。不区分大小写的系统上，两个名字找到的是同一个文件。</summary>
+    /// <summary>
+    /// 只改了大小写的是真的改名，不是自己改成了自己。不区分大小写的系统上，两种写法找到的是同一个，macOS 会说成两个新增。记录要跟过去，不能又登记一条。
+    /// </summary>
+    /// <param name="place">登记的是哪一个，改名之后的。架子自己没有登记过，里面的登记过。</param>
+    /// <param name="hasIdentity">有的存储不提供标识。</param>
+    [Theory]
+    [InlineData("Song.mp3", "SONG.mp3", "SONG.mp3")]
+    [InlineData("Song.mp3", "SONG.mp3", "SONG.mp3", false)]
+    [InlineData("Shelf", "SHELF", "SHELF/Album")]
+    public async Task WorkRenamedInCaseOnly_IsFollowed(string from, string to, string place, bool hasIdentity = true)
+    {
+        if (!hasIdentity) Mount("none");
+        var (path, entry) = (At(place.Replace(to, from).Split('/')), from == "Shelf" ? "/01.mp3" : "");
+        Write(path + entry, "歌");
+        await ImportAsync(path, "作品");
+        await ChooseAsync(1, Path.GetFullPath(path + entry));
+        await StartAsync();
+        MoveFolder(At(from), At(to));
+        await UntilRowsAsync($"{place} = 作品");
+        await Task.Delay(Settled * 2);
+        Assert.Empty(QueuedNames());
+        Assert.Equal([$"{place} = 作品"], await RowsAsync());
+        Assert.Equal([$"作品 #1 {place}{entry}"], await LinksAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>只改了大小写，说成了新增，原来的写法有时候也说一遍，有时候不说。编号不变，位置和入口跟过去，不会再识别一遍。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RenameInCaseOnlyReportedAsArrivals_IsFollowed(bool isOldNameSaid)
+    {
+        _storage.IsSilent = true; // 由测试来说，在每个系统上都一样
+        await ImportAsync(Write(At("Song.mp3"), "歌"), "作品");
+        await StartAsync();
+        MoveFolder(At("Song.mp3"), At("SONG.mp3"));
+        if (isOldNameSaid) _storage.Silent!.Create("Song.mp3");
+        _storage.Silent!.Create("SONG.mp3");
+        await UntilRowsAsync("SONG.mp3 = 作品");
+        await Task.Delay(Settled * 2);
+        await ExecuteQueuedAsync();
+        Assert.Equal(["SONG.mp3 = 作品"], await RowsAsync());
+        Assert.Equal(["作品 #1 SONG.mp3"], await LinksAsync());
+        Assert.Equal(0, Website.Calls);
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>日文的浊点可以和前面的字合成一个字符，也可以分开，macOS 上按哪一种都找得到。通知里说的和扫描时列出来的是同一个，只登记一条。</summary>
+    [Theory]
+    [InlineData("\u30ac\u30fc\u30eb\u30ba.mp3")]
+    [InlineData("\u30ab\u3099\u30fc\u30eb\u30b9\u3099.mp3")]
+    public async Task NameWithVoicedSoundMarks_IsRegisteredOnce(string name)
+    {
+        await StartAsync();
+        Write(At(name), "歌");
+        await UntilAsync(() => QueuedNames().Length > 0);
+        await ExecuteQueuedAsync();
+        await ScanAsync();
+        await ExecuteQueuedAsync();
+        Assert.Equal([$"{name} = "], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>只改了大小写，马上又改了回来。记录还在原来的名字上，也没有多出来一条。</summary>
     [Fact]
-    public async Task WorkRenamedInCaseOnly_IsFollowed()
+    public async Task WorkRenamedInCaseOnlyAndBack_StaysWhereItWas()
     {
         await ImportAsync(Write(At("Song.mp3"), "歌"), "作品");
         await StartAsync();
-        File.Move(At("Song.mp3"), At("SONG.mp3"));
-        await UntilRowsAsync("SONG.mp3 = 作品");
+        _storage.Watcher?.Hold(); // 通知来的时候已经改回来了
+        Move((At("Song.mp3"), At("SONG.mp3")), (At("SONG.mp3"), At("Song.mp3")));
+        _storage.Watcher?.Continue();
+        await Task.Delay(Settled * 2);
+        Assert.Empty(QueuedNames());
+        Assert.Equal(["Song.mp3 = 作品"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>刚放进来、还没有登记的只改了大小写。只登记改了之后的那一个。</summary>
+    /// <param name="when">
+    /// 什么时候改的：正在等它写完，断开的时候放进来、补扫找到之后正在等它写完，写完了正要收下，已经在排队等着识别了，等的时候扫描登记过、用户又移除了。最后一种只有通知准的系统上才有，别的系统上扫描也要等一会儿。
+    /// </param>
+    [Theory]
+    [InlineData("waiting")]
+    [InlineData("found")]
+    [InlineData("taken")]
+    [InlineData("queued")]
+    [InlineData("removed")]
+    public async Task ArrivalRenamedInCaseOnly_IsRegisteredOnce(string when)
+    {
+        if (when == "removed" && IsMac) return;
+        _storage.HasLooseNotices = when != "removed";
+        await StartAsync();
+        var look = when == "taken" ? _storage.PauseWhen("SeeAsync", At("Song.mp3")) : null;
+        if (when == "found")
+        {
+            _storage.Hang(Folder);
+            await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        }
+        Write(At("Song.mp3"), "歌");
+        if (when == "found")
+        {
+            _storage.Recover();
+            await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
+        }
+        if (look != null) await look.Reached;
+        if (when == "queued") await UntilAsync(() => QueuedNames().Contains("Song.mp3"));
+        if (when == "removed")
+        {
+            await ScanAsync();
+            await ExecuteQueuedAsync();
+            await Use<SourceService>().RunAsync(async s => { await s.RemoveUnidentifiedAsync((await s.GetUnidentifiedAsync()).Single().Id); return true; });
+        }
+        MoveFolder(At("Song.mp3"), At("SONG.mp3"));
+        if (look != null) await Task.Delay(IsMac ? 1500 : 500); // 改名的通知到了
+        look?.Continue();
+        await UntilAsync(() => QueuedNames().Contains("SONG.mp3"));
+        await Task.Delay(Settled);
+        Assert.Equal(when == "queued", QueuedNames().Contains("Song.mp3"));
+        await ExecuteQueuedAsync();
+        Assert.Equal(["SONG.mp3 = "], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>刚放进来、还没有登记的删掉了，又放进来一个只有大小写不一样的。原来的写法也找得到，可是已经没有这一个了，只登记现在的。</summary>
+    [Fact]
+    public async Task ArrivalReplacedInAnotherCase_IsRegisteredOnce()
+    {
+        await StartAsync();
+        Write(At("Song.mp3"), "歌");
+        await Task.Delay(IsMac ? 1500 : 500); // 通知到了，正在等写完
+        MoveFolder(At("Song.mp3"), Outside + ".mp3"); // 删到了回收站里
+        Write(At("SONG.mp3"), "另一首");
+        await UntilAsync(() => QueuedNames().Contains("SONG.mp3"));
+        await Task.Delay(Settled);
+        Assert.Equal(["SONG.mp3"], QueuedNames());
+        await ExecuteQueuedAsync();
+        Assert.Equal(["SONG.mp3 = "], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>区分大小写的系统上，只有大小写不一样的是两个文件。放进来第二个，不是第一个改了名。</summary>
+    [Fact]
+    public async Task AnotherNameDifferingInCaseOnly_IsAnotherWork()
+    {
+        var path = Write(At("Song.mp3"), "歌");
+        if (File.Exists(At("SONG.mp3"))) return;
+        await ImportAsync(path, "作品");
+        await StartAsync();
+        Write(At("SONG.mp3"), "另一首");
+        await UntilAsync(() => QueuedNames().Contains("SONG.mp3"));
+        Assert.True(Monitor.FindWatched(Folder)!.IsSeen(path));
+        await ExecuteQueuedAsync();
+        Assert.Equal(["SONG.mp3 = ", "Song.mp3 = 作品"], await RowsAsync());
         await Monitor.StopAsync(Folder);
     }
 

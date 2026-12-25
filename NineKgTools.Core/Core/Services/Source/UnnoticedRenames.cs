@@ -12,13 +12,14 @@ namespace NineKgTools.Core.Services.Source;
 /// 互换之后名字都还在，里面也可能都有同名的文件，光看路径看不出来，收藏却已经指向了另一部作品。
 /// 这里按登记时记下的文件标识，把记录对到现在的位置上。文件夹自己的标识说不准时，看里面最大的那个文件，见 <see cref="SeenFile.IsMovedTo"/>。
 /// 重新挂载之后标识只剩一半对得上的，内容也要一点没有变，见 <see cref="IsHalfKnown"/>。认不准的留在原处，打开时由 <see cref="SourceService.FindOccupantAsync"/> 说明。
+/// 不区分大小写的存储上，只改了大小写的按原来的写法也找得到，看文件夹里列出来的是哪一种，见 <see cref="ReadSpellingsAsync"/>。
 /// </summary>
 internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
 {
     private static readonly StringComparer Paths = SourceDiscovery.PathComparer;
 
-    /// <param name="Key">登记时的标识，见 <see cref="FileIdentity.GetKey"/>。</param>
-    private sealed record Registered(int Id, string Path, bool IsFolder, string FileKey, string Key)
+    /// <param name="Key">登记时的标识，见 <see cref="FileIdentity.GetKey"/>。没有记过的为空字符串。</param>
+    private sealed record Registered(int Id, string Path, bool IsFolder, string? FileKey, string Key)
     {
         /// <summary>登记时的标识，完整的。</summary>
         public string? Identity { get; } = SeenFile.ReadIdentity(FileKey);
@@ -51,7 +52,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             .Select(s => new { s.Id, s.FullPath, s.IsFolder, s.FileKey, Size = (long?)s.MediaBase!.Size, s.MediaBase!.Links }).ToListAsync(ct))
             .Select(s => new Row(s.Id, s.FullPath, s.IsFolder, s.FileKey, ReadSize(s.Size, s.Links))).ToLookup(row => isElsewhere(row.Path));
         var sources = rows[false].Select(row => FileIdentity.GetKey(SeenFile.ReadIdentity(row.FileKey)) is { } key
-            ? new Registered(row.Id, row.Path, row.IsFolder, row.FileKey!, key) : null).OfType<Registered>().ToArray();
+            ? new Registered(row.Id, row.Path, row.IsFolder, row.FileKey, key) : null).OfType<Registered>().ToArray();
 
         // 每个位置上现在是哪一个，系统说没有这个名字的为空字符串。读不到的不在里面，它们的记录不动
         var places = new ConcurrentDictionary<string, string>(Paths);
@@ -59,16 +60,19 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         await LookAsync(sources.Select(source => source.Path));
         var displaced = sources.Where(source => places.TryGetValue(source.Path, out var now) && now != source.Key).ToArray();
         var moves = new Dictionary<Registered, string>();
-        if (displaced.Length == 0) return await FinishAsync(new Dictionary<int, string>(), []);
+        var spell = await ReadSpellingsAsync(folder, rows[false].Select(row => row.Path).Where(path => places.GetValueOrDefault(path) != ""), ct);
+        var respelled = rows[false].Where(row => spell(row.Path) != row.Path && !FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(row.FileKey), identities.GetValueOrDefault(row.Path)))
+            .ToDictionary(row => row.Id, row => new Registered(row.Id, row.Path, row.IsFolder, row.FileKey, ""));
+        if (displaced.Length == 0 && respelled.Count == 0) return await FinishAsync(new Dictionary<int, string>(), []);
 
         // 换到了没有登记过的名字上的，到原来所在的文件夹里去找
-        var found = places.Values.ToHashSet();
+        var (found, looked) = (places.Values.ToHashSet(), places.Where(place => place.Value.Length > 0).Select(place => spell(place.Key)).ToHashSet(Paths));
         foreach (var parent in displaced.Where(source => !found.Contains(source.Key)).Select(source => Path.GetDirectoryName(source.Path)!).ToHashSet(Paths))
         {
             try
             {
                 var (_, entries) = await storage.ListAsync(parent, () => StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(parent)).ToArray(), ct);
-                await LookAsync((entries ?? []).Where(path => !places.ContainsKey(path) && !isElsewhere(path)));
+                await LookAsync((entries ?? []).Where(path => !looked.Contains(path) && !isElsewhere(path)));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能列出文件夹: {Path}", parent); }
         }
@@ -120,12 +124,18 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
                 moves[source] = place;
                 break;
             }
+        foreach (var source in moves.Keys.ToArray())
+        {
+            moves[source] = spell(moves[source]);
+            respelled.Remove(source.Id);
+        }
+        foreach (var source in respelled.Values) moves[source] = spell(source.Path);
         var (gone, toRetry) = moves.Count == 0 ? (new Dictionary<int, string>(), []) : await MoveAsync(moves, ct);
         return await FinishAsync(gone, toRetry);
 
         async Task<Result> FinishAsync(IReadOnlyDictionary<int, string> gone, IReadOnlyList<string> toRetry)
         {
-            var moved = sources.Where(source => gone.ContainsKey(source.Id)).ToDictionary(source => source.Path, source => moves[source], Paths);
+            var moved = moves.Where(move => gone.ContainsKey(move.Key.Id)).ToDictionary(move => move.Key.Path, move => move.Value, Paths);
             var (skipped, present) = (rows[true].Select(row => row.Path).ToArray(), places.Values.ToHashSet());
             var changed = displaced.Where(source => !gone.ContainsKey(source.Id) && places[source.Path].Length > 0).ToLookup(source => present.Contains(source.Key) && Paths.Equals(Path.GetDirectoryName(source.Path), folder));
             var replaced = new List<string>();
@@ -135,8 +145,9 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
 
             // 登记时放着它的还是现在这个文件夹的，换过内容也还是它
             await LookAsync(rows[false].Select(row => Path.GetDirectoryName(row.Path)!).Distinct(Paths).Where(parent => !places.ContainsKey(parent)));
-            var known = gone.Keys.Concat(sources.Except(displaced).Where(source => places.ContainsKey(source.Path)).Concat(changed[false].Where(source => IsAtHome(source.Path, source.FileKey) == true)).Select(source => source.Id)).ToHashSet();
-            return new(moved, toRetry, await FindStrangersAsync(folder, [.. rows[false]], known, isDoubtful, identities.GetValueOrDefault, ct), replaced, skipped);
+            var known = gone.Keys.Except(respelled.Keys).Concat(sources.Except(displaced).Where(source => places.ContainsKey(source.Path)).Concat(changed[false].Where(source => IsAtHome(source.Path, source.FileKey) == true)).Select(source => source.Id)).ToHashSet();
+            var strangers = await FindStrangersAsync(folder, [.. rows[false]], known, isDoubtful, identities.GetValueOrDefault, ct);
+            return new(moved, toRetry, [.. strangers.Select(path => moved.GetValueOrDefault(path, path))], replaced, skipped);
 
             bool? IsAtHome(string path, string? seen) => SeenFile.IsAtHome(seen, identities.GetValueOrDefault(path), identities.GetValueOrDefault(Path.GetDirectoryName(path)!));
         }
@@ -171,6 +182,43 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         // 单独挂载的存储没有接上时，系统对它上面的文件回答的也是没有这个名字
         string? Look(string path) => storage.Identify(path) is { } identity && FileIdentity.GetKey(identity) != null ? identity :
             (SourcePresence.Probe(path) == PathState.Missing && !SourcePresence.IsDisconnected(path, folder, isSeparate: true, storage.Inspect) ? "" : null);
+    }
+
+    /// <summary>
+    /// 不区分大小写的存储上，每个文件夹里实际叫什么名字。只改了大小写的，按登记的写法也找得到，标识也对，看不出来改过。记录不跟过去的话，扫描时列出来的是另一种写法，会登记成第二条。
+    /// </summary>
+    /// <param name="paths">登记过的位置，知道已经不在了的不用给。</param>
+    /// <returns>把一个位置换成实际的写法。区分大小写的、看不出来的原样返回。</returns>
+    private async Task<Func<string, string>> ReadSpellingsAsync(string folder, IEnumerable<string> paths, CancellationToken ct)
+    {
+        IEnumerable<string> Levels(string path)
+        {
+            for (; path.Length > folder.Length; path = Path.GetDirectoryName(path)!) yield return path;
+        }
+        var names = new ConcurrentDictionary<string, ILookup<string, string>>(StringComparer.Ordinal);
+        await Parallel.ForEachAsync(paths.SelectMany(Levels).Distinct(StringComparer.Ordinal).GroupBy(path => Path.GetDirectoryName(path)!),
+            new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (inside, token) =>
+            {
+                try
+                {
+                    if ((await storage.ListAsync(inside.Key, () => List(inside.Key, inside.Select(path => Path.GetFileName(path))), token)).Value is { } listed)
+                        names[inside.Key] = listed.ToLookup(name => name, StringComparer.OrdinalIgnoreCase);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能列出文件夹: {Path}", inside.Key); }
+            });
+        return names.IsEmpty ? path => path : Spell;
+
+        string Spell(string path)
+        {
+            if (path.Length <= folder.Length) return path;
+            var (parent, name) = (Path.GetDirectoryName(path)!, Path.GetFileName(path));
+            return Path.Combine(Spell(parent), names.GetValueOrDefault(parent)?[name].ToArray() is [var only] ? only : name);
+        }
+
+        // 换一种大小写就找不到的，区分大小写，不用列出来。看一个就知道
+        static string[]? List(string folder, IEnumerable<string> names) =>
+            names.FirstOrDefault(name => SourcePresence.FlipCase(name) != name && Path.Exists(Path.Combine(folder, name))) is { } one && Path.Exists(Path.Combine(folder, SourcePresence.FlipCase(one)))
+                ? StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Select(entry => Path.GetFileName(entry)).ToArray() : null;
     }
 
     /// <summary>
@@ -251,6 +299,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
     }
 
     /// <summary>一起改到新的位置上。核对之后又变过的、新的位置上还有别的记录的，留在原处。</summary>
+    /// <param name="moves">没有带着标识的还在原来的位置上，只是写法变了，不用再认一遍，按原来的写法也找得到就是它。</param>
     /// <returns>改过的记录和它们原来的位置，还有 <see cref="Result.Renamed"/>。</returns>
     private async Task<(IReadOnlyDictionary<int, string>, IReadOnlyList<string>)> MoveAsync(Dictionary<Registered, string> moves, CancellationToken ct)
     {
@@ -266,11 +315,12 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
 
         // 文件夹还是那一个，里面的却都换过了的，说不清还是不是这部作品，留在原处，由用户核对。单个文件的标识证明不了时，内容也要没有变
         FoundFile? Check(Registered source, string place) => storage.Inspect(place) is { State: PathState.Present } file && file.IsFolder == source.IsFolder &&
-            (FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.FileKey, place, file.IsFolder)
+            (source.Key.Length == 0 ? SourcePresence.Exists(source.Path) : FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.FileKey, place, file.IsFolder)
                     : file.IsFolder && !FileIdentity.IsProof(file.Identity) && SeenFile.IsMovedTo(source.FileKey, place, storage.Inspect)
                 : file.IsFolder ? SeenFile.FindReplacement(source.FileKey, file.Identity, place, storage.Inspect) == null
                 : FileIdentity.IsProof(file.Identity) || SeenFile.HasSameContent(source.FileKey, place)) ? file : null;
 
+        var inPlace = moves.Keys.Where(source => source.Key.Length == 0).Select(source => source.Id).ToHashSet(); // 只是写法变了，凭据不动
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var ids = files.Keys.ToArray();
         var records = await db.MediaSources.Include(s => s.MediaBase).Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, ct);
@@ -298,7 +348,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         {
             var (record, from) = (records[id], old[id]);
             record.FullPath = from;
-            SourceService.Relocate(record, place, files[id].Identity, pending.Contains(id));
+            SourceService.Relocate(record, place, inPlace.Contains(id) ? SeenFile.ReadIdentity(record.FileKey) : files[id].Identity, pending.Contains(id));
             if (record.Classify(record.MediaBase != null, pending.Contains(id)) == SourceState.Unidentified && Path.GetFileName(from) != Path.GetFileName(place)) renamed.Add(place);
             Log.Information("没有在监听的时候改过名，库记录跟随到新路径: {OldPath} -> {NewPath}", from, place);
         }

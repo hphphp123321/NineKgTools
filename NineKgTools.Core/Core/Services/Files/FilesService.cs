@@ -226,7 +226,7 @@ public class FilesService
         try
         {
             var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path));
-            return (await _storage.ReadAsync(path, () => ReadFolder(parent) == folder && SourcePresence.Probe(path) == PathState.Missing && ReadFolder(parent) == folder, ct, patient: true)).Value;
+            return (await _storage.ReadAsync(path, () => ReadFolder(parent) == folder && !SourcePresence.IsExact(path) && ReadFolder(parent) == folder, ct, patient: true)).Value;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }

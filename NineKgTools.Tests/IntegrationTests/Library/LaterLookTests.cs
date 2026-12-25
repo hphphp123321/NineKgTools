@@ -57,6 +57,62 @@ public sealed class LaterLookTests(ITestOutputHelper output) : RenameFixture(pat
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>
+    /// 收下之后接着写，又只改了大小写，改名没有通知。按原来的写法也看得到变化，可是已经没有这个名字了，不能再按它提交：Windows 上那样就算收下过了，现在的名字来的时候不会再识别。
+    /// </summary>
+    [Fact]
+    public async Task WorkRespelledWithoutANotice_IsNotSubmittedByItsFormerName()
+    {
+        _storage.IsSilent = true;
+        Write(At("说明.txt"), "x");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        Write(At("Song.mp3"), "写了一半");
+        _storage.Silent!.Create("Song.mp3");
+        await UntilAsync(() => QueuedAt(At("Song.mp3")).Length > 0);
+        await RunQueuedAsync(At("Song.mp3"));
+        MoveFolder(At("Song.mp3"), At("SONG.mp3"));
+        File.AppendAllText(At("SONG.mp3"), "，又接着写完了");
+        await Task.Delay(3000); // 一直看着的那一边，安静半秒多就会当作写完了
+        Assert.Empty(QueuedAt(At("Song.mp3")));
+        _storage.Silent.Create("SONG.mp3");
+        await UntilAsync(() => QueuedAt(At("SONG.mp3")).Length > 0);
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 正在等写完的时候用户自己添加了它，接着存储断开了，期间只改了大小写。存储刚刚接回来、监视还没有重新开始的时候，记录还在原来的写法上，要等对过来之后再看，不能把现在的写法登记成另一条。
+    /// </summary>
+    [Fact]
+    public async Task RegisteredArrivalRespelledDuringAnOutage_IsNotRegisteredAgain()
+    {
+        Write(At("说明.txt"), "x");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        var (path, isWriting, fails) = (Write(At("Song.mp3"), "写"), true, 0);
+        var writing = Task.Run(async () =>
+        {
+            for (; Volatile.Read(ref isWriting); await Task.Delay(10)) WriteMore(path, "写");
+        });
+        await StageAsync(path, "候选");
+        _storage.Failing = at => at == Folder && Interlocked.Increment(ref fails) > 0 ? new IOException("网络断了一下") : null;
+        await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        Volatile.Write(ref isWriting, false);
+        await writing;
+        MoveFolder(path, At("SONG.mp3"));
+        await Task.Delay(1500); // 隔一秒再试过一次，下一次要再等两秒
+        _storage.Failing = null;
+        await UntilAsync(async () =>
+        {
+            await RunQueuedAsync(At("SONG.mp3"));
+            return !Monitor.GetStatus(Folder)!.IsRecovering;
+        });
+        await Task.Delay(Settled);
+        await RunQueuedAsync(At("SONG.mp3"));
+        Assert.Equal(["SONG.mp3 = 候选"], (await RowsAsync()).Where(row => row.StartsWith("song", StringComparison.OrdinalIgnoreCase)));
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>收下一半之后存储断开了很久，比要看的时间还长，另一台电脑接着写完了。接回来之后还要看，断开的时间不算在里面。</summary>
     [Fact]
     public async Task StorageThatIsAwayForLong_DoesNotUseUpTheTime()

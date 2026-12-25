@@ -239,6 +239,18 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                     Log.Debug("收下之后没有变过，不用再识别: {FilePath}", filePath);
                     return;
                 }
+                // 等的时候只改了大小写，或者删掉之后又放进来一个只有大小写不一样的，原来的写法也找得到。按现在的写法重新看：
+                // Windows 上比较路径不分大小写，两种写法只有这一边在等，新的那一边不会再来。别的系统上新的自己会来，后到的看得出已经收下了。
+                // 要先收下再看：看过之后才改的，收到通知就不算收下过了，新的那一边会接着来
+                if (await FindSpellingAsync(filePath, context.Token) is var spelling && spelling != filePath)
+                {
+                    place.Untake(filePath, taken);
+                    if (spelling == null) return;
+                    var next = arrival with { Path = spelling, Since = Math.Max(arrival.Since, place.FindNotice(spelling)) };
+                    // 监听断过的留到重新开始之后：它可能登记过，断开的时候改了写法，记录要那时才对过来
+                    if (!context.TryLeave(place, next)) _ = context.TrackAsync(() => OnArrivedAsync(next, context, place));
+                    return;
+                }
                 Log.Information("文件夹监控检测到新媒体源: {FilePath}", filePath);
                 Log.Debug("看到的内容: {FilePath}，{Contents}，标识 {Identity}，{Origin}", filePath, taken?.Contents, taken?.Identity, arrival.IsNoticed ? "收到通知" : "核对时发现");
 
@@ -336,6 +348,10 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// <summary>访达、资源管理器和 NAS 自己放的，里面只有这些时还算空着。</summary>
     private bool IsIgnored(string path, FileInfo file) => FilesService.IsIgnoredInside(config.Files, path, file.FullName);
 
+    /// <summary>按这个写法找得到的，现在叫什么名字，见 <see cref="SourcePresence.FindSpelling"/>。存储没有答复时当作没有变。</summary>
+    private async Task<string?> FindSpellingAsync(string path, CancellationToken ct) =>
+        await storage.ReadAsync(path, () => SourcePresence.FindSpelling(path), ct, patient: true) is (true, var spelling) ? spelling : path;
+
     /// <summary>收下之后再看一段时间，见 <see cref="FileStabilityChecker.WaitForMoreAsync"/>。停下来久一点又接着写的，写完之后再识别一次。</summary>
     /// <param name="taken">收下的时候是什么样。</param>
     private async Task LookLaterAsync(string path, FileStabilityChecker.Taken taken, FolderMonitor context, WatchedFolder place)
@@ -346,6 +362,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             var last = taken;
             if (await place.StabilityChecker.WaitForMoreAsync(path, last, quiet, () => place.IsStillTaken(path, last), () => context.IsAtAsync(place, context.Token),
                     file => IsIgnored(path, file), context.Token) is not { } now) break;
+            if (await FindSpellingAsync(path, context.Token) != path) break; // 断开的时候换了写法，没有通知。补扫按现在的写法去看
             Log.Information("收下之后又变过，再识别一次: {FilePath}", path);
             Log.Debug("看到的内容: {FilePath}，{Contents}，标识 {Identity}，原来是 {Before}，标识 {IdentityBefore}", path, now.Contents, now.Identity, last.Contents, last.Identity);
             taken = now;
@@ -553,11 +570,11 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         });
     }
 
-    /// <summary>正在排队、正在识别的位置。</summary>
+    /// <summary>正在排队、正在识别的位置。大小写不一样的不算，Windows 上也是：排队的时候只改了大小写的，原来的写法轮到时不登记，现在的写法还要提交。</summary>
     private static HashSet<string> FindQueued(IServiceProvider services)
     {
         var tasks = services.GetRequiredService<TaskMetadataStore>();
-        return tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Select(task => task.SourcePath).ToHashSet(SourceDiscovery.PathComparer);
+        return tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Select(task => task.SourcePath).ToHashSet();
     }
 
     /// <returns>已经在排队的位置，包括刚刚提交的。</returns>

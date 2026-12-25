@@ -147,6 +147,13 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
             if (_taken.TryGetValue(entry, out var last) && ReferenceEquals(last.As, taken)) _taken[entry] = last with { IsWatched = false, IsReleased = true };
     }
 
+    /// <summary>收下之后才发现已经没有这个名字了，不算收下过。</summary>
+    public void Untake(string entry, FileStabilityChecker.Taken? taken)
+    {
+        lock (_gate)
+            if (_taken.TryGetValue(entry, out var last) && ReferenceEquals(last.As, taken)) _taken.Remove(entry);
+    }
+
     /// <summary>看过了。只记第一层的。</summary>
     /// <param name="isTaken">当作作品收下了。</param>
     /// <param name="taken">收下的时候是什么样。不知道时，以前收下时看到过的留着，还在接着写的要接着看。</param>

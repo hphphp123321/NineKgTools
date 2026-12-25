@@ -36,6 +36,19 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>通知说只改了大小写。不区分大小写的系统上，原来的写法也还找得到，存储不提供标识时，文件夹里只列得出一个就知道是同一个。</summary>
+    [Fact]
+    public async Task RenamedInCaseOnly_IsFollowedWithoutIdentity()
+    {
+        Mount("none");
+        await ImportAsync(Write(At("Song.mp3"), "歌"), "作品");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        MoveFolder(At("Song.mp3"), At("SONG.mp3"));
+        await UntilRowsAsync("SONG.mp3 = 作品");
+        await Monitor.StopAsync(Folder);
+    }
+
     [Theory]
     [InlineData(false)] // 批量改名的工具接连改的
     [InlineData(true)] // 存储断开了，恢复之后才核对

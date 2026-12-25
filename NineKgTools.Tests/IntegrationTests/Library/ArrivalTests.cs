@@ -177,6 +177,20 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>已经在排队了，监听断开的时候只改了大小写，没有通知。补扫按现在的写法再提交一次，原来的轮到时不登记。</summary>
+    [Fact]
+    public async Task QueuedArrivalRenamedInCaseOnlyWithoutANotice_IsRegisteredOnce()
+    {
+        await StartAsync();
+        Write(At("Song.mp3"), "歌");
+        await UntilAsync(() => QueuedNames().Contains("Song.mp3"));
+        await PauseAsync(() => MoveFolder(At("Song.mp3"), At("SONG.mp3")));
+        await UntilAsync(() => QueuedNames().Contains("SONG.mp3"));
+        await ExecuteQueuedAsync();
+        Assert.Equal(["SONG.mp3 = "], (await RowsAsync()).Where(row => row != "说明.txt = "));
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>系统的监听数量用完了，一直没能监听，扫描照常。扫描之前把记录对了过来，也要按新名字再识别一次。</summary>
     [Fact]
     public async Task UnmatchedSourceRenamedBeforeStartup_IsIdentifiedEvenIfTheFolderCannotBeWatched()

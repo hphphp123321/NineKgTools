@@ -204,7 +204,13 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 });
                 if (storage.HasLooseNotices) CheckWhenQuiet(gone, arrived, check);
             }
-            watcher.Created += (_, e) => Dispatch(null, e.FullPath);
+            watcher.Created += (_, e) =>
+            {
+                // macOS 上只改了大小写时，两种写法都找得到，说成了两个新增。实际是哪一种，就是改成了哪一种
+                var twin = storage.HasLooseNotices ? watch.FindTwin(e.FullPath) : null;
+                if (twin == null) Dispatch(null, e.FullPath);
+                else if (SourcePresence.IsExact(e.FullPath)) Dispatch(SourcePresence.IsExact(twin) ? null : twin, e.FullPath);
+            };
             watcher.Deleted += (_, e) => Dispatch(e.FullPath, null);
             // 改名作为一个事件处理，库记录才能跟随到新路径。拆成删除加新增会把原记录留在失效路径上。
             watcher.Renamed += (_, e) =>

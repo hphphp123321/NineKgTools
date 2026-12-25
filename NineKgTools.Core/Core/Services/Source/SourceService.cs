@@ -128,7 +128,7 @@ public class SourceService
             if ((state = SourcePresence.Probe(place)) != PathState.Present) return null;
             var key = _storage.Identify(place);
             var renamedAt = look.GetTime(Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(place)!));
-            var isSamePlace = onlyCase && (SourceDiscovery.PathComparer.Equals(oldPath, place) || key != null && key == _storage.Identify(oldPath));
+            var isSamePlace = onlyCase && !SourcePresence.IsExact(oldPath);
             if (!isSamePlace && !IsVacated(oldPath, seen, renamedAt)) return null;
             var created = FileIdentity.ReadCreated(key);
             // FAT 和 exFAT 说不出是什么时候改的名。它们接在本机上，时间是同一个，和收到通知的时候比

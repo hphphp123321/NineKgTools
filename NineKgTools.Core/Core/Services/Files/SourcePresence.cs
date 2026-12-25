@@ -66,6 +66,30 @@ internal static class SourcePresence
 
     public static bool Exists(string path) => Probe(path) == PathState.Present;
 
+    /// <summary>还在，而且就叫这个名字，大小写也一样。看不出来的也算。</summary>
+    public static bool IsExact(string path) => FindSpelling(path) == path;
+
+    /// <summary>
+    /// 按这个写法找得到的，现在叫什么名字。Windows、macOS 和很多移动硬盘、网络盘不区分大小写，只改了大小写的，按原来的写法也找得到，要看文件夹里列出来的是哪一种。
+    /// </summary>
+    /// <returns>完整的路径。写法没有变的、看不出来的就是 <paramref name="path"/>，不在了的为空。</returns>
+    public static string? FindSpelling(string path)
+    {
+        if (Probe(path) is var state and not PathState.Present) return state == PathState.Unknown ? path : null;
+        var (folder, name) = (Path.GetDirectoryName(path)!, Path.GetFileName(path));
+        // 换一种大小写就找不到的，区分大小写，不用列出来
+        if (FlipCase(name) is var other && (other == name || !Path.Exists(Path.Combine(folder, other)))) return path;
+        try
+        {
+            var same = Directory.EnumerateFileSystemEntries(folder).Select(entry => Path.GetFileName(entry)).Where(entry => string.Equals(entry, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+            return same.Length == 0 || same.Contains(name) ? path : Path.Combine(folder, same[0]);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return path; }
+    }
+
+    /// <summary>大写换成小写，小写换成大写。</summary>
+    public static string FlipCase(string name) => string.Concat(name.Select(c => char.IsUpper(c) ? char.ToLowerInvariant(c) : char.ToUpperInvariant(c)));
+
     public static bool IsInside(string root, string path)
     {
         var relative = Path.GetRelativePath(root, path);
