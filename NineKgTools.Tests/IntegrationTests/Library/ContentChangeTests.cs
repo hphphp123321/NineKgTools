@@ -352,6 +352,64 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         Assert.True(SeenFile.HasSameFiles(source.FileKey, now));
     }
 
+    /// <summary>
+    /// 以前没有匹配上的那一部删掉了，正在往同一个名字里拷另一部。识别的时候写了一些，入库之前又写了一些，和以前的那一部碰巧差不多大。记下的要是识别时看到的这一部，不能是以前的。
+    /// </summary>
+    /// <param name="kind">same engine 是两部游戏里最大的都是同一个引擎的运行库，大小和时间一模一样。</param>
+    [Theory]
+    [InlineData("file")]
+    [InlineData("folder")]
+    [InlineData("same engine")]
+    public async Task AnotherWorkThatGrowsAsLargeAsTheOneBefore_IsNotRememberedAsIt(string kind)
+    {
+        var (work, song) = kind == "file" ? (Path.Combine(Folder, "01.mp3"), Path.Combine(Folder, "01.mp3")) : (Path.Combine(Folder, "专辑"), Path.Combine(Folder, "专辑", "01.mp3"));
+        var engine = Path.Combine(work, "运行库.mp3");
+        Task IdentifyAsync() => Tasks.ExecuteTaskImmediatelyAsync(
+            new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), work, new IdentificationOptions { AutoAddToDatabase = true }));
+        void Put(int length)
+        {
+            Write(song, length);
+            if (kind == "same engine") File.SetLastWriteTimeUtc(Write(engine, 600), new DateTime(2024, 1, 2, 3, 4, 5, DateTimeKind.Utc));
+        }
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        Put(500);
+        await IdentifyAsync();
+        if (kind == "file") File.Delete(work);
+        else Directory.Delete(work, recursive: true);
+        Put(200);
+        var size = new MediaSource(work).Content!.Size;
+        Website.RespondAsync = (_, _) =>
+        {
+            File.AppendAllText(song, new string('歌', 280));
+            return Task.FromResult<WorkMetadata?>(AudioWork("另一部", "1"));
+        };
+        await IdentifyAsync();
+        var source = await Database.RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync());
+        Assert.Equal(("另一部", size), (source.MediaBase?.Title, source.MediaBase?.Size));
+        Assert.Equal(FileIdentity.Read(kind == "same engine" ? engine : song), SeenFile.ReadLargest(source.FileKey)!.Value.File.Identity);
+    }
+
+    /// <summary>
+    /// 专辑只拷了一半就打开了待入库的页面，监控看到它写完了，来源上记着的已经是整张的。再点入库，用来源上记着的。存储没有真正的创建时间时，往文件夹里放过东西，它的标识就变了，里面最大的那一首还证明得了。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AlbumRefreshedWhileThePageIsOpen_IsImportedAsAWhole(bool isDrifting)
+    {
+        var folder = Path.Combine(Folder, "专辑");
+        if (!FileIdentity.IsProof(FileIdentity.Read(Write(Path.Combine(folder, "01.mp3"), 100)))) return; // 证明不了还是它的，监控不会更新
+        var draft = await StageAsync(folder);
+        Write(Path.Combine(folder, "02.mp3"), 60);
+        Assert.True(await Sources.RunAsync(s => s.RefreshSeenAsync(folder, default)));
+        if (isDrifting) _storage.Alter = (place, found) => place == folder && found.Identity?.Split(':', 4) is [var system, var device, var index, _] ? found with { Identity = $"{system}:{device}:{(OperatingSystem.IsWindows() ? "9" : index)}:1" } : found;
+        var result = await ApproveAsync(draft);
+        Assert.True(result.Success, result.Message);
+        var source = await Database.RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync());
+        var now = new MediaSource(folder).Content!;
+        Assert.Equal((now.Size, true), (source.MediaBase!.Size, SeenFile.HasSameFiles(source.FileKey, now)));
+    }
+
     /// <summary>入库之前核对完了，还没有写进去，监控看到它写完了，来源上记着的已经是写完之后的。这时写进去的话又成了写到一半的，所以先不入库，再点一次就好。</summary>
     [Fact]
     public async Task SourceRefreshedWhileItIsImported_IsNotPutBack()

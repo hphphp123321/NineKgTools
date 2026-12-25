@@ -318,7 +318,7 @@ public partial class MediaService
     /// <summary>要入库的还是识别时的那个，或者用户核对过的那个。不是的话说明原因，不入库。</summary>
     /// <param name="isManual">资料是用户自己填的，来源上记着的是打开表单时看到的文件。</param>
     /// <param name="isFinal">核对完就要写入了，要写入的都在这一次里读好。</param>
-    /// <param name="recorded">来源上现在记着的。重新识别过的，记着的是以前的；页面打开之后监控看到它写完了的，记着的比页面上的新。所以看哪一份记得准。</param>
+    /// <param name="recorded">来源上现在记着的。重新识别过的，记着的是以前的；页面打开之后监控看到它写完了的，记着的比页面上的新。所以看哪一份记得准。记的是以前叫这个名字的另一个的，不能用。</param>
     private async Task<CheckedFile> CheckFileAsync(MediaSource source, string? entry, string? acceptedFile, bool isManual, bool isFinal, CancellationToken ct, string? recorded = null)
     {
         var (now, change) = await ReadFileAsync<(CheckedFile, string?)>(source, () =>
@@ -338,7 +338,8 @@ public partial class MediaService
                         (content == null || SeenFile.HasSameFiles(acceptedFile, content)) ? null : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。");
                 }
                 var seen = source.FileKey ?? SeenFile.Describe(found.Identity, content);
-                if (recorded != null && source.FileKey != null && recorded != seen && SeenFile.IsMoreAccurate(recorded, seen, new(source.FullPath, source.IsFolder))) seen = recorded;
+                if (recorded != null && source.FileKey != null && recorded != seen && SeenFile.IsProven(recorded, found.Identity, source.FullPath, _storage.Inspect) &&
+                    SeenFile.IsMoreAccurate(recorded, seen, new(source.FullPath, source.IsFolder))) seen = recorded;
                 return (new(found, ReadEntry(source, entry), seen), SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect, isManual ? "填写" : "识别") is { } replacement
                     ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。") : null);
             }
