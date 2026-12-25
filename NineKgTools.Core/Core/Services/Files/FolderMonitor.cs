@@ -111,8 +111,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             _folders.Remove(place);
             _folders.Insert(0, place);
             if (_folders.Count > MaxFolders) _folders.RemoveAt(MaxFolders);
+            watch.Begin(place, _watch is { } last && last.Place == place && last.Root == watch.Root && watch.Root != default ? last : null);
             _watch = watch;
-            watch.Begin(place);
             return watch.Early.Select(notice => Tell(notice.Gone, notice.Arrived, watch, place)).ToArray();
         }
     }

@@ -34,7 +34,17 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     /// </summary>
     public List<(string? Gone, string? Arrived)> Early { get; } = [];
 
-    public void Begin(WatchedFolder place) => _place = place;
+    /// <summary>
+    /// 从什么时候起一直看着这个文件夹。存储停顿几秒、里面有变化没有通知时会重新监听，看着的还是同一个，和前面的算一段。
+    /// </summary>
+    public object Span { get; private set; } = new();
+
+    /// <param name="last">上一次监听，看着的也是这个文件夹，中间没有换过别的。不是这样时为空。</param>
+    public void Begin(WatchedFolder place, Watch? last)
+    {
+        if (last != null) Span = last.Span;
+        _place = place;
+    }
 
     /// <summary>已经订阅了，也列出了第一层有什么，从现在起的变化都应该有通知。</summary>
     /// <param name="modified">列之前看到的修改时间。这是第一遍，过一会儿再核对一遍才算数。</param>

@@ -390,7 +390,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     {
         var (since, place) = (discovery.Now, context.Place);
         var found = await FollowUnnoticedAsync(context.FolderPath, context, context.Token);
-        place.Recognise(found?.Strangers, found?.Skipped ?? []);
+        place.Recognise(found?.Strangers, found?.Skipped ?? [], context.Current);
         // 断开之前收到过通知的，看过的那些已经按改了之后的名字记着了
         foreach (var path in found?.Moved ?? []) place.Vacate(noticed?.FirstOrDefault(r => SourceDiscovery.PathComparer.Equals(r.OldPath, path))?.Path ?? path);
         context.EndHold(hasMoved: found?.Moved.Count > 0);
@@ -415,7 +415,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         try
         {
             using var scope = scopes.CreateScope();
-            return await scope.ServiceProvider.GetRequiredService<UnnoticedRenames>().FollowAsync(folder, path => elsewhere.Any(other => SourcePresence.IsInside(other, path)), ct);
+            return await scope.ServiceProvider.GetRequiredService<UnnoticedRenames>().FollowAsync(folder, path => elsewhere.Any(other => SourcePresence.IsInside(other, path)), ct,
+                hasDoubts: context?.Place.HasDoubts(context.Current) == true);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

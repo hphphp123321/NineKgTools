@@ -124,6 +124,9 @@ internal static class FileIdentity
         catch (ArgumentOutOfRangeException) { return null; }
     }
 
+    /// <summary>在哪个设备上。重新挂载之后会变，同一段时间里看到的才能比较。</summary>
+    public static string? GetDevice(string? identity) => Split(identity) is { } file ? $"{file.System}:{file.Device}" : null;
+
     /// <summary>都知道所在的设备，而且不是同一个。</summary>
     public static bool IsOnAnotherDevice(string? one, string? other) => Split(one) is { } a && Split(other) is { } b && a.Device != b.Device;
 

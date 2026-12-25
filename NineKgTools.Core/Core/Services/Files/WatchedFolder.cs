@@ -22,6 +22,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     private readonly HashSet<string> _renamed = new(SourceDiscovery.PathComparer); // 通知说改成了这个名字，看过没有已经跟着改好了
     private bool _isBack; // 以前监听过，不是第一次看到里面有什么
     private HashSet<string>? _strangers; // 登记在这里、最近一次核对时却认不出来的来源。还没有核对过时为空
+    private object? _checkedIn; // 那一次核对时，从什么时候起一直看着，见 Watch.Span
 
     public FileStabilityChecker StabilityChecker { get; } = new(storage);
 
@@ -135,12 +136,25 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     /// </summary>
     public bool Recognises(string source) { lock (_gate) return _strangers?.Contains(source) == false; }
 
-    /// <summary>核对过登记过的来源了。</summary>
+    /// <summary>还要看哪些认不出来。一直看着的这一段里已经核对过、都认得出来的不用再看，网络盘上的可能要把里面的都列一遍才知道。</summary>
+    public bool HasDoubts(Watch? watch) { lock (_gate) return _strangers is not { Count: 0 } || watch == null || watch.Span != _checkedIn; }
+
+    /// <summary>
+    /// 核对过登记过的来源了。一直看着的这一段里以前认得出来的，之后改过标签、换过内容也还是它：要是换成了别的文件夹，这一段就断了。
+    /// </summary>
     /// <param name="strangers">在这里认不出来的。没能核对时为空，都当作认不出来。</param>
     /// <param name="skipped">没有核对的，照上次的。</param>
-    public void Recognise(IEnumerable<string>? strangers, IEnumerable<string> skipped)
+    /// <param name="watch">现在的这一次监听。</param>
+    public void Recognise(IEnumerable<string>? strangers, IEnumerable<string> skipped, Watch? watch)
     {
-        lock (_gate) _strangers = strangers?.Concat(skipped.Where(source => _strangers?.Contains(source) != false).ToArray()).ToHashSet(SourceDiscovery.PathComparer);
+        lock (_gate)
+        {
+            var before = _strangers;
+            if (watch == null || watch.Span != _checkedIn || before == null)
+                _strangers = strangers?.Concat(skipped.Where(source => before?.Contains(source) != false)).ToHashSet(SourceDiscovery.PathComparer);
+            else if (strangers != null) before.IntersectWith([.. strangers, .. skipped]);
+            _checkedIn = watch?.Span;
+        }
     }
 
     /// <summary>还没有结论，等它回来再看。</summary>

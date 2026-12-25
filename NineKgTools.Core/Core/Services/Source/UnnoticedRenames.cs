@@ -30,16 +30,18 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
     /// <param name="Skipped">由别处去管、没有看的。</param>
     public sealed record Result(IReadOnlyList<string> Moved, IReadOnlyList<string> Renamed, IReadOnlyList<string> Strangers, IReadOnlyList<string> Skipped);
 
-    /// <param name="Size">入库时一共多大，不知道时为 0。</param>
+    /// <param name="Size">入库时一共多大，不知道时为 0。0.3.0 之前从 DLsite 入库的，记的是作品页上写的容量，不是磁盘上的大小，也当作不知道。</param>
     private sealed record Row(int Id, string Path, bool IsFolder, string? FileKey, long Size);
 
     /// <param name="folder">只看它里面登记过的来源。</param>
     /// <param name="isElsewhere">由别处去管的位置：改名还没有处理完的，里面单独监视着的文件夹。</param>
-    public async Task<Result> FollowAsync(string folder, Func<string, bool> isElsewhere, CancellationToken ct)
+    /// <param name="hasDoubts">还要看哪些认不出来，见 <see cref="WatchedFolder.HasDoubts"/>。不用时 Strangers 是空的。</param>
+    public async Task<Result> FollowAsync(string folder, Func<string, bool> isElsewhere, CancellationToken ct, bool hasDoubts = false)
     {
         folder = SourceDiscovery.Normalize(folder);
         var rows = (await SourceService.Inside(db, folder).AsNoTracking()
-            .Select(s => new Row(s.Id, s.FullPath, s.IsFolder, s.FileKey, (long?)s.MediaBase!.Size ?? 0)).ToListAsync(ct)).ToLookup(row => isElsewhere(row.Path));
+            .Select(s => new { s.Id, s.FullPath, s.IsFolder, s.FileKey, Size = (long?)s.MediaBase!.Size, s.MediaBase!.Links }).ToListAsync(ct))
+            .Select(s => new Row(s.Id, s.FullPath, s.IsFolder, s.FileKey, s.Links?.FirstOrDefault()?.Host.EndsWith("dlsite.com", StringComparison.OrdinalIgnoreCase) == true ? 0 : s.Size ?? 0)).ToLookup(row => isElsewhere(row.Path));
         var sources = rows[false].Select(row => FileIdentity.GetKey(SeenFile.ReadIdentity(row.FileKey)) is { } key
             ? new Registered(row.Id, row.Path, row.IsFolder, row.FileKey!, key) : null).OfType<Registered>().ToArray();
 
@@ -48,6 +50,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         var identities = new ConcurrentDictionary<string, string>(Paths); // 同上，完整的标识
         await LookAsync(sources.Select(source => source.Path));
         var displaced = sources.Where(source => places.TryGetValue(source.Path, out var now) && now != source.Key).ToArray();
+        var moves = new Dictionary<Registered, string>();
         if (displaced.Length == 0) return await FinishAsync(new Dictionary<int, string>(), []);
 
         // 换到了没有登记过的名字上的，到原来所在的文件夹里去找
@@ -65,7 +68,6 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         // 同一个文件登记过两次，或者在两个位置上都看到（硬链接），认不准是哪一个
         var owners = sources.GroupBy(source => source.Key).ToDictionary(group => group.Key, group => group.Count());
         var at = places.Where(place => place.Value.Length > 0).GroupBy(place => place.Value, place => place.Key).ToDictionary(group => group.Key, group => group.ToArray());
-        var moves = new Dictionary<Registered, string>();
         var folders = new List<(string From, string To)>(); // 认准了改过名的
         foreach (var source in displaced)
         {
@@ -115,8 +117,19 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
 
         async Task<Result> FinishAsync(IReadOnlyDictionary<int, string> gone, IReadOnlyList<string> toRetry)
         {
-            var known = sources.Where(source => places.GetValueOrDefault(source.Path) == source.Key).Select(source => source.Id).Concat(gone.Keys).ToHashSet();
-            return new([.. gone.Values], toRetry, await FindStrangersAsync([.. rows[false]], known, ct), rows[true].Select(row => row.Path).ToArray());
+            var skipped = rows[true].Select(row => row.Path).ToArray();
+            if (!hasDoubts) return new([.. gone.Values], toRetry, [], skipped);
+            var same = sources.Select(source => (Source: source, Path: gone.ContainsKey(source.Id) ? moves[source] : source.Path)).Where(found => places.GetValueOrDefault(found.Path) == found.Source.Key).ToArray();
+            var known = same.Select(found => found.Source.Id).Concat(gone.Keys).ToHashSet();
+            // 登记在一块存储上、现在还有东西的，大多数标识都证明得了，这里就是那块存储。只有一两个的不算，存储断开的时候，挂载点里残留的可能也登记过
+            var registered = sources.Where(source => known.Contains(source.Id) || places.GetValueOrDefault(source.Path) != "").CountBy(source => FileIdentity.GetDevice(source.Identity)!).ToDictionary();
+            var storages = same.Where(found => FileIdentity.IsProof(found.Source.Identity)).CountBy(found => (Then: FileIdentity.GetDevice(found.Source.Identity)!, Now: FileIdentity.GetDevice(identities[found.Path])!))
+                .Where(count => count.Value * 2 > registered[count.Key.Then]).ToDictionary();
+            // 原来的存储上换过内容的也还是它，除非原来的那一个还在，只是叫别的名字
+            var present = places.Values.ToHashSet();
+            known.UnionWith(sources.Where(source => !present.Contains(source.Key) && identities.TryGetValue(source.Path, out var now) &&
+                storages.ContainsKey((FileIdentity.GetDevice(source.Identity)!, FileIdentity.GetDevice(now)!))).Select(source => source.Id));
+            return new([.. gone.Values], toRetry, await FindStrangersAsync([.. rows[false]], known, storages.Values.Sum(), ct), skipped);
         }
 
         async Task LookAsync(IEnumerable<string> paths) =>
@@ -153,24 +166,45 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
 
     /// <summary>
     /// 哪些在登记的位置上认不出来：不在了、读不到，或者那里的标识和内容都对不上。存储断开时露出来的挂载点里，同名的就是这样。
-    /// 登记在这里的大部分都认得出来时，就是原来那块存储，剩下的只是自己换过内容，不算。
+    /// 每一条只看它自己的凭据，别的内容都对得上也说明不了它：挂载点里可能留着大部分作品的拷贝。
+    /// 升级之前登记的没有记过是哪些文件，要看这里是不是原来的存储。
     /// </summary>
-    /// <param name="known">标识已经对上了的，包括刚刚跟到别处的。</param>
-    private async Task<IReadOnlyList<string>> FindStrangersAsync(Row[] rows, HashSet<int> known, CancellationToken ct)
+    /// <param name="known">标识已经对上了的，还有在原来的存储上换过内容的。</param>
+    /// <param name="proven">有几条的标识证明了这里就是原来的存储。</param>
+    private async Task<IReadOnlyList<string>> FindStrangersAsync(Row[] rows, HashSet<int> known, int proven, CancellationToken ct)
     {
-        var same = new ConcurrentBag<int>();
+        var strangers = new ConcurrentBag<string>();
         await Parallel.ForEachAsync(rows.Where(row => row.FileKey != null && !known.Contains(row.Id)), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (row, token) =>
         {
-            if (await IsAsync(row, () => SeenFile.HasSameContent(row.FileKey, row.Path), token)) same.Add(row.Id);
+            if (!await IsAsync(row, () => SeenFile.HasSameContent(row.FileKey, row.Path), token)) strangers.Add(row.Path);
         });
-        known.UnionWith(same);
-        if (known.Count == rows.Length || known.Count * 2 > rows.Count(row => row.FileKey != null)) return [];
-        // 升级之前登记的没有记过是哪些文件，入库了的只知道一共多大，要把里面列一遍，看十条就够了
-        var (old, matched) = (rows.Where(row => row is { FileKey: null, Size: > 0 }).Take(10).ToArray(), 0);
-        foreach (var row in old)
-            if (await IsAsync(row, () => new PresentFiles(row.Path, row.IsFolder).Size == row.Size, ct)) matched++;
-        if (matched * 2 > old.Length || rows.All(row => row is { FileKey: null, Size: 0 })) return []; // 都没有凭据的，照旧相信通知
-        return rows.Where(row => !known.Contains(row.Id)).Select(row => row.Path).ToArray();
+        var old = rows.Where(row => row.FileKey == null).ToArray();
+        if (old.Length == 0) return [.. strangers];
+
+        // 有十条以上还在，就是原来的存储，挂载点里不会碰巧有这么多同名的。之后又放进去很多集、打过补丁的，大小说明不了什么；看完就删、记录还留着的可能更多。看一百条就够了
+        var (some, there) = (rows.Where((_, i) => i % (rows.Length / 100 + 1) == 0).ToArray(), 0);
+        await Parallel.ForEachAsync(some, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (row, token) =>
+        {
+            if (await IsAsync(row, () => SourcePresence.Probe(row.Path) == PathState.Present, token)) Interlocked.Increment(ref there);
+        });
+        if (there >= 10) return [.. strangers];
+        if (there * 2 <= some.Length) return [.. strangers, .. old.Select(row => row.Path)];
+        if (proven * 2 > rows.Length) return [.. strangers];
+
+        // 没有几条的，看大小和入库时是不是还对得上。不知道有多大的跟着别的走
+        var sizes = new Dictionary<string, bool>();
+        foreach (var row in old.Where(row => row.Size > 0)) sizes[row.Path] = await IsAsync(row, () => HasSize(row), ct);
+        var (same, other) = (rows.Count(row => row.FileKey != null) - strangers.Count + sizes.Values.Count(isSame => isSame), strangers.Count + sizes.Values.Count(isSame => !isSame));
+        return [.. strangers, .. old.Where(row => sizes.TryGetValue(row.Path, out var isSame) ? !isSame : other > 0 && same <= other).Select(row => row.Path)];
+
+        // 入库之后又放进去过别的，最早的那些加起来还是正好那么大
+        static bool HasSize(Row row)
+        {
+            var size = 0L;
+            foreach (var file in (row.IsFolder ? SourceContent.List(row.Path) : [new FileInfo(row.Path)]).Select(SourceContent.Follow).OrderBy(file => file.LastWriteTimeUtc))
+                if ((size += file.Length) == row.Size) return true;
+            return SeenFile.IsClose(size, row.Size);
+        }
 
         async Task<bool> IsAsync(Row row, Func<bool> check, CancellationToken token)
         {

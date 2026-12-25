@@ -133,8 +133,8 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
     }
 
     /// <summary>
-    /// 系统说改了名，收藏和评分就要跟过去，只有这一次通知，错过了不会再来。开始监视之前它自己换过内容，凭标识和内容都认不出来，
-    /// 但是登记在这里的别的都在，说明还是原来那块存储，不是露出来的挂载点。
+    /// 系统说改了名，收藏和评分就要跟过去，只有这一次通知，错过了不会再来。监视期间换过内容的，凭标识和内容都认不出来了，
+    /// 但是开始监视时还认得出来，监听又没有断过，就还是它。
     /// </summary>
     [Theory]
     [InlineData("original of a backup", "silent")]
@@ -152,47 +152,61 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         var (mine, other) = (At(from), Path.Combine(Disk, "备份", from));
         Put(Path.Combine(Disk, "备份", "别的.txt"), '别', 1);
         if (kind.StartsWith("album replaced"))
-        {
             foreach (var name in new[] { "01.mp3", "02.mp3" }) Put(Path.Combine(mine, name), '低', 100);
-            await ImportAsync(mine, "作品");
+        else if (kind.StartsWith("album"))
+            foreach (var (name, size) in new[] { ("01.mp3", 900), ("02.mp3", 500), ("03.mp3", 400) }) Put(Path.Combine(mine, name), '歌', size);
+        else if (kind.StartsWith("old"))
+            foreach (var (folder, size) in new[] { (mine, 100), (other, 200) })
+                foreach (var (name, length) in new[] { ("nw.dll", 9000), ("Game.exe", 300), ("game.data", size) }) Put(Path.Combine(folder, name), 'x', length);
+        else Put(mine, '低', 100);
+        await ImportAsync(mine, "作品");
+        if (kind.StartsWith("old")) await ForgetRecordAsync(1);
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+
+        if (kind.StartsWith("album replaced"))
             foreach (var (name, size) in new[] { ("01.mp3", 900), ("02.mp3", 800) }) CopyOver(Put(Path.Combine(other, name), '高', size), Path.Combine(mine, name));
-        }
         else if (kind.StartsWith("album"))
         {
-            foreach (var (name, size) in new[] { ("01.mp3", 900), ("02.mp3", 500), ("03.mp3", 400) }) Put(Path.Combine(mine, name), '歌', size);
-            await ImportAsync(mine, "作品");
             Retag(Path.Combine(mine, "02.mp3"));
             foreach (var file in Directory.GetFiles(mine)) CopyOver(file, Path.Combine(other, Path.GetFileName(file)));
         }
-        else if (kind.StartsWith("old"))
+        else if (kind.StartsWith("song")) CopyOver(Put(other, '高', 900), mine);
+        else if (kind.StartsWith("original"))
         {
-            foreach (var (folder, size) in new[] { (mine, 100), (other, 200) })
-                foreach (var (name, length) in new[] { ("nw.dll", 9000), ("Game.exe", 300), ("game.data", size) }) Put(Path.Combine(folder, name), 'x', length);
-            await ImportAsync(mine, "作品");
-            await ForgetRecordAsync(1);
-        }
-        else if (kind.StartsWith("song"))
-        {
-            await ImportAsync(Put(mine, '低', 100), "作品");
-            CopyOver(Put(other, '高', 900), mine);
-        }
-        else
-        {
-            await ImportAsync(Put(mine, '歌', 100), "作品");
             Retag(mine);
             CopyOver(mine, other);
         }
         await ImportAsync(other, "另一部");
-        foreach (var number in new[] { 1, 2 }) await ImportAsync(Put(At($"没有动过的 {number}.mp3"), '别', 10 * number), $"没有动过的 {number}");
         if (Directory.Exists(mine)) Directory.SetLastWriteTimeUtc(mine, DateTime.UtcNow.AddHours(-1));
-        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
-        await Monitor.AlignAsync(Folder, again: false, default);
+        await Monitor.AlignAsync(Folder, again: true, default); // 用户又扫描了一遍，监听没有断过
         if (what == "silent") _storage.Hang(Disk);
         else if (what == "unplugged") Directory.Move(Disk, Disk + "-拔掉了");
         else if (Directory.Exists(other)) DeleteFolder(other);
         else File.Delete(other);
         await RenameAsync((from, to));
         await UntilAsync(async () => (await RowsAsync()).Contains($"{to} = 作品"));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 程序没有运行时换过内容，标识和内容都认不出来了，之后才改的名。和挂载点里同名的分不清，记录留在原处，新的名字当作新放进来的，由用户核对。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // 登记在这里的别的都认得出来，也说明不了它
+    public async Task WorkReplacedBeforeWatching_StaysWhenItIsRenamed(bool hasOthers)
+    {
+        ForgetIdentities("none");
+        await ImportAsync(Put(At("原来的名字.mp3"), '低', 100), "作品");
+        if (hasOthers) foreach (var name in new[] { "别的 1", "别的 2" }) await ImportAsync(Put(At(name + ".mp3"), '别', 200), name);
+        Put(At("原来的名字.mp3"), '高', 900);
+        var rows = await RowsAsync();
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        await RenameAsync(("原来的名字.mp3", "改过的名字.mp3"));
+        await UntilAsync(() => QueuedNames().Contains("改过的名字.mp3"));
+        Assert.Equal(rows, await RowsAsync());
         await Monitor.StopAsync(Folder);
     }
 

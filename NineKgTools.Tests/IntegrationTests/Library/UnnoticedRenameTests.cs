@@ -292,6 +292,26 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         Assert.Equal(expected.Order(), await RowsAsync());
     }
 
+    /// <summary>
+    /// 程序没有运行时换过内容的，别的作品的标识证明这里还是登记时的那块存储，就还认得出来，之后改名照样跟。看完就删的再多也不影响。
+    /// 原来的文件还在、只是叫别的名字的说不清，可能是改标签的软件留的备份，也可能是用户拿别的换了进来，不能只听改名的通知。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReplacedFile_IsRecognisedOnItsStorageUnlessTheOriginalIsStillThere(bool isStillThere)
+    {
+        foreach (var name in new[] { "作品", "别的 1", "别的 2", "看完删掉的 1", "看完删掉的 2", "看完删掉的 3" }) await ImportAsync(Write(At(name + ".mp3"), name), name);
+        for (var i = 1; i <= 3; i++) File.Delete(At($"看完删掉的 {i}.mp3"));
+        if (isStillThere) File.Move(At("作品.mp3"), At("原来的.mp3"));
+        else File.Delete(At("作品.mp3"));
+        Write(At("作品.mp3"), "换上来的");
+        var isProven = FileIdentity.IsProof(FileIdentity.Read(At("别的 1.mp3"))); // FAT 和 exFAT 的标识证明不了
+        var found = await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default, hasDoubts: true));
+        Assert.Equal(isStillThere || !isProven ? [At("作品.mp3")] : [], found.Strangers.Where(path => !path.Contains("删掉的")));
+        Assert.Contains("作品.mp3 = 作品", await RowsAsync());
+    }
+
     [Fact]
     public async Task SwapWhileTheFolderCannotBeWatched_IsFollowedByTheScan()
     {
