@@ -104,15 +104,7 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
     {
         try
         {
-            return await ReadAsync(path, () =>
-            {
-                if (Measure(path, isIgnored, ct) is not { } contents) return null;
-                // 刚开始写的还很小，排不进最大的那些，但是最近才改过
-                var latest = !contents.IsFolder ? [] : SourceContent.List(path).Select(file => (file.FullName, Stamp: SourceContent.Follow(file)))
-                    .OrderByDescending(file => file.Stamp.LastWriteTimeUtc).Take(100).Select(file => new MainFile(Path.GetRelativePath(path, file.FullName), new(file.Stamp.Length, file.Stamp.LastWriteTimeUtc)));
-                return new Taken(contents, storage.Identify(path), (storage.Describe(path).Content?.MainFiles ?? []).UnionBy(latest, file => file.Path)
-                    .Select(file => file with { Identity = storage.Inspect(Path.Combine(path, file.Path)).Identity }).ToArray());
-            }, ct);
+            return await ReadAsync(path, () => Measure(path, isIgnored, ct) is { } contents ? new Taken(contents, storage.Identify(path)) : null, ct);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
@@ -178,8 +170,7 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
 
     /// <summary>收下的时候是什么样。</summary>
     /// <param name="Identity">它自己的标识，见 <see cref="FileIdentity"/>。</param>
-    /// <param name="Files">代表作品的和最近改过的文件，连同各自的标识。来源就是单个文件时只有它自己。再看的时候变过的，以前看到的样子在前面。</param>
-    internal sealed record Taken(Contents Contents, string? Identity, IReadOnlyList<MainFile> Files);
+    internal sealed record Taken(Contents Contents, string? Identity);
 
     /// <returns>不在了时为空。</returns>
     private static Contents? Measure(string path, Func<FileInfo, bool> isIgnored, CancellationToken ct)

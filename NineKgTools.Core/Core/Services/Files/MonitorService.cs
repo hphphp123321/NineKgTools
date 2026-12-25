@@ -215,7 +215,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                     if ((await sources.FindSettledAsync([filePath], context.Token)).GetValueOrDefault(filePath))
                     {
                         Log.Debug("看过了又通知了一遍，登记过的只更新记下的内容: {FilePath}", filePath);
-                        await sources.RefreshSeenAsync(filePath, [], context.Token);
+                        await sources.RefreshSeenAsync(filePath, context.Token);
                         return;
                     }
                     if (discovery.IsDismissedSince(filePath, 0) || FindQueued(scope.ServiceProvider).Contains(filePath))
@@ -302,9 +302,9 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                     file => IsIgnored(path, file), context.Token) is not { } now) break;
             Log.Information("收下之后又变过，再识别一次: {FilePath}", path);
             Log.Debug("看到的内容: {FilePath}，{Contents}，标识 {Identity}，原来是 {Before}，标识 {IdentityBefore}", path, now.Contents, now.Identity, last.Contents, last.Identity);
-            taken = now with { Files = [.. last.Files, .. now.Files] }; // 记录里可能还是最早看到的样子，一直带着
+            taken = now;
             using var scope = scopes.CreateScope();
-            await scope.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(path, context.Options, since, taken: taken.Files);
+            await scope.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(path, context.Options, since);
             place.MarkSeen(path, isTaken: true, taken);
         }
         // 上面的只是提交了任务。轮到它的时候存储可能正好没有答复，也可能正好撞上用户自己在识别，存下的还是写到一半的，所以最后再对一遍。存储断开了的等它接回来
@@ -571,7 +571,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     private async Task<bool> RefreshSeenAsync(string path, FileStabilityChecker.Taken taken, FolderMonitor context)
     {
         using var scope = scopes.CreateScope();
-        return await scope.ServiceProvider.GetRequiredService<SourceService>().RefreshSeenAsync(path, taken.Files, context.Token);
+        return await scope.ServiceProvider.GetRequiredService<SourceService>().RefreshSeenAsync(path, context.Token);
     }
 
     /// <summary>核对一次，让库记录跟随到新路径。</summary>

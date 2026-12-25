@@ -42,11 +42,6 @@ public class SingleSourceIdentificationTask : IExecutableTask
     internal int? ExpectedUnidentifiedId { get; init; }
 
     /// <summary>
-    /// 监控收下之后又变过，再识别一次的才有：收下的时候里面有哪些文件，连同各自的标识。上次识别时可能还没有写完，用来看现在的还是不是那些，见 <see cref="SourceService.RefreshSeenAsync"/>。
-    /// </summary>
-    internal IReadOnlyList<MainFile> Taken { get; init; } = [];
-
-    /// <summary>
     /// 这个路径上的来源在提交时的样子。没有指定时，以第一次执行时读到的为准。之后用户可能把它移除、改选了别的结果，
     /// 同一路径也可能登记成了新的来源，排队的和重试的都不能再碰：移除的会被加回来，改选的会被盖掉，重新登记的归登记它的操作处理。
     /// </summary>
@@ -231,7 +226,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
             baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual, skipRenamed: IsDiscovery);
         ct.ThrowIfCancellationRequested();
         // 已入库和等着确认的不再识别，只把记下的换成现在的。macOS 上接着写的时候，系统会再说一次新增，不只是监控自己看出来的才有
-        if (IsDiscovery && ParentTaskId == null && outcome is IdentificationOutcome.Existing or IdentificationOutcome.Pending) await files.RefreshSeenAsync(_filePath, Taken, ct);
+        if (IsDiscovery && ParentTaskId == null && outcome is IdentificationOutcome.Existing or IdentificationOutcome.Pending) await files.RefreshSeenAsync(_filePath, ct);
         // 查询期间另一个任务登记了它，用户又移除了。库里已经看不出来，不能再加回来。
         if (outcome is not IdentificationOutcome.Unavailable && files.IsDismissed(Baseline, _filePath))
             return new IdentificationOutcome.Unavailable(FilesService.SourceGone);

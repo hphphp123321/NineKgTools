@@ -84,5 +84,5 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
 }
 
 /// <param name="Path">相对来源的路径，来源就是单个文件时为空。</param>
-/// <param name="Identity">见 <see cref="FileIdentity"/>。只记文件夹里最大的那个，来源自己的另外有。</param>
+/// <param name="Identity">见 <see cref="FileIdentity"/>。只有文件夹里面的才记，来源自己的另外有。</param>
 internal sealed record MainFile(string Path, FileStamp Stamp, string? Identity = null);

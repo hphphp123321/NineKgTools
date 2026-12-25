@@ -463,9 +463,10 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         await Task.Delay(1500);
         Assert.False(waiting.IsCompleted);
         var tries = 0;
-        storage.AlterListing = source => ++tries == 1 ? throw new IOException("网络断了一下") : source;
+        storage.Alter = (_, found) => ++tries == 1 ? throw new IOException("网络断了一下") : found;
         Write(At("专辑", "02.mp3"), "第二首");
-        Assert.Equal(2, (await waiting.WaitAsync(TimeSpan.FromSeconds(30)))?.Files.Count);
+        Assert.Equal(2, (await waiting.WaitAsync(TimeSpan.FromSeconds(30)))?.Contents.Count);
+        Assert.Equal(2, tries);
     }
 
     /// <summary>去看的那一刻存储正好断开，确认是哪个文件夹时又接上了，监视都没有发现。看到的“不在了”不算数。</summary>

@@ -18,7 +18,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Arrival> _left = new(SourceDiscovery.PathComparer);
     private HashSet<string>? _seen; // 还没有监听过时为空
-    private readonly Dictionary<string, (long Number, FileStabilityChecker.Taken? As)> _taken = new(SourceDiscovery.PathComparer); // 看过的里面当作作品收下了的，是第几个收下的，那时是什么样
+    private readonly Dictionary<string, (long Number, FileStabilityChecker.Taken? As, bool IsWatched)> _taken = new(SourceDiscovery.PathComparer); // 看过的里面当作作品收下了的，是第几个收下的，那时是什么样，还有没有在接着看
     private readonly Dictionary<string, FileStabilityChecker.Taken> _lost = new(SourceDiscovery.PathComparer); // 收下之后还在看着，名字却没有了的，那时是什么样。可能是改了名，系统没有说全
     private long _takes; // 收下过几个
     private readonly HashSet<string> _submitting = new(SourceDiscovery.PathComparer); // 写完了，正在提交的
@@ -84,11 +84,11 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     /// <param name="taken">那时是什么样，见 <see cref="MarkSeen"/>。</param>
     public bool IsStillTaken(string entry, FileStabilityChecker.Taken taken) { lock (_gate) return ReferenceEquals(_taken.GetValueOrDefault(entry).As, taken); }
 
-    /// <summary>不用再看着了，里面有哪些文件不用一直记着。</summary>
+    /// <summary>不用再看着了。</summary>
     public void EndLook(string entry, FileStabilityChecker.Taken taken)
     {
         lock (_gate)
-            if (_taken.TryGetValue(entry, out var last) && ReferenceEquals(last.As, taken)) _taken[entry] = (last.Number, taken with { Files = [] });
+            if (_taken.TryGetValue(entry, out var last) && ReferenceEquals(last.As, taken)) _taken[entry] = last with { IsWatched = false };
     }
 
     /// <summary>收下过了，之后一点也没有变。</summary>
@@ -108,7 +108,8 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
             if (_seen == null) return;
             _seen.Add(entry);
             if (!isTaken) return;
-            _taken[entry] = (++_takes, taken ?? _taken.GetValueOrDefault(entry).As);
+            var last = _taken.GetValueOrDefault(entry);
+            _taken[entry] = (++_takes, taken ?? last.As, taken != null || last.IsWatched);
             _lost.Remove(entry); // 以前叫这个名字的是另一个
         }
     }
@@ -116,7 +117,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     /// <summary>名字没有了。收下之后还在看着的，留着那时是什么样，见 <see cref="TakeLost"/>。</summary>
     private void Lose(string gone)
     {
-        if (_taken.Remove(gone, out var taken) && taken.As is { Files.Count: > 0 } last) _lost[gone] = last;
+        if (_taken.Remove(gone, out var taken) && taken is { IsWatched: true, As: { } last }) _lost[gone] = last;
     }
 
     /// <summary>核对时发现记录从这里跟到了别处。收下之后还在看着的，取出那时是什么样，到新的名字上接着看。</summary>

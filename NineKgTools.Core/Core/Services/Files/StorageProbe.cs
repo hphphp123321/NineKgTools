@@ -51,10 +51,13 @@ public class StorageProbe
     {
         foreach (var item in items)
         {
-            if (_reading is { } progress) Volatile.Write(ref progress.At, Stopwatch.GetTimestamp());
+            Report();
             yield return item;
         }
     }
+
+    /// <summary>记一次进展，见 <see cref="Reporting"/>。</summary>
+    public static void Report() { if (_reading is { } progress) Volatile.Write(ref progress.At, Stopwatch.GetTimestamp()); }
 
     /// <param name="path">要访问的位置。</param>
     /// <param name="read">读取的内容，在单独的线程上执行。</param>
@@ -98,11 +101,11 @@ public class StorageProbe
     internal MediaSource DescribeWithIdentity(string path)
     {
         var source = Describe(path);
-        if (source.Content is not { MainFiles: [var largest, ..] files } content) return source;
+        if (source.Content is not { MainFiles.Count: > 0 } content) return source;
         source.Content = content with
         {
             Home = Path.GetDirectoryName(source.FullPath) is { } folder ? Identify(folder) : null,
-            MainFiles = source.IsFolder ? [largest with { Identity = Inspect(Path.Combine(source.FullPath, largest.Path)).Identity }, .. files.Skip(1)] : files
+            MainFiles = source.IsFolder ? content.MainFiles.Select(file => file with { Identity = Inspect(Path.Combine(source.FullPath, file.Path)).Identity }).ToArray() : content.MainFiles
         };
         return source;
     }

@@ -363,7 +363,7 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         {
             if (place != path || ++looks != 2) return found; // 写进去之前最后一次核对
             File.AppendAllText(path, "写完了");
-            Assert.True(Sources.RunAsync(s => s.RefreshSeenAsync(path, [], default)).GetAwaiter().GetResult());
+            Assert.True(Sources.RunAsync(s => s.RefreshSeenAsync(path, default)).GetAwaiter().GetResult());
             return found;
         };
         Assert.Contains("刚刚变化过", (await ApproveAsync(draft)).Message);
@@ -420,7 +420,7 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         var draft = await StageAsync(folder);
         if (isChosen) await Sources.RunAsync(async s => await s.SetCategoryAsync((await s.GetDetailsAsync(draft.Source.Id))!, TopCategory.Game));
         Write(Path.Combine(folder, "01.mp3"), 100);
-        Assert.True(await Sources.RunAsync(s => s.RefreshSeenAsync(folder, [], default)));
+        Assert.True(await Sources.RunAsync(s => s.RefreshSeenAsync(folder, default)));
         await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(folder, new IdentificationOptions { SkipCache = true }));
         Assert.Equal(isChosen ? 0 : 1, Website.Calls);
     }

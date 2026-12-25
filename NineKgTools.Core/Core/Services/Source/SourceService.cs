@@ -629,9 +629,8 @@ public class SourceService
     /// 监控收下的时候还没有写完，现在写完了：记下的内容和大小换成现在的，不然以后会当成换过。
     /// 只换能证明还是原来那些、只是写长了的，见 <see cref="SeenFile.HasOnlyGrown"/>。换过的、证明不了的留着原来的记录，请用户核对。
     /// </summary>
-    /// <param name="taken">见 <see cref="SingleSourceIdentificationTask.Taken"/>。</param>
     /// <returns>存储没有答复、没能看的为 false，之后可以再试。没有登记过的、不能更新的不用再试。</returns>
-    internal async Task<bool> RefreshSeenAsync(string path, IReadOnlyList<MainFile> taken, CancellationToken ct)
+    internal async Task<bool> RefreshSeenAsync(string path, CancellationToken ct)
     {
         for (var tries = 0; tries < 3; tries++)
         {
@@ -664,7 +663,7 @@ public class SourceService
         return false;
 
         // 标识、大小和时间是分几次读的，读到一半可能就换成了另一个。核对前后各读一遍，不一样的不算数，不能把两个文件的拼在一起记下来
-        (MediaSource File, string? Entry)? See(MediaSource source) => Read(source) is { } now && SeenFile.HasOnlyGrown(source.FileKey, _storage.Inspect(path).Identity, path, taken, _storage.Inspect) &&
+        (MediaSource File, string? Entry)? See(MediaSource source) => Read(source) is { } now && SeenFile.HasOnlyGrown(source.FileKey, _storage.Inspect(path).Identity, path, _storage.Inspect) &&
             Read(source) is { } again && (again.File.FileKey, again.Entry) == (now.File.FileKey, now.Entry) ? now : null;
 
         (MediaSource File, string? Entry)? Read(MediaSource source)

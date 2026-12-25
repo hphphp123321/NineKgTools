@@ -121,16 +121,15 @@ public class FilesService
     /// <param name="since">什么时候开始处理的，见 <see cref="SourceDiscovery.Now"/>。等文件写完、看磁盘都可能要很久，用户这期间移除、丢弃的不能又被加回来。</param>
     /// <param name="failed">上次没有识别成、现在要再试的那一条。它已经不在了，或者同一个位置重新登记过的，不再处理。</param>
     /// <returns>任务编号，不用处理时为空。</returns>
-    /// <param name="taken">见 <see cref="SingleSourceIdentificationTask.Taken"/>。</param>
-    internal async Task<string?> IdentifyDiscoveredAsync(string path, IdentificationOptions? options, long since, MediaSource? failed = null, IReadOnlyList<MainFile>? taken = null)
+    internal async Task<string?> IdentifyDiscoveredAsync(string path, IdentificationOptions? options, long since, MediaSource? failed = null)
     {
         if (_discovery.IsDismissedSince(path, since) || failed != null && !await _sourceService.IsUnidentifiedAsync(failed, CancellationToken.None)) return null;
-        return await SubmitSingleAsync(path, options, failed?.Id, since, taken);
+        return await SubmitSingleAsync(path, options, failed?.Id, since);
     }
 
     /// <param name="discoveredAt">监控发现的才有，见 <see cref="IdentifyDiscoveredAsync"/>。</param>
     private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId,
-        long? discoveredAt = null, IReadOnlyList<MainFile>? taken = null)
+        long? discoveredAt = null)
     {
         var isDiscovery = discoveredAt != null;
         // 先记下来源现在的样子，再去看磁盘。休眠的硬盘可能十几秒才有答复，用户这时改选或丢弃的也算在提交之后，不能再动它。
@@ -152,7 +151,6 @@ public class FilesService
         {
             ExpectedUnidentifiedId = expectedUnidentifiedId,
             IsDiscovery = isDiscovery,
-            Taken = taken ?? [],
             Baseline = baseline
         };
 
@@ -259,7 +257,7 @@ public class FilesService
     }
 
     /// <summary>见 <see cref="SourceService.RefreshSeenAsync"/>。</summary>
-    internal Task RefreshSeenAsync(string path, IReadOnlyList<MainFile> taken, CancellationToken ct) => _sourceService.RefreshSeenAsync(path, taken, ct);
+    internal Task RefreshSeenAsync(string path, CancellationToken ct) => _sourceService.RefreshSeenAsync(path, ct);
 
     /// <returns>不能扫描这个文件夹的原因，可以时为空。</returns>
     internal async Task<string?> FindFolderObstacleAsync(string folder, CancellationToken ct = default)
