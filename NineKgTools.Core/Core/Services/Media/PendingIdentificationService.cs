@@ -120,7 +120,7 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
         ReadDraft(entry);
         await RemoveAsync([source.Id], ct);
         await transaction.CommitAsync(ct);
-        discovery.RecordDismissal(source.FullPath); // 排队的旧任务不会再把它找回来
+        discovery.RecordDismissal(source.FullPath, source.FileKey); // 排队的旧任务不会再把它找回来
     }
 
     private async Task RemoveAsync(int[] ids, CancellationToken ct)

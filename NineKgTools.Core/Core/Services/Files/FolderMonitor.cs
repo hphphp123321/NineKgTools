@@ -105,7 +105,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 : isUnsure && known.Any(folder => folder.Seen.Count > 0) ? known.SelectMany(folder => folder.Seen) // 不知道是哪一个时，以前在哪里看过的都不算新的
                 : isNew && known.All(folder => folder.Seen.Count == 0) ? [] : entries; // 以前没有看过里面有什么，分不出来
             place ??= known.Length == 0 ? _folders[0] : new WatchedFolder(FolderPath, storage);
-            place.Remember(identity, before.Where(entries.Contains).ToHashSet(SourceDiscovery.PathComparer), early.Where(notice => notice.Gone != null).Select(notice => notice.Arrived).OfType<string>());
+            place.Remember(identity, before.Where(entries.Contains).ToHashSet(SourceDiscovery.PathComparer), entries, early.Where(notice => notice.Gone != null).Select(notice => notice.Arrived).OfType<string>());
             place.IsShared |= watch.IsShared || isSame && !storage.HasLooseNotices; // 通知不太准的系统上，多半只是本机的通知没有说全
             _folders.Remove(place);
             _folders.Insert(0, place);
@@ -171,10 +171,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         {
             var root = WatchRoot.Read(FolderPath) ?? throw new DirectoryNotFoundException($"找不到这个文件夹: {FolderPath}");
             var watch = new Watch(FolderPath, root, fault, storage) { IsShared = storage.IsShared(FolderPath) };
-            var watcher = new FileSystemWatcher(FolderPath)
-            {
-                NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName
-            };
+            var watcher = storage.Watch(FolderPath);
             // gone 是没有了的名字，arrived 是出现的名字，两个都有就是改名
             void Dispatch(string? gone, string? arrived)
             {
@@ -216,6 +213,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 // 缺的那一侧路径就是监控目录本身。这种事件只能按单独的缺失或新增处理。
                 var hasOld = !string.IsNullOrEmpty(e.OldName);
                 var hasNew = !string.IsNullOrEmpty(e.Name);
+                // macOS 上从外面移进来盖住一个同名的，说的是它自己改成了自己。移进来之后又接着写的也可能这样说，所以不是改名，也不能说明原来的没有了，看过才知道。逐字一样才算，只改了大小写的是改名
+                if (e.OldFullPath == e.FullPath) hasOld = false;
                 if (hasOld || hasNew) Dispatch(hasOld ? e.OldFullPath : null, hasNew ? e.FullPath : null);
             };
             watcher.Error += (_, e) => fault.TrySetResult(e.GetException());

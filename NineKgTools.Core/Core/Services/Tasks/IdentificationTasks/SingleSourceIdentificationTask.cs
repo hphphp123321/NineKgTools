@@ -51,8 +51,8 @@ public class SingleSourceIdentificationTask : IExecutableTask
     internal bool IsUnchecked { get; init; }
 
     /// <summary>
-    /// 见 <see cref="SourceBaseline.Moment"/>。扫描一次派发很多任务，不逐个查库，只带上开始扫描的时刻。
-    /// 轮到之前用户移除或丢弃过的不再识别，否则过几分钟又会回来。
+    /// 什么时候开始扫描的，或者监控什么时候发现它的。这之后别的任务已经问过站点、没有匹配上，内容也没有变过的，不再问一遍，见 <see cref="SourceDiscovery.IsAskedSince"/>。
+    /// 扫描一次派发很多任务，不逐个查库，也用它当作 <see cref="SourceBaseline.Moment"/>：轮到之前用户移除或丢弃过的不再识别，否则过几分钟又会回来。
     /// </summary>
     internal long? RequestedAt { get; init; }
 
@@ -122,7 +122,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
                 else if (outcome is IdentificationOutcome.KnownUnmatched known)
                 {
                     data["sourceId"] = known.SourceId;
-                    message = "此前未匹配到结果，例行扫描不再重复查询。可在待识别列表中手动识别，或对文件夹重新扫描";
+                    message = "此前未匹配到结果，不再重复查询。可在待识别列表中手动识别，或对文件夹重新扫描";
                 }
                 else if (outcome is IdentificationOutcome.Skipped skipped)
                 {
@@ -223,7 +223,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
         // 后台没有用户确认，不能覆盖已入库记录的字段，所以已入库的来源直接保留，不为它查询站点。
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
             preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched,
-            baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual, skipRenamed: IsDiscovery);
+            baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual, skipRenamed: IsDiscovery, requestedAt: RequestedAt);
         ct.ThrowIfCancellationRequested();
         // 已入库和等着确认的不再识别，只把记下的换成现在的。macOS 上接着写的时候，系统会再说一次新增，不只是监控自己看出来的才有
         if (IsDiscovery && ParentTaskId == null && outcome is IdentificationOutcome.Existing or IdentificationOutcome.Pending) await files.RefreshSeenAsync(_filePath, ct);

@@ -1,4 +1,5 @@
-﻿using NineKgTools.Core.Models.Categories;
+﻿using System.Text.Json;
+using NineKgTools.Core.Models.Categories;
 
 namespace NineKgTools.Core.Models.Identification;
 
@@ -201,6 +202,14 @@ public class IdentificationOptions
         };
     }
     
+    /// <summary>问站点时用得到的那些，用来看两次问的是不是一样。匹配上之后入不入库，不影响没有匹配上的。</summary>
+    internal string DescribeQuery()
+    {
+        var query = Clone();
+        (query.AutoAddToDatabase, query.SourcePath, query.Metadata) = (true, null, null);
+        return JsonSerializer.Serialize(query);
+    }
+
     /// <summary>
     /// 重置为默认值
     /// </summary>

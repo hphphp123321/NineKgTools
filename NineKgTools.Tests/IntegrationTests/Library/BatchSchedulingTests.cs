@@ -13,10 +13,11 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
+using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
-public partial class BatchSchedulingTests : LibraryFixture
+public partial class BatchSchedulingTests(ITestOutputHelper output) : LibraryFixture
 {
     private UnifiedTaskService Tasks => Root.GetRequiredService<UnifiedTaskService>();
     private TaskProgressService Progress => Root.GetRequiredService<TaskProgressService>();

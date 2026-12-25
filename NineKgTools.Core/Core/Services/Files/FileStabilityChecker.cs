@@ -170,7 +170,11 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
 
     /// <summary>收下的时候是什么样。</summary>
     /// <param name="Identity">它自己的标识，见 <see cref="FileIdentity"/>。</param>
-    internal sealed record Taken(Contents Contents, string? Identity);
+    internal sealed record Taken(Contents Contents, string? Identity)
+    {
+        /// <summary>扫描收下的，监视自己还没有看过，不知道那时是什么样。和什么都不一样，之后看到的都算变过。</summary>
+        public static Taken Unseen { get; } = new(new(IsFolder: false, Size: -1, Count: 0, Modified: 0, IsEmpty: false), Identity: null);
+    }
 
     /// <returns>不在了时为空。</returns>
     private static Contents? Measure(string path, Func<FileInfo, bool> isIgnored, CancellationToken ct)

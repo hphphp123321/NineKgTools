@@ -76,6 +76,48 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         await AssertQueuedAsync("作品的名字.mp3");
     }
 
+    /// <summary>
+    /// 刚收下、没匹配上的来源改了名，正好在扫描，先列出了新的名字。记录要先跟过来，不能把新的名字当成另一个去识别。跟过来之后，照样按新的名字再识别一次。
+    /// </summary>
+    /// <param name="isNoticed">扫描列出来的时候，改名的通知已经到了，记录还没有跟过来。通知来得慢的系统上可能还没有到。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnmatchedSourceRenamedWhileTheFolderIsScanned_IsIdentifiedByItsNewName(bool isNoticed)
+    {
+        if (IsMac) return; // 改名的通知可能只有一半，扣不住，也等不到
+        var (path, to) = (At("看不懂的名字.mp3"), At("作品的名字.mp3"));
+        _storage.HasLooseNotices = !isNoticed;
+        await StartAsync();
+        Write(path, "内容");
+        await UntilAsync(() => QueuedNames().Contains("看不懂的名字.mp3"));
+        await ExecuteQueuedAsync();
+        await UntilRowsAsync("看不懂的名字.mp3 = ");
+        var discovery = Root.GetRequiredService<SourceDiscovery>();
+        Task CheckScannedAsync() => Monitor.CheckScannedAsync(Folder, Monitor.FindWatched(Folder), [to], [], discovery.Now, default);
+        if (isNoticed)
+        {
+            var go = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var holding = discovery.RunAsync(to, () => go.Task, default); // 新的名字上正忙着，记录要等一会儿才能跟过来
+            MoveFolder(path, to);
+            await UntilAsync(() => Monitor.FindBeingRenamed().Contains(to));
+            await CheckScannedAsync();
+            await Task.Delay(Settled * 1.5);
+            Assert.DoesNotContain("作品的名字.mp3", QueuedNames());
+            go.SetResult(true);
+            await holding;
+        }
+        else
+        {
+            _storage.Watcher!.Hold();
+            MoveFolder(path, to);
+            await CheckScannedAsync();
+            _storage.Watcher.Continue();
+        }
+        await UntilRowsAsync("作品的名字.mp3 = ");
+        await AssertQueuedAsync("作品的名字.mp3");
+    }
+
     /// <summary>正在问站点的时候改了名，新的名字也来排队了。这时不能再按原来的名字登记：同一个文件有两条记录的话，之后程序没有运行时再改名，就分不清该跟哪一条。</summary>
     [Theory]
     [InlineData(true)]
@@ -288,7 +330,7 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
     {
         var place = new WatchedFolder(Folder, _storage);
         Assert.True(place.IsOld(At("架子"))); // 还没有监听过，分不清
-        place.Remember(null, new(SourceDiscovery.PathComparer) { At("架子"), At("空的"), At("专辑") }, []);
+        place.Remember(null, new(SourceDiscovery.PathComparer) { At("架子"), At("空的"), At("专辑") }, [], []);
         place.Note(At("架子"), At("书架"));
         place.Note(At("临时"), At("空的")); // 改名盖掉了空文件夹，系统只通知改名
         var takes = place.Takes;

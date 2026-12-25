@@ -56,6 +56,7 @@ public partial class BatchSchedulingTests
     [InlineData(false)]
     public async Task WatcherAndFolderScan_OverlappingLookup_UseOneResult(bool autoAdd)
     {
+        using var log = new TestLog(Folder, output);
         Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
         var lookup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -70,10 +71,12 @@ public partial class BatchSchedulingTests
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = autoAdd }));
         try
         {
-            Source("overlap.mp3");
+            var path = Source("overlap.mp3").FullPath;
             var scan = Scan(autoAdd);
             await Tasks.SubmitParentTaskAsync(scan);
-            await lookup.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            // 扫描识别它的时候还没有写完，所以写完之后监视还要再识别一次。没有变过的不用，见 WorkThatHasNotChangedSinceTheScan_IsNotIdentifiedAgain
+            for (; !lookup.Task.IsCompleted; await Task.Delay(200)) File.AppendAllText(path, "写");
+            File.AppendAllText(path, "，写完了");
             // 让真实创建事件通过稳定性轮询，在站点仍未返回时送入同一队列。
             await UntilAsync(() => Monitor.GetStatus(Folder)?.ProcessedCount == 1);
             await UntilAsync(() => Progress.GetAllProgress().Count(p =>

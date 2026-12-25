@@ -1,87 +1,17 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
-using NineKgTools.Core.Services.Tasks;
-using NineKgTools.Core.Services.Tasks.IdentificationTasks;
-using Serilog;
 using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>监视收下之后，那个位置上又变了：接着写完了，或者换成了别的。</summary>
-public sealed class PausedWriterTests(ITestOutputHelper output) : RenameFixture(patience: IsMac ? 5 : 1, settle: 0.2, check: 1, output)
+public sealed class PausedWriterTests(ITestOutputHelper output) : PausedWriterFixture(output)
 {
-    private async Task StartAsync()
-    {
-        Write(At("说明.txt"), "x");
-        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
-        await Monitor.AlignAsync(Folder, again: false, default);
-    }
-
-    /// <summary>这个位置上还没有执行的识别任务。</summary>
-    private string[] QueuedAt(string path)
-    {
-        var tasks = Root.GetRequiredService<TaskMetadataStore>();
-        return tasks.GetActiveTaskIds().Where(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask task && task.SourcePath == path).ToArray();
-    }
-
-    private Task UntilTakenAsync(string path) => UntilAsync(() => QueuedAt(path).Length == 1);
-
-    /// <summary>等它再提交一次识别。</summary>
-    private async Task<string> UntilQueuedAgainAsync(string path, string[] before)
-    {
-        await UntilAsync(() => QueuedAt(path).Except(before).Any());
-        return QueuedAt(path).Except(before).Single();
-    }
-
-    private Task IdentifyAsync(string task) => Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(task, null);
-
-    private async Task IdentifyAgainAsync(string path, string[] before) => await IdentifyAsync(await UntilQueuedAgainAsync(path, before));
-
-    private Task<MediaSource> FindAsync(string path) =>
-        Use<MediaDbContext>().RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync(s => s.FullPath == path));
-
-    /// <summary>打开待入库的候选。</summary>
-    private async Task<MediaDraft> OpenAsync(string path)
-    {
-        var id = (await FindAsync(path)).Id;
-        return (await Use<PendingIdentificationService>().RunAsync(s => s.LoadDraftAsync(id)))!;
-    }
-
-    /// <summary>重新打开待入库的候选，直接入库。换过的要先请用户核对，这时返回说明。</summary>
-    private async Task<string?> CommitAsync(string path) => await CommitAsync(await OpenAsync(path));
-
-    private async Task<string?> CommitAsync(MediaDraft draft)
-    {
-        try
-        {
-            await Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
-            return null;
-        }
-        catch (MediaConflictException ex) { return ex.Message; }
-    }
-
-    /// <summary>从监视文件夹外面移进来，盖住原来的。Windows 上监视可能刚好开着它，和用户一样再试一次。</summary>
-    private void Cover(string path, string content)
-    {
-        var other = Write($"{Folder}-外面的{++_covers}", content);
-        for (var i = 0; ; i++)
-            try
-            {
-                Log.Debug("测试：盖住 {Path}", path);
-                File.Move(other, path, overwrite: true);
-                return;
-            }
-            catch (Exception ex) when (OperatingSystem.IsWindows() && i < 100 && ex is IOException or UnauthorizedAccessException) { Thread.Sleep(10); }
-    }
-
-    private int _covers;
-
     /// <summary>
     /// 写的一边停下来很久，流一直开着，之后又接着写完。Windows 上看得出还有程序开着写，写完才收。Linux 和 macOS 上看不出来，会先收下一半，
     /// 写完之后要再核对一次：没有匹配上的重新识别，已入库和等着确认的换成写完之后的大小和内容，不能一直记着一半的样子。
@@ -197,17 +127,19 @@ public sealed class PausedWriterTests(ITestOutputHelper output) : RenameFixture(
     [Theory]
     [InlineData("renamed")] // 登记的就是正在下载的那个文件，改了名还在接着写
     [InlineData("renamed late")] // 写完之后再核对的已经提交了，还没有轮到，按原来的名字就找不到了
+    [InlineData("renamed after a scan")] // 是扫描先收下的
     [InlineData("renamed inside")]
     [InlineData("progress file")]
     public async Task DownloadTakenHalfway_IsRememberedAsAWhole(string kind)
     {
         await StartAsync();
-        var isFile = kind is "renamed" or "renamed late";
+        var isFile = kind is "renamed" or "renamed late" or "renamed after a scan";
         var (work, whole) = isFile ? (At("电影.mkv"), At("电影.mkv")) : (At("游戏"), At("游戏", "数据.pak"));
         var part = Write(kind == "progress file" ? whole : whole + ".part", new string('一', 1000));
         if (kind == "progress file") Write(whole + ".aria2", "进度");
         var taken = isFile ? part : work;
-        await UntilTakenAsync(taken);
+        if (kind == "renamed after a scan") await ScanWhileWritingAsync(part, autoAdd: false);
+        else await UntilTakenAsync(taken);
         await ImportAsync(taken, "作品");
         var queued = QueuedAt(work);
         File.AppendAllText(part, new string('二', 2000));
@@ -227,19 +159,21 @@ public sealed class PausedWriterTests(ITestOutputHelper output) : RenameFixture(
     /// <summary>
     /// 下载工具在另一台电脑上，或者存储正好停顿了一下，写完之后改成真正的名字时没有通知。核对时记录跟了过去，大小和内容也要换成全部的，之后又接着写的还要再看。
     /// </summary>
+    /// <param name="isScanned">是扫描先收下的。</param>
     [Theory]
-    [InlineData("imported")]
-    [InlineData("pending")]
-    public async Task DownloadRenamedWithoutANotice_IsRememberedAsAWhole(string state)
+    [InlineData("imported", false)]
+    [InlineData("pending", false)]
+    [InlineData("imported", true)]
+    public async Task DownloadRenamedWithoutANotice_IsRememberedAsAWhole(string state, bool isScanned)
     {
         await StartAsync();
         var (part, whole) = (At("电影.mkv.part"), At("电影.mkv"));
         Write(part, new string('一', 1000));
-        await UntilTakenAsync(part);
+        if (isScanned) await ScanWhileWritingAsync(part, autoAdd: false);
+        else await UntilTakenAsync(part);
         if (state == "imported") await ImportAsync(part, "电影");
         else await StageAsync(part, "电影");
-        _storage.Failing = path => path == Folder ? new IOException("网络断了一下") : null;
-        await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        await DisconnectAsync();
         File.AppendAllText(part, new string('二', 2000));
         File.Move(part, whole);
         _storage.Failing = null;
@@ -309,11 +243,7 @@ public sealed class PausedWriterTests(ITestOutputHelper output) : RenameFixture(
         await UntilTakenAsync(At("专辑"));
         if (state == "imported") await ImportAsync(At("专辑"), "专辑");
         else await StageAsync(At("专辑"), "候选");
-        if (isScanned)
-        {
-            var scan = await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Folder, new IdentificationOptions(), startMonitoring: false));
-            await Root.GetRequiredService<UnifiedTaskService>().ExecuteParentTaskAsync(scan, null);
-        }
+        if (isScanned) await ScanAsync();
         var queued = QueuedAt(At("专辑"));
         File.AppendAllText(At("专辑", "02.mp3"), new string('二', 70)); // 比第一首还大了
         Write(At("专辑", "03.mp3"), new string('三', 80));
@@ -461,7 +391,7 @@ public sealed class PausedWriterTests(ITestOutputHelper output) : RenameFixture(
 
     /// <summary>
     /// macOS 上文件接着写的时候，系统会再说一次新增。标识没有变，就是收下的那一个又写了些，记下的大小和内容要换成写完之后的。
-    /// 标识变了的是盖上来的另一个，不能替用户认下来。这里从监视文件夹外面移进来盖住它，也只会收到新增的通知。
+    /// 标识变了的是盖上来的另一个，不能替用户认下来。
     /// 核对过之后，迟到的通知又说一次，没有再变过的不用又来一遍。
     /// </summary>
     [Theory]
@@ -472,29 +402,202 @@ public sealed class PausedWriterTests(ITestOutputHelper output) : RenameFixture(
     [InlineData("pending", false)]
     public async Task FileNoticedAgain_IsRememberedAsItIsNowOnlyIfItIsTheSameOne(string state, bool isSame)
     {
-        if (OperatingSystem.IsWindows()) return; // 盖住之前会先通知原来的不在了
+        _storage.HasLooseNotices = true;
         await StartAsync();
         var path = Write(At("作品.mp3"), "写了一半");
         await UntilTakenAsync(path);
         if (state == "imported") await ImportAsync(path, "作品");
         else if (state == "pending") await StageAsync(path, "候选");
         else await IdentifyAgainAsync(path, []);
-        var (before, identity, queued) = ((await FindAsync(path)).FileKey, FileIdentity.Read(path), QueuedAt(path));
-        if (isSame) _storage.Alter = (place, found) => place == path ? found with { Identity = identity } : found;
-        Cover(path, "写了一半，又接着写完了");
+        var (before, queued) = ((await FindAsync(path)).FileKey, QueuedAt(path));
+        if (isSame) WriteMore(path, "，又接着写完了");
+        else Cover(path, "写了一半，又接着写完了");
         await IdentifyAgainAsync(path, queued);
         var source = await FindAsync(path);
         Assert.Equal(isSame, SeenFile.HasSameContent(source.FileKey, path));
         Assert.Equal(isSame, before != source.FileKey);
         if (state == "imported") Assert.Equal(isSame, source.MediaBase!.Size == new FileInfo(path).Length);
-        if (isSame)
+        Touch(path);
+        await Task.Delay(Settled * 2);
+        Assert.Equal(queued, QueuedAt(path));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 系统说它自己改成了自己，其实还是收下的那一个。没有变过的不用再识别；又接着写了的只再识别一次，记下的换成写完之后的；之后再说一遍，也不用又来一次。
+    /// </summary>
+    [Fact]
+    public async Task WorkSaidToBeRenamedToItself_IsIdentifiedOncePerChange()
+    {
+        _storage.HasLooseNotices = _storage.IsLooseNoticeSimulated = true;
+        await StartAsync();
+        var path = Write(At("作品.mp3"), "写了一半");
+        await UntilTakenAsync(path);
+        await ImportAsync(path, "作品");
+        var queued = QueuedAt(path);
+        async Task SayAsync()
         {
-            var (copy, time) = (Write(Folder + "-一样的", File.ReadAllText(path)), File.GetLastWriteTimeUtc(path));
-            File.SetLastWriteTimeUtc(copy, time);
-            File.Move(copy, path, overwrite: true);
+            _storage.Watcher!.RenameToItself("作品.mp3");
             await Task.Delay(Settled * 2);
-            Assert.Equal(queued, QueuedAt(path));
         }
+        await SayAsync();
+        Assert.Equal(queued, QueuedAt(path));
+        WriteMore(path, "，又接着写完了");
+        await SayAsync();
+        await IdentifyAgainAsync(path, queued);
+        var source = await FindAsync(path);
+        Assert.True(SeenFile.HasSameContent(source.FileKey, path));
+        Assert.Equal(new FileInfo(path).Length, source.MediaBase!.Size);
+        await SayAsync();
+        Assert.Equal(queued, QueuedAt(path));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 存储断开了，露出来的挂载点里有一个同名的，系统把它又通知了一遍。它本来就不是登记的那一个，不能当成换上来的去识别，把登记的改写成它的。接回来之后，真的换上来的另一个才算。
+    /// </summary>
+    [Fact]
+    public async Task FileInTheMountPointThatIsNoticedAgain_IsNotTakenForTheRegisteredOne()
+    {
+        _storage.HasLooseNotices = true;
+        var path = Write(At("作品.mp3"), "存储上的");
+        await Use<SourceService>().RunAsync(async s => await s.AddMediaSourceAsync(new MediaSource(path) { FileKey = await _storage.SeeAsync(path, default) }));
+        await StartAsync();
+        var before = (await FindAsync(path)).FileKey;
+        async Task SwitchAsync(string to, string from)
+        {
+            MoveFolder(Folder, to);
+            MoveFolder(from, Folder);
+            await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+            await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
+        }
+        Write(Path.Combine(Folder + "-mount", "作品.mp3"), "挂载点里同名的");
+        await SwitchAsync(Folder + "-detached", Folder + "-mount");
+        Touch(path);
+        await Task.Delay(Settled * 2);
+        Assert.Empty(QueuedAt(path));
+        await SwitchAsync(Folder + "-mount", Folder + "-detached");
+        Assert.Equal(before, (await FindAsync(path)).FileKey);
+        Cover(path, "换上来的另一个");
+        await IdentifyAgainAsync(path, []);
+        Assert.True(SeenFile.HasSameContent((await FindAsync(path)).FileKey, path));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 一首接一首地拷，停了一会儿就收下了，识别的任务还在排队。这期间拷完了一首，又开始了下一首，登记的时候正好只有半首，收下的时候还没有它。都拷完之后，记下的要换成整张专辑的。
+    /// </summary>
+    /// <param name="isScanned">是扫描先收下的。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AlbumThatGoesOnWhileItIsQueued_IsRememberedAsAWhole(bool isScanned)
+    {
+        await StartAsync();
+        var path = At("专辑");
+        Write(At("专辑", "01.mp3"), new string('一', 1000));
+        Write(At("专辑", "02.mp3"), new string('二', 100));
+        if (isScanned) await ScanWhileWritingAsync(At("专辑", "02.mp3"), autoAdd: false);
+        else await UntilTakenAsync(path);
+        WriteMore(At("专辑", "02.mp3"), new string('二', 700));
+        Write(At("专辑", "03.mp3"), new string('三', 200));
+        await ImportAsync(path, "专辑"); // 这时候才登记
+        var queued = QueuedAt(path);
+        WriteMore(At("专辑", "03.mp3"), new string('三', 600));
+        await IdentifyAgainAsync(path, queued);
+        var (source, now) = (await FindAsync(path), new MediaSource(path).Content!);
+        Assert.Equal((now.Size, true), (source.MediaBase?.Size, SeenFile.HasSameFiles(source.FileKey, now)));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 用户移除之后换成了另一个。一直看着的那一边先看到变化，看得出不是移除的那一个，由它提交识别。收到通知的那一边晚一步，不用又提交一次。
+    /// </summary>
+    [Fact]
+    public async Task ReplacementOfARemovedSource_IsIdentifiedWhicheverSideSeesItFirst()
+    {
+        await StartAsync();
+        var path = Write(At("作品.mp3"), "第一个");
+        await UntilTakenAsync(path);
+        await IdentifyAgainAsync(path, []);
+        await RemoveAsync(path);
+        var look = _storage.PauseWhen("SeeAsync", path); // 收到通知的那一边先走到这里
+        Cover(path, "换上来的第二个，长一些");
+        await look.Reached;
+        await UntilTakenAsync(path);
+        look.Continue();
+        await Task.Delay(Settled);
+        await IdentifyAsync(Assert.Single(QueuedAt(path)));
+        Assert.True(SeenFile.HasSameContent((await FindAsync(path)).FileKey, path));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>登记过的移出去又移了回来，还是那一个。监视正在等它写完，用户移除了它，不能又加回来。</summary>
+    [Fact]
+    public async Task WorkRemovedRightAfterItWasMovedBack_IsNotAddedBack()
+    {
+        await StartAsync();
+        var (path, outside) = (Write(At("作品.mp3"), "一首歌"), Folder + "-外面的.mp3");
+        await UntilTakenAsync(path);
+        await ExecuteAsync(path);
+        MoveFolder(path, outside);
+        await UntilAsync(() => Monitor.FindWatched(Folder)!.FindNotice(path) == 0);
+        MoveFolder(outside, path);
+        await UntilAsync(() => Monitor.FindWatched(Folder)!.FindNotice(path) > 0);
+        await RemoveAsync(path);
+        await Task.Delay(Settled);
+        Assert.Empty(QueuedAt(path));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 又写了一些，安静下来之后一直看着的那一边正要再提交一次，这时同名的换成了另一个，收到通知的那一边先提交了。只识别一遍，之后真的又接着写的，照样再识别一次。
+    /// </summary>
+    [Fact]
+    public async Task ChangeFoundFromBothSides_IsIdentifiedOnce()
+    {
+        await StartAsync();
+        var path = Write(At("作品.mp3"), "写了一半");
+        await UntilTakenAsync(path);
+        await IdentifyAgainAsync(path, []);
+        var look = _storage.PauseWhen("SeeAsync", path);
+        WriteMore(path, "，又写了一些");
+        await look.Reached;
+        Cover(path, "换成了另一首，比刚才的都长一些");
+        var again = await UntilQueuedAgainAsync(path, []);
+        look.Continue();
+        await Task.Delay(Settled);
+        Assert.Equal([again], QueuedAt(path));
+        WriteMore(path, "，又接着写");
+        await UntilQueuedAgainAsync(path, [again]);
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 收下之后，里面一样长的两首删掉了一首，或者换成了另一首。剩下的那一首不能替它抵账，已入库的大小、记下的内容都留着原来的，由用户核对。原来的文件真的又接着写了的，换成写完之后的。
+    /// </summary>
+    [Theory]
+    [InlineData("imported", "deleted")]
+    [InlineData("imported", "replaced")]
+    [InlineData("imported", "written on")]
+    [InlineData("pending", "deleted")]
+    public async Task AlbumWithSongsOfTheSameLength_IsOnlyUpdatedWhenOneIsWrittenOn(string state, string what)
+    {
+        await StartAsync();
+        var (path, song) = (At("专辑"), At("专辑", "02.mp3"));
+        foreach (var (name, size) in new[] { ("01.mp3", 1000), ("02.mp3", 500), ("03.mp3", 500) })
+            File.SetLastWriteTimeUtc(Write(At("专辑", name), new string('x', size)), DateTime.UtcNow.AddMinutes(-size - name[1]));
+        await UntilTakenAsync(path);
+        if (state == "imported") await ImportAsync(path, "专辑");
+        else await StageAsync(path, "候选");
+        var (before, queued) = ((await FindAsync(path)).FileKey, QueuedAt(path));
+        if (what == "deleted") File.Delete(song);
+        else if (what == "replaced") File.Move(Write(Folder + "-另一首", new string('y', 500)), song, overwrite: true);
+        else WriteMore(song, new string('x', 300));
+        await IdentifyAgainAsync(path, queued);
+        var source = await FindAsync(path);
+        Assert.Equal(what == "written on", before != source.FileKey);
+        if (state == "imported") Assert.Equal(what == "written on" ? 2300 : 2000, source.MediaBase!.Size);
         await Monitor.StopAsync(Folder);
     }
 

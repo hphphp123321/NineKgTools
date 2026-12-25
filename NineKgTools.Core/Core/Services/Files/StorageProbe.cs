@@ -79,6 +79,9 @@ public class StorageProbe
     /// </summary>
     internal bool HasLooseNotices { get; set; } = OperatingSystem.IsMacOS();
 
+    /// <summary>监听一个文件夹的第一层有什么名字出现、没有了、改了。还没有开始，要由调用的一方打开。</summary>
+    internal virtual FileSystemWatcher Watch(string folder) => new(folder) { NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName };
+
     /// <summary>别的电脑也会改这里，而且系统不会通知：挂载在 Linux 和 macOS 上的网络盘。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     internal virtual bool IsShared(string folder)
     {

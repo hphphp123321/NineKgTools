@@ -48,9 +48,19 @@ internal sealed class HungStorage : StorageProbe
             return null;
         };
 
+        /// <param name="look">在哪个方法里看的时候停下。</param>
+        internal Pause(HungStorage storage, string path, string look) => storage.Alter = (at, found) =>
+        {
+            if (at == path && Environment.StackTrace.Contains(look) && _reached.TrySetResult()) _continue.Wait(TimeSpan.FromSeconds(30));
+            return found;
+        };
+
         public Task Reached => _reached.Task.WaitAsync(TimeSpan.FromSeconds(30));
         public void Continue() => _continue.Set();
     }
+
+    /// <summary>第一次在这个方法里看这个位置的标识时停下，等着继续。</summary>
+    public Pause PauseWhen(string look, string path) => new(this, path, look);
 
     /// <summary>改写读到的结果，模拟系统报错、文件系统不提供标识。</summary>
     public Func<string, FoundFile, FoundFile>? Alter { get; set; }
@@ -67,6 +77,18 @@ internal sealed class HungStorage : StorageProbe
     public bool IsOnNetwork { get; set; }
 
     internal override bool IsShared(string folder) => IsOnNetwork;
+
+    /// <summary>系统什么都不通知，别的电脑放进网络盘里的就是这样。</summary>
+    public bool IsSilent { get; set; }
+
+    /// <summary>照 macOS 的样子通知，见 <see cref="LooseWatcher"/>。在 macOS 上默认用真的，要指定它怎样说时也用这个。</summary>
+    public bool IsLooseNoticeSimulated { get; set; } = !OperatingSystem.IsMacOS();
+
+    /// <summary>现在的这一次监听。</summary>
+    public LooseWatcher? Watcher { get; private set; }
+
+    internal override FileSystemWatcher Watch(string folder) => IsSilent ? new(folder, "没有叫这个名字的")
+        : HasLooseNotices && IsLooseNoticeSimulated ? Watcher = new LooseWatcher(folder) : base.Watch(folder);
 
     internal override IEnumerable<string> List(string folder) => AlterEntries?.Invoke(folder, base.List(folder)) ?? base.List(folder);
 

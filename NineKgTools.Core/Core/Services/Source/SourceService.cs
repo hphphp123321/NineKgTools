@@ -685,14 +685,17 @@ public class SourceService
     // 界面列表可能早于另一个窗口的确认操作，不能直接删除从列表传来的实体。
     public async Task RemoveUnidentifiedAsync(int id, CancellationToken ct = default)
     {
-        var path = await Unidentified(_dbContext).Where(s => s.Id == id).Select(s => s.FullPath).SingleOrDefaultAsync(ct);
+        var source = await Unidentified(_dbContext).Where(s => s.Id == id).Select(s => new { s.FullPath, s.FileKey }).SingleOrDefaultAsync(ct);
         var removed = await Unidentified(_dbContext).Where(s => s.Id == id).ExecuteDeleteAsync(ct);
-        if (path == null || removed != 1) throw new MediaConflictException("来源已被处理或移除，请刷新后重试。");
-        _discovery.RecordDismissal(path);
+        if (source == null || removed != 1) throw new MediaConflictException("来源已被处理或移除，请刷新后重试。");
+        _discovery.RecordDismissal(source.FullPath, source.FileKey);
     }
 
     /// <summary>作品连同来源被用户移出媒体库之后调用，排队的旧任务不会再把它加回来。</summary>
-    internal void RecordDismissal(string path) => _discovery.RecordDismissal(path);
+    internal void RecordDismissal(string path, string? seen) => _discovery.RecordDismissal(path, seen);
+
+    /// <summary>登记在这个位置上的是哪个文件，见 <see cref="MediaSource.FileKey"/>。没有登记过、没有记过的为空。</summary>
+    internal Task<string?> FindSeenAsync(string path, CancellationToken ct) => _dbContext.MediaSources.Where(s => s.FullPath == path).Select(s => s.FileKey).SingleOrDefaultAsync(ct);
 
     /// <summary>补扫时查登记过的路径，值是不用再识别。上次因为存储读不到而没识别的还要识别，补扫就是因为存储恢复了。</summary>
     internal async Task<Dictionary<string, bool>> FindSettledAsync(IReadOnlyCollection<string> paths, CancellationToken ct)

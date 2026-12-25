@@ -69,7 +69,7 @@ public class FilesService
     {
         Log.Information("开始解析文件夹: {DirectoryPath}", directoryPath);
         var requestedAt = _discovery.Now; // 先记下时刻，再去看磁盘
-        // 先开始监视再扫描，扫描期间放进去的文件不会漏掉。两边碰到同一个文件时只识别一次
+        // 先开始监视再扫描，扫描期间放进去的文件不会漏掉。两边碰到同一个文件时，后轮到的不会重复登记，也不会再问一遍站点
         startMonitoring &= _watchFolders.Contains(directoryPath);
         if (startMonitoring) await _watchFolders.StartAsync(directoryPath, options, isNew: !automatic);
         if (await FindFolderObstacleAsync(directoryPath) is { } obstacle)
@@ -120,16 +120,17 @@ public class FilesService
     /// <summary>监控发现的。</summary>
     /// <param name="since">什么时候开始处理的，见 <see cref="SourceDiscovery.Now"/>。等文件写完、看磁盘都可能要很久，用户这期间移除、丢弃的不能又被加回来。</param>
     /// <param name="failed">上次没有识别成、现在要再试的那一条。它已经不在了，或者同一个位置重新登记过的，不再处理。</param>
+    /// <param name="foundAt">什么时候发现的，见 <see cref="SingleSourceIdentificationTask.RequestedAt"/>。</param>
     /// <returns>任务编号，不用处理时为空。</returns>
-    internal async Task<string?> IdentifyDiscoveredAsync(string path, IdentificationOptions? options, long since, MediaSource? failed = null)
+    internal async Task<string?> IdentifyDiscoveredAsync(string path, IdentificationOptions? options, long since, MediaSource? failed = null, long? foundAt = null)
     {
         if (_discovery.IsDismissedSince(path, since) || failed != null && !await _sourceService.IsUnidentifiedAsync(failed, CancellationToken.None)) return null;
-        return await SubmitSingleAsync(path, options, failed?.Id, since);
+        return await SubmitSingleAsync(path, options, failed?.Id, since, foundAt);
     }
 
     /// <param name="discoveredAt">监控发现的才有，见 <see cref="IdentifyDiscoveredAsync"/>。</param>
     private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId,
-        long? discoveredAt = null)
+        long? discoveredAt = null, long? foundAt = null)
     {
         var isDiscovery = discoveredAt != null;
         // 先记下来源现在的样子，再去看磁盘。休眠的硬盘可能十几秒才有答复，用户这时改选或丢弃的也算在提交之后，不能再动它。
@@ -151,6 +152,7 @@ public class FilesService
         {
             ExpectedUnidentifiedId = expectedUnidentifiedId,
             IsDiscovery = isDiscovery,
+            RequestedAt = foundAt,
             Baseline = baseline
         };
 
@@ -172,9 +174,11 @@ public class FilesService
         var (source, _) = await _sourceService.ReadForIdentificationAsync(path, cancellationToken);
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
             throw new MediaConflictException("来源已移除或已处理，请刷新后核对。");
+        var lookedAt = _discovery.Tick();
         var look = await LookAsync(path, filter: false, mustExist: false, cancellationToken);
         source = look.IsOutage || await DescribeAsync(source, look, cancellationToken) is not { } described
             ? throw new MediaConflictException($"不能手动添加：{StorageProbe.NoAnswer}。") : described;
+        _discovery.RecordLook(path, lookedAt);
         // 资料是用户对着现在的这个文件填的，提交时要核对还是不是它
         return new ManualAddTarget(source);
     }
@@ -276,10 +280,11 @@ public class FilesService
     /// <param name="baseline">后台任务提交时来源的版本。它已被移除、同一路径登记成了另一条，或者识别结果已经换过时不再识别。</param>
     /// <param name="mustExist">见 <see cref="LookAsync"/>。</param>
     /// <param name="skipRenamed">还没有登记过的，识别期间改了名、移走了就不用结果了。</param>
+    /// <param name="requestedAt">见 <see cref="SingleSourceIdentificationTask.RequestedAt"/>。</param>
     internal async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options,
         IProgressReporter? reporter, CancellationToken cancellationToken, int? expectedUnidentifiedId,
         MediaSource? expectedSource = null, bool preservePending = false, bool keepImported = false,
-        bool skipKnownUnmatched = false, SourceBaseline? baseline = null, bool mustExist = false, bool skipRenamed = false)
+        bool skipKnownUnmatched = false, SourceBaseline? baseline = null, bool mustExist = false, bool skipRenamed = false, long? requestedAt = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path)) return new IdentificationOutcome.Unavailable("文件名不合法或已被过滤。");
@@ -321,21 +326,27 @@ public class FilesService
         if (baseline != null && (source.Revision!.Pending != baseline.Pending || _sourceService.IsDismissed(baseline, path))) return new IdentificationOutcome.Unavailable(ResultChanged);
         // 到这里状态已核对一致：有记录、没有正式媒体也没有待确认结果，就是此前未匹配的来源。
         // 上次是站点没能答复的不算，还不知道有没有匹配，每次扫描都再试。
-        if (skipKnownUnmatched && !refresh && source is { Id: > 0, MediaBase: null, SiteFailures: null } && pending == null)
-            return new IdentificationOutcome.KnownUnmatched(source.FullPath, source.Id);
+        var isKnownUnmatched = source is { Id: > 0, MediaBase: null, SiteFailures: null } && pending == null;
+        if (skipKnownUnmatched && !refresh && isKnownUnmatched) return new IdentificationOutcome.KnownUnmatched(source.FullPath, source.Id);
 
-        var hadResult = pending != null || source.MediaBase != null;
+        var (hadResult, lookedAt) = (pending != null || source.MediaBase != null, _discovery.Tick());
         var look = await LookAsync(path, options?.Strategy != IdentificationStrategy.Manual, mustExist, cancellationToken);
         if (look is { Obstacle: { } obstacle, IsOutage: false }) return new IdentificationOutcome.Unavailable($"没有识别：{obstacle}。");
         var described = look.IsOutage ? null : await DescribeAsync(source, look, cancellationToken);
         // 只是更新已入库作品的资料时用不到文件，其余的等存储恢复后再试，和站点没有答复一样处理。
         if (described == null && source.MediaBase == null)
-            return new IdentificationOutcome.SitesFailed(path, source.Id, [SiteFailure.Storage]) { HadResult = hadResult };
+            return await SkipRenamedAsync(new IdentificationOutcome.SitesFailed(path, source.Id, [SiteFailure.Storage]) { HadResult = hadResult });
+        if (described != null) _discovery.RecordLook(path, lookedAt);
         source = described ?? source;
+
+        // 类别决定问哪些站点，用户可能刚刚改过。没能读全里面的，不知道变过没有
+        var query = source.Content is { IsPartial: false } content ? $"{source.PossibleTopCategory}|{content.Size}|{string.Join('|', content.MainFiles.Select(file => $"{file.Path}:{file.Stamp}"))}|{options?.DescribeQuery()}" : null;
+        if (isKnownUnmatched && requestedAt is { } moment && query != null && _discovery.IsAskedSince(path, query, moment)) return new IdentificationOutcome.KnownUnmatched(source.FullPath, source.Id);
 
         if (IdentificationDiagnosticsContext.Current is { } diagnostics) diagnostics.PossibleTopCategory = source.PossibleTopCategory.ToString();
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
         var outcome = await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
+        if (outcome is IdentificationOutcome.NoMatch && query != null) _discovery.RecordAsked(path, query);
         return await SkipRenamedAsync(outcome with { HadResult = hadResult, Found = source });
 
         // 列里面的文件、问站点的时候改了名的，新的名字自己会来识别。还按原来的名字登记的话，同一个文件就有两条，之后再改名分不清该跟哪一条

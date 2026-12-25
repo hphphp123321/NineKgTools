@@ -177,6 +177,21 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
         Directory.Delete(path);
     }
 
+    /// <summary>不动内容，只改一下属性。通知不太准的系统上会再说一次新增，说的还是原来那一个。</summary>
+    private protected static void Touch(string path)
+    {
+        Log.Debug("测试：改属性 {Path}", path);
+        if (OperatingSystem.IsWindows()) File.SetAttributes(path, File.GetAttributes(path) ^ FileAttributes.Archive);
+        else File.SetUnixFileMode(path, File.GetUnixFileMode(path) ^ UnixFileMode.UserExecute);
+    }
+
+    /// <summary>接着往后写，还是原来那一个文件。</summary>
+    private protected static void WriteMore(string path, string content)
+    {
+        Log.Debug("测试：接着写 {Path}", path);
+        File.AppendAllText(path, content);
+    }
+
     /// <summary>改标签的软件另写一份再替换。</summary>
     private protected static void Retag(string path)
     {
