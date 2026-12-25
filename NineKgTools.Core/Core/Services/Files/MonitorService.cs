@@ -468,7 +468,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         {
             using var scope = scopes.CreateScope();
             return await scope.ServiceProvider.GetRequiredService<UnnoticedRenames>().FollowAsync(folder, path => elsewhere.Any(other => SourcePresence.IsInside(other, path)), ct,
-                hasDoubts: context?.Place.HasDoubts(context.Current) == true);
+                context?.Place.GetDoubts(context.Current));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

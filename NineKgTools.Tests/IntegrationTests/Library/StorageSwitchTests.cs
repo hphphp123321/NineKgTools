@@ -163,38 +163,43 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
 
     /// <summary>
     /// 挂载点里留着存储上大部分作品的拷贝，大小和时间都一样，只有一部同名的内容是别的。启动时存储还没有接上，也没有标识可以比较。
-    /// 别的都对得上，说明不了这一部：给它改名，存储上那一部的收藏、入口和候选都不能跟着走。接回来之后真的改名时照样跟过去。
+    /// 别的都对得上，不管有多少部，都说明不了这一部：给它改名，存储上那一部的收藏、入口和候选都不能跟着走。接回来之后真的改名时照样跟过去。
     /// </summary>
+    /// <param name="others">留着拷贝的有几部。</param>
     [Theory]
     [InlineData("imported")]
     [InlineData("pending")]
     [InlineData("old record")] // 升级之前入库的，只知道入库时有多大
-    public async Task FolderRenamedInAMountPointWithCopiesOfTheRest_DoesNotTakeTheRecord(string state)
+    [InlineData("old record", 8)]
+    [InlineData("old record", 9)]
+    [InlineData("old record", 10)]
+    public async Task FolderRenamedInAMountPointWithCopiesOfTheRest_DoesNotTakeTheRecord(string state, int others = 2)
     {
         Mount("none");
         var time = DateTime.UtcNow.AddDays(-3);
         void Put(string path, string content) => File.SetLastWriteTimeUtc(Write(path, content), time);
-        foreach (var name in new[] { "X", "Y" })
-        {
-            Put(At(name, "01.mp3"), "两边一模一样的 " + name);
-            await ImportAsync(At(name), "作品 " + name);
-        }
-        Put(At("A", "01.mp3"), "存储上的那一部，长一些");
+        var copied = Enumerable.Range(1, others).Select(i => (Name: $"X{i:00}", Content: "两边一模一样的 " + new string('一', i))).ToArray();
+        Put(At("A", "01.mp3"), "存储上的那一部，比别的都长一些，挂载点里的那一首短一些");
         if (state == "pending") await StageAsync(At("A"), "候选");
         else await ImportAsync(At("A"), "作品 A");
-        if (state != "pending") await ChooseAsync(3, At("A", "01.mp3"));
+        if (state != "pending") await ChooseAsync(1, At("A", "01.mp3"));
+        foreach (var (name, content) in copied)
+        {
+            Put(At(name, "01.mp3"), content);
+            await ImportAsync(At(name), "作品 " + name);
+        }
         await Use<MediaDbContext>().RunAsync(async db =>
         {
             if (state == "old record") await db.MediaSources.ForEachAsync(source => source.FileKey = source.EntryFileKey = null);
             foreach (var media in await db.Medias.ToListAsync()) media.Favorites = [new Favorite { Name = "收藏 " + media.Title }];
             return await db.SaveChangesAsync();
         });
-        Task<string[]> ReadAsync() => Use<MediaDbContext>().RunAsync(async db => (await db.MediaSources.AsNoTracking().Include(s => s.MediaBase!.Favorites).Where(s => s.Id <= 3).ToListAsync())
+        Task<string[]> ReadAsync() => Use<MediaDbContext>().RunAsync(async db => (await db.MediaSources.AsNoTracking().Include(s => s.MediaBase!.Favorites).Where(s => s.Id <= others + 1).ToListAsync())
             .Select(s => $"{s.Id} {s.FullPath} {s.EntryFilePath} {s.FileKey} {s.MediaBase?.Favorites.Single().Name}").ToArray());
         var (before, rows) = (await ReadAsync(), await RowsAsync());
 
         MoveFolder(Folder, Detached);
-        foreach (var name in new[] { "X", "Y" }) Put(At(name, "01.mp3"), "两边一模一样的 " + name);
+        foreach (var (name, content) in copied) Put(At(name, "01.mp3"), content);
         Write(At("A", "01.mp3"), "挂载点里的");
         await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
@@ -209,8 +214,8 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         Assert.Equal(before, await ReadAsync());
         Assert.Equal(rows, await RowsAsync());
         MoveFolder(At("A"), At("C"));
-        await UntilRowsAsync(state == "pending" ? "C = 候选" : "C = 作品 A", "X = 作品 X", "Y = 作品 Y");
-        if (state != "pending") Assert.Equal((At("C", "01.mp3"), null), await CheckEntryAsync(3));
+        await UntilRowsAsync([state == "pending" ? "C = 候选" : "C = 作品 A", .. copied.Select(copy => $"{copy.Name} = 作品 {copy.Name}")]);
+        if (state != "pending") Assert.Equal((At("C", "01.mp3"), null), await CheckEntryAsync(1));
         await Monitor.StopAsync(Folder);
     }
 
@@ -263,6 +268,7 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
     /// <param name="newer">升级之后又加了几部，现在怎么样了。</param>
     [Theory]
     [InlineData(12, "")]
+    [InlineData(12, "none, replaced")]
     [InlineData(12, "proven")]
     [InlineData(12, "deleted")]
     [InlineData(12, "many deleted")]
@@ -288,10 +294,10 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         for (var i = 1; i <= count; i++) await ForgetRecordAsync(deleted + i);
         for (var i = 1; i <= count; i++)
         {
-            if (count > 2 || newer == "proven") Write(At($"番剧 {i:00}", "01.mp3"), new string('改', 50)); // 第一集还换过
+            if (newer is "proven" or "deleted" or "none, replaced") Write(At($"番剧 {i:00}", "01.mp3"), new string('改', 50)); // 第一集还换过
             for (var n = 2; n <= 4; n++) Write(At($"番剧 {i:00}", $"0{n}.mp3"), new string('二', 100 + n));
         }
-        for (var i = 1; i <= (newer == "many deleted" ? 15 : newer.Length > 0 ? 3 : 0); i++)
+        for (var i = 1; i <= (newer == "many deleted" ? 15 : newer is "proven" or "deleted" ? 3 : 0); i++)
         {
             await ImportAsync(Write(At($"新番 {i}.mp3"), "新番"), $"新番 {i}");
             if (newer == "many deleted") await ForgetRecordAsync(count + i);
@@ -306,9 +312,11 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
             return null;
         };
         await Monitor.AlignAsync(Folder, again: true, default);
-        if (count > 1 && !newer.EndsWith("deleted")) Assert.Empty(looked); // 一直看着、都认得出来的，不用每次核对都再看一遍
-        await RenameAsync(("番剧 01", "番剧 01 改名"));
-        await UntilAsync(async () => (await RowsAsync()).Contains("番剧 01 改名 = 番剧 01"));
+        var isFollowed = newer != "none, replaced";
+        if (isFollowed && newer != "deleted") Assert.Empty(looked); // 一直看着、都认得出来的，不用每次核对都再看一遍。知道标识的不见了，会在里面找
+        MoveFolder(At("番剧 01"), At("番剧 01 改名"));
+        if (!isFollowed) await UntilAsync(() => QueuedNames().Contains("番剧 01 改名"));
+        await UntilAsync(async () => (await RowsAsync()).Contains((isFollowed ? "番剧 01 改名" : "番剧 01") + " = 番剧 01"));
         await Monitor.StopAsync(Folder);
     }
 

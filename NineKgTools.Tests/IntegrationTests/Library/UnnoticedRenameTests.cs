@@ -307,9 +307,73 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         else File.Delete(At("作品.mp3"));
         Write(At("作品.mp3"), "换上来的");
         var isProven = FileIdentity.IsProof(FileIdentity.Read(At("作品.mp3")));
-        var found = await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default, hasDoubts: true));
+        var found = await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default, isDoubtful: _ => true));
         if (isProven || !isStillThere) Assert.Equal(isStillThere ? [At("作品.mp3")] : [], found.Strangers); // FAT 和 exFAT 上改名之后编号会变，看不出原来的还在
         Assert.Equal(["作品.mp3 = 作品"], await RowsAsync());
+    }
+
+    /// <summary>
+    /// 升级之前登记的换过内容，要靠升级之后在同一块存储上登记过的来证明还是它。里面另外挂载着的一块盘接得好好的，说明不了外面这一层还是不是原来的存储。
+    /// 反过来，那块盘断开之后露出来的挂载点就在外面这一层上，外面的也说明不了它，要看和它放在一起的。
+    /// </summary>
+    /// <param name="old">旧作品放在哪里。</param>
+    /// <param name="added">升级之后登记的放在哪里。</param>
+    [Theory]
+    [InlineData("", "书架", true)]
+    [InlineData("", "外接盘", false)]
+    [InlineData("书架", "书架", true)]
+    [InlineData("外接盘", "", false)]
+    public async Task OldWorkThatChanged_IsOnlyProvenByWorksOnTheSameStorage(string old, string added, bool isProven)
+    {
+        var isAttached = true;
+        _storage.Alter = (path, found) => isAttached && found.Identity?.Split(':', 3) is [var system, _, var rest] && SourcePresence.IsInside(At("外接盘"), path)
+            ? found with { Identity = $"{system}:f00d:{rest}" } : found;
+        var work = Write(At(old, "旧作品.mp3"), "旧作品");
+        await ImportAsync(work, "旧作品");
+        await ForgetRecordAsync(1);
+        for (var i = 1; i <= 3; i++) await ImportAsync(Write(At(added, $"新作品 {i}.mp3"), $"新作品 {i}"), $"新作品 {i}");
+        if (old == "外接盘")
+        {
+            MoveFolder(At("外接盘"), Folder + "-disk");
+            isAttached = false;
+        }
+        Write(work, "换过内容，长度也不一样了");
+        var found = await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default, isDoubtful: _ => true));
+        Assert.Equal(isProven ? [] : [work], found.Strangers);
+    }
+
+    /// <summary>
+    /// 升级之前入库的没有记过是哪些文件。开始监视的时候不去把它们里面都列一遍，作品多、放在网络盘上时要好几分钟，这期间改名和扫描都要等。改了名的时候再看，还和入库时一样大的跟过去。
+    /// </summary>
+    /// <param name="isKnown">知道入库时一共多大。从 DLsite 入库的不知道，看还在的有多少，别的对不对得上，也只看一部分。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OldLibrary_IsNotListedWhenTheWatchStarts(bool isKnown)
+    {
+        for (var i = 1; i <= 60; i++)
+        {
+            await ImportAsync(Path.GetDirectoryName(Write(At($"作品 {i}", "01.mp3"), $"作品 {i} 里的歌"))!, $"作品 {i}");
+            await ForgetRecordAsync(i);
+        }
+        if (!isKnown) await Use<MediaDbContext>().RunAsync(async db =>
+        {
+            foreach (var media in await db.Medias.Where(m => m.Id % 2 == 0).ToListAsync()) (media.Size, media.Links) = (1, [new Uri("https://www.dlsite.com/maniax/work/=/product_id/RJ000000.html")]);
+            return await db.SaveChangesAsync();
+        });
+        if (IsMac) await Task.Delay(2000); // 刚建好的，开始监听之后也会补发通知，等它过去
+        var looks = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(SourceDiscovery.PathComparer);
+        _storage.Failing = path =>
+        {
+            if (path != Folder && SourcePresence.IsInside(Folder, path)) looks[path] = 0;
+            return null;
+        };
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        Assert.InRange(looks.Count, 0, isKnown ? 0 : 50);
+        foreach (var i in new[] { 1, 2 }) MoveFolder(At($"作品 {i}"), At($"改过的名字 {i}"));
+        await UntilAsync(async () => (await RowsAsync()).Count(row => row.StartsWith("改过的名字")) == 2);
+        await Monitor.StopAsync(Folder);
     }
 
     [Fact]

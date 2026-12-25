@@ -135,13 +135,22 @@ public class SourceService
             var wasThere = IsBefore(created, renamedAt == DateTime.MinValue && !FileIdentity.IsProof(key) ? look.NoticedAt : renamedAt) || FileIdentity.CanBeRenamed(SeenFile.ReadIdentity(seen?.FileKey), key);
             return new
             {
-                IsFolder = Directory.Exists(place), Key = key, RenamedAt = renamedAt, IsSame = seen == null ? look.IsCertain : IsRenamed(seen, key, place, look.IsCertain && look.Recognises?.Invoke(oldPath) != false, wasThere)
+                IsFolder = Directory.Exists(place), Key = key, RenamedAt = renamedAt, IsSame = seen == null ? look.IsCertain : IsRenamed(seen, key, place, look.IsCertain && (seen.FileKey == null || look.Recognises?.Invoke(oldPath) != false), wasThere)
             };
         }, ct, patient: true);
         if (!answered || state == PathState.Unknown) look.Unread.Add(look.Path);
         look.IsMissing = answered && state == PathState.Missing;
         if (moved == null) return null;
         var (isSame, newKey) = (moved.IsSame, moved.Key);
+        if (isSame && seen != null)
+        {
+            if (await IsStillImportedAsync(seen, place, look, ct) is not { } isImported)
+            {
+                look.Unread.Add(look.Path);
+                return null;
+            }
+            isSame = isImported;
+        }
         // 以前互换过名字、没能对过来的，用户照说明把名字改了回来。改了名的是另一部作品的文件，记录跟着走的话又错开了，留在原处正好对上
         if (isSame && seen != null && await _owners.FindOwnerPathAsync(seen.ToKnown(), place, ct) != null) isSame = false;
         var (inside, left) = moved.IsFolder ? await FindInsideAsync(oldPath, place, newKey, moved.RenamedAt, isSame, look, ct) : ([], []);
@@ -209,7 +218,7 @@ public class SourceService
     }
 
     /// <summary>核对磁盘之前读到的来源。之后写入时要再比较一次，中间可能又被移动、入库或者重新识别过。</summary>
-    private sealed record SeenSource(int Id, string FullPath, string? EntryFilePath, bool IsFolder, string? FileKey, bool IsImported, long Size)
+    private sealed record SeenSource(int Id, string FullPath, string? EntryFilePath, bool IsFolder, string? FileKey, bool IsImported, long Size, List<Uri>? Links)
     {
         public FileOwners.Known ToKnown() => new(Id, FullPath, EntryFilePath, IsFolder, FileKey, EntryFileKey: null, Title: null, Size);
 
@@ -219,7 +228,7 @@ public class SourceService
     }
 
     private static IQueryable<SeenSource> ReadSeen(IQueryable<MediaSource> sources) => sources.AsNoTracking()
-        .Select(s => new SeenSource(s.Id, s.FullPath, s.EntryFilePath, s.IsFolder, s.FileKey, s.MediaBase != null, (long?)s.MediaBase!.Size ?? 0));
+        .Select(s => new SeenSource(s.Id, s.FullPath, s.EntryFilePath, s.IsFolder, s.FileKey, s.MediaBase != null, (long?)s.MediaBase!.Size ?? 0, s.MediaBase!.Links));
 
     // 改名的时候已经是这样了，不是之后才放进去的。留三秒，有的文件系统只精确到两秒，通知也可能晚到。读不到时间的不算。
     private static bool IsBefore(DateTime? time, DateTime renamedAt) => time is { Year: > 1601 } at && at.AddSeconds(3) < renamedAt;
@@ -253,6 +262,28 @@ public class SourceService
         // 断开过、不确定是不是它，但是标识只变了一半（重新挂载之后常常这样），改名时已经在那里，或者在认得出来的那个文件夹里，内容也没有变的，还是它
         if ((wasThere || isInside && isCertain) && FileIdentity.IsUnclear(before, identity) && !FileIdentity.IsCopy(before, identity) && SeenFile.HasSameContent(source.FileKey, path)) return true;
         return isCertain && (wasThere || !source.IsImported && SeenFile.HasSameContent(source.FileKey, path));
+    }
+
+    /// <summary>
+    /// 升级之前入库的没有记过是哪个文件，通知说改了名，也不知道说的是不是它：存储断开时露出来的挂载点里可能有同名的，见 <see cref="WatchedFolder.Recognises"/>。
+    /// 还没有认出来的，看改了名的那一个是不是还和入库时一样大。开始监视时不逐个看，作品多、放在网络盘上时要列好几分钟。
+    /// </summary>
+    /// <param name="place">它现在的位置。</param>
+    /// <returns>记过是哪个文件的、已经认出来的不用看，为 true。存储没有答复时为空。</returns>
+    private async Task<bool?> IsStillImportedAsync(SeenSource source, string place, Renaming.Look look, CancellationToken ct)
+    {
+        if (source.FileKey != null || look.Recognises?.Invoke(source.FullPath) != false) return true;
+        if (UnnoticedRenames.ReadSize(source.Size, source.Links) is var size && size <= 0) return false;
+        try
+        {
+            var (answered, isIt) = await _storage.ListAsync(place, () => UnnoticedRenames.HasSize(place, source.IsFolder, size), ct);
+            return answered ? isIt : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Debug(ex, "没能核对改名之后的来源: {Path}", place);
+            return null;
+        }
     }
 
     /// <summary>文件夹第一层的这些名字里，有没有自己登记过，或者里面有登记过的。</summary>
@@ -303,7 +334,7 @@ public class SourceService
                 now = new FoundFile(state = PathState.Present, IsFolder: true, _storage.Identify(place));
             if (state == PathState.Unknown || source.FileKey != null && now.IsFolder != source.IsFolder) return null;
             var wasThere = isSameFolder && IsUntouched(Path.GetDirectoryName(place)!);
-            return IsRenamed(source, now.Identity, place, isSameFolder && look.Recognises?.Invoke(source.FullPath) != false, wasThere, isInside: true) ? now : null;
+            return IsRenamed(source, now.Identity, place, isSameFolder && (source.FileKey == null || look.Recognises?.Invoke(source.FullPath) != false), wasThere, isInside: true) ? now : null;
         }
 
         var found = new FoundFile?[sources.Length];
@@ -322,6 +353,7 @@ public class SourceService
                 }, token, patient: true);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对改名之后的来源: {Path}", place); }
+            if (found[i] != null && await IsStillImportedAsync(source, place, look, token) is var isImported && isImported != true) (found[i], state) = (null, isImported == null ? PathState.Unknown : state);
             if (found[i] != null) return;
             if (answered && state != PathState.Unknown)
             {

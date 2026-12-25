@@ -25,7 +25,8 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     private readonly HashSet<string> _renamed = new(SourceDiscovery.PathComparer); // 通知说改成了这个名字，看过没有已经跟着改好了
     private readonly HashSet<string> _replaced = new(SourceDiscovery.PathComparer); // 一直看着的这一段里，通知说没有了、或者又来了一次的名字，是看着换的
     private bool _isBack; // 以前监听过，不是第一次看到里面有什么
-    private HashSet<string>? _strangers; // 登记在这里、最近一次核对时却认不出来的来源。还没有核对过时为空
+    private readonly HashSet<string> _original = new(SourceDiscovery.PathComparer); // 第一次开始监听时就在里面、一直都在的，不是后来放进来的
+    private HashSet<string>? _strangers; // 登记在这里、最近一次核对时却认不出来的来源，见 UnnoticedRenames.Result。还没有核对过时为空
     private object? _checkedIn; // 那一次核对时，从什么时候起一直看着，见 Watch.Span
 
     public FileStabilityChecker StabilityChecker { get; } = new(storage);
@@ -177,12 +178,17 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
 
     /// <summary>
     /// 最近一次核对时，这里的就是登记的那一个，或者是之后才登记的。监视的位置上可能是另一个文件夹（存储断开时露出来的挂载点），里面同名的是别的东西：
-    /// 给它改名的通知是真的，说的却不是这条记录。
+    /// 给它改名的通知是真的，说的却不是这条记录。升级之前入库的没有记过是哪些文件，核对时多半还说不清，也当作不是。
     /// </summary>
     public bool Recognises(string source) { lock (_gate) return _strangers?.Contains(source) == false; }
 
-    /// <summary>还要看哪些认不出来。一直看着的这一段里已经核对过、都认得出来的不用再看，网络盘上的可能要把里面的都列一遍才知道。</summary>
-    public bool HasDoubts(Watch? watch) { lock (_gate) return _strangers is not { Count: 0 } || watch == null || watch.Span != _checkedIn; }
+    /// <summary>还要看哪些认不认得出来：上次认不出来的。一直看着的这一段里已经认出来了的不用再看，网络盘上的可能要把里面的都列一遍才知道。</summary>
+    /// <returns>都不用看时为空。</returns>
+    public Func<string, bool>? GetDoubts(Watch? watch)
+    {
+        lock (_gate)
+            return _strangers == null || watch == null || watch.Span != _checkedIn ? _ => true : _strangers.Count == 0 ? null : _strangers.ToHashSet(SourceDiscovery.PathComparer).Contains;
+    }
 
     /// <summary>
     /// 核对过登记过的来源了。一直看着的这一段里以前认得出来的，之后改过标签、换过内容也还是它：要是换成了别的文件夹，这一段就断了。
