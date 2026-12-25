@@ -39,13 +39,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 if (_shutdown || !_activeMonitors.TryAdd(folderPath, context)) return false;
             }
             await context.StartAsync(
-                async (path, watch) =>
-                {
-                    // 没有监听成的那一次收到的，不知道是哪个文件夹里的，不算数，监听成的那一次会补扫
-                    if (await watch.WhenBegun.WaitAsync(context.Token) is not { } place) return;
-                    // 开始监听之前刚建好的也会补发一条通知的话，开始时已经在那里的就不是刚放进来的
-                    await OnArrivedAsync(new(path, Since: null, MayBeOld: storage.HasLooseNotices), context, place);
-                },
+                // 开始监听之前刚建好的也会补发一条通知的话，开始时已经在那里的就不是刚放进来的
+                (path, place) => OnArrivedAsync(new(path, Since: null, MayBeOld: storage.HasLooseNotices), context, place),
                 path => OnFileDeletedAsync(path, context),
                 renaming => OnFileRenamedAsync(renaming, context),
                 () => AlignCoreAsync(context), isUnnoticed => ReconcileCoreAsync(context, recovered: true, isUnnoticed), names => AlignNamedAsync(context, names), isReady);
@@ -481,18 +476,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         // 回调线程被堵住期间系统的事件缓冲区会溢出，后面的改名就收不到了。
         var since = discovery.Now;
         await Task.Yield();
-        // 没有监听成的那一次收到的，不知道是哪个文件夹里的，不算数，监听成的那一次会把登记过的来源整个对一遍
-        WatchedFolder? place = null;
-        try { place = await renaming.Watch!.WhenBegun.WaitAsync(context.Token); }
-        finally
-        {
-            if (place == null)
-            {
-                renaming.Conclude(null); // 停止时也要有结论，后面和它有关的改名在等
-                context.Forget(renaming);
-            }
-        }
-        if (place == null) return;
+        var place = renaming.Watch!.Place!;
         renaming.IsStarted = true;
         if (await LookAsync(renaming, context, CancellationToken.None)) context.Forget(renaming);
         else if (!context.TryTrack(() => LookAgainAsync(renaming, context))) renaming.Conclude(null); // 正在停止，不等它恢复了

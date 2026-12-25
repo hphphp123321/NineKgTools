@@ -85,7 +85,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     /// <param name="identity">见 <see cref="FileIdentity"/>。</param>
     /// <param name="entries">第一层里现在有的。</param>
     /// <param name="isSame">刚才一直看着，知道还是那个文件夹，不用认。没有标识、里面又换了大半的，认不出来。</param>
-    private void Begin(Watch watch, string? identity, HashSet<string> entries, bool isSame)
+    /// <returns>在这之前收到的通知，按先后，现在可以处理了。</returns>
+    private Notice[] Begin(Watch watch, string? identity, HashSet<string> entries, bool isSame)
     {
         lock (_gate)
         {
@@ -97,20 +98,22 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             foreach (var (gone, arrived) in watch.Early) // 收到时还不知道是哪个文件夹
             {
                 place?.Note(gone, arrived);
-                if (gone != null) WatchedFolder.Follow(entries, gone, arrived);
+                if (gone == null) continue;
+                entries.Remove(gone); // 可能是先列出来的，也可能已经是改了之后的
+                if (arrived != null) entries.Add(arrived);
             }
             var before = place != null && !isUnsure ? place.Seen
                 : isUnsure && known.Any(folder => folder.Seen.Count > 0) ? known.SelectMany(folder => folder.Seen) // 不知道是哪一个时，以前在哪里看过的都不算新的
                 : isNew && known.All(folder => folder.Seen.Count == 0) ? [] : entries; // 以前没有看过里面有什么，分不出来
             place ??= known.Length == 0 ? _folders[0] : new WatchedFolder(FolderPath, storage);
-            place.Remember(identity, before.Where(entries.Contains).ToHashSet(SourceDiscovery.PathComparer));
-            foreach (var (_, arrived) in watch.Early) place.Note(gone: null, arrived);
+            place.Remember(identity, before.Where(entries.Contains).ToHashSet(SourceDiscovery.PathComparer), watch.Early.Where(notice => notice.Gone != null).Select(notice => notice.Arrived).OfType<string>());
             place.IsShared |= watch.IsShared || isSame && !storage.HasLooseNotices; // 通知不太准的系统上，多半只是本机的通知没有说全
             _folders.Remove(place);
             _folders.Insert(0, place);
             if (_folders.Count > MaxFolders) _folders.RemoveAt(MaxFolders);
             _watch = watch;
             watch.Begin(place);
+            return watch.Early.Select(notice => Tell(notice.Gone, notice.Arrived, watch, place)).ToArray();
         }
     }
 
@@ -144,8 +147,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     /// <summary>现在这个文件夹里还没有处理完的改名。换成别的文件夹之前收到的还在等它回来，和现在这里同名的没有关系，不在里面。</summary>
     public Renaming[] Renamings { get { lock (_gate) return _renamings.Where(r => IsHere(r, _folders[0])).ToArray(); } }
 
-    /// <summary>改的是这个文件夹里的。还不知道是哪个的也算。</summary>
-    private static bool IsHere(Renaming renaming, WatchedFolder? place) => place == null || renaming.Watch?.Place is not { } other || other == place;
+    /// <summary>改的是这个文件夹里的。</summary>
+    private static bool IsHere(Renaming renaming, WatchedFolder place) => renaming.Watch?.Place is not { } other || other == place;
 
     public void Forget(Renaming renaming) { lock (_gate) _renamings.Remove(renaming); }
 
@@ -157,7 +160,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     /// <param name="check">通知里提到过这些名字，安静下来之后再核对一次。只有通知不太准的系统上才有。</param>
     /// <param name="isReady">文件夹现在读得到。读不到时先登记，等它恢复后再监听和补扫。</param>
     /// <returns>已经在监听，或者现在还不能监听、转为等它恢复时完成。</returns>
-    public async Task StartAsync(Func<string, Watch, Task> created, Func<string, Task> deleted, Func<Renaming, Task> renamed,
+    public async Task StartAsync(Func<string, WatchedFolder, Task> created, Func<string, Task> deleted, Func<Renaming, Task> renamed,
         Func<Task> align, Func<bool, Task> reconcile, Func<IReadOnlySet<string>, Task> check, bool isReady)
     {
         // 每次订阅独占一个信号。旧监听器迟到的事件不能影响新监听器。
@@ -174,15 +177,30 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             {
                 watch.Note(gone, arrived);
                 if (watch.IsOver) return;
-                _hasContent = true;
                 // FSEvents 按路径投递。根目录被快速替换时，旧订阅可能先收到新卷的文件事件，
                 // 早于后台轮询。此时只能重新订阅并补扫，不能把原有来源当成新增或改名。
                 if (storage.HasLooseNotices && !watch.Check()) return;
-                var (earlier, renaming) = Notice(gone, arrived, watch);
+                Notice notice;
+                lock (_gate)
+                {
+                    if (watch.Place is not { } place)
+                    {
+                        watch.Early.Add((gone, arrived));
+                        return;
+                    }
+                    place.Note(gone, arrived);
+                    notice = Tell(gone, arrived, watch, place);
+                }
+                Handle(notice);
+            }
+            void Handle(Notice notice)
+            {
+                var (gone, arrived, place, earlier, renaming) = notice;
+                _hasContent = true;
                 _ = TrackAsync(async () =>
                 {
                     if (earlier.Length > 0) await Task.WhenAll(earlier).WaitAsync(renaming != null ? CancellationToken.None : Token); // 停止时，收到了通知的改名都要做完
-                    await (renaming != null ? renamed(renaming) : arrived != null ? created(arrived, watch) : deleted(gone!));
+                    await (renaming != null ? renamed(renaming) : arrived != null ? created(arrived, place) : deleted(gone!));
                 });
                 if (storage.HasLooseNotices) CheckWhenQuiet(gone, arrived, check);
             }
@@ -207,12 +225,11 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 var identity = storage.Identify(FolderPath);
                 // 存储可能恰好在这几步之间接上，列出来的和标识不是同一个文件夹的
                 if (!watch.Check()) throw new IOException("监控目录刚刚换成了另一个");
-                return new(watcher, watch, identity, entries);
+                return new(watcher, watch, identity, entries, Handle);
             }
             catch
             {
                 watcher.Dispose();
-                watch.Abandon();
                 throw;
             }
         }
@@ -221,26 +238,26 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         await Task.WhenAny(started.Task, TrackAsync(() => Task.Run(() => WatchAsync(Subscribe, align, reconcile, isReady, started))));
     }
 
-    /// <summary>把一条通知告诉还没有处理完的改名，在系统投递通知的线程上按先后调用。</summary>
-    /// <returns>
+    /// <param name="Gone">这个名字没有了。</param>
+    /// <param name="Arrived">这个名字出现了。两个都有就是改名。</param>
+    /// <param name="Place">说的是哪个文件夹里的。</param>
+    /// <param name="Earlier">
     /// 和同一个名字有关、还没有结论的改名，要等它们有了结论再处理这一条：几个文件夹接连换名字时，先后颠倒的话记录会跟到别的文件夹上。
-    /// 这一条自己是改名时，也返回它。
-    /// </returns>
-    private (Task[] Earlier, Renaming? Renaming) Notice(string? gone, string? arrived, Watch watch)
+    /// </param>
+    /// <param name="Renaming">这一条自己是改名时才有。</param>
+    private sealed record Notice(string? Gone, string? Arrived, WatchedFolder Place, Task[] Earlier, Renaming? Renaming);
+
+    /// <summary>把一条通知告诉同一个文件夹里还没有处理完的改名。在锁里按先后调用。</summary>
+    private Notice Tell(string? gone, string? arrived, Watch watch, WatchedFolder place)
     {
-        lock (_gate)
-        {
-            var related = _renamings.Where(r => IsHere(r, watch.Place)).ToArray();
-            var earlier = related.Where(r => r.IsOpen && (r.Concerns(gone) || r.Concerns(arrived))).Select(r => (Task)r.Conclusion).ToArray();
-            foreach (var other in related) other.Note(gone, arrived);
-            if (watch.Place is { } place) place.Note(gone, arrived);
-            else watch.Early.Add((gone, arrived));
-            if (gone == null || arrived == null) return (earlier, null);
-            var renaming = new Renaming(gone, arrived) { Watch = watch };
-            _renamings.Add(renaming);
-            if (watch.IsOver) renaming.Miss();
-            return (earlier, renaming);
-        }
+        var related = _renamings.Where(r => IsHere(r, place)).ToArray();
+        var earlier = related.Where(r => r.IsOpen && (r.Concerns(gone) || r.Concerns(arrived))).Select(r => (Task)r.Conclusion).ToArray();
+        foreach (var other in related) other.Note(gone, arrived);
+        if (gone == null || arrived == null) return new(gone, arrived, place, earlier, null);
+        var renaming = new Renaming(gone, arrived) { Watch = watch };
+        _renamings.Add(renaming);
+        if (watch.IsOver) renaming.Miss();
+        return new(gone, arrived, place, earlier, renaming);
     }
 
     /// <summary>攒在一起核对的几条通知。</summary>
@@ -305,15 +322,8 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
 
     /// <param name="Identity">是哪个文件夹。</param>
     /// <param name="Entries">第一层的内容。</param>
-    private sealed record Subscription(FileSystemWatcher Watcher, Watch Watch, string? Identity, HashSet<string> Entries)
-    {
-        /// <summary>没有人要了。</summary>
-        public void Abandon()
-        {
-            Watcher.Dispose();
-            Watch.Abandon();
-        }
-    }
+    /// <param name="Handle">处理一条通知。</param>
+    private sealed record Subscription(FileSystemWatcher Watcher, Watch Watch, string? Identity, HashSet<string> Entries, Action<Notice> Handle);
 
     /// <summary>
     /// 开始监听。它要访问文件夹，断开的网络盘可能一直不返回，所以有时限。超时或者停止监控之后才返回的监听器没有人要了，马上释放。
@@ -333,7 +343,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 lock (gate)
                 {
                     if (waiting) found = created;
-                    else created.Abandon();
+                    else created.Watcher.Dispose(); // 没有人要了
                 }
                 return true;
             }, ct, patient: true);
@@ -350,7 +360,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             lock (gate)
             {
                 waiting = false;
-                found?.Abandon();
+                found?.Watcher.Dispose();
             }
             throw;
         }
@@ -362,7 +372,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         }
         _problem = null;
         _hasContent |= found.Entries.Count > 0;
-        Begin(found.Watch, found.Identity, found.Entries, isSame: isUnnoticed && found.Watch.Root == _watch?.Root);
+        foreach (var notice in Begin(found.Watch, found.Identity, found.Entries, isSame: isUnnoticed && found.Watch.Root == _watch?.Root)) found.Handle(notice);
         return found.Watcher;
     }
 

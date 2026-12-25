@@ -203,7 +203,7 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
     {
         var place = new WatchedFolder(Folder, _storage);
         Assert.True(place.IsOld(At("架子"))); // 还没有监听过，分不清
-        place.Remember(null, new(SourceDiscovery.PathComparer) { At("架子"), At("空的"), At("专辑") });
+        place.Remember(null, new(SourceDiscovery.PathComparer) { At("架子"), At("空的"), At("专辑") }, []);
         place.Note(At("架子"), At("书架"));
         place.Note(At("临时"), At("空的")); // 改名盖掉了空文件夹，系统只通知改名
         var takes = place.Takes;
@@ -301,19 +301,32 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         await AssertQueuedAsync("合集");
     }
 
-    /// <summary>开始监听的那一下，刚列完里面有什么，一个架子就改了名，另一个删掉了。收到通知时还不知道是哪个文件夹，知道之后要补上。</summary>
-    [Fact]
-    public async Task ShelfThatChangesWhileSubscribing_IsKeptTrackOf()
+    /// <summary>
+    /// 开始监听的那一下，刚列完里面有什么，或者正要列的时候，一个架子就改了名，另一个删掉了。收到通知时还不知道是哪个文件夹，知道之后要补上。列出来的已经是新名字的，也还是那个架子。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShelfThatChangesWhileSubscribing_IsKeptTrackOf(bool isListedAfterwards)
     {
         foreach (var shelf in new[] { "按年份整理", "合集" }) Write(At(shelf, "2024", "某张专辑", "01.mp3"), "架子上的");
         var isChanged = false;
-        _storage.Alter = (path, found) =>
+        void Change()
         {
-            if (path != Folder || isChanged) return found;
+            if (isChanged) return;
             isChanged = true;
             MoveFolder(At("按年份整理"), At("按年份"));
             DeleteFolder(At("合集"));
             Thread.Sleep(IsMac ? 2500 : 500); // 等系统的通知，不能超过等存储答复的时限
+        }
+        _storage.AlterEntries = (folder, entries) =>
+        {
+            if (isListedAfterwards && folder == Folder) Change();
+            return isListedAfterwards ? Directory.EnumerateFileSystemEntries(folder) : entries;
+        };
+        _storage.Alter = (path, found) =>
+        {
+            if (!isListedAfterwards && path == Folder) Change();
             return found;
         };
         await StartAsync();

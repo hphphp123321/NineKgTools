@@ -293,6 +293,72 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>
+    /// 存储上刚改了名，还没有核对完就断开了，要等它回来。正在开始监听露出来的挂载点时，那里同名的又改了一次名，存储接着就接上了，这一次没有监听成。
+    /// 它收到的通知说的是挂载点里的，不能改写存储上正在等的那一次。不然恢复之后去找的是存储上没有的名字，收藏就一直留在原处。
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("none")]
+    public async Task NoticesFromAWatchThatNeverBegan_DoNotChangeTheRenamesThatAreWaiting(string kind)
+    {
+        Mount(kind);
+        foreach (var name in new[] { "01.mp3", "02.mp3", "03.mp3" }) Write(At("A", name), "存储上的 " + name);
+        foreach (var name in new[] { "别的 1.mp3", "别的 2.mp3", "别的 3.mp3" }) Write(At(name), name); // 靠它们认得出接回来的是原来的存储
+        await ImportAsync(At("A"), "专辑");
+        await ImportAsync(At("A", "02.mp3"), "单曲");
+        await StageAsync(At("A", "03.mp3"), "候选");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        var looking = _storage.PauseAt(At("B"));
+        MoveFolder(At("A"), At("B"));
+        await looking.Reached;
+        MoveFolder(Folder, Detached);
+        foreach (var name in new[] { "01.mp3", "02.mp3", "03.mp3" }) Write(At("B", name), "挂载点里的 " + name);
+        var (mounted, waiting) = (_storage.Alter!, default(string[]));
+        _storage.Alter = (path, found) =>
+        {
+            if (path != Folder || waiting != null) return mounted(path, found);
+            waiting = [];
+            MoveFolder(At("B"), At("C"));
+            Thread.Sleep(IsMac ? 2500 : 500); // 等系统的通知
+            Attach();
+            waiting = [.. Monitor.FindBeingRenamed()];
+            return mounted(path, found);
+        };
+        looking.Continue();
+        await UntilAsync(() => waiting is { Length: > 0 });
+        Assert.Equal([At("B")], waiting);
+        await UntilRowsAsync("B = 专辑", "B/02.mp3 = 单曲", "B/03.mp3 = 候选");
+        await Task.Delay(Settled);
+        Assert.Equal(new[] { "B = 专辑", "B/02.mp3 = 单曲", "B/03.mp3 = 候选" }.Order(), await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>开始监听的那一下，刚列完里面有什么，作品就改了名，又放进来了新的。存储好好的，这次监听成了，这时收到的通知都要处理，记录跟过去，新的也识别。</summary>
+    [Fact]
+    public async Task ChangesWhileSubscribing_AreHandledOnceTheWatchHasBegun()
+    {
+        Mount("none"); // 没有标识，补扫时认不出改了名的，只能靠通知
+        await ImportAsync(Path.GetDirectoryName(Write(At("A", "01.mp3"), "专辑"))!, "专辑");
+        Write(At("别的.mp3"), "别的");
+        var (mounted, isChanged) = (_storage.Alter!, false);
+        _storage.Alter = (path, found) =>
+        {
+            if (path != Folder || isChanged) return mounted(path, found);
+            isChanged = true;
+            MoveFolder(At("A"), At("B"));
+            Write(At("新来的.mp3"), "新的");
+            Thread.Sleep(IsMac ? 2500 : 500); // 等系统的通知
+            return mounted(path, found);
+        };
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        Assert.True(isChanged);
+        await UntilRowsAsync("B = 专辑");
+        await UntilAsync(() => QueuedNames().Contains("新来的.mp3"));
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>开始监听的那一下，刚列完挂载点里面的，存储就接上了。列出来的和标识不是同一个文件夹的，要重新来过。</summary>
     [Fact]
     public async Task StorageAttachedWhileSubscribing_DoesNotMakeTheShelvesLookNew()

@@ -1,8 +1,6 @@
 using System.Diagnostics;
 using NineKgTools.Core.Models.Identification;
-using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
-using NineKgTools.Core.Services.Source;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
@@ -21,6 +19,35 @@ public sealed class LooseNoticeTests : RenameFixture
         if (IsMac) await Task.Delay(2000); // 刚建好的，开始监听之后也会补发通知，等它过去
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
+    }
+
+    /// <summary>
+    /// 断开的时候把旧版改名留着，刚恢复监听的那一下又放进来分成两碟的新版，还是原来的名字。只收到了新增的通知，不是有架子改成了这个名字，新版要识别。
+    /// </summary>
+    [Fact]
+    public async Task NewVersionPutInWhileSubscribingAgain_IsIdentified()
+    {
+        await ImportAsync(Path.GetDirectoryName(Write(At("专辑", "01.mp3"), "旧版"))!, "专辑");
+        Write(At("说明.txt"), "x");
+        await StartAsync();
+        _storage.Hang(Folder);
+        await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        MoveFolder(At("专辑"), At("专辑 旧版"));
+        var isPutIn = false;
+        _storage.AlterEntries = (_, entries) =>
+        {
+            if (!isPutIn) // 已经开始监听，还没有列出来
+            {
+                isPutIn = true;
+                Write(At("专辑", "Disc 1", "01.mp3"), "新版");
+                Thread.Sleep(IsMac ? 2500 : 500);
+            }
+            return entries;
+        };
+        _storage.Recover();
+        await UntilRowsAsync("专辑 旧版 = 专辑");
+        await UntilAsync(() => QueuedNames().Contains("专辑"));
+        await Monitor.StopAsync(Folder);
     }
 
     /// <summary>安静下来之后专辑、里面单独登记的歌和候选都要各归各的，不用等下次扫描。再核对一次也不变，都打得开。</summary>

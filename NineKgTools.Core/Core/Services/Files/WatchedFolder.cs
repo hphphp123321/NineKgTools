@@ -1,7 +1,7 @@
 namespace NineKgTools.Core.Services.Files;
 
 /// <summary>放进来的一个文件或文件夹，等它写完之后识别。</summary>
-/// <param name="Since">扫描和核对改名找到的，从开始看磁盘之前算起，见 <see cref="FilesService.IdentifyDiscoveredAsync"/>。刚放进来的为空。</param>
+/// <param name="Since">扫描和核对改名找到的，从开始看磁盘之前算起，见 <see cref="FilesService.IdentifyDiscoveredAsync"/>。收到通知的为空，等写完的时候用户移除的是原来那一个。</param>
 /// <param name="MayBeOld">可能早就在那里，见 <see cref="WatchedFolder.IsOld"/>。</param>
 /// <param name="Takes">补扫找到的，开始看之前的 <see cref="WatchedFolder.Takes"/>。</param>
 internal sealed record Arrival(string Path, long? Since, bool MayBeOld, long? Takes = null);
@@ -19,7 +19,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     private readonly Dictionary<string, long> _taken = new(SourceDiscovery.PathComparer); // 看过的里面当作作品收下了的，是第几个收下的
     private long _takes; // 收下过几个
     private readonly HashSet<string> _submitting = new(SourceDiscovery.PathComparer); // 写完了，正在提交的
-    private readonly HashSet<string> _noticed = new(SourceDiscovery.PathComparer); // 通知说出现了的名字，看过没有已经按通知改好了
+    private readonly HashSet<string> _renamed = new(SourceDiscovery.PathComparer); // 通知说改成了这个名字，看过没有已经跟着改好了
     private bool _isBack; // 以前监听过，不是第一次看到里面有什么
     private HashSet<string>? _strangers; // 登记在这里、最近一次核对时却认不出来的来源。还没有核对过时为空
 
@@ -35,13 +35,15 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     public IReadOnlyCollection<string> Seen { get { lock (_gate) return _seen?.ToArray() ?? []; } }
 
     /// <summary>开始监听时里面有哪些是看过的。</summary>
-    public void Remember(string? identity, HashSet<string> seen)
+    /// <param name="renamed">开始监听的那一下，通知说改成了这些名字。</param>
+    public void Remember(string? identity, HashSet<string> seen, IEnumerable<string> renamed)
     {
         lock (_gate)
         {
             (Identity, _seen, _isBack) = (identity, seen, _seen != null);
             foreach (var gone in _taken.Keys.Except(seen, SourceDiscovery.PathComparer).ToArray()) _taken.Remove(gone);
-            _noticed.IntersectWith(seen);
+            _renamed.IntersectWith(seen);
+            _renamed.UnionWith(renamed);
         }
     }
 
@@ -92,19 +94,26 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     {
         lock (_gate)
         {
-            if (_seen != null && gone != null) Follow(_seen, gone, _taken.Remove(gone) ? null : arrived);
-            if (arrived != null) _noticed.Add(arrived);
+            if (gone == null) return;
+            var wasTaken = _taken.Remove(gone);
+            _renamed.Remove(gone);
+            if (arrived != null)
+            {
+                _taken.Remove(arrived); // 原来叫这个名字的被盖掉了
+                _renamed.Add(arrived);
+            }
+            if (_seen != null) Follow(_seen, gone, wasTaken ? null : arrived);
         }
     }
 
     /// <summary>
     /// 核对时发现记录从这里跟到了别处，这里现在有的是后来放进来的，例如把旧版改名留着、放进来的新版，不是早就在那里的那一个。
-    /// 收到过通知的不用管，看过的那些已经按通知改好了，现在也可能是刚改成这个名字的架子。
+    /// 通知说改成了这个名字的不用管，看过没有已经跟着改好了，现在的可能是刚改成这个名字的架子。
     /// </summary>
     public void Vacate(string entry)
     {
         lock (_gate)
-            if (_seen != null && !_noticed.Contains(entry)) Follow(_seen, entry, renamed: null);
+            if (_seen != null && !_renamed.Contains(entry)) Follow(_seen, entry, renamed: null);
     }
 
     /// <summary>别的电脑也会改这里，系统不会通知。网络盘上是这样，本机的磁盘上发现过一次没有通知的变化也算。</summary>

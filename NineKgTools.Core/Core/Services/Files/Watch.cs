@@ -9,7 +9,7 @@ namespace NineKgTools.Core.Services.Files;
 /// <param name="fault">断开时有结果。</param>
 internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSource<Exception> fault, StorageProbe storage)
 {
-    private readonly TaskCompletionSource<WatchedFolder?> _begun = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile WatchedFolder? _place;
     private readonly Lock _gate = new();
     private readonly List<(string? Gone, string? Arrived)> _early = []; // 列完第一层之前收到的通知
     private HashSet<string>? _known; // 第一层应该有哪些：开始监听时列出来的，再按收到的通知增减。还没有列完时为空
@@ -27,18 +27,14 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     public bool IsOver => fault.Task.IsCompleted;
 
     /// <summary>监听着的是哪个文件夹。订阅之后就会收到通知，列完里面有什么才知道，在这之前为空。</summary>
-    public WatchedFolder? Place => _begun.Task.IsCompleted ? _begun.Task.Result : null;
+    public WatchedFolder? Place => _place;
 
-    /// <summary>知道是哪个文件夹之前，已经收到过的通知。</summary>
+    /// <summary>
+    /// 知道是哪个文件夹之前收到的通知，按先后攒着，知道了再处理。没有监听成的，不知道说的是哪个文件夹里的，不算数，监听成的那一次会补扫。
+    /// </summary>
     public List<(string? Gone, string? Arrived)> Early { get; } = [];
 
-    /// <summary>等到知道是哪个文件夹。没能开始的为空。</summary>
-    public Task<WatchedFolder?> WhenBegun => _begun.Task;
-
-    public void Begin(WatchedFolder place) => _begun.TrySetResult(place);
-
-    /// <summary>没能开始，或者没有人要了。</summary>
-    public void Abandon() => _begun.TrySetResult(null);
+    public void Begin(WatchedFolder place) => _place = place;
 
     /// <summary>已经订阅了，也列出了第一层有什么，从现在起的变化都应该有通知。</summary>
     /// <param name="modified">列之前看到的修改时间。这是第一遍，过一会儿再核对一遍才算数。</param>
