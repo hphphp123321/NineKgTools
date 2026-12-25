@@ -302,15 +302,24 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         var failed = await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(album)));
         Assert.True(await Monitor.StartAsync(Nas, "watch", new IdentificationOptions(), isNew: how == "scan"));
         await Monitor.AlignAsync(Nas, again: false, default); // 开始监视时的核对已经做完
-        var pause = _storage.PauseAt(how == "scan" ? album : Nas);
+        var (listing, go) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new ManualResetEventSlim());
+        _storage.AlterEntries = (_, entries) =>
+        {
+            if (how == "reconcile" && Environment.StackTrace.Contains("ReconcileCoreAsync") && listing.TrySetResult()) go.Wait(TimeSpan.FromSeconds(30)); // 每隔几秒看一次的也会列
+            return entries;
+        };
+        var pause = how == "scan" ? _storage.PauseAt(album) : null;
         var scan = how == "scan" ? Tasks.ExecuteParentTaskAsync(await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas, new IdentificationOptions(), startMonitoring: false)), null) : Monitor.ReconcileAsync(Nas);
-        await pause.Reached;
+        await (pause?.Reached ?? listing.Task.WaitAsync(TimeSpan.FromSeconds(30)));
         await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(failed.Id));
-        pause.Continue();
+        pause?.Continue();
+        go.Set();
         await scan;
         await UntilAsync(() => QueuedNames().Contains("识别: 别的作品.mp3"));
         await Task.Delay(Settled); // 等写入完成
         Assert.Equal(["识别: 别的作品.mp3"], QueuedNames());
+        foreach (var task in Queued<SingleSourceIdentificationTask>().ToArray()) await Tasks.ExecuteTaskAsync(task.TaskId, null);
+        Assert.Equal([Path.Combine(Nas, "别的作品.mp3")], await Use<MediaDbContext>().RunAsync(db => db.MediaSources.Select(s => s.FullPath).ToArrayAsync()));
         await Monitor.StopAsync(Nas);
     }
 
@@ -653,9 +662,10 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         Assert.Equal(same, FolderMonitor.IsSameFolder(before, seen.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(), now, entries.Split(' ').ToHashSet()));
 
     [Theory]
-    [InlineData(true)] // 刚加进监视列表，还没有重新启动过。整个文件夹换到了新硬盘上
-    [InlineData(false)] // 不提供标识的网络盘，断开期间放进来的比原来的多
-    public async Task AlbumsAddedWhileTheFolderWasAway_AreTakenWithoutTheSameIdentity(bool newDisk)
+    [InlineData(true, false)] // 刚加进监视列表，还没有重新启动过。整个文件夹换到了新硬盘上
+    [InlineData(false, false)] // 不提供标识的网络盘，断开期间放进来的比原来的多
+    [InlineData(false, true)] // 启动时存储没有答复，恢复之后才扫描，只扫描一次
+    public async Task AlbumsAddedWhileTheFolderWasAway_AreTakenWithoutTheSameIdentity(bool newDisk, bool isSilentAtFirst)
     {
         // 媒体文件都在下一层的专辑，认不出是新放进来的就不会识别，重新扫描、重新启动也补不回来
         if (newDisk)
@@ -667,7 +677,10 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         else
         {
             _storage.Alter = (_, found) => found with { Identity = null };
+            if (isSilentAtFirst) _storage.Hang(Nas);
             await StartUpAsync();
+            Assert.False(isSilentAtFirst && Queued<BatchSourceIdentificationTask>().Length > 0);
+            _storage.Recover();
         }
         await ScanAsync();
         if (newDisk) await UntilAsync(() => QueuedNames().Contains("识别: 原来的两碟专辑"));

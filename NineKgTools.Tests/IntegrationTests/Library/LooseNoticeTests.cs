@@ -1,6 +1,13 @@
 using System.Diagnostics;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Source;
+using NineKgTools.Core.Services.Tasks;
+using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
@@ -19,6 +26,62 @@ public sealed class LooseNoticeTests : RenameFixture
         if (IsMac) await Task.Delay(2000); // 刚建好的，开始监听之后也会补发通知，等它过去
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
+    }
+
+    /// <summary>
+    /// 开始监听的时候，系统会把刚建好的再通知一遍。它早就在那里，用户移除了它的记录，不管是在通知之前，还是在等写完的那几秒里，都不能又当成新放进来的加回来。
+    /// 这里从监视文件夹外面移进来一份一样的盖住它，也只会收到新增的通知。
+    /// </summary>
+    /// <param name="isScanned">开始监听之后扫描过一遍，里面的都收下了。平时启动就是这样。</param>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task RemovedSourceThatIsNoticedAgain_IsNotAddedBack(bool isRemovedFirst, bool isScanned)
+    {
+        if (OperatingSystem.IsWindows()) return; // 盖住之前会先通知原来的不在了
+        var path = Write(At("移除的作品.mp3"), "没有识别成");
+        var source = await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(path)));
+        await StartAsync();
+        if (isScanned)
+        {
+            var (tasks, runner) = (Root.GetRequiredService<TaskMetadataStore>(), Root.GetRequiredService<UnifiedTaskService>());
+            await runner.ExecuteParentTaskAsync(await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Folder, new IdentificationOptions(), startMonitoring: false)), null);
+            foreach (var id in tasks.GetActiveTaskIds().Where(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask).ToArray()) await runner.ExecuteTaskAsync(id, null);
+        }
+        if (isRemovedFirst) await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(source.Id));
+        File.Move(Write(Outside + ".mp3", "没有识别成"), path, overwrite: true);
+        await Task.Delay(IsMac ? 1500 : 500); // 通知到了，正在等写完
+        if (!isRemovedFirst) await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(source.Id));
+        await Task.Delay(Settled * 2);
+        Assert.DoesNotContain("移除的作品.mp3", QueuedNames());
+        File.Delete(path); // 真的删掉、又放进来一个新的，要识别
+        await Task.Delay(IsMac ? 1500 : 500);
+        Write(path, "新的一版");
+        await UntilAsync(() => QueuedNames().Contains("移除的作品.mp3"));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>开始监听的时候已经入库了，还在接着写。写完之后又通知了一遍，不用再识别，只把记下的换成写完之后的。标识变了的是盖上来的另一个，不动它的记录。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ImportedWorkThatIsNoticedAgain_IsNotIdentifiedAgain(bool isSame)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var path = Write(At("入库的作品.mp3"), "写了一半");
+        await ImportAsync(path, "作品");
+        await StartAsync();
+        var identity = FileIdentity.Read(path);
+        if (isSame) _storage.Alter = (place, found) => place == path ? found with { Identity = identity } : found;
+        File.Move(Write(Outside + ".mp3", "写了一半，又接着写完了"), path, overwrite: true);
+        Task<string?> ReadAsync() => Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(s => s.FullPath == path).Select(s => s.FileKey).SingleAsync());
+        if (isSame) await UntilAsync(async () => SeenFile.HasSameContent(await ReadAsync(), path));
+        else await Task.Delay(Settled * 2);
+        Assert.Equal(isSame, SeenFile.HasSameContent(await ReadAsync(), path));
+        Assert.DoesNotContain("入库的作品.mp3", QueuedNames());
+        await Monitor.StopAsync(Folder);
     }
 
     /// <summary>

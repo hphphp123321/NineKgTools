@@ -42,6 +42,18 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>用户移除过的，又拿另一个盖住了它，是新放进来的，要识别。macOS 上分不清是不是又通知了一遍，等下次扫描。</summary>
+    [Fact]
+    public async Task FilePutOverOneThatWasRemoved_IsIdentified()
+    {
+        if (IsMac) return;
+        var source = await RegisterAsync(Write(At("作品.mp3"), "旧的"));
+        await StartAsync();
+        await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(source.Id));
+        File.Move(Write(Folder + "-外面的.mp3", "新的一版"), At("作品.mp3"), overwrite: true);
+        await AssertQueuedAsync("作品.mp3");
+    }
+
     /// <summary>没匹配上的来源改成了好认的名字，还没有来得及按新名字识别，监视就重新开始了。补扫只看登记过没有，不能指望它。</summary>
     [Theory]
     [InlineData(false)]

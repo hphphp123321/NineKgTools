@@ -208,8 +208,21 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                     await check.WaitAsync(context.Token);
                     if (!await context.IsAtAsync(place, context.Token) && context.TryLeave(place, arrival)) return; // 等的时候又断开了
                 }
+                // 看过了、又通知了一遍的：开始监听时补发的，或者又接着写了。和补扫一样，登记过的、已经在排队的不再识别，移除过的等下次扫描
+                if (arrival.Since == null && storage.HasLooseNotices && place.IsSeen(filePath))
+                {
+                    var sources = scope.ServiceProvider.GetRequiredService<SourceService>();
+                    if ((await sources.FindSettledAsync([filePath], context.Token)).GetValueOrDefault(filePath))
+                    {
+                        await sources.RefreshSeenAsync(filePath, [], context.Token);
+                        return;
+                    }
+                    if (discovery.IsDismissedSince(filePath, 0) || FindQueued(scope.ServiceProvider).Contains(filePath)) return;
+                }
                 if (arrival.Takes is { } takes && place.IsTakenAfter(filePath, takes)) return; // 补扫看过之后，收到通知的那一边已经提交了
                 taken = await place.StabilityChecker.SeeAsync(filePath, IsIgnored, context.Token);
+                // macOS 上过了一会儿，或者只是改了别的属性，系统也会再说一次新增。收下之后没有变过的不用再来
+                if (arrival.Since == null && taken != null && place.IsUnchanged(filePath, taken)) return;
                 Log.Information("文件夹监控检测到新媒体源: {FilePath}", filePath);
 
                 // 提交识别任务

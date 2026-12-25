@@ -409,6 +409,7 @@ public sealed class PausedWriterTests() : RenameFixture(patience: IsMac ? 5 : 1,
     /// <summary>
     /// macOS 上文件接着写的时候，系统会再说一次新增。标识没有变，就是收下的那一个又写了些，记下的大小和内容要换成写完之后的。
     /// 标识变了的是盖上来的另一个，不能替用户认下来。这里从监视文件夹外面移进来盖住它，也只会收到新增的通知。
+    /// 核对过之后，迟到的通知又说一次，没有再变过的不用又来一遍。
     /// </summary>
     [Theory]
     [InlineData("unidentified", true)]
@@ -433,6 +434,14 @@ public sealed class PausedWriterTests() : RenameFixture(patience: IsMac ? 5 : 1,
         Assert.Equal(isSame, SeenFile.HasSameContent(source.FileKey, path));
         Assert.Equal(isSame, before != source.FileKey);
         if (state == "imported") Assert.Equal(isSame, source.MediaBase!.Size == new FileInfo(path).Length);
+        if (isSame)
+        {
+            var (copy, time) = (Write(Folder + "-一样的", File.ReadAllText(path)), File.GetLastWriteTimeUtc(path));
+            File.SetLastWriteTimeUtc(copy, time);
+            File.Move(copy, path, overwrite: true);
+            await Task.Delay(Settled * 2);
+            Assert.Equal(queued, QueuedAt(path));
+        }
         await Monitor.StopAsync(Folder);
     }
 

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
@@ -723,10 +724,16 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await Monitor.StopAsync(Folder);
     }
 
-    [Fact]
-    public async Task RenamingBackHalfway_LeavesTheRecordThatIsAlreadyRight()
+    /// <summary>
+    /// 前两步改得很快，处理第一条通知时 E 已经是它自己的了，F 的还放在临时的名字上。记录跟着第一条通知走的话，又指到了 F 的内容上。
+    /// 中途 E 的记录在 E，打得开。F 的留在原处，那里没有东西，说明原因；跟到了临时的名字上的也对，那里正是它自己的，也打得开。改完之后两条都回到自己的名字上。
+    /// </summary>
+    /// <param name="isMerged">macOS 会把改过名的两个再配成一次改名，晚一点又报一遍，说的是 F 改成了临时的名字。这里直接交给它去处理。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RenamingBackHalfway_LeavesTheRecordThatIsAlreadyRight(bool isMerged)
     {
-        // 前两步改得很快，处理第一条通知时 E 已经是它自己的了，F 的还放在临时的名字上。记录跟着第一条通知走的话，又指到了 F 的内容上
         ForgetIdentities("none");
         foreach (var name in new[] { "E", "F" })
         {
@@ -734,6 +741,7 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
             Directory.SetLastWriteTimeUtc(At(name), DateTime.UtcNow.AddHours(-1));
             await ImportAsync(At(name), $"专辑 {name}");
         }
+        for (var id = 1; id <= 2; id++) await ChooseAsync(id, At(id == 1 ? "E" : "F", "01.mp3"));
         Swap(At("E"), At("F"));
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
@@ -743,19 +751,39 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
             if (path == At("临时") && looking.TrySetResult()) go.Wait(TimeSpan.FromSeconds(10));
             return null;
         };
+        // 出了问题时要看得出系统是怎么通知的，每一步记录在哪里、打开的是什么
+        var steps = new ConcurrentQueue<string>();
+        using var watcher = new FileSystemWatcher(Folder) { NotifyFilter = NotifyFilters.DirectoryName };
+        watcher.Created += (_, e) => steps.Enqueue($"新增 {e.Name}");
+        watcher.Deleted += (_, e) => steps.Enqueue($"删除 {e.Name}");
+        watcher.Renamed += (_, e) => steps.Enqueue($"{e.OldName} 改成 {e.Name}");
+        watcher.EnableRaisingEvents = true;
+        async Task<(string, string?, string?)[]> SettleAsync()
+        {
+            await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+            await Task.Delay(IsMac ? 7000 : 2000);
+            var paths = await Use<MediaDbContext>().RunAsync(db => db.MediaSources.OrderBy(s => s.Id).Select(s => s.FullPath).ToArrayAsync());
+            var opened = new[] { await CheckEntryAsync(1), await CheckEntryAsync(2) };
+            var state = paths.Zip(opened, (path, entry) => (path, entry.Path, entry.Problem)).ToArray();
+            steps.Enqueue(string.Join("；", state));
+            return state;
+        }
+
         await RenameAsync(("E", "临时"));
         await looking.Task.WaitAsync(TimeSpan.FromSeconds(20));
         await RenameAsync(("F", "E"));
         go.Set();
-        await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
-        await Task.Delay(IsMac ? 7000 : 2000);
-        string[] rows = ["E = 专辑 E", "F = 专辑 F"];
-        Assert.Equal(rows, await RowsAsync());
+        if (isMerged) await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+        if (isMerged) await Use<SourceService>().RunAsync(s => s.MoveAsync(At("F"), At("临时"), default));
+        var halfway = await SettleAsync();
         await RenameAsync(("临时", "F"));
-        await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
-        await Task.Delay(IsMac ? 7000 : 2000);
-        Assert.Equal(rows, await RowsAsync());
-        Assert.Equal((null, null), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
+        var last = await SettleAsync();
+        var log = string.Join(Environment.NewLine, steps);
+        Assert.True(last.SequenceEqual([(At("E"), At("E", "01.mp3"), null), (At("F"), At("F", "01.mp3"), null)]), log);
+        Assert.True(halfway[0] == (At("E"), At("E", "01.mp3"), null), log);
+        if (isMerged || IsMac && halfway[1].Item1 == At("临时")) Assert.True(halfway[1] == (At("临时"), At("临时", "01.mp3"), null), log);
+        else Assert.True(halfway[1] is (var path, null, not null) && path == At("F"), log);
+        Assert.Equal(["E = 专辑 E", "F = 专辑 F"], await RowsAsync());
         await Monitor.StopAsync(Folder);
     }
 

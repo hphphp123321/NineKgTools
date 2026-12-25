@@ -55,6 +55,9 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     /// </summary>
     public bool IsOld(string entry) { lock (_gate) return _seen == null || _seen.Contains(entry) && !_taken.ContainsKey(entry); }
 
+    /// <summary>第一层里的这个看过了，之后没有收到过它不在了的通知。</summary>
+    public bool IsSeen(string entry) { lock (_gate) return _seen?.Contains(entry) == true; }
+
     /// <summary>上次监听时就在那里，之后也没有收到过它不在了的通知。</summary>
     public bool HasSeen(string entry) { lock (_gate) return _isBack && _seen!.Contains(entry); }
 
@@ -80,6 +83,12 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     {
         lock (_gate)
             if (_taken.TryGetValue(entry, out var last) && ReferenceEquals(last.As, taken)) _taken[entry] = (last.Number, taken with { Files = [] });
+    }
+
+    /// <summary>收下过了，之后一点也没有变。</summary>
+    public bool IsUnchanged(string entry, FileStabilityChecker.Taken now)
+    {
+        lock (_gate) return _taken.GetValueOrDefault(entry).As is { } then && (then.Contents, then.Identity) == (now.Contents, now.Identity);
     }
 
     /// <summary>看过了。只记第一层的。</summary>
