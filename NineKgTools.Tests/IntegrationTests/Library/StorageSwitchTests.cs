@@ -217,10 +217,12 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
     /// 0.3.0 之前从 DLsite 入库的，没有记过是哪些文件，大小也是作品页上写的容量，和磁盘上的对不上。这说明不了什么，在原来的存储上改名照样跟过去。
     /// 登记的位置上大多都没有东西的，才是没有接上存储的挂载点，给那里同名的改名不算数。
     /// </summary>
+    /// <param name="isAnotherDeleted">升级之后又加了一部，已经从磁盘上删掉了，说明不了什么。</param>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task OldRecordsWithTheSizeFromTheSite_AreFollowedOnTheStorageOnly(bool isAttached)
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task OldRecordsWithTheSizeFromTheSite_AreFollowedOnTheStorageOnly(bool isAttached, bool isAnotherDeleted)
     {
         foreach (var name in new[] { "A", "X", "Y" })
         {
@@ -233,6 +235,11 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
             foreach (var media in await db.Medias.ToListAsync()) (media.Size, media.Links) = (300_000_000, [new Uri($"https://www.dlsite.com/maniax/work/=/product_id/RJ0{media.Id}.html")]);
             return await db.SaveChangesAsync();
         });
+        if (isAnotherDeleted)
+        {
+            await ImportAsync(Write(At("看完就删了.mp3"), "新的"), "看完就删了");
+            File.Delete(At("看完就删了.mp3"));
+        }
         if (!isAttached)
         {
             MoveFolder(Folder, Detached);
@@ -243,13 +250,14 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         await Monitor.AlignAsync(Folder, again: false, default);
         MoveFolder(At("A"), At("B"));
         if (!isAttached) await UntilAsync(() => QueuedNames().Contains("B")); // 当作新放进来的
-        await UntilRowsAsync(isAttached ? "B = 作品 A" : "A = 作品 A", "X = 作品 X", "Y = 作品 Y");
+        string[] deleted = isAnotherDeleted ? ["看完就删了.mp3 = 看完就删了"] : [];
+        await UntilRowsAsync([isAttached ? "B = 作品 A" : "A = 作品 A", "X = 作品 X", "Y = 作品 Y", .. deleted]);
         await Monitor.StopAsync(Folder);
     }
 
     /// <summary>
-    /// 升级之前入库的番剧，没有记过是哪些文件，之后又放进去过几集，大小也对不上了。在原来的存储上改名要跟过去：升级之后新加的有标识能证明，或者登记过的大多都还在。
-    /// 新加的已经从磁盘上删掉了，或者以前的大半看完就删了，都说明不了什么。只有两三部、又没有别的能证明的，看最早的那几集加起来还是不是入库时那么大。
+    /// 升级之前入库的番剧，没有记过是哪些文件，之后又放进去过几集，大小也对不上了。在原来的存储上改名要跟过去：登记过的有很多还在，或者升级之后新加的能证明还是那时的文件夹。
+    /// 新加的已经从磁盘上删掉了，或者以前的大半看完就删了，都说明不了什么。只有一两部、又没有别的能证明的，看最早的那几集加起来还是不是入库时那么大。
     /// </summary>
     /// <param name="newer">升级之后又加了几部，现在怎么样了。</param>
     [Theory]
@@ -259,15 +267,24 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
     [InlineData(12, "many deleted")]
     [InlineData(2, "")]
     [InlineData(2, "proven")]
+    [InlineData(1, "")]
+    [InlineData(1, "proven")]
     public async Task OldSeriesWithMoreEpisodesSince_AreFollowedWhenTheyAreRenamed(int count, string newer)
     {
         PretendTheyAreOld();
+        for (var i = 1; count == 1 && i <= 5; i++) // 以前的只剩一部，别的都看完就删了
+        {
+            await ImportAsync(Write(At($"看完删掉的 {i}.mp3"), "看完"), $"看完删掉的 {i}");
+            await ForgetRecordAsync(i);
+            File.Delete(At($"看完删掉的 {i}.mp3"));
+        }
+        var deleted = (await RowsAsync()).Length;
         for (var i = 1; i <= count; i++)
         {
             Write(At($"番剧 {i:00}", "01.mp3"), new string('一', 100 + i));
             await ImportAsync(At($"番剧 {i:00}"), $"番剧 {i:00}");
         }
-        for (var i = 1; i <= count; i++) await ForgetRecordAsync(i);
+        for (var i = 1; i <= count; i++) await ForgetRecordAsync(deleted + i);
         for (var i = 1; i <= count; i++)
         {
             if (count > 2 || newer == "proven") Write(At($"番剧 {i:00}", "01.mp3"), new string('改', 50)); // 第一集还换过
@@ -288,7 +305,7 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
             return null;
         };
         await Monitor.AlignAsync(Folder, again: true, default);
-        if (!newer.EndsWith("deleted")) Assert.Empty(looked); // 一直看着、都认得出来的，不用每次核对都再看一遍
+        if (count > 1 && !newer.EndsWith("deleted")) Assert.Empty(looked); // 一直看着、都认得出来的，不用每次核对都再看一遍
         await RenameAsync(("番剧 01", "番剧 01 改名"));
         await UntilAsync(async () => (await RowsAsync()).Contains("番剧 01 改名 = 番剧 01"));
         await Monitor.StopAsync(Folder);
@@ -298,13 +315,14 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
     /// 监视期间换成了更好的版本、改过标签，标识和内容都认不出来了。之后监听重新开始过，看着的还是那块存储，再改名时照样要跟过去，专辑里单独登记的歌也一起跟。
     /// </summary>
     /// <param name="how">
-    /// 监听为什么重新开始。存储停顿了几秒，或者网络盘上有说不清的变化，看着的一直是同一个文件夹。存储断开过，或者重新启动了程序，要靠别的作品的标识证明还是原来的存储。
+    /// 监听为什么重新开始。存储停顿了几秒，或者网络盘上有说不清的变化，看着的一直是同一个文件夹。存储断开过，或者重新启动了程序，要看放着它们的还是不是登记时的那个文件夹。
     /// </param>
     [Theory]
     [InlineData("none", "hiccup")]
     [InlineData("none", "network")]
     [InlineData("", "reattached")]
     [InlineData("", "restarted")]
+    [InlineData("renumbered folders", "restarted")] // Windows 上的 exFAT 和 Samba，标识证明不了什么，但是看得出还是那个卷
     public async Task WorkReplacedWhileWatching_IsFollowedEvenAfterTheWatchStartsAgain(string kind, string how)
     {
         if (kind == "") PretendTheyAreOld();
@@ -330,7 +348,8 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
         await Task.Delay(IsMac ? 4000 : 2500); // 等它核对过两遍，知道里面有什么
         var before = Volatile.Read(ref subscribed);
         Retag(At("作品.mp3"));
-        Retag(At("专辑", "02.mp3"));
+        File.Move(At("专辑", "02.mp3"), At("专辑", "02.mp3.bak")); // 原来的留作备份，还在专辑里
+        Write(At("专辑", "02.mp3"), "单曲，改过标签");
         Directory.SetLastWriteTimeUtc(At("专辑"), DateTime.UtcNow.AddHours(-1));
         if (how == "hiccup")
         {
@@ -359,12 +378,72 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
     }
 
     /// <summary>
-    /// 标识只证明得了它自己所在的那块存储。存储断开的时候，挂载点里残留的一首也登记过，它当然对得上；作品在另一块单独挂载的存储上、那一块断开了，外面这块的也都对得上。
+    /// 存储停顿的那几秒里，或者程序没有运行的时候，登记过的改了名，另一部用了它的名字。原来的那一个还在，看得出现在叫这个名字的不是它，给它改名时记录不能跟着走。
+    /// </summary>
+    [Theory]
+    [InlineData("hiccup")]
+    [InlineData("restarted")]
+    public async Task NameGivenToAnotherWorkWithoutANotice_DoesNotTakeTheRecord(string how)
+    {
+        if (IsMac && how == "hiccup") return; // 这里是本机改的，重新监听之后 macOS 会补发通知。别的电脑改的不会
+        PretendTheyAreOld();
+        foreach (var name in new[] { "作品", "别的 1", "别的 2", "别的 3" }) await ImportAsync(Write(At(name + ".mp3"), name), name);
+        async Task StartAsync()
+        {
+            Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+            await Monitor.AlignAsync(Folder, again: false, default);
+        }
+        await StartAsync();
+        if (how == "restarted") await Monitor.StopAsync(Folder);
+        else
+        {
+            _storage.Failing = path => path == Folder ? new IOException("网络断了一下") : null;
+            await UntilAsync(() => IsRecovering);
+        }
+        File.Move(At("作品.mp3"), At("原来的.mp3"));
+        Write(At("作品.mp3"), "完全不同的另一部");
+        _storage.Failing = null;
+        if (how == "restarted") await StartAsync();
+        await UntilAsync(() => !IsRecovering && Monitor.FindWatched(Folder) != null);
+        await Monitor.AlignAsync(Folder, again: false, default);
+        Assert.False(Monitor.FindWatched(Folder)!.Recognises(At("作品.mp3")));
+        File.Move(At("作品.mp3"), At("另一部.mp3"));
+        await UntilAsync(() => QueuedNames().Contains("另一部.mp3")); // 当作新放进来的
+        Assert.DoesNotContain("另一部.mp3 = 作品", await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>两块移动硬盘轮流接在同一个位置上，系统给的设备号也一样，都登记过。第二块上有一个和第一块上同名的，给它改名，第一块上那一部的记录不能跟着走。</summary>
+    [Fact]
+    public async Task DisksUsedInTurn_DoNotTakeEachOthersRecords()
+    {
+        PretendTheyAreOld();
+        async Task PutAsync(string name)
+        {
+            Write(At(name, "01.mp3"), "专辑 " + name);
+            await ImportAsync(At(name), name);
+        }
+        foreach (var name in new[] { "A", "X" }) await PutAsync(name);
+        MoveFolder(Folder, Detached);
+        foreach (var name in new[] { "P", "Q", "R" }) await PutAsync(name);
+        Write(At("A", "01.mp3"), "第二块上另一张也叫 A 的专辑");
+        var rows = await RowsAsync();
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        MoveFolder(At("A"), At("B"));
+        await UntilAsync(() => QueuedNames().Contains("B")); // 当作新放进来的
+        Assert.Equal(rows, await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 标识只证明得了它自己所在的那块存储。存储断开的时候，挂载点里残留的几首也登记过，它们当然对得上；作品在另一块单独挂载的存储上、那一块断开了，外面这块的也都对得上。
     /// 这时有一个同名的，给它改名，记录都不能跟着走。
     /// </summary>
     [Theory]
     [InlineData("leftover")]
     [InlineData("leftover, old records")]
+    [InlineData("three leftovers, old records")] // 升级之后存储上也加过一部，看得出登记时不是同一个文件夹
     [InlineData("another storage")]
     public async Task IdentitiesOfOtherWorks_OnlySpeakForTheirOwnStorage(string kind)
     {
@@ -378,13 +457,14 @@ public sealed class StorageSwitchTests() : RenameFixture(patience: 30, settle: 0
             await ImportAsync(At(name), "作品 " + name);
         }
         if (kind.EndsWith("old records")) for (var i = 1; i <= 3; i++) await ForgetRecordAsync(i);
+        if (kind.StartsWith("three")) await ImportAsync(Write(At("升级之后加的.mp3"), "新的"), "升级之后加的");
         isAttached = false;
         if (isAnother) DeleteFolder(At("A"));
         else
         {
             MoveFolder(Folder, Detached);
             foreach (var name in new[] { "X", "Y" }) Write(At(name, "01.mp3"), "挂载点里的，长得多的另一部 " + name);
-            await ImportAsync(Write(At("残留的.mp3"), "残留的"), "残留的");
+            for (var i = 1; i <= (kind.StartsWith("three") ? 3 : 1); i++) await ImportAsync(Write(At($"残留的 {i}.mp3"), "残留的"), $"残留的 {i}");
         }
         Write(At("A", "01.mp3"), "挂载点里的，长得多的另一部 A");
         var rows = await RowsAsync();

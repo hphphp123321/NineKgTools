@@ -416,7 +416,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     {
         var (since, place) = (discovery.Now, context.Place);
         var found = await FollowUnnoticedAsync(context.FolderPath, context, context.Token);
-        place.Recognise(found?.Strangers, found?.Skipped ?? [], context.Current);
+        place.Recognise(found, context.Current);
         if (found == null)
         {
             context.EndHold(hasMoved: false);

@@ -18,6 +18,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// </summary>
     internal IReadOnlyList<MainFile> MainFiles { get; init; } = [];
 
+    /// <summary>放着它的那个文件夹，见 <see cref="FileIdentity"/>。</summary>
+    internal string? Home { get; init; }
+
     /// <summary>每种扩展名取几个。</summary>
     internal const int Kept = 10;
 

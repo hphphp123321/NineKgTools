@@ -124,8 +124,8 @@ internal static class FileIdentity
         catch (ArgumentOutOfRangeException) { return null; }
     }
 
-    /// <summary>在哪个设备上。重新挂载之后会变，同一段时间里看到的才能比较。</summary>
-    public static string? GetDevice(string? identity) => Split(identity) is { } file ? $"{file.System}:{file.Device}" : null;
+    /// <summary>在同一个卷上。只有 Windows 的卷有序列号，别的系统上设备号会给另一块盘用，说明不了，都为 false。</summary>
+    public static bool IsOnSameVolume(string? one, string? other) => Split(one) is { System: "win" } a && Split(other) is { System: "win" } b && a.Device == b.Device;
 
     /// <summary>都知道所在的设备，而且不是同一个。</summary>
     public static bool IsOnAnotherDevice(string? one, string? other) => Split(one) is { } a && Split(other) is { } b && a.Device != b.Device;

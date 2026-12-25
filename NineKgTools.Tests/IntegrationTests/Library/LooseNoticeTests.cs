@@ -29,6 +29,43 @@ public sealed class LooseNoticeTests : RenameFixture
     }
 
     /// <summary>
+    /// 改标签的软件把原文件改名留作备份，再把写好的改成原来的名字，备份一直留着。这是监视看着换的，之后核对时发现原来的那个文件还在，也不能当成别的作品用了它的名字，给它改名照样跟过去。
+    /// </summary>
+    [Fact]
+    public async Task FileTaggedByWayOfABackup_IsStillFollowedWhenItIsRenamed()
+    {
+        await ImportAsync(Write(At("作品.mp3"), "作品"), "作品");
+        await StartAsync();
+        Write(At("作品.mp3.new"), "改过标签的作品");
+        File.Move(At("作品.mp3"), At("作品.mp3.bak"));
+        File.Move(At("作品.mp3.new"), At("作品.mp3"));
+        await Task.Delay(IsMac ? 9000 : 6000); // 安静三秒之后会核对一遍
+        Assert.Equal(["作品.mp3 = 作品"], await RowsAsync());
+        File.Move(At("作品.mp3"), At("改过的名字.mp3"));
+        await UntilRowsAsync("改过的名字.mp3 = 作品");
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>核对时发现原来的文件还在、只是叫别的名字：监视看着换的还认得出来，几次改名合并成一条、只说这个名字又来了一次的也算。一条通知都没有的不算。</summary>
+    [Theory]
+    [InlineData("作品.mp3", "作品.mp3.bak", true)]
+    [InlineData("作品.mp3", null, true)]
+    [InlineData(null, "作品.mp3", true)]
+    [InlineData(null, "别的.mp3", false)]
+    [InlineData(null, null, false)]
+    public void ReplacedFile_IsRecognisedIfItWasNoticed(string? gone, string? arrived, bool expected)
+    {
+        var (place, watch) = (new WatchedFolder(Folder, _storage), new Watch(Folder, default, new(), _storage));
+        UnnoticedRenames.Result Find(params string[] replaced) => new(new Dictionary<string, string>(), [], [], replaced, []);
+        place.Remember(null, [At("作品.mp3")], []);
+        watch.Begin(place, last: null);
+        place.Recognise(Find(), watch);
+        place.Note(gone == null ? null : At(gone), arrived == null ? null : At(arrived));
+        place.Recognise(Find(At("作品.mp3")), watch);
+        Assert.Equal(expected, place.Recognises(At("作品.mp3")));
+    }
+
+    /// <summary>
     /// 开始监听的时候，系统会把刚建好的再通知一遍。它早就在那里，用户移除了它的记录，不管是在通知之前，还是在等写完的那几秒里，都不能又当成新放进来的加回来。
     /// 这里从监视文件夹外面移进来一份一样的盖住它，也只会收到新增的通知。
     /// </summary>

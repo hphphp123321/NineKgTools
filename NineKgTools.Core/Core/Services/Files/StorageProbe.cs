@@ -98,8 +98,12 @@ public class StorageProbe
     internal MediaSource DescribeWithIdentity(string path)
     {
         var source = Describe(path);
-        if (source is { IsFolder: true, Content: { MainFiles: [var largest, ..] files } content })
-            source.Content = content with { MainFiles = [largest with { Identity = Inspect(Path.Combine(source.FullPath, largest.Path)).Identity }, .. files.Skip(1)] };
+        if (source.Content is not { MainFiles: [var largest, ..] files } content) return source;
+        source.Content = content with
+        {
+            Home = Path.GetDirectoryName(source.FullPath) is { } folder ? Identify(folder) : null,
+            MainFiles = source.IsFolder ? [largest with { Identity = Inspect(Path.Combine(source.FullPath, largest.Path)).Identity }, .. files.Skip(1)] : files
+        };
         return source;
     }
 

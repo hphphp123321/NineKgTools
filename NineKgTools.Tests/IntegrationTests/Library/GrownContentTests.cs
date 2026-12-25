@@ -203,4 +203,27 @@ public sealed class GrownContentTests : IDisposable
         seen["whole"] = Remember();
         Assert.Equal(isBetter, SeenFile.IsMoreAccurate(seen[recorded], seen[draft], new(_folder.FullName, isFolder: true)));
     }
+
+    /// <summary>换过内容的，看放着它的还是不是登记时的那个文件夹。设备号每次挂载都可能不一样，也会给另一块盘用，不看。</summary>
+    [Theory]
+    [InlineData("linux:1:a:5:0 linux:1:2:1:0", "linux:7:b:6:0 linux:7:2:1:0", true)]
+    [InlineData("linux:1:a:5:0 linux:1:2:1:0", "linux:1:b:6:0 linux:1:2:3:0", false)] // 另一块盘的根目录，编号一样，创建时间不一样
+    [InlineData("linux:1:a:5:0 ", "linux:1:b:6:0 linux:1:2:1:0", null)] // 登记时不知道
+    [InlineData("linux:1:a:5:0 linux:1:2:1:0", "linux:1:b:6:0 ", null)]
+    [InlineData("linux:9:a:5:0 linux:1:2:1:0", "linux:1:b:6:0 linux:1:2:1:0", null)] // 它自己就是一个挂载点，存储断开了
+    [InlineData("linux:1:a:5:0 linux:1:2:1:0", "linux:9:b:6:0 linux:1:2:1:0", null)]
+    [InlineData("win:1:50000:5 win:1:20000:1", "win:1:60000:6 win:1:20000:3", true)] // NTFS 上创建时间会变
+    [InlineData("win:1:50000:5 win:1:20000:1", "win:1:60000:6 win:1:30000:1", false)] // 同一个卷上换成了另一个文件夹
+    [InlineData("win:1:5:5 win:1:2:1", "win:1:6:6 win:1:2:3", true)] // Samba 上往文件夹里放东西，它的创建时间就变了
+    [InlineData("win:1:5:5 win:1:2:1", "win:1:6:6 win:1:3:3", false)]
+    [InlineData("win:1:5:5 ", "win:1:6:6 ", true)] // exFAT 的根目录没有标识
+    [InlineData("win:1:5:5 win:1:2:1", "win:2:6:6 win:2:3:1", false)]
+    public void Place_IsTheSameIfTheFolderIs(string then, string now, bool? expected)
+    {
+        static (string File, string? Folder) Read(string text) => text.Split(' ') is [var file, var folder] ? (file, folder.Length > 0 ? folder : null) : default;
+        var (before, after) = (Read(then), Read(now));
+        Put("歌.mp3", 1000, 1);
+        var content = new MediaSource(Path.Combine(_folder.FullName, "歌.mp3")).Content! with { Home = before.Folder };
+        Assert.Equal(expected, SeenFile.IsAtHome(SeenFile.Describe(before.File, content), after.File, after.Folder));
+    }
 }

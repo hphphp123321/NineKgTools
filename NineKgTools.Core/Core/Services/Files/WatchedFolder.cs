@@ -1,3 +1,5 @@
+using NineKgTools.Core.Services.Source;
+
 namespace NineKgTools.Core.Services.Files;
 
 /// <summary>放进来的一个文件或文件夹，等它写完之后识别。</summary>
@@ -21,6 +23,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     private long _takes; // 收下过几个
     private readonly HashSet<string> _submitting = new(SourceDiscovery.PathComparer); // 写完了，正在提交的
     private readonly HashSet<string> _renamed = new(SourceDiscovery.PathComparer); // 通知说改成了这个名字，看过没有已经跟着改好了
+    private readonly HashSet<string> _replaced = new(SourceDiscovery.PathComparer); // 一直看着的这一段里，通知说没有了、或者又来了一次的名字，是看着换的
     private bool _isBack; // 以前监听过，不是第一次看到里面有什么
     private HashSet<string>? _strangers; // 登记在这里、最近一次核对时却认不出来的来源。还没有核对过时为空
     private object? _checkedIn; // 那一次核对时，从什么时候起一直看着，见 Watch.Span
@@ -133,6 +136,8 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     {
         lock (_gate)
         {
+            if (gone != null) _replaced.Add(gone);
+            if (arrived != null && _seen?.Contains(arrived) == true) _replaced.Add(arrived);
             if (gone == null) return null;
             if (arrived == null) Lose(gone);
             var wasTaken = _taken.Remove(gone, out var taken);
@@ -182,17 +187,23 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     /// <summary>
     /// 核对过登记过的来源了。一直看着的这一段里以前认得出来的，之后改过标签、换过内容也还是它：要是换成了别的文件夹，这一段就断了。
     /// </summary>
-    /// <param name="strangers">在这里认不出来的。没能核对时为空，都当作认不出来。</param>
-    /// <param name="skipped">没有核对的，照上次的。</param>
+    /// <param name="found">没能核对时为空，都当作认不出来。没有看的照上次的。</param>
     /// <param name="watch">现在的这一次监听。</param>
-    public void Recognise(IEnumerable<string>? strangers, IEnumerable<string> skipped, Watch? watch)
+    public void Recognise(UnnoticedRenames.Result? found, Watch? watch)
     {
         lock (_gate)
         {
             var before = _strangers;
             if (watch == null || watch.Span != _checkedIn || before == null)
-                _strangers = strangers?.Concat(skipped.Where(source => before?.Contains(source) != false)).ToHashSet(SourceDiscovery.PathComparer);
-            else if (strangers != null) before.IntersectWith([.. strangers, .. skipped]);
+            {
+                _strangers = found?.Strangers.Concat(found.Skipped.Where(source => before?.Contains(source) != false)).ToHashSet(SourceDiscovery.PathComparer);
+                _replaced.Clear();
+            }
+            else if (found != null)
+            {
+                before.IntersectWith([.. found.Strangers, .. found.Skipped]);
+                before.UnionWith(found.Replaced.Except(_replaced, SourceDiscovery.PathComparer)); // 没有通知的时候换的，不是看着改标签的软件换上来的
+            }
             _checkedIn = watch?.Span;
         }
     }

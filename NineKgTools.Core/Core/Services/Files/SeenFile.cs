@@ -19,13 +19,14 @@ namespace NineKgTools.Core.Services.Files;
 /// <param name="Category">按哪一类挑的代表作品的文件。</param>
 /// <param name="Size">里面全部的文件一共多大，封面这些也算。</param>
 /// <param name="Files">代表作品的文件，从大到小。来源就是单个文件时只有它自己。</param>
+/// <param name="Home">放着它的那个文件夹，见 <see cref="IsAtHome"/>。不知道时为空字符串。</param>
 /// <param name="Name">最大的那个文件的相对路径，来源就是单个文件时为空字符串。</param>
-internal sealed record SeenFile(string Identity, string MainIdentity, TopCategory Category, long Size, FileStamp[] Files, string Name)
+internal sealed record SeenFile(string Identity, string MainIdentity, TopCategory Category, long Size, FileStamp[] Files, string Home, string Name)
 {
-    private static SeenFile? Parse(string? seen) => seen?.Split('|', 6) is [var identity, var main, var category, var size, var files, var name] &&
+    private static SeenFile? Parse(string? seen) => seen?.Split('|', 7) is [var identity, var main, var category, var size, var files, var home, var name] &&
         Enum.TryParse<TopCategory>(category, out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
         files.Split(',').Select(FileStamp.Parse).ToArray() is { Length: > 0 } stamps && stamps.All(s => s != null)
-            ? new SeenFile(identity, main, kind, length, stamps.Select(s => s!.Value).ToArray(), name) : null;
+            ? new SeenFile(identity, main, kind, length, stamps.Select(s => s!.Value).ToArray(), home, name) : null;
 
     /// <summary>来源就是单个文件时，看到的是哪个文件。</summary>
     public static FileMark? ReadFile(string? seen) => ReadIdentity(seen) is var identity && Parse(seen) is { Name.Length: 0 } before ? new(identity, before.Files[0]) : identity == null ? null : new(identity, null);
@@ -45,13 +46,29 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
     /// <returns>没能读全内容时为空。</returns>
     public static string? Describe(string? identity, SourceContent? content) => content?.MainFiles is not [var largest, ..] files ? null
-        : string.Join('|', identity, largest.Identity, content.Category, $"{content.Size:x}", string.Join(',', files.Select(f => f.Stamp)), largest.Path);
+        : string.Join('|', identity, largest.Identity, content.Category, $"{content.Size:x}", string.Join(',', files.Select(f => f.Stamp)), GetHome(identity, content.Home), largest.Path);
 
     /// <summary>单个文件的记录。</summary>
-    public static string? Describe(FileMark? file) => file == null ? null : file.Stamp is { } stamp ? $"{file.Identity}||{TopCategory.Unknown}|{stamp.Size:x}|{stamp}|" : file.Identity;
+    public static string? Describe(FileMark? file) => file == null ? null : file.Stamp is { } stamp ? $"{file.Identity}||{TopCategory.Unknown}|{stamp.Size:x}|{stamp}||" : file.Identity;
 
     /// <summary>还是那个文件，只是改了名或者刚入库，记下它现在的标识。</summary>
     public static string? Follow(string? seen, string? identity) => identity == null ? seen : seen?.IndexOf('|') is >= 0 and var i ? identity + seen[i..] : identity;
+
+    /// <summary>
+    /// 登记的时候放着它的，还是现在这个文件夹。是的话，里面叫这个名字的换过内容也还是它。存储断开时露出来的挂载点、同一个位置上轮流接的另一块盘，都是另一个文件夹，同名的不是一回事。
+    /// </summary>
+    /// <param name="identity">现在叫这个名字的那一个的标识。</param>
+    /// <param name="home">那个文件夹现在的标识。Windows 上的 Samba 往里放过东西，创建时间就变了，在同一个卷上、只变了一半的也算。FAT 和 exFAT 的根目录没有标识，看是不是同一个卷。</param>
+    /// <returns>不知道时为空。</returns>
+    public static bool? IsAtHome(string? seen, string? identity, string? home)
+    {
+        if (Parse(seen)?.Home is { Length: > 0 } then && GetHome(identity, home) is { } now)
+            return FileIdentity.IsSame(then, now) || !FileIdentity.IsProof(now) && FileIdentity.IsUnclear(then, now) && FileIdentity.IsOnSameVolume(then, now);
+        return FileIdentity.IsOnSameVolume(ReadIdentity(seen), identity) ? true : null;
+    }
+
+    // 它自己就是一个挂载点的，外面的文件夹说明不了挂上来的是哪一个
+    private static string? GetHome(string? identity, string? folder) => FileIdentity.IsOnAnotherDevice(identity, folder) ? null : folder;
 
     /// <summary>一个位置上现在的，<paramref name="seen"/> 比 <paramref name="other"/> 记得准：一点不差的，其次是还在的更多的，再其次是一共的大小更接近的。</summary>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
