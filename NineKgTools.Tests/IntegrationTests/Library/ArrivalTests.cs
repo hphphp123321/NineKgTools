@@ -68,6 +68,46 @@ public sealed class ArrivalTests() : RenameFixture(patience: IsMac ? 5 : 1, sett
         await AssertQueuedAsync("作品的名字.mp3");
     }
 
+    /// <summary>正在问站点的时候改了名，新的名字也来排队了。这时不能再按原来的名字登记：同一个文件有两条记录的话，之后程序没有运行时再改名，就分不清该跟哪一条。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WorkRenamedWhileTheSiteIsAsked_IsRegisteredOnce(bool isMatched)
+    {
+        await StartAsync();
+        var (asked, answer) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        Website.RespondAsync = async (_, _) =>
+        {
+            asked.TrySetResult();
+            await answer.Task;
+            return isMatched ? AudioWork("作品", "1") : null;
+        };
+        async Task<string> UntilQueuedAsync(string name)
+        {
+            var tasks = Root.GetRequiredService<TaskMetadataStore>();
+            string[] Find() => tasks.GetActiveTaskIds().Where(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask task && task.SourcePath == At(name)).ToArray();
+            await UntilAsync(() => Find().Length > 0);
+            return Find().Single();
+        }
+        var identifier = Root.GetRequiredService<UnifiedTaskService>();
+        Write(At("A.mp3"), "作品");
+        var identifying = identifier.ExecuteTaskAsync(await UntilQueuedAsync("A.mp3"), null);
+        await asked.Task;
+        File.Move(At("A.mp3"), At("B.mp3"));
+        var second = await UntilQueuedAsync("B.mp3");
+        answer.SetResult();
+        await identifying;
+        Assert.Empty(await RowsAsync());
+        await identifier.ExecuteTaskAsync(second, null);
+        var title = isMatched ? "作品" : "";
+        Assert.Equal([$"B.mp3 = {title}"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+        File.Move(At("B.mp3"), At("C.mp3"));
+        await StartAsync();
+        await UntilRowsAsync($"C.mp3 = {title}");
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>系统的监听数量用完了，一直没能监听，扫描照常。扫描之前把记录对了过来，也要按新名字再识别一次。</summary>
     [Fact]
     public async Task UnmatchedSourceRenamedBeforeStartup_IsIdentifiedEvenIfTheFolderCannotBeWatched()

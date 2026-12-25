@@ -235,6 +235,9 @@ public class SingleSourceIdentificationTask : IExecutableTask
         // 查询期间另一个任务登记了它，用户又移除了。库里已经看不出来，不能再加回来。
         if (outcome is not IdentificationOutcome.Unavailable && files.IsDismissed(Baseline, _filePath))
             return new IdentificationOutcome.Unavailable(FilesService.SourceGone);
+        // 查询期间改了名的，新的名字自己会来识别。这里还按原来的名字登记的话，同一个文件就有两条，之后再改名分不清该跟哪一条
+        if (IsDiscovery && Baseline.SourceId == 0 && outcome is IdentificationOutcome.Matched or IdentificationOutcome.NoMatch or IdentificationOutcome.SitesFailed && await files.IsGoneAsync(_filePath, ct))
+            return new IdentificationOutcome.Skipped("查询期间它改了名或者移走了，没有按原来的名字登记");
         if (outcome is not IdentificationOutcome.Matched match)
         {
             if (_options?.Strategy == IdentificationStrategy.Manual) return outcome;

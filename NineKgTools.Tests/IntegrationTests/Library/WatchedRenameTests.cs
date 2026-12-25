@@ -61,6 +61,35 @@ public sealed class WatchedRenameTests() : RenameFixture(patience: IsMac ? 3 : 1
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>两张专辑互换名字，里面有单独登记过的歌，另一张里也有同名的。歌要一直跟着自己的专辑，不能留在另一张里：它登记的位置上有东西，打开时看不出放错了。</summary>
+    /// <param name="registered">登记了哪些。</param>
+    /// <param name="isQuick">批量改名的工具接连改的，处理第一次的通知时三次都改完了。</param>
+    [Theory]
+    [InlineData("E F E/02.mp3", true)]
+    [InlineData("E F E/02.mp3", false)]
+    [InlineData("E E/02.mp3", true)]
+    [InlineData("E/02.mp3 F/01.mp3", true)] // 专辑自己都没有登记过
+    [InlineData("E/02.mp3 F/02.mp3", true)]
+    public async Task SongsInsideAlbumsThatSwapNames_StayWithThem(string registered, bool isQuick)
+    {
+        PretendTheyAreOld();
+        foreach (var name in new[] { "E", "F" })
+        {
+            foreach (var song in new[] { "01.mp3", "02.mp3" }) Write(At(name, song), $"{name} 里的 {song}" + new string(name[0], name == "E" ? 10 : 90));
+            Directory.SetLastWriteTimeUtc(At(name), DateTime.UtcNow.AddHours(-1));
+        }
+        foreach (var path in registered.Split(' ')) await ImportAsync(At(path.Split('/')), "原来的 " + path);
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        foreach (var (from, to) in new[] { ("E", "临时"), ("F", "E"), ("临时", "F") })
+        {
+            await RenameAsync((from, to));
+            if (!isQuick) await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+        }
+        await UntilRowsAsync([.. registered.Split(' ').Select(path => $"{(path[0] == 'E' ? 'F' : 'E')}{path[1..]} = 原来的 {path}")]);
+        await Monitor.StopAsync(Folder);
+    }
+
     [Fact]
     public async Task NewNameTakenByAnotherFolderWhileNotListening_DoesNotGetTheRecords()
     {

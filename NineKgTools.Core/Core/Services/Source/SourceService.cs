@@ -152,15 +152,16 @@ public class SourceService
         }
         if (!look.TryFinish(left)) return null;
 
-        // 直接改到现在的名字。那里还被别的记录占着时（几个文件夹互换名字，要等轮到后面那次改名，占着的才会让开），先改到这一次的新名字，后面那次再接着改
-        string[] targets = look.IsConcluded || newPath == place ? [place] : [place, newPath];
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+        // 直接改到现在的名字。那里还有别的记录时（几个文件夹互换名字，要等轮到后面那次改名，它们才会让开），连同里面的都先改到这一次的新名字，后面那次再一起接着改。
+        // 只有个别不冲突的先过去的话，轮到占着那里的文件夹时，会被当成它里面的一起带走
+        var isBusy = !look.IsConcluded && newPath != place && (await _dbContext.MediaSources.AnyAsync(s => s.FullPath == place, ct) || await Inside(_dbContext, place).AnyAsync(ct));
+        var target = isBusy ? newPath : place;
         SourceState? result = null;
         var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
             .SingleOrDefaultAsync(s => s.FullPath == oldPath, ct);
         // 拒绝迟到的改名事件：新位置上已经是另一个文件。核对之后记录又变过的、刚登记的，看到的也不算数。
-        if (source != null && isSame && seen?.Matches(source) == true &&
-            targets.Except(await _dbContext.MediaSources.Where(s => targets.Contains(s.FullPath)).Select(s => s.FullPath).ToListAsync(ct)).FirstOrDefault() is { } target)
+        if (source != null && isSame && seen?.Matches(source) == true && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == target, ct))
         {
             var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
             Relocate(source, target, newKey, hasPending);
@@ -174,13 +175,12 @@ public class SourceService
         if (inside.Count > 0)
         {
             var children = await Inside(_dbContext, oldPath).Include(s => s.MediaBase).ToDictionaryAsync(s => s.Id, ct);
-            var taken = new HashSet<string>();
-            foreach (var folder in targets) taken.UnionWith(await Inside(_dbContext, folder).Select(s => s.FullPath).ToListAsync(ct));
+            var taken = await Inside(_dbContext, target).Select(s => s.FullPath).ToHashSetAsync(ct);
             foreach (var (before, key) in inside)
             {
-                if (!children.TryGetValue(before.Id, out var child) || !before.Matches(child) ||
-                    targets.FirstOrDefault(folder => taken.Add(SourcePresence.Rebase(before.FullPath, oldPath, folder)!)) is not { } folder) continue;
-                Relocate(child, SourcePresence.Rebase(before.FullPath, oldPath, folder)!, key, hasPending: true); // 自己的名字没有变，不用重新猜分类
+                var path = SourcePresence.Rebase(before.FullPath, oldPath, target)!;
+                if (!children.TryGetValue(before.Id, out var child) || !before.Matches(child) || !taken.Add(path)) continue;
+                Relocate(child, path, key, hasPending: true); // 自己的名字没有变，不用重新猜分类
                 nested++;
             }
         }

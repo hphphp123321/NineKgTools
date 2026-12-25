@@ -183,8 +183,9 @@ public class FilesService
 
     /// <param name="Obstacle">不能识别的原因，接在“没有识别：”之类的说明后面。</param>
     /// <param name="IsOutage">是存储读不到，恢复之后可以再试。</param>
+    /// <param name="IsGone">确实不在了，不是存储没有接上。</param>
     /// <param name="File">看到的文件，不能识别时为空。</param>
-    private sealed record Look(string? Obstacle, bool IsOutage = false, FoundFile? File = null);
+    private sealed record Look(string? Obstacle, bool IsOutage = false, bool IsGone = false, FoundFile? File = null);
 
     /// <summary>
     /// 看一眼要识别的位置。断开的网络盘可能一直没有答复，所以有时限：不能卡住界面，也不能让后面的项目轮不到。
@@ -201,7 +202,7 @@ public class FilesService
                 // 上一级目录读得到、里面也还有别的内容，才是真的不在了或者空了。否则多半是存储没有接上，除非监控一直看着那个目录，知道它没有断开过。
                 var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path));
                 var isConnected = SourcePresence.CanInspectParent(path) || _monitorService.IsIntact(parent);
-                if (isConnected && file.State == PathState.Missing) return new Look("找不到这个文件或文件夹");
+                if (isConnected && file.State == PathState.Missing) return new Look("找不到这个文件或文件夹", IsGone: true);
                 if (isConnected && file.IsFolder && SourcePresence.IsEmpty(path)) return new Look("文件夹里是空的");
                 return new Look("这个位置暂时读不到", IsOutage: true);
             }
@@ -209,6 +210,9 @@ public class FilesService
         }, ct, patient: true);
         return answered ? look! : new Look(StorageProbe.NoAnswer, IsOutage: true);
     }
+
+    /// <summary>已经改了名、移走了或者删掉了，不是存储没有接上。</summary>
+    internal async Task<bool> IsGoneAsync(string path, CancellationToken ct) => (await LookAsync(path, filter: false, mustExist: true, ct)).IsGone;
 
     /// <summary>
     /// 读出来源现在的内容，更正登记的类型，并记下看到的是哪个文件。文件夹要列出里面的全部文件，查询站点之前就读好，
