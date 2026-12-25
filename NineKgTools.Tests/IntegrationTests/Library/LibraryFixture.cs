@@ -15,6 +15,7 @@ using NineKgTools.Core.Models.Media.Game;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Audio;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services.Cache;
 using NineKgTools.Core.Services.Categories;
 using NineKgTools.Core.Services.Configs;
@@ -22,6 +23,7 @@ using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Logger;
 using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.Interfaces;
 using NineKgTools.Core.Services.Websites;
 
@@ -87,6 +89,7 @@ public abstract class LibraryFixture : IAsyncLifetime
 
     public virtual async Task DisposeAsync()
     {
+        foreach (var site in _slow) site.Answer();
         if (Root != null) await Root.DisposeAsync();
         using var connection = new SqliteConnection($"Data Source={DatabasePath}");
         // Windows 上还开着的文件删不掉。测试结束时放开的后台更新，要过一会儿才关上数据库
@@ -147,6 +150,25 @@ public abstract class LibraryFixture : IAsyncLifetime
             _ => throw new ArgumentOutOfRangeException(nameof(type))
         };
         return CreateWork(sample.Category, sample.Details, "Website title", id);
+    }
+
+    private readonly List<SlowSite> _slow = [];
+
+    /// <summary>站点从现在起先不答复，等测试放行，见 <see cref="SlowSite"/>。测试结束时还没有放行的一起放行。</summary>
+    /// <param name="respond">放行之后答复什么。</param>
+    private protected SlowSite HoldSite(Func<WebsiteQuery, WorkMetadata?> respond)
+    {
+        var tasks = Root.GetRequiredService<UnifiedTaskService>();
+        var before = tasks.GetExecutionHistory().Select(ended => ended.TaskId).ToHashSet();
+        var site = new SlowSite(TimeSpan.FromSeconds(45), () => tasks.GetExecutionHistory()
+            .FirstOrDefault(ended => ended.TaskType == TaskType.SingleSourceIdentification && !before.Contains(ended.TaskId)) is { } ended ? $"{ended.TaskName}，{ended.Status}，{ended.Message}" : null);
+        _slow.Add(site);
+        Website.RespondAsync = async (query, ct) =>
+        {
+            await site.HoldAsync(ct);
+            return respond(query);
+        };
+        return site;
     }
 
     protected void SeedCache(WorkMetadata work)

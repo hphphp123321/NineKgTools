@@ -258,7 +258,7 @@ public partial class BatchSchedulingTests(ITestOutputHelper output) : LibraryFix
         var completed = new Work(async _ =>
         {
             committed.SetResult();
-            await release.Task; // 已提交，正在返回结果。
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(30)); // 已提交，正在返回结果。
         });
         var batch = new Group(completed, new Work());
         await Tasks.SubmitParentTaskAsync(batch);

@@ -125,13 +125,7 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
     public async Task WorkRenamedWhileTheSiteIsAsked_IsRegisteredOnce(bool isMatched)
     {
         await StartAsync();
-        var (asked, answer) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
-        Website.RespondAsync = async (_, _) =>
-        {
-            asked.TrySetResult();
-            await answer.Task;
-            return isMatched ? AudioWork("作品", "1") : null;
-        };
+        var site = HoldSite(_ => isMatched ? AudioWork("作品", "1") : null);
         async Task<string> UntilQueuedAsync(string name)
         {
             var tasks = Root.GetRequiredService<TaskMetadataStore>();
@@ -142,10 +136,10 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         var identifier = Root.GetRequiredService<UnifiedTaskService>();
         Write(At("A.mp3"), "作品");
         var identifying = identifier.ExecuteTaskAsync(await UntilQueuedAsync("A.mp3"), null);
-        await asked.Task;
+        await site.UntilAskedAsync();
         File.Move(At("A.mp3"), At("B.mp3"));
         var second = await UntilQueuedAsync("B.mp3");
-        answer.SetResult();
+        site.Answer();
         await identifying;
         Assert.Empty(await RowsAsync());
         await identifier.ExecuteTaskAsync(second, null);
@@ -590,7 +584,7 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
                 if (at == path) looked.TrySetResult();
                 return null;
             };
-            await looked.Task;
+            await looked.Task.WaitAsync(TimeSpan.FromSeconds(30));
             Write(Path.Combine(path, "01.mp3"), "内容");
             var startedAt = Stopwatch.GetTimestamp();
             Assert.Equal(Stability.AlreadyWaiting, await WaitAsync(checker, path));

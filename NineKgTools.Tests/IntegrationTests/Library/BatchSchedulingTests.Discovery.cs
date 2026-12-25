@@ -54,18 +54,36 @@ public partial class BatchSchedulingTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task WatcherAndFolderScan_OverlappingLookup_UseOneResult(bool autoAdd)
+    public async Task WatcherAndFolderScan_OverlappingLookup_UseOneResult(bool autoAdd) => await IdentifyFromBothSidesAsync(autoAdd);
+
+    /// <summary>上面那一条里，识别没有请求站点就结束了的，马上说是怎么结束的：不会一直写下去、等下去，监视也停了。</summary>
+    [Fact]
+    public async Task OverlappingLookup_ThatNeverReachesTheSite_FailsAtOnceAndCleansUp()
+    {
+        await SaveAsync(Audio("overlap.mp3", "已经入库的，不用再问站点"));
+        var error = await Assert.ThrowsAnyAsync<Xunit.Sdk.XunitException>(() => IdentifyFromBothSidesAsync(autoAdd: true)).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Contains("没有请求站点，识别就结束了", error.Message);
+        Assert.Contains(nameof(TaskExecutionStatus.Succeeded), error.Message);
+        Assert.Null(Monitor.GetStatus(Folder));
+        Assert.Equal(0, Website.Calls);
+        var written = Source("overlap.mp3").Content!.Size;
+        await Task.Delay(500);
+        Assert.Equal(written, Source("overlap.mp3").Content!.Size);
+    }
+
+    /// <summary>识别没有结束，也一直没有请求站点的，到了期限就不等了。</summary>
+    [Fact]
+    public async Task SiteThatIsNeverAsked_IsWaitedForUntilTheLimit()
+    {
+        var error = await Assert.ThrowsAnyAsync<Xunit.Sdk.XunitException>(() => new SlowSite(TimeSpan.FromSeconds(1), () => null).UntilAskedAsync()).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains("站点还没有收到请求", error.Message);
+    }
+
+    private async Task IdentifyFromBothSidesAsync(bool autoAdd)
     {
         using var log = new TestLog(Folder, output);
         Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
-        var lookup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Website.RespondAsync = async (query, token) =>
-        {
-            lookup.TrySetResult();
-            await release.Task.WaitAsync(TimeSpan.FromSeconds(45), token);
-            return AudioWork("Single lookup", query.ExternalId);
-        };
+        var site = HoldSite(query => AudioWork("Single lookup", query.ExternalId));
         using var general = Server("default");
         using var workers = Server("identification", 2);
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = autoAdd }));
@@ -74,14 +92,14 @@ public partial class BatchSchedulingTests
             var path = Source("overlap.mp3").FullPath;
             var scan = Scan(autoAdd);
             await Tasks.SubmitParentTaskAsync(scan);
-            // 扫描识别它的时候还没有写完，所以写完之后监视还要再识别一次。没有变过的不用，见 WorkThatHasNotChangedSinceTheScan_IsNotIdentifiedAgain
-            for (; !lookup.Task.IsCompleted; await Task.Delay(200)) File.AppendAllText(path, "写");
+            // 扫描识别它的时候还没有写完
+            await site.UntilAskedAsync(() => File.AppendAllText(path, "写"));
             File.AppendAllText(path, "，写完了");
             // 让真实创建事件通过稳定性轮询，在站点仍未返回时送入同一队列。
             await UntilAsync(() => Monitor.GetStatus(Folder)?.ProcessedCount == 1);
             await UntilAsync(() => Progress.GetAllProgress().Count(p =>
                 p.TaskType == TaskType.SingleSourceIdentification && p.Status == TaskExecutionStatus.Running) == 2);
-            release.TrySetResult();
+            site.Answer();
             await UntilAsync(() => Tasks.GetExecutionHistory().Count() == 3);
             Assert.Equal(1, Website.Calls);
             Assert.All(Tasks.GetExecutionHistory(), row => Assert.True(row.Success));
@@ -91,7 +109,7 @@ public partial class BatchSchedulingTests
         }
         finally
         {
-            release.TrySetResult();
+            site.Answer();
             await Monitor.StopAsync(Folder);
         }
     }

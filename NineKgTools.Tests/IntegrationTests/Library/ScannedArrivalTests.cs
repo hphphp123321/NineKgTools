@@ -225,7 +225,7 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
     {
         await StartAsync();
         var path = Write(At("作品.mp3"), "写了一半");
-        var (asked, answer, registering) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), Task.CompletedTask);
+        var (registering, site) = (Task.CompletedTask, (SlowSite?)null);
         async Task RemoveItAsync()
         {
             await ExecuteAsync(path);
@@ -234,14 +234,9 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
         async Task RegisterAgainAsync()
         {
             await ScanAsync();
-            if (how == "slow site") Website.RespondAsync = async (_, _) =>
-            {
-                asked.TrySetResult();
-                await answer.Task;
-                return null;
-            };
+            if (how == "slow site") site = HoldSite(_ => null);
             registering = ExecuteAsync(path);
-            await (how == "slow site" ? asked.Task : registering);
+            await (site?.UntilAskedAsync() ?? registering);
         }
         if (how == "taken")
         {
@@ -262,10 +257,10 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
             await RegisterAgainAsync();
         }
         WriteMore(path, "，写完了");
-        if (how == "slow site")
+        if (site != null)
         {
             await Task.Delay(Settled);
-            answer.SetResult();
+            site.Answer();
             await registering;
         }
         await UntilWholeAsync(path);

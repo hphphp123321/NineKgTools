@@ -41,17 +41,18 @@ internal sealed class HungStorage : StorageProbe
     {
         private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ManualResetEventSlim _continue = new();
+        private static readonly TimeSpan Limit = TimeSpan.FromMinutes(1); // 测试没有走到继续就失败了，也不会一直停着。比测试里别的等待都长
 
         internal Pause(HungStorage storage, string path) => storage.Failing = at =>
         {
-            if (at == path && _reached.TrySetResult()) _continue.Wait();
+            if (at == path && _reached.TrySetResult()) _continue.Wait(Limit);
             return null;
         };
 
         /// <param name="look">在哪个方法里看的时候停下。</param>
         internal Pause(HungStorage storage, string path, string look) => storage.Alter = (at, found) =>
         {
-            if (at == path && Environment.StackTrace.Contains(look) && _reached.TrySetResult()) _continue.Wait(TimeSpan.FromSeconds(30));
+            if (at == path && Environment.StackTrace.Contains(look) && _reached.TrySetResult()) _continue.Wait(Limit);
             return found;
         };
 
@@ -78,8 +79,17 @@ internal sealed class HungStorage : StorageProbe
 
     internal override bool IsShared(string folder) => IsOnNetwork;
 
-    /// <summary>系统什么都不通知，别的电脑放进网络盘里的就是这样。</summary>
+    /// <summary>系统什么都不通知，别的电脑放进网络盘里的就是这样。要说什么由测试来说，见 <see cref="Silent"/>。</summary>
     public bool IsSilent { get; set; }
+
+    /// <summary><see cref="IsSilent"/> 时现在的这一次监听。</summary>
+    public SilentWatcher? Silent { get; private set; }
+
+    public sealed class SilentWatcher(string folder) : FileSystemWatcher(folder, "没有叫这个名字的")
+    {
+        /// <summary>说一个文件出现了。</summary>
+        public void Create(string name) => OnCreated(new(WatcherChangeTypes.Created, Path, name));
+    }
 
     /// <summary>照 macOS 的样子通知，见 <see cref="LooseWatcher"/>。在 macOS 上默认用真的，要指定它怎样说时也用这个。</summary>
     public bool IsLooseNoticeSimulated { get; set; } = !OperatingSystem.IsMacOS();
@@ -87,7 +97,7 @@ internal sealed class HungStorage : StorageProbe
     /// <summary>现在的这一次监听。</summary>
     public LooseWatcher? Watcher { get; private set; }
 
-    internal override FileSystemWatcher Watch(string folder) => IsSilent ? new(folder, "没有叫这个名字的")
+    internal override FileSystemWatcher Watch(string folder) => IsSilent ? Silent = new(folder)
         : HasLooseNotices && IsLooseNoticeSimulated ? Watcher = new LooseWatcher(folder) : base.Watch(folder);
 
     internal override IEnumerable<string> List(string folder) => AlterEntries?.Invoke(folder, base.List(folder)) ?? base.List(folder);

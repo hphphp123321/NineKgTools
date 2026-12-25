@@ -277,13 +277,8 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         var mountPoint = Folder + "-mount";
         Write(Path.Combine(mountPoint, "说明.txt"), "这里应该挂载着存储");
         Write(At("A.mp3"), "作品");
-        var (asked, answer, answers) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), 0);
-        Website.RespondAsync = async (_, _) =>
-        {
-            asked.TrySetResult();
-            await answer.Task;
-            return isMatched || answers++ > 0 ? AudioWork("作品", "1") : throw new TimeoutException();
-        };
+        var answers = 0;
+        var site = HoldSite(_ => isMatched || answers++ > 0 ? AudioWork("作品", "1") : throw new TimeoutException());
         Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
         var (tasks, runner) = (Root.GetRequiredService<TaskMetadataStore>(), Root.GetRequiredService<UnifiedTaskService>());
         async Task<string> ScanAsync()
@@ -310,9 +305,9 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
             };
         }
         var identifying = runner.ExecuteTaskAsync(task, null);
-        await asked.Task;
+        await site.UntilAskedAsync();
         Switch(mountPoint, Detached);
-        answer.SetResult();
+        site.Answer();
         await identifying;
         Assert.Equal([isMatched ? "A.mp3 = 作品" : "A.mp3 = "], await RowsAsync());
         Assert.Equal(isMatched, runner.GetExecutionHistory().Single(item => item.TaskId == task).Success);

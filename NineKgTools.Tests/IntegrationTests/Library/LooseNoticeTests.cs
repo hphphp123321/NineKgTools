@@ -304,25 +304,19 @@ public sealed class LooseNoticeTests : RenameFixture
     [InlineData(false)]
     public async Task WorkBeingIdentifiedForTheScan_IsTakenByTheMonitorToo(bool autoAdd)
     {
-        var (asked, answer) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
-        Website.RespondAsync = async (_, _) =>
-        {
-            asked.TrySetResult();
-            await answer.Task;
-            return AudioWork("作品", "1");
-        };
+        var site = HoldSite(_ => AudioWork("作品", "1"));
         await StartAsync();
         var path = Write(At("作品.mp3"), "写了一半");
         await ScanAsync(autoAdd);
         var identifying = ExecuteQueuedAsync();
-        await asked.Task;
+        await site.UntilAskedAsync();
         WriteMore(path, "，又接着写完了");
         await UntilAsync(() => Monitor.GetStatus(Folder)!.ProcessedCount == 1);
         Assert.Equal(["作品.mp3"], QueuedNames());
         var again = ExecuteQueuedAsync();
         await Task.Delay(500);
         Assert.False(again.IsCompleted);
-        answer.SetResult();
+        site.Answer();
         await Task.WhenAll(identifying, again);
         Assert.Equal(1, Website.Calls);
         Assert.Equal(["作品.mp3 = 作品"], await RowsAsync());

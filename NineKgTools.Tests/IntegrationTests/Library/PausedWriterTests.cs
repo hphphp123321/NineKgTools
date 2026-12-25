@@ -510,22 +510,31 @@ public sealed class PausedWriterTests(ITestOutputHelper output) : PausedWriterFi
         await Monitor.StopAsync(Folder);
     }
 
-    /// <summary>
-    /// 用户移除之后换成了另一个。一直看着的那一边先看到变化，看得出不是移除的那一个，由它提交识别。收到通知的那一边晚一步，不用又提交一次。
-    /// </summary>
-    [Fact]
-    public async Task ReplacementOfARemovedSource_IsIdentifiedWhicheverSideSeesItFirst()
+    /// <summary>用户移除之后换成了另一个，看得出不是移除的那一个，照样识别。收到通知的和一直看着的两边都会看到，只提交一次。</summary>
+    /// <param name="isNoticeLate">
+    /// 收到通知的那一边慢一步，一直看着的那一边先提交。系统只说来了一个，没有说原来的没有了：Windows 会说，说了之后一直看着的那一边就不看了，所以由测试来说。
+    /// </param>
+    [Theory]
+    [InlineData(false)] // 照系统说的
+    [InlineData(true)]
+    public async Task ReplacementOfARemovedSource_IsIdentifiedOnce(bool isNoticeLate)
     {
+        _storage.IsSilent = isNoticeLate;
         await StartAsync();
         var path = Write(At("作品.mp3"), "第一个");
+        _storage.Silent?.Create("作品.mp3");
         await UntilTakenAsync(path);
         await IdentifyAgainAsync(path, []);
         await RemoveAsync(path);
-        var look = _storage.PauseWhen("SeeAsync", path); // 收到通知的那一边先走到这里
-        Cover(path, "换上来的第二个，长一些");
-        await look.Reached;
-        await UntilTakenAsync(path);
-        look.Continue();
+        var look = isNoticeLate ? _storage.PauseWhen("SeeAsync", path) : null;
+        try
+        {
+            Cover(path, "换上来的第二个，长一些");
+            _storage.Silent?.Create("作品.mp3");
+            if (look != null) await look.Reached; // 停在提交之前
+            await UntilTakenAsync(path);
+        }
+        finally { look?.Continue(); }
         await Task.Delay(Settled);
         await IdentifyAsync(Assert.Single(QueuedAt(path)));
         Assert.True(SeenFile.HasSameContent((await FindAsync(path)).FileKey, path));
