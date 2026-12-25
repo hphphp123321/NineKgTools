@@ -228,16 +228,13 @@ public class SingleSourceIdentificationTask : IExecutableTask
         // 后台没有用户确认，不能覆盖已入库记录的字段，所以已入库的来源直接保留，不为它查询站点。
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
             preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched,
-            baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual);
+            baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual, skipRenamed: IsDiscovery);
         ct.ThrowIfCancellationRequested();
         // 已入库和等着确认的不再识别，只把记下的换成现在的。macOS 上接着写的时候，系统会再说一次新增，不只是监控自己看出来的才有
         if (IsDiscovery && ParentTaskId == null && outcome is IdentificationOutcome.Existing or IdentificationOutcome.Pending) await files.RefreshSeenAsync(_filePath, Taken, ct);
         // 查询期间另一个任务登记了它，用户又移除了。库里已经看不出来，不能再加回来。
         if (outcome is not IdentificationOutcome.Unavailable && files.IsDismissed(Baseline, _filePath))
             return new IdentificationOutcome.Unavailable(FilesService.SourceGone);
-        // 查询期间改了名的，新的名字自己会来识别。这里还按原来的名字登记的话，同一个文件就有两条，之后再改名分不清该跟哪一条
-        if (IsDiscovery && Baseline.SourceId == 0 && outcome is IdentificationOutcome.Matched or IdentificationOutcome.NoMatch or IdentificationOutcome.SitesFailed && await files.IsGoneAsync(_filePath, ct))
-            return new IdentificationOutcome.Skipped("查询期间它改了名或者移走了，没有按原来的名字登记");
         if (outcome is not IdentificationOutcome.Matched match)
         {
             if (_options?.Strategy == IdentificationStrategy.Manual) return outcome;

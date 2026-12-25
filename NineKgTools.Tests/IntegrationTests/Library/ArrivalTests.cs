@@ -35,6 +35,13 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
 
     private Task<MediaSource> RegisterAsync(string path) => Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(path)));
 
+    /// <summary>执行排着队的识别。</summary>
+    private async Task ExecuteQueuedAsync()
+    {
+        var tasks = Root.GetRequiredService<TaskMetadataStore>();
+        foreach (var id in tasks.GetActiveTaskIds().Where(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask).ToArray()) await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(id, null);
+    }
+
     private async Task AssertQueuedAsync(params string[] names)
     {
         await UntilAsync(() => names.All(QueuedNames().Contains));
@@ -106,6 +113,31 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         File.Move(At("B.mp3"), At("C.mp3"));
         await StartAsync();
         await UntilRowsAsync($"C.mp3 = {title}");
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>列里面有哪些文件的时候改了名，只列到一半。这不是存储读不到，不能按原来的名字登记成等着重试的，新的名字自己会来识别。</summary>
+    [Fact]
+    public async Task WorkRenamedWhileItsFilesAreListed_IsRegisteredOnce()
+    {
+        await StartAsync();
+        Write(At("专辑", "01.mp3"), "第一首");
+        await UntilAsync(() => QueuedNames().Contains("专辑"));
+        var isRenamed = false;
+        _storage.AlterListing = source =>
+        {
+            if (isRenamed || source.FullPath != At("专辑")) return source;
+            isRenamed = true;
+            MoveFolder(At("专辑"), At("改过的名字"));
+            SpinWait.SpinUntil(() => QueuedNames().Contains("改过的名字"), TimeSpan.FromSeconds(30)); // 改名的通知先处理完，那时原来的名字还没有登记过
+            source.Content = source.Content! with { IsPartial = true };
+            return source;
+        };
+        await ExecuteQueuedAsync();
+        Assert.True(isRenamed);
+        Assert.Empty(await RowsAsync());
+        await ExecuteQueuedAsync();
+        Assert.Equal(["改过的名字 = "], await RowsAsync());
         await Monitor.StopAsync(Folder);
     }
 

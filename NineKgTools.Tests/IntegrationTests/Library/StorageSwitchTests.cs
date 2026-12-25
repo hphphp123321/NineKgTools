@@ -5,7 +5,9 @@ using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
@@ -262,8 +264,73 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
     }
 
     /// <summary>
-    /// 升级之前入库的番剧，没有记过是哪些文件，之后又放进去过几集，大小也对不上了。在原来的存储上改名要跟过去：登记过的有很多还在，或者升级之后新加的能证明还是那时的文件夹。
-    /// 新加的已经从磁盘上删掉了，或者以前的大半看完就删了，都说明不了什么。只有一两部、又没有别的能证明的，看最早的那几集加起来还是不是入库时那么大。
+    /// 只扫描一次，没有在监视。正在问站点的时候存储断开了，露出来的挂载点里放着一个说明文件，看上去像是只少了正在识别的那一个。不会有谁再来识别它，结果不能丢掉、还说成功了：
+    /// 匹配上的等用户确认，站点没有答复的留在待识别。接回来之后再扫描一遍，还是只有这一条，也还认得出是原来的文件。
+    /// </summary>
+    /// <param name="isAttachedLate">去看它的那一刻，存储才刚刚接上，那之前露出来的也是这个挂载点。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true, true)]
+    public async Task StorageDetachedWhileTheSiteIsAsked_DoesNotLoseTheResult(bool isMatched, bool isAttachedLate = false)
+    {
+        var mountPoint = Folder + "-mount";
+        Write(Path.Combine(mountPoint, "说明.txt"), "这里应该挂载着存储");
+        Write(At("A.mp3"), "作品");
+        var (asked, answer, answers) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), 0);
+        Website.RespondAsync = async (_, _) =>
+        {
+            asked.TrySetResult();
+            await answer.Task;
+            return isMatched || answers++ > 0 ? AudioWork("作品", "1") : throw new TimeoutException();
+        };
+        Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
+        var (tasks, runner) = (Root.GetRequiredService<TaskMetadataStore>(), Root.GetRequiredService<UnifiedTaskService>());
+        async Task<string> ScanAsync()
+        {
+            await runner.ExecuteParentTaskAsync(await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Folder, new IdentificationOptions { AutoAddToDatabase = false }, startMonitoring: false)), null);
+            return tasks.GetActiveTaskIds().Single(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask);
+        }
+        var task = await ScanAsync();
+        void Switch(string from, string to)
+        {
+            MoveFolder(Folder, to);
+            MoveFolder(from, Folder);
+        }
+        if (isAttachedLate)
+        {
+            Switch(mountPoint, Detached);
+            var isAttached = false;
+            _storage.Alter = (path, found) =>
+            {
+                if (isAttached || path != At("A.mp3") || !Environment.StackTrace.Contains("LookAsync")) return found;
+                isAttached = true;
+                Switch(Detached, mountPoint);
+                return new StorageProbe().Inspect(path);
+            };
+        }
+        var identifying = runner.ExecuteTaskAsync(task, null);
+        await asked.Task;
+        Switch(mountPoint, Detached);
+        answer.SetResult();
+        await identifying;
+        Assert.Equal([isMatched ? "A.mp3 = 作品" : "A.mp3 = "], await RowsAsync());
+        Assert.Equal(isMatched, runner.GetExecutionHistory().Single(item => item.TaskId == task).Success);
+        var source = await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        Assert.Equal(isMatched ? null : SiteProblem.Timeout, source.SiteFailures?.Single().Problem);
+
+        Attach();
+        Assert.True(SeenFile.HasSameContent(source.FileKey, At("A.mp3")));
+        await runner.ExecuteTaskAsync(await ScanAsync(), null);
+        Assert.Equal(["A.mp3 = 作品"], await RowsAsync());
+        await Use<FilesService>().RunAsync(async s => await s.CommitAsync((await Use<PendingIdentificationService>().RunAsync(p => p.LoadDraftAsync(source.Id)))!));
+        Assert.Equal(["A.mp3 = 作品"], await RowsAsync());
+    }
+
+    /// <summary>
+    /// 升级之前入库的番剧，没有记过是哪些文件，之后又放进去过几集，大小也对不上了。最早的那几集加起来还是入库时那么大的，改名要跟过去。
+    /// 以前的那几集也换过的，要升级之后新加的能证明还是那时的文件夹，新加的已经从磁盘上删掉了也一样。
+    /// 证明不了的，别的还在的再多也说明不了它，挂载点里可能就有这么多拷贝：记录留在原处，新的名字当作新放进来的。
     /// </summary>
     /// <param name="newer">升级之后又加了几部，现在怎么样了。</param>
     [Theory]
