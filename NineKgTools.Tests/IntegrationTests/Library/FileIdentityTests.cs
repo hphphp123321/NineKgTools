@@ -202,14 +202,15 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         Assert.Equal((At(listed), At(listed)), (SourcePresence.FindSpelling(At(from)), SourcePresence.FindSpelling(At(to))));
     }
 
+    /// <summary>两行的新名字要不一样：一行几毫秒就跑完，名字一样的话，FAT 会让它沿用上一行刚删掉的那一个的创建时间。</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RenamedOne_IsStillRecognised(bool isFolder)
+    [InlineData(false, "一个长得多的新文件名")]
+    [InlineData(true, "一个长得多的新文件夹名")]
+    public void RenamedOne_IsStillRecognised(bool isFolder, string to)
     {
         var before = Create("甲", isFolder);
-        Move(("甲", "一个长得多的新名字"));
-        var now = FileIdentity.Read(At("一个长得多的新名字"));
+        Move(("甲", to));
+        var now = FileIdentity.Read(At(to));
         Report("改了名", before, now);
         Assert.True(FileIdentity.IsSame(before, now) || FileIdentity.CanBeRenamed(before, now));
         Assert.False(FileIdentity.IsCopy(before, now));
