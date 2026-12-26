@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
@@ -37,6 +38,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             lock (_lifecycle)
             {
                 if (_shutdown || !_activeMonitors.TryAdd(folderPath, context)) return false;
+                discovery.FindRenamings = () => _activeMonitors.Values.SelectMany(m => m.Renamings);
             }
             await context.StartAsync(
                 // 开始监听之前刚建好的也会补发一条通知的话，开始时已经在那里的就不是刚放进来的
@@ -750,10 +752,10 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             Log.Information("改名之后有 {Count} 个位置暂时读不到，恢复之后再核对: {OldPath} -> {NewPath}", look.Unread.Count, renaming.OldPath, look.Path);
             return false;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && !context.Token.IsCancellationRequested)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SqliteException { SqliteErrorCode: SqliteBusy } && !context.Token.IsCancellationRequested)
         {
-            // 看的时候正好断开了，和没有答复一样
-            Log.Information(ex, "改名之后暂时读不到，恢复之后再核对: {OldPath} -> {NewPath}", renaming.OldPath, renaming.Path);
+            // 看的时候正好断开了，或者别的操作占着库、一直没能写进去，都和没有答复一样
+            Log.Information(ex, "改名之后暂时读不到或者写不进库里，过一会儿再核对: {OldPath} -> {NewPath}", renaming.OldPath, renaming.Path);
             return false;
         }
         catch (Exception ex) when (!context.Token.IsCancellationRequested)
@@ -763,6 +765,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             return renaming.IsFinished;
         }
     }
+
+    private const int SqliteBusy = 5; // SQLITE_BUSY
 
     /// <summary>系统的改名通知只有一次，存储恰好没有答复的要等它恢复了再核对，否则记录会一直留在旧路径上。</summary>
     private async Task LookAgainAsync(Renaming renaming, FolderMonitor context)
@@ -783,10 +787,6 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         }
     }
 
-    /// <summary>刚改了名，还没有结论的位置，见 <see cref="Renaming.FindWaiting"/>。要等它们的记录跟过来，扫描时不能当成新的作品。</summary>
-    internal HashSet<string> FindBeingRenamed() =>
-        _activeMonitors.Values.SelectMany(m => m.Renamings).SelectMany(r => r.FindWaiting()).ToHashSet(SourceDiscovery.PathComparer);
-
     /// <summary>
     /// 扫描觉得不像作品的文件夹里，还没有看过的也要识别：刚加进监视列表的文件夹里的，断开期间放进来的。没有在监视的不管。
     /// 存储刚刚接上、监视还没有发现时也不管，这时分不出哪些是后来放进来的，重新监听之后自己会补扫。
@@ -806,8 +806,10 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             await context.WhenCheckedAsync().WaitAsync(ct);
         }
         if (!await context.IsAtAsync(scanned, ct)) return;
+        using var scope = scopes.CreateScope();
+        var sources = scope.ServiceProvider.GetRequiredService<SourceService>();
         // 扫描不等写完。后来放进来、监视自己还没有看过的，再由它等写完了看一次。不能只等通知：网络盘上别的电脑放进来的没有，正在等着的也可能随着存储断开丢掉了
-        var renamed = FindBeingRenamed(); // 有了结论之后自己会接着识别
+        var renamed = await sources.FindBeingRenamedAsync(ct); // 有了结论之后自己会接着识别
         renamed.UnionWith(context.Renamings.Where(r => r.IsOpen).Select(r => r.OldPath)); // 记录还占着原来的名字，那里又放进来的另一部，跟走之后也要识别
         scanned.MarkWriting(writing ?? []); // 之后接着写，系统不一定会再通知
         foreach (var path in taken.Where(path => !renamed.Contains(path)))
@@ -815,8 +817,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         var unsettled = others.Where(path => !scanned.IsOld(path)).ToArray();
         if (unsettled.Length == 0) return;
         // 以前收下过的，登记好了或者还在排队的不用再收
-        using var scope = scopes.CreateScope();
-        var (queued, known) = (FindQueued(scope.ServiceProvider), await scope.ServiceProvider.GetRequiredService<SourceService>().FindSettledAsync(unsettled, ct));
+        var (queued, known) = (FindQueued(scope.ServiceProvider), await sources.FindSettledAsync(unsettled, ct));
         foreach (var path in unsettled.Where(path => !queued.Contains(path) && !known.ContainsKey(path)))
             _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: false), context, scanned));
     }

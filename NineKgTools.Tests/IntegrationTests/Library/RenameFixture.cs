@@ -135,7 +135,7 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
         foreach (var (from, to) in names)
         {
             MoveFolder(At(from), At(to));
-            for (var i = 0; IsMac && i < 20 && !Monitor.FindBeingRenamed().Contains(At(to)); i++) await Task.Delay(50);
+            for (var i = 0; IsMac && i < 20 && !(await FindBeingRenamedAsync()).Contains(At(to)); i++) await Task.Delay(50);
         }
     }
 
@@ -206,6 +206,9 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
         foreach (var folder in Directory.GetDirectories(path)) DeleteFolder(folder);
         Directory.Delete(path);
     }
+
+    /// <summary>登记过的改到了哪些位置，记录还没有跟过来。</summary>
+    private protected Task<HashSet<string>> FindBeingRenamedAsync() => Use<SourceService>().RunAsync(s => s.FindBeingRenamedAsync(default));
 
     /// <summary>不动内容，只改一下属性。通知不太准的系统上会再说一次新增，说的还是原来那一个。</summary>
     private protected static void Touch(string path)

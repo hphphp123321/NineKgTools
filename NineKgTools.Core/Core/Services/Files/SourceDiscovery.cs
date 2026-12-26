@@ -20,6 +20,9 @@ public sealed class SourceDiscovery
     private readonly ConcurrentDictionary<string, (long Moment, string Query)> _asked = new(PathComparer);
     private long _moment;
 
+    /// <summary>正在监视的文件夹里还没有处理完的改名，由 <see cref="MonitorService"/> 提供。登记新的来源之前要核对，见 <see cref="Source.SourceService.FindBeingRenamedAsync(CancellationToken)"/>。</summary>
+    internal Func<IEnumerable<Renaming>> FindRenamings { get; set; } = () => [];
+
     /// <summary>现在的时刻，接受请求时记下来，之后用 <see cref="IsDismissedSince"/> 比较。只在内存里，排队的任务也只在内存里。</summary>
     internal long Now => Interlocked.Read(ref _moment);
 

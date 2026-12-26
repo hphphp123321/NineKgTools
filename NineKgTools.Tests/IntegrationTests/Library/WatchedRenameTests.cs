@@ -137,7 +137,7 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
         var identifying = ExecuteQueuedAsync();
         await site.UntilAskedAsync();
         _storage.Silent.Rename("改名.mp3", "作品.mp3");
-        await UntilAsync(() => Monitor.FindBeingRenamed().Contains(At("作品.mp3")));
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Contains(At("作品.mp3")));
         site.Answer();
         await identifying;
         await UntilRowsAsync("作品.mp3 = 作品");
@@ -220,7 +220,7 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
         foreach (var (from, to) in new[] { ("E", "临时"), ("F", "E"), ("临时", "F") })
         {
             await RenameAsync((from, to));
-            if (!isQuick) await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+            if (!isQuick) await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
         }
         await UntilRowsAsync([.. registered.Split(' ').Select(path => $"{(path[0] == 'E' ? 'F' : 'E')}{path[1..]} = 原来的 {path}")]);
         await Monitor.StopAsync(Folder);

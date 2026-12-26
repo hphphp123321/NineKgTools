@@ -361,9 +361,9 @@ public sealed class SwappedWorkTests() : RenameFixture(patience: IsMac ? 3 : 1)
         foreach (var (from, to) in new[] { ("甲", "临时"), ("乙", "甲"), ("临时", "乙") })
         {
             await RenameAsync((from, to));
-            if (!isQuick) await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+            if (!isQuick) await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
         }
-        await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
         await Task.Delay(IsMac ? 7000 : 2000);
         Assert.Equal(RowsOf("song", "甲", "乙"), await RowsAsync());
         Assert.Equal((null, null), (await FindOccupantAsync(1), await FindOccupantAsync(2)));

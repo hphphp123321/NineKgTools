@@ -450,7 +450,7 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
             if (when == "before watching") Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
             await (when == "watched" ? UntilRowsAsync(to + " = 作品") : ScanAllAsync());
             Assert.Equal([At1(to)], await ReadSourcesAsync(2));
-            Assert.Empty(Monitor.FindBeingRenamed());
+            Assert.Empty(await FindBeingRenamedAsync());
         }
         _storage.Alter = null;
         await ScanAllAsync();
@@ -1209,7 +1209,7 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
 
         var away = folder ? "临时" : "临时.mp3";
         await RenameAsync((names[0], away), (names[1], names[0]), (away, names[1]));
-        await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
         await Task.Delay(IsMac ? 7000 : 2000);
         Assert.Equal(rows, await RowsAsync());
         Assert.Null(await FindOccupantAsync(1));
@@ -1252,7 +1252,7 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         watcher.EnableRaisingEvents = true;
         async Task<(string, string?, string?)[]> SettleAsync()
         {
-            await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+            await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
             await Task.Delay(IsMac ? 7000 : 2000);
             var paths = await Use<MediaDbContext>().RunAsync(db => db.MediaSources.OrderBy(s => s.Id).Select(s => s.FullPath).ToArrayAsync());
             var opened = new[] { await CheckEntryAsync(1), await CheckEntryAsync(2) };
@@ -1265,7 +1265,7 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await looking.Task.WaitAsync(TimeSpan.FromSeconds(20));
         await RenameAsync(("F", "E"));
         go.Set();
-        if (isMerged) await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+        if (isMerged) await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
         if (isMerged) await Use<SourceService>().RunAsync(s => s.MoveAsync(At("F"), At("临时"), default));
         var halfway = await SettleAsync();
         await RenameAsync(("临时", "F"));

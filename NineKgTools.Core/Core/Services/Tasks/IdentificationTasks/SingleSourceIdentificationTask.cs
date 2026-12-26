@@ -87,7 +87,9 @@ public class SingleSourceIdentificationTask : IExecutableTask
         try
         {
             await using var scope = _serviceScopeFactory.CreateAsyncScope();
-            var outcome = await ProcessAsync(scope.ServiceProvider, progressReporter, cancellationToken);
+            IdentificationOutcome outcome;
+            try { outcome = await ProcessAsync(scope.ServiceProvider, progressReporter, cancellationToken); }
+            catch (MediaConflictException ex) when (ex.IsBeingRenamed) { outcome = new IdentificationOutcome.Skipped(FilesService.BeingRenamed); } // 识别的时候收到了通知
             diagnostics.EndTime = DateTime.UtcNow;
             var data = new Dictionary<string, object>
             {
@@ -263,7 +265,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
             {
                 await files.CommitAsync(draft, ct);
             }
-            catch (MediaConflictException) when (!draft.Source.InDatabase)
+            catch (MediaConflictException ex) when (!draft.Source.InDatabase && !ex.IsBeingRenamed)
             {
                 // 同名时保留候选。来源版本不一致时暂存也会被拒绝，不能覆盖新结果。
                 await files.SavePendingAsync(draft, ct);

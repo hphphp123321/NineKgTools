@@ -20,7 +20,7 @@ internal sealed class Renaming(string oldPath, string newPath)
     private volatile bool _isAnother; // 见 Look.IsAnother
     private int _version;
     private DateTime? _renamedAt;
-    private Dictionary<int, string>? _left; // 里面还没有结论的来源，和登记的位置。第一次看之前为空，里面的全部都要看
+    private HashSet<int>? _left; // 里面还没有结论的来源。第一次看完、写进库里之前为空，里面的全部都还没有
 
     public string OldPath { get; } = oldPath;
     public string NewPath { get; } = newPath;
@@ -51,11 +51,8 @@ internal sealed class Renaming(string oldPath, string newPath)
     /// <summary>都有了结论，不用再看。</summary>
     public bool IsFinished { get { lock (_gate) return !IsOpen && _left is not { Count: > 0 }; } }
 
-    /// <summary>登记过的多半改到了这里，还没有结论的位置，里面单独登记过的也算。要等它们的记录跟过来，不能先当成新的作品登记。</summary>
-    public string[] FindWaiting()
-    {
-        lock (_gate) return [.. IsOpen ? new[] { _path } : [], .. (_left?.Values ?? Enumerable.Empty<string>()).Select(path => SourcePresence.Rebase(path, OldPath, _path)!)];
-    }
+    /// <summary>登记在 <see cref="OldPath"/> 里面的这条来源还没有结论，看完了、还没有写进库里的也算。已经有了的不再看：换成了别的文件的，时间久了反而分不清，跟过去了的，原来的位置上可能又有了别的。</summary>
+    public bool IsLeft(int sourceId) { lock (_gate) return _left?.Contains(sourceId) != false; }
 
     public bool Concerns(string? path) => path != null && (Same.Equals(path, OldPath) || Same.Equals(path, NewPath) || Same.Equals(path, Path));
 
@@ -116,23 +113,11 @@ internal sealed class Renaming(string oldPath, string newPath)
         /// <summary>改名的那一个登记过，看过之后不是它。里面剩下的下次再看的时候，也只有认得出来的才算。</summary>
         public bool IsAnother { get => Renaming._isAnother; set => Renaming._isAnother = value; }
 
-        /// <summary>里面的这条来源还没有结论。已经有了的不再看：换成了别的文件的，时间久了反而分不清，跟过去了的，原来的位置上可能又有了别的。</summary>
-        public bool IsLeft(int sourceId) { lock (Renaming._gate) return Renaming._left?.ContainsKey(sourceId) != false; }
+        /// <summary>看完了，也写进库里了。</summary>
+        /// <param name="left">里面还没有结论的来源。</param>
+        public void Finish(IEnumerable<int> left) { lock (Renaming._gate) Renaming._left = [.. left]; }
 
-        /// <summary>看完了，里面还剩下这些没有结论。</summary>
-        /// <param name="left">来源的编号，和登记的位置。</param>
-        /// <returns>看的时候又收到了别的通知，看到的不算数。</returns>
-        public bool TryFinish(IReadOnlyDictionary<int, string> left)
-        {
-            lock (Renaming._gate)
-            {
-                if (Renaming._version != Version) return false;
-                Renaming._left = new(left);
-                return true;
-            }
-        }
-
-        /// <summary>看的时候又收到了别的通知。</summary>
+        /// <summary>看的时候又收到了别的通知，看到的不算数。</summary>
         public bool IsOutdated { get { lock (Renaming._gate) return Renaming._version != Version; } }
 
         /// <summary>

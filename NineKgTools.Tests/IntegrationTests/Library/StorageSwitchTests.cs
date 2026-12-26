@@ -61,13 +61,13 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : MountFixture(
         MoveFolder(At("新建文件夹 (2)"), At("某部作品"));
         // 通知不太准的系统上，要看一眼磁盘才知道说的是什么，没有答复时都还排着，见 LooseNoticeTests.FolderReplacedWhileANoticeWaits_DoesNotChangeTheRecords
         if (_storage.HasLooseNotices) await Task.Delay(1500);
-        else await UntilAsync(() => Monitor.FindBeingRenamed().IsSupersetOf([At("按年份整理"), At("某部作品")]));
+        else await UntilAsync(async () => (await FindBeingRenamedAsync()).IsSupersetOf([At("按年份整理"), At("某部作品")]));
         Attach();
         await UntilAsync(() => Task.FromResult(IsRecovering), seconds: 60);
         _storage.Recover();
         await UntilAsync(() => QueuedNames().Contains(others[0]));
         await UntilAsync(() => !IsRecovering);
-        Assert.Empty(Monitor.FindBeingRenamed());
+        Assert.Empty(await FindBeingRenamedAsync());
         await Task.Delay(Settled);
         Assert.Equal([.. others, "某部作品"], QueuedNames().Order(StringComparer.Ordinal));
         await Monitor.StopAsync(Folder);
@@ -523,12 +523,12 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : MountFixture(
             MoveFolder(At("B"), At("C"));
             Thread.Sleep(IsMac ? 2500 : 500); // 等系统的通知
             Attach();
-            waiting = [.. Monitor.FindBeingRenamed()];
+            waiting = [.. FindBeingRenamedAsync().GetAwaiter().GetResult().Order()];
             return mounted(path, found);
         };
         looking.Continue();
         await UntilAsync(() => waiting is { Length: > 0 });
-        Assert.Equal([At("B")], waiting!);
+        Assert.Equal([At("B"), At("B", "02.mp3"), At("B", "03.mp3")], waiting!);
         await UntilRowsAsync("B = 专辑", "B/02.mp3 = 单曲", "B/03.mp3 = 候选");
         await Task.Delay(Settled);
         Assert.Equal(new[] { "B = 专辑", "B/02.mp3 = 单曲", "B/03.mp3 = 候选" }.Order(), await RowsAsync());

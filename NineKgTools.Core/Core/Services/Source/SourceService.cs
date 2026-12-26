@@ -133,7 +133,11 @@ public class SourceService
             var listed = onlyCase ? SourcePresence.FindSpelling(oldPath) : null;
             var isSamePlace = listed == place;
             if (listed == oldPath && SourcePresence.FindSpelling(place) == oldPath) return null; // 列出来的还是原来的写法：又改了回来，或者没有改成，FAT 上直接只改大小写就是这样
-            if (!isSamePlace && !IsVacated(oldPath, seen, renamedAt)) return null;
+            if (!isSamePlace && !IsVacated(oldPath, seen, renamedAt))
+            {
+                if (SourcePresence.Probe(oldPath) == PathState.Unknown) state = PathState.Unknown; // 不知道它是不是真的改走了，恢复之后再看
+                return null;
+            }
             var created = FileIdentity.ReadCreated(key);
             // FAT 和 exFAT 说不出是什么时候改的名。它们接在本机上，时间是同一个，和收到通知的时候比
             var wasThere = IsBefore(created, renamedAt == DateTime.MinValue && !FileIdentity.IsProof(key) ? look.NoticedAt : renamedAt) || FileIdentity.CanBeRenamed(SeenFile.ReadIdentity(seen?.FileKey), key);
@@ -158,8 +162,8 @@ public class SourceService
             {
                 // 改到了别的名字上的，等看得出来再说，里面单独登记过的和它一起等。等的时候在原来的名字上新登记的不算
                 look.Unread.Add(look.Path);
-                var waiting = await Inside(_dbContext, oldPath).Select(s => new { s.Id, s.FullPath }).ToListAsync(ct);
-                look.TryFinish(waiting.Where(s => look.IsLeft(s.Id)).ToDictionary(s => s.Id, s => s.FullPath));
+                var waiting = await Inside(_dbContext, oldPath).Select(s => s.Id).ToListAsync(ct);
+                if (!look.IsOutdated) look.Finish(waiting.Where(look.Renaming.IsLeft));
                 return null;
             }
             isSame = isStill == true;
@@ -167,54 +171,60 @@ public class SourceService
         // 以前互换过名字、没能对过来的，用户照说明把名字改了回来。改了名的是另一部作品的文件，记录跟着走的话又错开了，留在原处正好对上
         if (isSame && seen != null && await _owners.FindOwnerPathAsync(seen.ToKnown(), place, ct) != null) isSame = false;
         if (seen != null) look.IsAnother = !isSame;
-        var (inside, left) = moved.IsFolder ? await FindInsideAsync(oldPath, place, newKey, moved.RenamedAt, look.IsAnother ? false : isSame ? true : null, moved.IsSamePlace, look, ct) : ([], new());
+        var (inside, left) = moved.IsFolder ? await FindInsideAsync(oldPath, place, newKey, moved.RenamedAt, look.IsAnother ? false : isSame ? true : null, moved.IsSamePlace, look, ct) : ([], []);
         if (look.IsHere != null && !await look.IsHere())
         {
             look.Unread.Add(look.Path);
             return null;
         }
-        if (!look.TryFinish(left)) return null;
-
-        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
-        // 直接改到现在的名字。那里还有别的记录时（几个文件夹互换名字，要等轮到后面那次改名，它们才会让开），连同里面的都先改到这一次的新名字，后面那次再一起接着改。
-        // 只有个别不冲突的先过去的话，轮到占着那里的文件夹时，会被当成它里面的一起带走
-        var isBusy = !look.IsConcluded && newPath != place && (await _dbContext.MediaSources.AnyAsync(s => s.FullPath == place, ct) || await Inside(_dbContext, place).AnyAsync(ct));
-        var target = isBusy ? newPath : place;
-        SourceState? result = null;
-        var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
-            .SingleOrDefaultAsync(s => s.FullPath == oldPath, ct);
-        // 拒绝迟到的改名事件：新位置上已经是另一个文件。核对之后记录又变过的、刚登记的，看到的也不算数。
-        if (source != null && isSame && seen?.Matches(source) == true && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == target, ct))
-        {
-            var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
-            Relocate(source, target, isKnown ? newKey : null, hasPending);
-            result = source.Classify(source.MediaBase != null, hasPending);
-        }
-
-        // 文件夹内单独登记过的来源随文件夹一起移动，与文件夹自己有没有记录、能不能移动无关：
-        // 只登记了里面某个文件的文件夹改名后，那个文件的记录同样要跟到新路径。
-        // 记录原地改写，已入库媒体和待确认结果都挂在同一条记录上，不受影响。目标路径已有记录的保持原样。
-        var nested = 0;
-        if (inside.Count > 0)
-        {
-            var children = await Inside(_dbContext, oldPath).Include(s => s.MediaBase).ToDictionaryAsync(s => s.Id, ct);
-            var taken = await Inside(_dbContext, target).Select(s => s.FullPath).ToHashSetAsync(ct);
-            foreach (var (before, key) in inside)
-            {
-                var path = SourcePresence.Rebase(before.FullPath, oldPath, target)!;
-                if (!children.TryGetValue(before.Id, out var child) || !before.Matches(child) || !taken.Add(path)) continue;
-                Relocate(child, path, key, hasPending: true); // 自己的名字没有变，不用重新猜分类
-                nested++;
-            }
-        }
-
-        if (result == null && nested == 0) return null;
-        await _dbContext.SaveChangesAsync(ct);
-        await transaction.CommitAsync(ct);
+        if (look.IsOutdated) return null;
+        var (result, nested) = await WriteAsync();
+        look.Finish(left);
         if (nested > 0)
             Log.Information("文件夹改名，其中 {Count} 条来源记录跟随到新路径: {OldPath} -> {NewPath}",
                 nested, oldPath, place);
         return result;
+
+        async Task<(SourceState? Result, int Nested)> WriteAsync()
+        {
+            await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+            // 直接改到现在的名字。那里还有别的记录时（几个文件夹互换名字，要等轮到后面那次改名，它们才会让开），连同里面的都先改到这一次的新名字，后面那次再一起接着改。
+            // 只有个别不冲突的先过去的话，轮到占着那里的文件夹时，会被当成它里面的一起带走
+            var isBusy = !look.IsConcluded && newPath != place && (await _dbContext.MediaSources.AnyAsync(s => s.FullPath == place, ct) || await Inside(_dbContext, place).AnyAsync(ct));
+            var target = isBusy ? newPath : place;
+            SourceState? result = null;
+            var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
+                .SingleOrDefaultAsync(s => s.FullPath == oldPath, ct);
+            // 拒绝迟到的改名事件：新位置上已经是另一个文件。核对之后记录又变过的、刚登记的，看到的也不算数。
+            if (source != null && isSame && seen?.Matches(source) == true && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == target, ct))
+            {
+                var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
+                Relocate(source, target, isKnown ? newKey : null, hasPending);
+                result = source.Classify(source.MediaBase != null, hasPending);
+            }
+
+            // 文件夹内单独登记过的来源随文件夹一起移动，与文件夹自己有没有记录、能不能移动无关：
+            // 只登记了里面某个文件的文件夹改名后，那个文件的记录同样要跟到新路径。
+            // 记录原地改写，已入库媒体和待确认结果都挂在同一条记录上，不受影响。目标路径已有记录的保持原样。
+            var nested = 0;
+            if (inside.Count > 0)
+            {
+                var children = await Inside(_dbContext, oldPath).Include(s => s.MediaBase).ToDictionaryAsync(s => s.Id, ct);
+                var taken = await Inside(_dbContext, target).Select(s => s.FullPath).ToHashSetAsync(ct);
+                foreach (var (before, key) in inside)
+                {
+                    var path = SourcePresence.Rebase(before.FullPath, oldPath, target)!;
+                    if (!children.TryGetValue(before.Id, out var child) || !before.Matches(child) || !taken.Add(path)) continue;
+                    Relocate(child, path, key, hasPending: true); // 自己的名字没有变，不用重新猜分类
+                    nested++;
+                }
+            }
+
+            if (result == null && nested == 0) return default;
+            await _dbContext.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+            return (result, nested);
+        }
     }
 
     /// <summary>还是那一个，只是位置变了。入口文件跟着换到新的位置下面。</summary>
@@ -347,6 +357,37 @@ public class SourceService
             .Any(path => names.Contains(path.IndexOf(Path.DirectorySeparatorChar, start) is > 0 and var end ? path[..end] : path));
     }
 
+    /// <summary>
+    /// 登记过的多半改到了这里、记录还没有跟过来的位置，改名的文件夹里面单独登记过的也算。从收到通知起，到写进库里为止，都不能在这里另外登记，不然原来的记录就跟不过去了。
+    /// 扫描和监视先不收，用户自己识别、添加的请他等一等，登记之前再核对一次，见 <see cref="EnsureNotBeingRenamedAsync"/>。
+    /// </summary>
+    internal Task<HashSet<string>> FindBeingRenamedAsync(CancellationToken ct) => FindBeingRenamedAsync(_dbContext, _discovery, ct);
+
+    private static async Task<HashSet<string>> FindBeingRenamedAsync(MediaDbContext db, SourceDiscovery discovery, CancellationToken ct)
+    {
+        var places = new HashSet<string>(SourceDiscovery.PathComparer);
+        foreach (var renaming in discovery.FindRenamings())
+        {
+            var place = renaming.Path;
+            if (renaming.IsOpen) places.Add(place);
+            var inside = await Inside(db, renaming.OldPath).Select(s => new { s.Id, s.FullPath }).ToListAsync(ct);
+            places.UnionWith(inside.Where(s => renaming.IsLeft(s.Id)).Select(s => SourcePresence.Rebase(s.FullPath, renaming.OldPath, place)!));
+        }
+        return places;
+    }
+
+    /// <summary>登记一条新的来源之前，在写事务里调用。改名那一边也要在写事务里才能把记录改过来，所以这时要么还没有改，要么已经在这个位置上了。</summary>
+    /// <exception cref="MediaConflictException">它多半是登记过的改了名，见 <see cref="FindBeingRenamedAsync(CancellationToken)"/>。</exception>
+    internal static async Task EnsureNotBeingRenamedAsync(MediaDbContext db, SourceDiscovery discovery, string path, CancellationToken ct)
+    {
+        if ((await FindBeingRenamedAsync(db, discovery, ct)).Contains(path)) throw new MediaConflictException($"没有保存：{BeingRenamed}。") { IsBeingRenamed = true };
+    }
+
+    internal Task EnsureNotBeingRenamedAsync(string path, CancellationToken ct) => EnsureNotBeingRenamedAsync(_dbContext, _discovery, path, ct);
+
+    /// <summary>用户自己识别、添加时，为什么要等一等。</summary>
+    internal const string BeingRenamed = "它可能是登记过的来源改了名，要等原来的记录跟过来。请过几分钟再试，一直这样的话，看看里面的文件有没有访问权限、是不是别的程序占着";
+
     /// <summary>登记过只有大小写不一样的，是哪种写法。</summary>
     internal Task<string?> FindOtherSpellingAsync(string path, CancellationToken ct) =>
         _dbContext.MediaSources.Where(s => s.FullPath != path && EF.Functions.Collate(s.FullPath, "NOCASE") == path).Select(s => s.FullPath).FirstOrDefaultAsync(ct);
@@ -379,16 +420,16 @@ public class SourceService
 
     /// <summary>
     /// 改名的文件夹里单独登记过的来源，以及它们现在的标识（认不出来的为空）。逐个限时核对，互不影响：
-    /// 换成了别的文件、不在了的，记录留在原处，由用户处理。暂时读不到的在 Left 里，等恢复之后再核对。
+    /// 换成了别的文件、不在了的，记录留在原处，由用户处理。暂时读不到的编号在 Left 里，等恢复之后再核对。
     /// </summary>
     /// <param name="folder">改名的文件夹现在的位置。</param>
     /// <param name="folderKey">它的标识。</param>
     /// <param name="isSameFolder">那里还是改名的那个文件夹。不是的话，只有能认出来的才算跟着移动过去了。它自己没有登记过、改名之后又放进来过别的，不能确定的为空，这时里面的各看各的凭据。</param>
     /// <param name="isSamePlace">只改了大小写，还是那个位置。</param>
-    private async Task<(List<(SeenSource Source, string? Key)> Moved, Dictionary<int, string> Left)> FindInsideAsync(string oldPath, string folder, string? folderKey,
+    private async Task<(List<(SeenSource Source, string? Key)> Moved, IReadOnlyCollection<int> Left)> FindInsideAsync(string oldPath, string folder, string? folderKey,
         DateTime renamedAt, bool? isSameFolder, bool isSamePlace, Renaming.Look look, CancellationToken ct)
     {
-        var sources = (await ReadSeen(_dbContext, Inside(_dbContext, oldPath)).ToListAsync(ct)).Where(source => look.IsLeft(source.Id))
+        var sources = (await ReadSeen(_dbContext, Inside(_dbContext, oldPath)).ToListAsync(ct)).Where(source => look.Renaming.IsLeft(source.Id))
             .Select(source => (Source: source, Place: SourcePresence.Rebase(source.FullPath, oldPath, folder)!)).ToArray();
 
         // 往文件夹里放、从里面拿走东西，它的修改时间一定会变。改名之后没有动过的，里面还是改名时的那些
@@ -417,7 +458,7 @@ public class SourceService
         }
 
         var found = new FoundFile?[sources.Length];
-        var (left, unsure) = (new ConcurrentDictionary<int, string>(), new ConcurrentBag<int>());
+        var (left, unsure) = (new ConcurrentBag<int>(), new ConcurrentBag<int>());
         await Parallel.ForEachAsync(Enumerable.Range(0, sources.Length), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (i, token) =>
         {
             var (source, place) = sources[i];
@@ -440,7 +481,7 @@ public class SourceService
                 Log.Warning("文件夹改名后，新位置上不是原来的文件，记录留在原处: {Path}", source.FullPath);
                 return;
             }
-            left[source.Id] = source.FullPath;
+            left.Add(source.Id);
             look.Unread.Add(place);
         });
         // 也可能是这个文件夹以前和别的换过名字，改走的其实是那一个。那样的话里面的都一样，看几个就够了。只是换在它里面的，照旧一起跟着走
@@ -457,7 +498,7 @@ public class SourceService
         // 认不出来的跟过去之后，不能记成那里现在的那一个。不然换过的就再也看不出来了
         var unknown = unsure.ToHashSet();
         return (sources.Select((s, i) => (s.Source, File: found[i], IsKnown: !unknown.Contains(i))).Where(s => s.File != null)
-            .Select(s => (s.Source, s.IsKnown ? s.File!.Identity : null)).ToList(), new(left));
+            .Select(s => (s.Source, s.IsKnown ? s.File!.Identity : null)).ToList(), left);
     }
 
     /// <summary>
@@ -591,6 +632,7 @@ public class SourceService
     /// <param name="sourceId">查询开始时读到的来源编号。不为 0 时只更新那一条：用户在查询期间移除的来源不会被加回来。</param>
     /// <param name="found">识别时在磁盘上看到的来源。没能读到时为空，这里不再访问磁盘，先按名字登记。</param>
     /// <returns>来源编号。来源已移除、已有识别结果时没有改动，返回 0。</returns>
+    /// <exception cref="MediaConflictException">见 <see cref="EnsureNotBeingRenamedAsync"/>。</exception>
     internal async Task<int> RememberUnidentifiedAsync(string path, int sourceId, IReadOnlyList<SiteFailure>? failures,
         MediaSource? found, CancellationToken ct)
     {
@@ -613,6 +655,7 @@ public class SourceService
             await transaction.CommitAsync(ct);
             return now.Id;
         }
+        await EnsureNotBeingRenamedAsync(_dbContext, _discovery, path, ct);
         _dbContext.MediaSources.Add(added);
         await _dbContext.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);

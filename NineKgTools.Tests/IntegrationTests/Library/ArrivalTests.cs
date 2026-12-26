@@ -94,7 +94,7 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
             var go = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var holding = discovery.RunAsync(to, () => go.Task, default); // 新的名字上正忙着，记录要等一会儿才能跟过来
             MoveFolder(path, to);
-            await UntilAsync(() => Monitor.FindBeingRenamed().Contains(to));
+            await UntilAsync(async () => (await FindBeingRenamedAsync()).Contains(to));
             await CheckScannedAsync();
             await Task.Delay(Settled * 1.5);
             Assert.DoesNotContain("作品的名字.mp3", QueuedNames());

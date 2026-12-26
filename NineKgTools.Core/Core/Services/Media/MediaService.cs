@@ -243,6 +243,7 @@ public partial class MediaService
                 if (pending != null) PendingIdentificationService.EnsureReadable(pending);
                 // 核对之后监控又更新过来源上记着的，那时看到的比刚才核对的新
                 if (recorded != null && current is { MediaBase: null } && current.FileKey != recorded) throw new MediaConflictException(JustChanged);
+                if (current == null && movedCandidate == null) await _sourceService.EnsureNotBeingRenamedAsync(source.FullPath, cancellationToken);
                 if (movedCandidate is { } candidate &&
                     await ConfirmMovedAsync(candidate, media, current, cancellationToken) is { Source: { } old } moved)
                 {

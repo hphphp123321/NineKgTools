@@ -145,8 +145,7 @@ public class FilesService
             // 磁盘上没有变，用户给的是另一种写法，或者改了写法的是监视文件夹自己，登记的写法都不用改，说的就是那一条
             path = await _sourceService.FindSameUnderOtherSpellingAsync(path, ct) ?? path;
         }
-        return (path, _monitorService.FindBeingRenamed().Contains(path)
-            ? "它可能是登记过的来源改了名，要等原来的记录跟过来。请过几分钟再试，一直这样的话，看看里面的文件有没有访问权限、是不是别的程序占着" : null);
+        return (path, (await _sourceService.FindBeingRenamedAsync(ct)).Contains(path) ? SourceService.BeingRenamed : null);
     }
 
     /// <param name="discoveredAt">监控发现的才有，见 <see cref="IdentifyDiscoveredAsync"/>。</param>
@@ -393,7 +392,7 @@ public class FilesService
         {
             if (!skipRenamed || found is not (IdentificationOutcome.Matched or IdentificationOutcome.NoMatch or IdentificationOutcome.SitesFailed)) return found;
             // 改走了又改了回来的，记录还在中间的那个名字上，正等着跟回来，这时再登记就成了两条。没有记录可跟的，那一边会再来识别
-            if (source.Id == 0 && _monitorService.FindBeingRenamed().Contains(path)) return new IdentificationOutcome.Skipped("它可能是登记过的来源改了名，先等原来的记录跟过来，没有另外登记");
+            if (source.Id == 0 && (await _sourceService.FindBeingRenamedAsync(cancellationToken)).Contains(path)) return new IdentificationOutcome.Skipped(BeingRenamed);
             if (!await IsGoneSinceAsync(path, look, cancellationToken)) return found;
             // 监视着的，新的名字收到通知之后自己会来。只扫描一次的、在监视文件夹更里面的，没有谁会来
             if (_monitorService.IsListening(Path.GetDirectoryName(path)!)) return new IdentificationOutcome.Skipped("识别期间它改了名或者移走了，没有按原来的名字登记");
@@ -469,6 +468,7 @@ public class FilesService
         _ => Task.FromResult(0)
     };
 
+    internal const string BeingRenamed = "它可能是登记过的来源改了名，先等原来的记录跟过来，没有另外登记";
     internal const string SourceGone = "来源在识别期间已移除或已处理，不再识别。";
     internal const string ResultChanged = "等待期间识别结果已经换过，保留现在的，不再识别。";
 
@@ -497,7 +497,11 @@ public class FilesService
                 if (progressReporter != null) await progressReporter.CompleteAsync($"识别成功: {matched.Draft.Preview.Title}", 1, 0);
                 return new IdentificationPreview(outcome);
         }
-        if (options?.Strategy != IdentificationStrategy.Manual) await RememberUnidentifiedAsync(outcome, cancellationToken);
+        if (options?.Strategy != IdentificationStrategy.Manual)
+        {
+            try { await RememberUnidentifiedAsync(outcome, cancellationToken); }
+            catch (MediaConflictException ex) when (ex.IsBeingRenamed) { outcome = new IdentificationOutcome.Unavailable(ex.Message); }
+        }
         if (progressReporter != null) await progressReporter.FailAsync(outcome.FailureReason!);
         return new IdentificationPreview(outcome);
     }

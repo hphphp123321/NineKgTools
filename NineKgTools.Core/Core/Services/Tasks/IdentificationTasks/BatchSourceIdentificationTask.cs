@@ -10,6 +10,7 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks.Interfaces;
 using Serilog;
 
@@ -84,7 +85,7 @@ public class BatchSourceIdentificationTask : IParentTask
         var found = await FindSourcesAsync(filesService, monitor, scope.ServiceProvider.GetRequiredService<StorageProbe>(), watched, others, cancellationToken);
         await monitor.CheckScannedAsync(_folderPath, watched, found.Where(f => !f.IsUnchecked).Select(f => f.Path), others, requestedAt, cancellationToken,
             found.Where(f => f.IsBeingWritten).Select(f => f.Path));
-        var renamed = monitor.FindBeingRenamed();
+        var renamed = await scope.ServiceProvider.GetRequiredService<SourceService>().FindBeingRenamedAsync(cancellationToken);
         found.RemoveAll(f => renamed.Contains(f.Path)); // 改名的那一个有了结论之后，自己会接着识别，里面的等下次扫描
 
         if (found.Count == 0)

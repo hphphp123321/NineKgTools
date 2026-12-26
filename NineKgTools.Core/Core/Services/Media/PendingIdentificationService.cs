@@ -34,6 +34,7 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
 
         if (source == null)
         {
+            await SourceService.EnsureNotBeingRenamedAsync(db, discovery, candidate.FullPath, ct);
             source = candidate.Copy();
             source.Id = 0;
             db.MediaSources.Add(source);

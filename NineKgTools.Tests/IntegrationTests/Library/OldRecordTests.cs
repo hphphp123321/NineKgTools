@@ -345,7 +345,7 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
                 Assert.Contains("要等原来的记录跟过来", (await Assert.ThrowsAsync<MediaConflictException>(add)).Message);
             Assert.Equal([before[0].Path + " = 作品 A"], await RowsAsync());
             Assert.Equal(before, await ReadSourcesAsync(1));
-            Assert.Contains(to, Monitor.FindBeingRenamed());
+            Assert.Contains(to, await FindBeingRenamedAsync());
             Assert.DoesNotContain("B", QueuedNames());
         }
 
@@ -358,7 +358,7 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         }
         else
         {
-            await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+            await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
             if (shelf.Length == 0) await UntilAsync(() => QueuedNames().Contains("B")); // 是新的
             await ScanAllAsync(Path.GetDirectoryName(to));
             Assert.Equal([before[0].Path + " = 作品 A", row + " = "], (await RowsAsync()).OrderByDescending(name => name.EndsWith('A')));
@@ -406,7 +406,7 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         _storage.Alter = (path, found) => path.EndsWith("01.mp3") && !path.Contains("架子") ? found with { State = PathState.Unknown } : found;
         await RenameAsync(("专辑", "B"));
         var last = meanwhile switch { "renamed again" => "C", "undone" => "专辑", _ => "B" };
-        await UntilAsync(() => Monitor.FindBeingRenamed().Contains(At("B", "02.mp3")));
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Contains(At("B", "02.mp3")));
         if (last != "B") await RenameAsync(("B", last));
         else if (meanwhile == "interrupted")
         {
@@ -423,7 +423,7 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         await Task.Delay(1500);
         if (last != "专辑")
         {
-            Assert.Equal([At(last), At(last, "02.mp3")], Monitor.FindBeingRenamed().Order());
+            Assert.Equal([At(last), At(last, "02.mp3")], (await FindBeingRenamedAsync()).Order());
             await Use<FilesService>().RunAsync(async s =>
             {
                 Assert.Contains("要等原来的记录跟过来", (await s.IdentifyForPreviewAsync(At(last), new IdentificationOptions())).FailureMessage);
@@ -436,7 +436,7 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         Assert.Equal(new[] { "专辑 = 作品 A", "专辑/02.mp3 = 单曲", shelf + " = 架子上的" }.Order(), await RowsAsync());
         _storage.Alter = null;
         await UntilRowsAsync(last + " = 作品 A", last + "/02.mp3 = 单曲", shelf + " = 架子上的");
-        await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
         await Monitor.StopAsync(Folder);
     }
 
@@ -463,9 +463,9 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         _storage.Alter = (path, found) => path == At("B", "02.mp3") ? found with { State = PathState.Unknown } : found;
         await RenameAsync(("专辑", "B"));
         await UntilAsync(() => QueuedNames().Contains("B")); // 专辑自己当作新放进来的
-        Assert.Equal([At("B", "02.mp3")], Monitor.FindBeingRenamed());
+        Assert.Equal([At("B", "02.mp3")], await FindBeingRenamedAsync());
         _storage.Alter = null;
-        await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
         await Task.Delay(1000);
         Assert.Equal(before, await ReadSourcesAsync(2));
         await Monitor.StopAsync(Folder);
@@ -525,7 +525,7 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         await Task.Delay(2500); // 又看过几遍
         _storage.Alter = null;
         await UntilRowsAsync("B = 作品 A", "专辑/01.mp3 = 新的单曲");
-        await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
         await Task.Delay(1000);
         Assert.Equal(["B = 作品 A", "专辑/01.mp3 = 新的单曲"], await RowsAsync());
         await Monitor.StopAsync(Folder);
@@ -552,7 +552,7 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         await Monitor.AlignAsync(Folder, again: false, default);
         _storage.Alter = (path, found) => path == At("B", "01.mp3") ? found with { State = PathState.Unknown } : found;
         await RenameAsync(("专辑", "B"));
-        await UntilAsync(() => Monitor.FindBeingRenamed().Contains(At("B")));
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Contains(At("B")));
     }
 
     /// <summary>
@@ -621,7 +621,7 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         using (new FileStream(At("C", "01.mp3"), FileMode.Open, FileAccess.Read, FileShare.None))
         {
             looking.Continue();
-            await UntilAsync(() => Monitor.FindBeingRenamed().Contains(At("C")));
+            await UntilAsync(async () => (await FindBeingRenamedAsync()).Contains(At("C")));
             await RenameAsync(("B", "A"));
             await Task.Delay(1500);
             Assert.Equal(["A = 作品 A", "B = 作品 B"], await RowsAsync());
