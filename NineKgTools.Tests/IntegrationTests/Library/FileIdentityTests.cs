@@ -95,6 +95,21 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         var now = Create("甲", isFolder);
         Report("删掉之后马上新建", before, now);
         Assert.False(FileIdentity.IsSurelySame(before, now));
+        if (OperatingSystem.IsWindows() && FileIdentity.IsProof(now)) Assert.True(FileIdentity.IsSurelyAnother(before, now)); // 创建时间沿用了原来的，编号不会
+    }
+
+    /// <summary>不区分大小写的存储上只改了大小写，按哪一种写法去问，说的都是文件夹里列出来的那一种。FAT32 和 exFAT 上可能改了等于没有改。</summary>
+    [Theory]
+    [InlineData("Song.mp3", "SONG.mp3")]
+    [InlineData("Some song.mp3", "SOME SONG.mp3")] // 短文件名放不下的
+    public void RenamedInCaseOnly_IsFoundUnderTheListedName(string from, string to)
+    {
+        var before = Create(from, isFolder: false);
+        if (!File.Exists(At(to))) return;
+        Move((from, to));
+        var listed = Path.GetFileName(Assert.Single(Directory.EnumerateFileSystemEntries(_folder.FullName)));
+        Report($"{from} 改成 {to}，列出来的是 {listed}", before, FileIdentity.Read(At(to)));
+        Assert.Equal((At(listed), At(listed)), (SourcePresence.FindSpelling(At(from)), SourcePresence.FindSpelling(At(to))));
     }
 
     [Theory]

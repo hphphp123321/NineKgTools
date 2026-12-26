@@ -49,6 +49,51 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>早就在那里的架子只改了大小写，里面的作品跟着，架子自己不能当成刚放进来的作品。</summary>
+    /// <param name="isGoneFirst">NTFS 上先说原来的名字没有了，再说改了名。没有了的就是改名的这一个。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShelfRenamedInCaseOnly_IsNotTakenForANewWork(bool isGoneFirst)
+    {
+        _storage.IsSilent = true; // 由测试来说，在每个系统上都一样
+        await ImportAsync(Path.GetDirectoryName(Write(At("Shelf", "Album", "01.mp3"), "歌"))!, "作品");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        MoveFolder(At("Shelf"), At("SHELF"));
+        _storage.Silent!.Rename("Shelf", "SHELF", isGoneFirst);
+        await UntilRowsAsync("SHELF/Album = 作品");
+        await Task.Delay(Settled);
+        Assert.Empty(QueuedNames());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 刚改了名，还没有跟过去，又只改了大小写。没有记过是哪个文件的、换过内容的，要靠通知确定是它。NTFS 上先说没有了，说的就是接着改名的这一个，照样确定。
+    /// </summary>
+    /// <param name="kind">升级之前入库的，或者改过标签的。</param>
+    [Theory]
+    [InlineData("old record", false)]
+    [InlineData("old record", true)]
+    [InlineData("retagged", false)]
+    [InlineData("retagged", true)]
+    public async Task RenamedAgainInCaseOnly_IsStillFollowed(string kind, bool isGoneFirst)
+    {
+        _storage.IsSilent = true; // 由测试来说，在每个系统上都一样
+        PretendTheyAreOld();
+        await ImportAsync(Write(At("旧名.mp3"), "歌"), "作品");
+        Write(At("别的.txt"), "x");
+        if (kind == "old record") await ForgetRecordAsync(1);
+        else Retag(At("旧名.mp3"));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        Move((At("旧名.mp3"), At("Song.mp3")), (At("Song.mp3"), At("SONG.mp3")));
+        _storage.Silent!.Rename("旧名.mp3", "Song.mp3");
+        _storage.Silent.Rename("Song.mp3", "SONG.mp3", isGoneFirst);
+        await UntilRowsAsync("SONG.mp3 = 作品");
+        await Monitor.StopAsync(Folder);
+    }
+
     [Theory]
     [InlineData(false)] // 批量改名的工具接连改的
     [InlineData(true)] // 存储断开了，恢复之后才核对

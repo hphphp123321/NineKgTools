@@ -62,6 +62,26 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
     public void Identity_TellsCopiesApart(string recorded, string? now, bool copied) =>
         Assert.Equal(copied, FileIdentity.IsCopy(recorded, now));
 
+    [Theory]
+    [InlineData("linux:1:10:5f000000:1", "linux:1:11:5f000001:1", true)]
+    [InlineData("linux:1:10:5f000000:1", "linux:1:10:5f000001:1", false)] // Samba 上播放过
+    [InlineData("mac:1:10:5f000000:1", "mac:1:11:5f000000:1", false)] // 没有固定编号的网络盘重新挂载过
+    [InlineData("win:1:3c2a00020000:5f", "win:1:3c2b00050000:5f", true)] // NTFS 上马上又用刚空出来的名字，沿用了原来的创建时间
+    [InlineData("win:1:3c2a00020000:5f", "win:1:3c2a00020000:60", false)] // 换过名字，创建时间换成了那个名字原来的
+    [InlineData("win:1:3c2a00020000:5f", "win:2:3c2b00050000:5f", false)] // 整个库搬到了新硬盘上
+    [InlineData("win:1:17fa200000000000:5f", "win:1:17fa206000000000:5f", false)] // FAT 和 exFAT 上改名之后编号会变
+    [InlineData(null, "linux:1:11:5f000001:1", false)]
+    public void Identity_TellsWhenItIsSurelyAnother(string? recorded, string now, bool isAnother) =>
+        Assert.Equal(isAnother, FileIdentity.IsSurelyAnother(recorded, now));
+
+    [Theory]
+    [InlineData("win:1:17fa200000000000:5f", "win:1:17fa206000000000:5f", true)] // FAT 和 exFAT 上改了名，编号会变，创建时间不变
+    [InlineData("win:1:3c2a00020000:5f", "win:1:3c2b00050000:5f", false)] // NTFS 上改名编号不变，这是沿用了创建时间的另一个
+    [InlineData("linux:1:10:5f000000:1", "linux:1:11:5f000000:1", false)]
+    [InlineData("mac:1:10:5f000000:1", "mac:1:11:5f000000:1", false)]
+    public void Identity_TellsWhatMayHaveBeenRenamed(string recorded, string now, bool canBeRenamed) =>
+        Assert.Equal(canBeRenamed, FileIdentity.CanBeRenamed(recorded, now));
+
     [Fact]
     public void Rebase_WorksFromTheRootOfADrive()
     {

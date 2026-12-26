@@ -89,6 +89,17 @@ internal sealed class HungStorage : StorageProbe
     {
         /// <summary>说一个文件出现了。</summary>
         public void Create(string name) => OnCreated(new(WatcherChangeTypes.Created, Path, name));
+
+        /// <summary>说一个文件没有了。</summary>
+        public void Delete(string name) => OnDeleted(new(WatcherChangeTypes.Deleted, Path, name));
+
+        /// <summary>说改了名。</summary>
+        /// <param name="isGoneFirst">先说原来的名字没有了，NTFS 上只改大小写时就是这样。</param>
+        public void Rename(string from, string to, bool isGoneFirst = false)
+        {
+            if (isGoneFirst) Delete(from);
+            OnRenamed(new(WatcherChangeTypes.Renamed, Path, to, from));
+        }
     }
 
     /// <summary>照 macOS 的样子通知，见 <see cref="LooseWatcher"/>。在 macOS 上默认用真的，要指定它怎样说时也用这个。</summary>

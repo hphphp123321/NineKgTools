@@ -16,6 +16,7 @@ internal sealed class Renaming(string oldPath, string newPath)
     private readonly TaskCompletionSource<SourceState?> _concluded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string _path = newPath;
     private bool _isCertain = true;
+    private bool _isGone; // 上一条通知刚说它没有了，那之前是确定的
     private int _version;
     private DateTime? _renamedAt;
     private HashSet<int>? _left; // 第一次看之前为空，里面的全部都要看
@@ -51,15 +52,24 @@ internal sealed class Renaming(string oldPath, string newPath)
 
     public bool Concerns(string? path) => path != null && (Same.Equals(path, OldPath) || Same.Equals(path, NewPath) || Same.Equals(path, Path));
 
-    /// <summary>这次改名之后，同一个监视文件夹里又收到了别的通知。</summary>
+    /// <summary>
+    /// 这次改名之后，同一个监视文件夹里又收到了别的通知。
+    /// NTFS 上只改大小写时，先说原来的名字没有了，紧接着再说改了名，没有了的就是改名的这一个，和 <see cref="WatchedFolder.Note"/> 一样。
+    /// </summary>
     /// <param name="gone">这个名字没有了。</param>
     /// <param name="arrived">这个名字出现了。两个都有就是改名。</param>
     public void Note(string? gone, string? arrived)
     {
         lock (_gate)
         {
-            if (arrived != null && Same.Equals(gone, _path)) _path = arrived;
-            else if (_isCertain && (Same.Equals(gone, _path) || Same.Equals(arrived, _path))) _isCertain = false;
+            var wasGone = _isGone;
+            _isGone = false;
+            if (arrived != null && Same.Equals(gone, _path))
+            {
+                _isCertain |= wasGone && string.Equals(gone, arrived, StringComparison.OrdinalIgnoreCase);
+                _path = arrived;
+            }
+            else if (_isCertain && (Same.Equals(gone, _path) || Same.Equals(arrived, _path))) (_isCertain, _isGone) = (false, arrived == null);
             else return;
             _version++;
         }
@@ -68,7 +78,7 @@ internal sealed class Renaming(string oldPath, string newPath)
     /// <summary>有一段时间没有在监听，不知道又发生了什么。</summary>
     public void Miss()
     {
-        lock (_gate) (_isCertain, _version) = (false, _version + 1);
+        lock (_gate) (_isCertain, _isGone, _version) = (false, false, _version + 1);
     }
 
     /// <summary>去看一次磁盘。</summary>

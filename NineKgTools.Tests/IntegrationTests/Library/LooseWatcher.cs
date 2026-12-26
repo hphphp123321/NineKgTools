@@ -13,6 +13,7 @@ internal sealed class LooseWatcher : FileSystemWatcher
     private readonly Dictionary<string, bool> _names; // 第一层现在有的，是不是移进来的
     private readonly Lock _gate = new();
     private readonly ManualResetEventSlim _go = new(true);
+    private FileSystemEventArgs? _gone; // 说是没有了，按这个名字却还找得到。后面一定还有一条，等它来了再说
 
     public LooseWatcher(string folder) : base(folder, "没有叫这个名字的") // 自己不听，只转告
     {
@@ -20,24 +21,25 @@ internal sealed class LooseWatcher : FileSystemWatcher
         _names = Directory.EnumerateFileSystemEntries(folder).ToDictionary(entry => System.IO.Path.GetFileName(entry), _ => false);
         _system.Created += (_, e) =>
         {
+            TellGone();
             if (Add(e.Name!, isMoved: false)) OnCreated(e);
             else RenameToItself(e.Name!);
         };
         _system.Changed += (_, e) =>
         {
+            TellGone();
             if (!File.Exists(e.FullPath)) return;
             bool isMoved;
             lock (_gate) isMoved = _names.GetValueOrDefault(e.Name!);
             if (isMoved) RenameToItself(e.Name!);
             else Create(e.Name!);
         };
-        _system.Deleted += (_, e) =>
-        {
-            lock (_gate) _names.Remove(e.Name!);
-            OnDeleted(e);
-        };
+        _system.Deleted += (_, e) => Lose(e);
         _system.Renamed += (_, e) =>
         {
+            // NTFS 上只改大小写、盖住同名的，都先说那个名字没有了，再说改了名。那里不会说没有了
+            if (_gone?.Name is { } gone && (gone == e.OldName || gone == e.Name)) _gone = null;
+            TellGone();
             _go.Wait();
             lock (_gate) _names.Remove(e.OldName!);
             // 只改了大小写时，那里两种写法都找得到，不在同一批里的就说成两个新增
@@ -64,6 +66,21 @@ internal sealed class LooseWatcher : FileSystemWatcher
     {
         Log.Debug("测试：说它自己改成了自己 {Path}", System.IO.Path.Combine(Path, name));
         OnRenamed(new(WatcherChangeTypes.Renamed, Path, name, name));
+    }
+
+    private void Lose(FileSystemEventArgs e)
+    {
+        TellGone();
+        _gone = e;
+        if (!System.IO.Path.Exists(e.FullPath)) TellGone();
+    }
+
+    private void TellGone()
+    {
+        if (_gone is not { } gone) return;
+        _gone = null;
+        lock (_gate) _names.Remove(gone.Name!);
+        OnDeleted(gone);
     }
 
     private void Create(string name) => OnCreated(new(WatcherChangeTypes.Created, Path, name));

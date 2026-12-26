@@ -34,6 +34,7 @@ public sealed class LaterLookTests(ITestOutputHelper output) : RenameFixture(pat
         await Monitor.AlignAsync(Folder, again: false, default);
         var path = At(name);
         Write(song == null ? path : At(name, song), "写了一半");
+        _storage.Silent?.Create(name);
         await UntilAsync(() => QueuedAt(path).Length > 0);
         await ImportAsync(path, "作品");
         await RunQueuedAsync(path);
@@ -54,6 +55,27 @@ public sealed class LaterLookTests(ITestOutputHelper output) : RenameFixture(pat
         await RunQueuedAsync(path);
         Assert.False(await IsRememberedAsync(path));
         await UntilAsync(() => IsRememberedAsync(path));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>收下写到一半的，接着只改了大小写，再写完。到新的名字上接着看，不能一直记着一半的样子。</summary>
+    /// <param name="isGoneFirst">NTFS 上先说原来的名字没有了，再说改了名。没有了的就是改名的这一个。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HalfWrittenWorkRespelled_IsUpdatedAfterwards(bool isGoneFirst)
+    {
+        _storage.IsSilent = true; // 由测试来说，在每个系统上都一样
+        var (path, respelled) = (await ImportHalfAsync("Song.mp3"), At("SONG.mp3"));
+        MoveFolder(path, respelled);
+        _storage.Silent!.Rename("Song.mp3", "SONG.mp3", isGoneFirst);
+        await UntilRowsAsync("SONG.mp3 = 作品");
+        File.AppendAllText(respelled, "，又接着写完了");
+        await UntilAsync(async () =>
+        {
+            await RunQueuedAsync(respelled);
+            return await IsRememberedAsync(respelled);
+        });
         await Monitor.StopAsync(Folder);
     }
 

@@ -21,6 +21,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     private HashSet<string>? _seen; // 还没有监听过时为空
     private readonly Dictionary<string, Holding> _taken = new(SourceDiscovery.PathComparer); // 看过的里面当作作品收下了的
     private readonly Dictionary<string, FileStabilityChecker.Taken> _lost = new(SourceDiscovery.PathComparer); // 收下之后还在看着，名字却没有了的，那时是什么样。可能是改了名，系统没有说全
+    private (string Name, bool IsSeen, Holding? Taken)? _gone; // 上一条通知说没有了的，那之前是什么样，见 Note
     private long _takes; // 收下过几个
     private readonly Dictionary<string, long> _noticed = new(SourceDiscovery.PathComparer); // 上次通知说它来了是什么时候，见 SourceDiscovery.Tick
     private readonly Dictionary<string, long> _scanned = new(SourceDiscovery.PathComparer); // 上次收下它的那次扫描是什么时候开始的
@@ -58,7 +59,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
         {
             if (_seen == null) _original.UnionWith(listed);
             else _original.IntersectWith(listed);
-            (Identity, _seen, _isBack) = (identity, seen, _seen != null);
+            (Identity, _seen, _isBack, _gone) = (identity, seen, _seen != null, null);
             foreach (var back in _lost.Keys.Where(seen.Contains).ToArray()) _lost.Remove(back); // 又有了的不知道是哪一个
             foreach (var gone in _taken.Keys.Except(seen, SourceDiscovery.PathComparer).ToArray()) Lose(gone);
             _renamed.IntersectWith(seen);
@@ -204,12 +205,19 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
 
     /// <summary>
     /// 收到了通知。不在了的，再出现的是另一个。架子改了名还是那个架子。收下了的换了名字要再看一次：识别任务可能还在排队，没有登记过，记录跟不过去。
+    /// NTFS 上只改大小写时，先说原来的名字没有了，紧接着再说改了名，没有了的就是改名的这一个。
     /// </summary>
     /// <returns>没有了的那一个收下时是什么样，不知道时为空。</returns>
     public FileStabilityChecker.Taken? Note(string? gone, string? arrived)
     {
         lock (_gate)
         {
+            if (arrived != null && _gone is { } last && last.Name == gone && string.Equals(gone, arrived, StringComparison.OrdinalIgnoreCase))
+            {
+                if (last.IsSeen) _seen!.Add(gone);
+                if (last.Taken is { } holding) _taken.TryAdd(gone, holding);
+            }
+            _gone = gone != null && arrived == null ? (gone, _seen?.Contains(gone) == true, _taken.TryGetValue(gone, out var held) ? held : null) : null;
             if (gone != null) _replaced.Add(gone);
             if (arrived != null && _seen?.Contains(arrived) == true) _replaced.Add(arrived);
             if (gone == null) return null;
