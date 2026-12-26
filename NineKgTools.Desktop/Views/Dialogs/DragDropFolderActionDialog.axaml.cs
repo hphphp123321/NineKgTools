@@ -4,6 +4,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using FluentAvalonia.UI.Controls;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Desktop.Services;
 using Serilog;
 
@@ -37,23 +38,10 @@ public partial class DragDropFolderActionDialog : UserControl
     /// <summary>
     /// 弹出"加入监视 / 一次性识别"双卡片对话框；返回 null = 用户取消。
     /// </summary>
-    public static async Task<FolderDragAction?> ShowAsync(string folderPath)
+    public static async Task<FolderDragAction?> ShowAsync(string folderPath, StorageProbe storage)
     {
-        int fileCount = 0;
-        try
-        {
-            fileCount = Directory.EnumerateFiles(folderPath, "*", SearchOption.TopDirectoryOnly).Count();
-        }
-        catch (Exception ex)
-        {
-            Log.Warning(ex, "DragDrop 统计文件夹文件数失败：{Path}", folderPath);
-        }
-
-        var view = new DragDropFolderActionDialog
-        {
-            FolderPath = folderPath,
-            ItemCountText = fileCount > 0 ? $"包含 {fileCount} 个文件（顶层）" : "（空文件夹）",
-        };
+        var view = new DragDropFolderActionDialog { FolderPath = folderPath };
+        _ = view.CountFilesAsync(storage); // 网络盘可能很慢，不等它数完
 
         var dialog = new FAContentDialog
         {
@@ -66,6 +54,21 @@ public partial class DragDropFolderActionDialog : UserControl
 
         await dialog.ShowAsync();
         return view._result;
+    }
+
+    private async Task CountFilesAsync(StorageProbe storage)
+    {
+        try
+        {
+            var folder = FolderPath;
+            var (answered, count) = await storage.ListAsync(folder,
+                () => StorageProbe.Reporting(Directory.EnumerateFiles(folder)).Count());
+            if (answered) ItemCountText = count > 0 ? $"包含 {count} 个文件（顶层）" : "（空文件夹）";
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "DragDrop 统计文件夹文件数失败：{Path}", FolderPath);
+        }
     }
 
     private void OnAddToWatchClicked(object? sender, RoutedEventArgs e)

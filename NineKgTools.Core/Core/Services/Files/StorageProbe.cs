@@ -1,0 +1,258 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using NineKgTools.Core.Models.Media.Source;
+using Serilog;
+
+namespace NineKgTools.Core.Services.Files;
+
+/// <param name="Identity">见 <see cref="FileIdentity"/>。文件读得到，但文件系统不提供标识时为空。</param>
+internal sealed record FoundFile(PathState State, bool IsFolder, string? Identity)
+{
+    /// <summary>大小和修改时间，和标识是同一次读到的，说的一定是同一个文件。文件夹没有，读不到的也为空。</summary>
+    public FileStamp? Stamp { get; init; }
+}
+
+/// <summary>
+/// 限时访问文件系统。断开的网络盘可能让系统调用一直不返回，也没有办法中止，等一会儿没有结果就当作没有答复。
+/// 没有返回的调用会一直占着一个线程，所以同一个目录上还有这样的调用时，隔一段时间才再试一次，其余的接着等它，等够了就按没有答复处理。
+/// 一整批作品都在断开的网络盘上时，合起来只等一次，也不会越积越多。
+/// </summary>
+public class StorageProbe
+{
+    /// <summary>没有答复时给用户看的说明，前面接上发生了什么。</summary>
+    public const string NoAnswer = "它所在的存储没有答复，请恢复连接后重试";
+
+    /// <summary>只是给用户看状态时等多久。</summary>
+    internal TimeSpan Limit { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>要入库或加入队列时等多久。休眠的硬盘转起来常常要十秒左右，太早放弃会让整批作品都失败。</summary>
+    internal TimeSpan PatientLimit { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// 列出文件夹里的内容时，多久没有进展就当作没有答复。文件很多时本来就慢，只要还在一个个往下列就接着等，见 <see cref="Reporting"/>。
+    /// </summary>
+    internal TimeSpan ListLimit { get; init; } = TimeSpan.FromMinutes(2);
+    internal TimeSpan RetryAfter { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>强制重新挂载之后，原来卡住的调用可能永远不返回，只能靠再试一次发现已经恢复，所以间隔不能无限加倍。</summary>
+    internal TimeSpan MaxRetryAfter { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>等放进来的文件写完时，多久看一次，见 <see cref="FileStabilityChecker"/>。</summary>
+    internal TimeSpan SettleInterval { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <param name="Call">没有返回的调用。它返回就说明存储恢复了。</param>
+    /// <param name="Wait">再试一次之前等多久。每次仍然没有答复就加倍，最长 <see cref="MaxRetryAfter"/>。</param>
+    private sealed record Stuck(Task Call, DateTime StartedAt, DateTime RetryAt, TimeSpan Wait);
+
+    private readonly ConcurrentDictionary<string, Stuck> _stuck = new(SourceDiscovery.PathComparer);
+
+    /// <summary>一次读取最近有进展的时间。</summary>
+    private sealed class Progress { public long At = Stopwatch.GetTimestamp(); }
+    [ThreadStatic] private static Progress? _reading; // 读取在单独的线程上执行
+
+    /// <summary>逐个列出，每列出一个就记一次进展。在 <see cref="ReadAsync{T}(string, Func{T}, CancellationToken, bool)"/> 执行的读取里使用。</summary>
+    public static IEnumerable<T> Reporting<T>(IEnumerable<T> items)
+    {
+        foreach (var item in items)
+        {
+            Report();
+            yield return item;
+        }
+    }
+
+    /// <summary>记一次进展，见 <see cref="Reporting"/>。</summary>
+    public static void Report() { if (_reading is { } progress) Volatile.Write(ref progress.At, Stopwatch.GetTimestamp()); }
+
+    /// <param name="path">要访问的位置。</param>
+    /// <param name="read">读取的内容，在单独的线程上执行。</param>
+    /// <param name="ct">取消后立刻不再等待。</param>
+    /// <param name="patient">结果决定要不要写入时多等一会儿，见 <see cref="PatientLimit"/>。</param>
+    /// <returns>存储没有答复时 Answered 为 false。</returns>
+    public Task<(bool Answered, T? Value)> ReadAsync<T>(string path, Func<T> read, CancellationToken ct = default, bool patient = false) =>
+        ReadAsync(path, read, patient ? PatientLimit : Limit, ct);
+
+    /// <summary>读取时要列出文件夹里的内容，见 <see cref="ListLimit"/>。先确认它有答复，断开时不用等那么久。</summary>
+    public async Task<(bool Answered, T? Value)> ListAsync<T>(string path, Func<T> read, CancellationToken ct = default) =>
+        (await ReadAsync(path, () => true, ct, patient: true)).Answered ? await ReadAsync(path, read, ListLimit, ct) : (false, default);
+
+    /// <summary>多久看一次监视着的文件夹还在不在，见 <see cref="FolderMonitor"/>。</summary>
+    internal TimeSpan CheckInterval { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>开始监视的时候就在那里的，这么久以内还变过，多半正在往里写。</summary>
+    internal TimeSpan WritingLimit { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// 刚刚还变过，见 <see cref="WritingLimit"/>。时间在将来的不算，那是文件自己的时间不对，每次看都一样。链接只看它自己的，指向的可能在别的存储上，不能等它。在限时的读取里调用。
+    /// </summary>
+    /// <param name="limit">多久以内的算，不给时是 <see cref="WritingLimit"/>。</param>
+    internal bool IsRecent(string path, TimeSpan? limit = null)
+    {
+        try { return (DateTime.UtcNow - File.GetLastWriteTimeUtc(path)).Duration() < (limit ?? WritingLimit); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentOutOfRangeException) { return false; } // 时间可能是坏的，.NET 表示不了
+    }
+
+    /// <summary>
+    /// 系统的通知不太准，macOS 就是这样：来得慢，挨得很近的几次改名合并成一条，说出来的可能只有一半，开始监听之前刚建好的也补发一条。
+    /// </summary>
+    internal bool HasLooseNotices { get; set; } = OperatingSystem.IsMacOS();
+
+    /// <summary>监听一个文件夹的第一层有什么名字出现、没有了、改了。还没有开始，要由调用的一方打开。</summary>
+    internal virtual FileSystemWatcher Watch(string folder) => new(folder) { NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName };
+
+    /// <summary>别的电脑也会改这里，而且系统不会通知：挂载在 Linux 和 macOS 上的网络盘。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
+    internal virtual bool IsShared(string folder)
+    {
+        try { return !OperatingSystem.IsWindows() && new DriveInfo(folder).DriveType == DriveType.Network; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
+
+    /// <summary>一个文件夹的第一层有什么。在限时的读取里调用。测试用它模拟别的电脑放进来的，系统不会通知。</summary>
+    internal virtual IEnumerable<string> List(string folder) => Reporting(Directory.EnumerateFileSystemEntries(folder));
+
+    /// <summary>按磁盘上现在的样子描述这个来源，记下看到的是哪个文件。文件夹的分类要看里面的全部文件。一直在换、说不清是哪一个的，和没有答复一样，过一会儿再试。</summary>
+    internal async Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct) =>
+        await ListAsync(path, () => See(path), ct) is (true, { } source) ? (true, source) : (false, null);
+
+    /// <summary>这个位置现在是什么，记下来以后核对，见 <see cref="SeenFile"/>。没有答复、不在了、没能读全，或者一直在换的为空。</summary>
+    internal async Task<string?> SeeAsync(string path, CancellationToken ct) =>
+        (await ListAsync(path, () => Inspect(path).State == PathState.Present ? See(path)?.FileKey : null, ct)).Value;
+
+    /// <summary>
+    /// 标识和内容是分开读的，中间可能换成了另一个，不能把两个文件的拼在一起记下来。前后两次的标识一样才算，不一样的重新看，最多看三遍。
+    /// 标识在变、内容却没有变的也算：往 Samba 的文件夹里放东西，它给的创建时间就会变。这时编号要没有变，记下的标识也要确实是这一份内容的：
+    /// 单个文件的和大小、时间一次读到，文件夹的在两遍一样的内容中间读到，里面的文件也都还是那几个。编号也每次都不一样的存储，当作不提供标识。
+    /// 在限时的读取里调用。
+    /// </summary>
+    /// <returns>三遍都在换的说不清是哪一个，为空。后来读不到标识的也是，多半是刚刚断开了，再看也没有用。</returns>
+    private MediaSource? See(string path)
+    {
+        var isFolder = Directory.Exists(path);
+        var (before, last) = (Look(), default(SourceContent));
+        for (var tries = 1; tries <= 3; tries++)
+        {
+            var source = DescribeWithIdentity(path);
+            var now = Look();
+            var isUnchanged = now.Identity == before.Identity;
+            var hasSameContent = isFolder ? last != null && source.Content?.HasSameFiles(last) == true : source.Content?.MainFiles is [var file] && file.Stamp == now.Stamp;
+            var isIts = hasSameContent && FileIdentity.GetObject(now.Identity) == FileIdentity.GetObject(before.Identity) && (!isFolder || source.Content!.HasSameFiles(last!, byIdentity: true));
+            if (isUnchanged || now.Identity != null && (isIts || hasSameContent && tries == 3))
+            {
+                source.FileKey = SeenFile.Describe(isUnchanged || isIts && !isFolder ? now.Identity : isIts ? before.Identity : null, source.Content);
+                return source;
+            }
+            if (now.Identity == null) break;
+            (before, last) = (now, source.Content);
+        }
+        Log.Information("看的时候一直在换，说不清是哪一个，过一会儿再试: {Path}", path);
+        return null;
+
+        FoundFile Look() => isFolder ? new(PathState.Present, IsFolder: true, Identify(path)) : Inspect(path);
+    }
+
+    /// <summary>按磁盘上现在的样子描述这个来源，里面的文件带着各自的标识。在限时的读取里调用。</summary>
+    internal MediaSource DescribeWithIdentity(string path)
+    {
+        var source = Describe(path);
+        if (source.Content is not { MainFiles.Count: > 0 } content) return source;
+        source.Content = (source.IsFolder ? content.With(content.MainFiles.Select(file => IdentifyInside(source.FullPath, file)).ToArray()) : content) with
+        {
+            Home = Path.GetDirectoryName(source.FullPath) is { } folder ? Identify(folder) : null
+        };
+        return source;
+    }
+
+    /// <summary>
+    /// 文件夹里的一个文件，列出来之后可能换掉了，也可能又写了一些。大小和时间要和标识一次读到的一样，或者读它们的前后标识一样，才是同一个文件的。
+    /// 只看前一种不行：一直在往里写的，每次看都不一样，没有标识的话，写完之后就证明不了还是它。
+    /// </summary>
+    private MainFile IdentifyInside(string folder, MainFile file)
+    {
+        var (path, before) = (Path.Combine(folder, file.Path), default(string));
+        for (var tries = 1; tries <= 3; tries++)
+        {
+            var now = Inspect(path);
+            if (now.Stamp == file.Stamp || tries > 1 && now.Identity == before) return file with { Identity = now.Identity };
+            if (FileStamp.Read(path) is not { } stamp) break; // 刚刚删掉或者改了名
+            (before, file) = (now.Identity, file with { Stamp = stamp });
+        }
+        return file;
+    }
+
+    /// <summary>测试用它模拟列到一半出错。</summary>
+    internal virtual MediaSource Describe(string path) => new(path);
+
+    private async Task<(bool Answered, T? Value)> ReadAsync<T>(string path, Func<T> read, TimeSpan limit, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        path = Path.GetFullPath(path);
+        foreach (var (_, stuck) in FindStuck(path))
+        {
+            var rest = stuck.StartedAt + limit - DateTime.UtcNow;
+            if (rest > TimeSpan.Zero) await Task.WhenAny(stuck.Call, Task.Delay(rest, ct));
+            ct.ThrowIfCancellationRequested();
+            if (!stuck.Call.IsCompleted) return (false, default);
+        }
+
+        var (current, startedAt, progress) = (path, DateTime.UtcNow, new Progress());
+        var call = Task.Factory.StartNew(() =>
+        {
+            _reading = progress;
+            // 从上往下逐级访问，卡住时就知道没有答复的是哪个目录，不会连累别的存储。
+            foreach (var folder in Parents(path)) Touch(current = folder);
+            Touch(current = path);
+            return read();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        // 调用方取消之后，卡住的调用仍然要记下来。
+        return await ReturnsAsync(call, limit, startedAt, progress, () => current).WaitAsync(ct) ? (true, await call) : (false, default);
+    }
+
+    /// <summary>它所在的目录上没有返回、而且还没到再试一次的时间的调用。</summary>
+    private KeyValuePair<string, Stuck>[] FindStuck(string path) => _stuck.Where(s =>
+        !s.Value.Call.IsCompleted && DateTime.UtcNow < s.Value.RetryAt && SourcePresence.IsInside(s.Key, path)).ToArray();
+
+    internal bool IsStuck(string path) => FindStuck(path).Length > 0;
+
+    /// <summary>访问一级目录或文件，存储没有答复时不会返回。测试用它模拟断开的网络盘。</summary>
+    protected virtual void Touch(string path) => SourcePresence.Probe(path);
+
+    /// <summary>这个位置现在有什么。测试用它模拟读取出错、文件系统不提供标识。</summary>
+    internal virtual FoundFile Inspect(string path)
+    {
+        var (state, isFolder) = SourcePresence.Inspect(path);
+        var (identity, stamp) = state == PathState.Present ? FileIdentity.ReadWithStamp(path) : default;
+        return new FoundFile(state, isFolder, identity) { Stamp = isFolder ? null : stamp };
+    }
+
+    /// <summary>文件夹自己的标识，里面空着也给。测试用它模拟换了一块存储、文件系统不提供标识。</summary>
+    internal virtual string? Identify(string folder) => FileIdentity.Read(folder);
+
+    private async Task<bool> ReturnsAsync(Task call, TimeSpan limit, DateTime startedAt, Progress progress, Func<string> current)
+    {
+        while (limit - Stopwatch.GetElapsedTime(Volatile.Read(ref progress.At)) is var rest && rest > TimeSpan.Zero)
+        {
+            try
+            {
+                await call.WaitAsync(rest);
+                return true;
+            }
+            catch (TimeoutException) when (!call.IsCompleted) { } // 等的时候可能有了进展
+        }
+        if (call.IsCompleted) return true;
+        var folder = current();
+        var wait = _stuck.TryGetValue(folder, out var earlier) && !earlier.Call.IsCompleted ? earlier.Wait * 2 : RetryAfter;
+        if (wait > MaxRetryAfter) wait = MaxRetryAfter;
+        var stuck = _stuck[folder] = new(call, startedAt, DateTime.UtcNow + wait, wait);
+        _ = call.ContinueWith(_ => _stuck.TryRemove(KeyValuePair.Create(folder, stuck)), TaskScheduler.Default);
+        Log.Warning("存储没有答复，暂时按不可访问处理: {Path}", folder);
+        return false;
+    }
+
+    private static Stack<string> Parents(string path)
+    {
+        var parents = new Stack<string>();
+        for (var folder = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path)); !string.IsNullOrEmpty(folder);
+             folder = Path.GetDirectoryName(folder))
+            parents.Push(folder);
+        return parents;
+    }
+}

@@ -1,3 +1,5 @@
+using NineKgTools.Core.Models.Identification;
+
 namespace NineKgTools.Core.Models.Media.Source;
 
 /// <summary>
@@ -20,6 +22,9 @@ public class PendingIdentification
 
     /// <summary>MediaBase 派生类的 JSON 序列化结果</summary>
     public string MediaBaseJson { get; set; } = "";
+
+    /// <summary>站点凭什么认定是这部作品，以及同一次搜索里的其他候选。</summary>
+    public WorkMatch? Match { get; set; }
 
     public DateTime IdentifiedAt { get; set; } = DateTime.UtcNow;
 }

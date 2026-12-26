@@ -1,0 +1,15 @@
+@using NineKgTools.Core.Models.Media.Source
+
+@* 一行里的来源：名字和所在目录。悬停可以看到完整路径。 *@
+<div class="pending-cell" title="@Source.FullPath">
+    <span class="pending-cell__main">
+        <MudIcon Icon="@(Source.IsFolder ? Icons.Material.Filled.Folder : Icons.Material.Filled.InsertDriveFile)" Size="Size.Small"
+                 Color="@(Source.IsFolder ? Color.Warning : Color.Default)" Title="@(Source.IsFolder ? "文件夹" : "文件")"/>
+        @Source.GetFileName()
+    </span>
+    <span class="pending-cell__path">@Path.GetDirectoryName(Source.FullPath)</span>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public MediaSource Source { get; set; } = null!;
+}

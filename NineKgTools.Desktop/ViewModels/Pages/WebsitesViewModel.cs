@@ -9,6 +9,7 @@ using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Websites;
+using NineKgTools.Desktop.Services;
 using Serilog;
 
 namespace NineKgTools.Desktop.ViewModels.Pages;
@@ -18,11 +19,9 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 /// </summary>
 public partial class WebsitesViewModel : PageViewModelBase
 {
-    private readonly ConfigStore _store;
     private readonly Config _config;
     public IReadOnlyList<WebsiteCardViewModel> Sites { get; }
     private bool _suppressSave;
-    private CancellationTokenSource? _saveDebounceCts;
 
     public override string Title => "网站";
 
@@ -36,17 +35,29 @@ public partial class WebsitesViewModel : PageViewModelBase
     [NotifyPropertyChangedFor(nameof(HasBangumiApiKey))]
     private string _bangumiApiKey = "";
 
+    [ObservableProperty]
+    private bool _bangumiPreferChineseTitle;
+
     public bool HasBangumiApiKey => !string.IsNullOrWhiteSpace(BangumiApiKey);
     public string BangumiApiKeyMasked => HasBangumiApiKey
         ? $"已配置 · 末 4 位 …{BangumiApiKey[^Math.Min(4, BangumiApiKey.Length)..]}"
         : "未配置 ApiKey";
 
     // ========== Steam ==========
-    [ObservableProperty]
+    // 离开页面时，选择框会先失去选项，把空值写回来。那不是用户选的，不能收下
     private string _steamLanguage = "schinese";
+    public string SteamLanguage
+    {
+        get => _steamLanguage;
+        set { if (!string.IsNullOrEmpty(value) && SetProperty(ref _steamLanguage, value)) OnSteamLanguageChanged(value); }
+    }
 
-    [ObservableProperty]
     private string _steamCountryCode = "us";
+    public string SteamCountryCode
+    {
+        get => _steamCountryCode;
+        set { if (!string.IsNullOrEmpty(value) && SetProperty(ref _steamCountryCode, value)) OnSteamCountryCodeChanged(value); }
+    }
 
     public ObservableCollection<SteamLanguageOption> SteamLanguages { get; } = new()
     {
@@ -72,14 +83,17 @@ public partial class WebsitesViewModel : PageViewModelBase
     [ObservableProperty]
     private string? _saveStatusText;
 
+    /// <summary>有改动没能写进去时的说明在这里。</summary>
+    public AutoSave AutoSave { get; }
+
     // ========== 网站优先级（6 行全开版，与 Web 对齐） ==========
 
     /// <summary>6 行分类（视频/音频/游戏/图片/文字/未知）。每行独立持 Chips 集合，CollectionChanged 自动回写 Config + 防抖保存。</summary>
     public IReadOnlyList<PriorityRowViewModel> PriorityRows { get; }
 
-    public WebsitesViewModel(ConfigStore store, ScopedOperation<WebsiteService> websiteService)
+    public WebsitesViewModel(ConfigStore store, ScopedOperation<WebsiteService> websiteService, AutoSave autoSave)
     {
-        _store = store;
+        AutoSave = autoSave;
         _config = store.Current;
         var catalog = websiteService.Run(service => service.Catalog);
         Sites = catalog.Sites.Select(site => new WebsiteCardViewModel(site, _config.Website, DebouncedSave)).ToList();
@@ -100,6 +114,7 @@ public partial class WebsitesViewModel : PageViewModelBase
             if (w?.Bangumi is not null)
             {
                 BangumiApiKey = w.Bangumi.ApiKey ?? "";
+                BangumiPreferChineseTitle = w.Bangumi.PreferChineseTitle;
             }
             if (w?.Steam is not null)
             {
@@ -151,14 +166,21 @@ public partial class WebsitesViewModel : PageViewModelBase
         DebouncedSave();
     }
 
-    partial void OnSteamLanguageChanged(string value)
+    partial void OnBangumiPreferChineseTitleChanged(bool value)
+    {
+        if (_suppressSave || _config.Website?.Bangumi is null) return;
+        _config.Website.Bangumi.PreferChineseTitle = value;
+        DebouncedSave();
+    }
+
+    private void OnSteamLanguageChanged(string value)
     {
         if (_suppressSave || _config.Website?.Steam is null) return;
         _config.Website.Steam.Language = value;
         DebouncedSave();
     }
 
-    partial void OnSteamCountryCodeChanged(string value)
+    private void OnSteamCountryCodeChanged(string value)
     {
         if (_suppressSave || _config.Website?.Steam is null) return;
         if (string.Equals(value, "cn", StringComparison.OrdinalIgnoreCase))
@@ -171,34 +193,10 @@ public partial class WebsitesViewModel : PageViewModelBase
         DebouncedSave();
     }
 
-    private void DebouncedSave()
-    {
-        _saveDebounceCts?.Cancel();
-        _saveDebounceCts = new CancellationTokenSource();
-        var token = _saveDebounceCts.Token;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(500, token);
-                if (token.IsCancellationRequested) return;
-                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(async () =>
-                {
-                    try
-                    {
-                        await _store.SaveAsync();
-                        SaveStatusText = $"已保存 · {DateTime.Now:HH:mm:ss}";
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error(ex, "Websites 保存失败");
-                        SaveStatusText = "保存失败";
-                    }
-                });
-            }
-            catch (TaskCanceledException) { }
-        }, token);
-    }
+    private void DebouncedSave() => AutoSave.Request(text => SaveStatusText = text);
+
+    [RelayCommand]
+    private Task SaveAgainAsync() => AutoSave.SaveAgainAsync(text => SaveStatusText = text);
 
     [RelayCommand]
     private void OpenBangumiApiKeyPage()

@@ -1,3 +1,4 @@
+using System.Net;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.DependencyInjection;
@@ -84,6 +85,52 @@ public sealed class SteamWebsiteTests : LibraryFixture
         Assert.Single(_responses.Requests, r => r.AbsolutePath == "/api/appdetails");
     }
 
+    /// <summary>搜索列表给出英文名，作品页给出的是设置里那种语言的名字。</summary>
+    [Theory]
+    [InlineData("Orbit", "Orbit", WorkMatchKind.SameTitle, new string[0], 1)]
+    [InlineData("轨道", "Orbit", WorkMatchKind.SameTitle, new[] { "Orbit" }, 2)]
+    [InlineData("轨道 重制版", "Orbit Remastered", WorkMatchKind.SimilarTitle, new[] { "Orbit Remastered" }, 2)] // 列表还是旧的名字
+    public async Task LocalizedName_IsCheckedAgainstTheEnglishOne(string localized, string english, WorkMatchKind kind, string[] aliases, int lookups)
+    {
+        _responses.Reply = (url, _) => Task.FromResult(url.Host == "steamcommunity.com" ? Search
+            : Game.Replace("\"name\":\"Orbit\"", $"\"name\":\"{(url.Query.Contains("l=english") ? english : localized)}\""));
+        var found = Assert.IsType<IdentificationOutcome.Matched>(await Identify("Orbit.exe", new() { PreferredWebsite = "Steam" }));
+        Assert.Equal((localized, kind), (found.Metadata.Title, found.Draft.Match!.Kind));
+        Assert.Equal(aliases, found.Metadata.AliasTitles);
+        Assert.Equal(lookups, _responses.Requests.Count(r => r.AbsolutePath == "/api/appdetails"));
+        if (kind == WorkMatchKind.SimilarTitle) Assert.Contains("作品页上写的却是“轨道 重制版”", found.Draft.Match.Describe());
+    }
+
+    /// <summary>作品已经读到，只是核对时要多看的一页没有答复。Steam 每五分钟只允许两百次请求，扫描整个库时很容易遇到。</summary>
+    [Theory]
+    [InlineData("l=english", false, false)] // 用来核对名称的英文页
+    [InlineData("appids=99", true, false)] // 另一部同名的作品
+    [InlineData("l=english", false, true)] // 不是拒绝，而是一直没有答复
+    [InlineData("appids=99", true, true)]
+    public async Task FailedCrossCheck_KeepsTheWorkAndLetsTheUserDecide(string failing, bool namesake, bool silent)
+    {
+        _responses.Reply = (url, ct) => url.Host == "steamcommunity.com" ? Task.FromResult("""[{"appid":"730","name":"Orbit"},{"appid":"99","name":"Orbit"}]""")
+            : url.Query.Contains(failing) ? silent ? Task.Delay(Timeout.Infinite, ct).ContinueWith<string>(_ => throw new OperationCanceledException(ct), TaskScheduler.Default)
+                : throw new HttpRequestException("Too Many Requests", null, HttpStatusCode.TooManyRequests)
+            : Task.FromResult(url.Query.Contains("appids=99") ? """{"99":{"success":false}}"""
+                : url.Query.Contains("l=english") ? Game : Game.Replace("\"name\":\"Orbit\"", "\"name\":\"轨道\""));
+        var found = Assert.IsType<IdentificationOutcome.Matched>(await Identify("Orbit.exe", new() { PreferredWebsite = "Steam", Timeout = TimeSpan.FromSeconds(3) }));
+        Assert.Equal(("轨道", WorkMatchKind.SimilarTitle, namesake), (found.Metadata.Title, found.Draft.Match!.Kind, found.Draft.Match.HasNamesake));
+    }
+
+    [Theory]
+    [InlineData("game", WorkMatchKind.SimilarTitle)] // 两个开发商各有一部同名的游戏
+    [InlineData("music", WorkMatchKind.SameTitle)] // 同名的原声带不会和游戏混淆
+    public async Task AnotherAppWithTheSameName_IsLeftToTheUserOnlyWhenItIsAGame(string type, WorkMatchKind kind)
+    {
+        _responses.Reply = (url, _) => Task.FromResult(url.Host == "steamcommunity.com"
+            ? """[{"appid":"730","name":"Orbit"},{"appid":"99","name":"Orbit"}]"""
+            : url.Query.Contains("appids=99")
+                ? """{"99":{"success":true,"data":{"type":"game","steam_appid":99,"name":"Orbit"}}}""".Replace("game", type) : Game);
+        var match = Assert.IsType<IdentificationOutcome.Matched>(await Identify("Orbit.exe", new() { PreferredWebsite = "Steam" })).Draft.Match!;
+        Assert.Equal(("730", kind, kind == WorkMatchKind.SimilarTitle), (match.Id, match.Kind, match.HasNamesake));
+    }
+
     [Fact]
     public async Task LocaleChangeDuringRequest_DoesNotPolluteNewVariant()
     {
@@ -105,7 +152,7 @@ public sealed class SteamWebsiteTests : LibraryFixture
     public async Task MismatchedAppId_IsUnavailableAndNeverCached()
     {
         _responses.Reply = (_, _) => Task.FromResult(Game.Replace("steam_appid\":730", "steam_appid\":99"));
-        Assert.IsType<IdentificationOutcome.Unavailable>(await Identify("Orbit.exe", ById(IdentificationStrategy.Manual)));
+        Assert.IsType<IdentificationOutcome.SitesFailed>(await Identify("Orbit.exe", ById(IdentificationStrategy.Manual)));
         Assert.Null(Cache.Find(SteamService.Site, "730"));
         Assert.Null(Cache.Find(SteamService.Site, "99"));
     }
@@ -308,9 +355,9 @@ public sealed class SteamWebsiteTests : LibraryFixture
         var diagnostics = new IdentificationDiagnostics();
         using var scope = IdentificationDiagnosticsContext.BeginScope(diagnostics);
         _responses.Reply = (_, _) => Task.FromResult(response);
-        var error = Assert.IsType<IdentificationOutcome.Unavailable>(
+        var error = Assert.IsType<IdentificationOutcome.SitesFailed>(
             await Identify("Orbit.exe", ById(IdentificationStrategy.Manual)));
-        Assert.True(error.CanRetry);
+        Assert.Equal(new SiteFailure("Steam", SiteProblem.Unreadable), Assert.Single(error.Failures));
         Assert.Equal(WebsiteAttemptStatus.Exception, Assert.Single(diagnostics.WebsiteAttempts).Status);
         Assert.Null(Cache.Find(SteamService.Site, "730"));
         Assert.Null(diagnostics.FinalChoice);
@@ -323,7 +370,7 @@ public sealed class SteamWebsiteTests : LibraryFixture
         _responses.Reply = (_, _) => Task.FromResult("[]");
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.exe", options));
         _responses.Reply = (_, _) => Task.FromResult("broken");
-        Assert.IsType<IdentificationOutcome.Unavailable>(await Identify("Orbit.exe", options));
+        Assert.IsType<IdentificationOutcome.SitesFailed>(await Identify("Orbit.exe", options));
         Config.Identification.MinSimilarity = 2;
         _responses.Reply = (_, _) => Task.FromResult(Search);
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.exe", options));
@@ -363,10 +410,11 @@ public sealed class SteamWebsiteTests : LibraryFixture
         using var scope = Root.CreateScope();
         IWebsite steam = Assert.Single(scope.ServiceProvider.GetServices<IWebsite>().OfType<SteamService>());
         var direct = await steam.GetWorkAsync(new("", TopCategory.Unknown, "730"));
-        Assert.IsType<WorkDetails.Game>(direct?.Details);
-        Assert.Equal("730", direct.ExternalId);
+        Assert.IsType<WorkDetails.Game>(direct?.Work.Details);
+        Assert.Equal("730", direct.Work.ExternalId);
+        Assert.Equal(WorkMatchKind.ById, direct.Match.Kind);
         var search = await steam.GetWorkAsync(new("Orbit.exe", TopCategory.Game));
-        Assert.Equal(direct.ExternalId, search?.ExternalId);
-        Assert.Equal(direct.Title, search?.Title);
+        Assert.Equal(direct.Work.ExternalId, search?.Work.ExternalId);
+        Assert.Equal(direct.Work.Title, search?.Work.Title);
     }
 }

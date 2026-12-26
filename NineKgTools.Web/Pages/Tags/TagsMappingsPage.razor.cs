@@ -4,6 +4,7 @@ using NineKgTools.Components.Common;
 using NineKgTools.Components.Tags;
 using NineKgTools.Core.Models.Tags;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Tags;
 using Serilog;
 
@@ -180,8 +181,13 @@ public partial class TagsMappingsPage : ComponentBase
         {
             try
             {
-                await TagMappingService.RunAsync(service => service.UpdateMappingAsync(mapping.Id, updatedMapping));
+                await TagMappingService.RunAsync(service => service.UpdateMappingAsync(updatedMapping, mapping));
                 Snackbar.Add("更新映射成功", Severity.Success);
+                await LoadDataAsync();
+            }
+            catch (MediaConflictException ex)
+            {
+                Snackbar.Add(ex.Message, Severity.Warning);
                 await LoadDataAsync();
             }
             catch (Exception ex)
@@ -229,62 +235,53 @@ public partial class TagsMappingsPage : ComponentBase
     {
         try
         {
-            await TagMappingService.RunAsync(service => service.ToggleMappingStatusAsync(mapping.Id));
-            var statusText = mapping.IsActive ? "禁用" : "启用";
-            Snackbar.Add($"已{statusText}映射", Severity.Success);
-            await LoadDataAsync();
+            var active = !mapping.IsActive;
+            await TagMappingService.RunAsync(service => service.SetMappingActiveAsync(mapping.Id, active));
+            Snackbar.Add(active ? "已启用映射" : "已禁用映射", Severity.Success);
+        }
+        catch (MediaConflictException ex)
+        {
+            Snackbar.Add(ex.Message, Severity.Warning);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "切换状态失败");
             Snackbar.Add($"操作失败: {ex.Message}", Severity.Error);
         }
+        await LoadDataAsync();
     }
 
-    /// <summary>
-    /// 批量启用
-    /// </summary>
-    private async Task BatchEnableAsync()
+    private Task BatchEnableAsync() => SetActiveAsync(true);
+
+    private Task BatchDisableAsync() => SetActiveAsync(false);
+
+    /// <summary>逐条启用或停用选中的映射。其中有在别处删除了的，不影响其余的。</summary>
+    private async Task SetActiveAsync(bool active)
     {
         if (_selectedItems.Count == 0) return;
-
+        var (done, gone) = (0, 0);
         try
         {
-            var targets = _selectedItems.Where(m => !m.IsActive).ToList();
-            await Task.WhenAll(targets.Select(m => TagMappingService.RunAsync(service => service.ToggleMappingStatusAsync(m.Id))));
-
-            Snackbar.Add($"已启用 {targets.Count} 个映射", Severity.Success);
-            _selectedItems.Clear();
-            await LoadDataAsync();
+            foreach (var mapping in _selectedItems.Where(m => m.IsActive != active).ToArray())
+            {
+                try
+                {
+                    await TagMappingService.RunAsync(service => service.SetMappingActiveAsync(mapping.Id, active));
+                    done++;
+                }
+                catch (MediaConflictException) { gone++; }
+            }
+            var message = $"已{(active ? "启用" : "禁用")} {done} 个映射";
+            if (gone == 0) Snackbar.Add(message, Severity.Success);
+            else Snackbar.Add($"{message}，另外 {gone} 个已经在别处删除", Severity.Warning);
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "批量启用失败");
+            Log.Error(ex, "批量切换映射状态失败");
             Snackbar.Add($"操作失败: {ex.Message}", Severity.Error);
         }
-    }
-
-    /// <summary>
-    /// 批量禁用
-    /// </summary>
-    private async Task BatchDisableAsync()
-    {
-        if (_selectedItems.Count == 0) return;
-
-        try
-        {
-            var targets = _selectedItems.Where(m => m.IsActive).ToList();
-            await Task.WhenAll(targets.Select(m => TagMappingService.RunAsync(service => service.ToggleMappingStatusAsync(m.Id))));
-
-            Snackbar.Add($"已禁用 {targets.Count} 个映射", Severity.Success);
-            _selectedItems.Clear();
-            await LoadDataAsync();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "批量禁用失败");
-            Snackbar.Add($"操作失败: {ex.Message}", Severity.Error);
-        }
+        _selectedItems.Clear();
+        await LoadDataAsync();
     }
 
     /// <summary>

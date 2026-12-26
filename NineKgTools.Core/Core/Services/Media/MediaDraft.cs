@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 
@@ -14,8 +16,51 @@ public sealed class MediaDraft
     public MediaSource Source => _source.Copy();
     private MediaSource _source;
 
+    /// <summary>站点凭什么认定是这部作品，以及还有哪些候选。手动添加的、旧版本留下的待入库结果没有。</summary>
+    public WorkMatch? Match { get; }
+
+    /// <summary>手动添加的作品，全部资料都是用户填写的。</summary>
+    internal bool IsManual { get; init; }
+
+    internal ImportOrigin Origin => IsManual ? ImportOrigin.Manual
+        : Match?.Title is { } title ? ImportOrigin.Site(title) : ImportOrigin.Unknown;
+
     /// <summary>提交后不为空时，本次没有新建记录：库里已有的同一作品从这个旧路径跟随到了当前来源。</summary>
     public string? MovedFrom { get; private set; }
+
+    private readonly Dictionary<int, string> _told = []; // 和库里哪一部冲突 → 告诉用户时的标题
+
+    /// <summary>告诉用户这份草稿和库里的哪一部冲突之后记下来。</summary>
+    internal void ReportConflict(int mediaId) => _told[mediaId] = Preview.Title.Trim();
+
+    /// <summary>用户知道和库里的那一部冲突之后又改了标题来入库，才是明确要另存一份。原样再点一次不算，之前就改过的也不算，那时他还不知道。</summary>
+    internal bool IsSeparateFrom(int mediaId) => _told.TryGetValue(mediaId, out var title) && Preview.Title.Trim() != title;
+
+    /// <summary>记下这份草稿说的是哪个文件，之后发现换成了另一个就不能直接用它入库。</summary>
+    internal void Remember(string? fileKey) => _source.FileKey = fileKey;
+
+    /// <summary>文件在识别之后换过，因此没有入库时的说明。用户核对之后可以认定还是这部作品。</summary>
+    internal string? ReplacedNotice { get; private set; }
+    private string? _replacement;
+
+    /// <param name="found">说明时这个位置上是哪个文件，见 <see cref="Files.SeenFile"/>。</param>
+    internal void ReportReplaced(string notice, string? found) => (ReplacedNotice, _replacement, _reportedAt) = (notice, found, Stopwatch.GetTimestamp());
+    private long _reportedAt;
+
+    /// <summary>说明出来有一会儿了。双击“入库”时，第二下点下去说明才刚出来，不能算用户看过了。</summary>
+    internal bool HasBeenRead => Stopwatch.GetElapsedTime(_reportedAt) >= TimeSpan.FromSeconds(1);
+
+    /// <summary>用户看过说明，确认现在的文件还是这部作品。只对这一次入库有效，没有成功的话还要核对的仍然是同一个文件。</summary>
+    internal bool IsFileAccepted { get; set; }
+
+    /// <summary>用户核对过的是哪个文件。没有核对过时为空。说明过换掉了，他又看着换上来的那个改选了作品，也算核对过。</summary>
+    internal string? AcceptedFile => IsFileAccepted || ReplacedNotice == null ? _replacement : null;
+
+    /// <summary>同样的内容又提交了一次。上一次说明过文件换掉了的，他核对过的就是说明时的那个，原来的放回来了也行。</summary>
+    internal void Repeat(MediaDraft last) => _replacement = last._replacement;
+
+    /// <summary>用户是看着 <paramref name="other"/> 说的那个文件改选了这部作品的。</summary>
+    internal void LookAtFileOf(MediaDraft other) => (_source.FileKey, _replacement) = (other._replacement ?? other._source.FileKey ?? _source.FileKey, other._replacement);
 
     public string? OriginalTitle => _source.Revision?.Title;
     public string? SuggestedTitle { get; private set; }
@@ -27,10 +72,13 @@ public sealed class MediaDraft
             var fields = MediaRefresh.Present(Preview) & ~present;
             var changes = fields == RefreshFields.None ? "没有其他空缺可补齐。" :
                 $"将补齐{string.Join("、", MediaRefresh.Describe(fields))}中仍为空的项目。";
-            return $"当前标题“{OriginalTitle}”，识别标题“{SuggestedTitle}”。确认后使用下方标题。" +
-                   changes + "收藏、关联和入口文件保持不变。";
+            return $"当前标题“{OriginalTitle}”，识别标题“{SuggestedTitle}”。“更新资料”只补空缺：{changes}" +
+                   "已经填写的内容、收藏、关联和入口文件保持不变。原来认错了作品时，请用“换成这部作品”。";
         }
     }
+
+    /// <summary>两份草稿读到的是同一个版本，中间没有被重新识别、入库或移动过。</summary>
+    public bool IsSameVersion(MediaDraft other) => _source.FullPath == other._source.FullPath && _source.Revision == other._source.Revision;
 
     internal void PrepareRefresh(string? customTitle)
     {
@@ -39,9 +87,10 @@ public sealed class MediaDraft
         else if (OriginalTitle != null) Preview.Title = OriginalTitle;
     }
 
-    internal MediaDraft(MediaBase preview)
+    internal MediaDraft(MediaBase preview, WorkMatch? match = null)
     {
         ArgumentNullException.ThrowIfNull(preview.Source);
+        Match = match;
         _source = preview.Source.Copy();
         CacheOnly = preview.CacheOnly;
         Preview = preview;
@@ -58,6 +107,7 @@ public sealed class MediaDraft
 
     internal void Accept(MediaSource source, int mediaId = 0)
     {
+        (ReplacedNotice, _replacement) = (null, null);
         _source = source.Copy();
         Preview.Source = source.Copy();
         Preview.Id = mediaId;

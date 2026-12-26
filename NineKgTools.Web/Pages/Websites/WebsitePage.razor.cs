@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using MudBlazor.Utilities;
+using NineKgTools.Components.Common;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
@@ -17,6 +18,7 @@ public partial class WebsitePage : ComponentBase
 
     private WebsiteCatalog _catalog = null!;
     private WebsiteConfig _websiteConfig = new();
+    private readonly SavedContent _saved = new();
 
     #region 拖拽标识符常量
 
@@ -93,6 +95,7 @@ public partial class WebsitePage : ComponentBase
         _websiteConfig = Config.Website.Copy();
         _catalog = WebsiteService.Run(service => service.Catalog);
         InitSitesItems();
+        _saved.Remember(ConfigForSave());
     }
 
     private void InitSitesItems()
@@ -112,15 +115,18 @@ public partial class WebsitePage : ComponentBase
             });
     }
 
-    private void SaveSitePriority()
+    // 优先级来自拖放区，其余来自各站点的设置。
+    private WebsiteConfig ConfigForSave()
     {
+        var config = _websiteConfig.Copy();
         foreach (var zone in CategoryZones)
         {
-            var priority = _websiteConfig.Priority.For(zone.Category);
+            var priority = config.Priority.For(zone.Category);
             priority.Clear();
             priority.AddRange(_sitesItems.Where(item => item.Identifier == zone.Identifier)
                 .OrderBy(item => item.Order).Select(item => item.Name));
         }
+        return config;
     }
 
     private async Task _saveConfig()
@@ -131,9 +137,14 @@ public partial class WebsitePage : ComponentBase
         {
             Log.Debug("保存网站配置项");
 
-            SaveSitePriority();
-            Config.Website = _websiteConfig.Copy();
-            await SettingsStore.SaveAsync();
+            // 写不进去时恢复原样，不让别的页面保存时带进文件
+            var website = ConfigForSave();
+            await _saved.SaveAsync(website, () => SettingsStore.UpdateAsync(config =>
+            {
+                var before = config.Website;
+                config.Website = website;
+                return () => config.Website = before;
+            }));
 
             Snackbar.Add("保存网站配置成功", Severity.Success);
         }

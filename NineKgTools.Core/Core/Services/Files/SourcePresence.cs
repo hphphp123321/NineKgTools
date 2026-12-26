@@ -25,11 +25,32 @@ internal static class SourcePresence
     /// File.Exists 和 Directory.Exists 在没有权限或 I/O 出错时同样返回 false，分不出“不在了”和“读不到”。
     /// 这里直接读取属性：只有系统回答没有这个名字才算缺失，其余失败一律是无法判断。
     /// </summary>
-    public static PathState Probe(string path)
+    public static PathState Probe(string path) => Read(path, out _);
+
+    /// <summary>
+    /// 这个位置现在能不能读到，是不是文件夹。链接还在、指向的位置却读不到，或者文件夹里是空的，都可能只是存储没有接上，无法判断。
+    /// </summary>
+    public static (PathState State, bool IsFolder) Inspect(string path)
     {
+        var state = Read(path, out var attributes);
+        var isFolder = attributes.HasFlag(FileAttributes.Directory);
         try
         {
-            File.GetAttributes(path);
+            if (state == PathState.Present && attributes.HasFlag(FileAttributes.ReparsePoint) &&
+                (isFolder ? Directory.ResolveLinkTarget(path, true) : File.ResolveLinkTarget(path, true)) is { Exists: false })
+                state = PathState.Unknown;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { state = PathState.Unknown; }
+        if (state == PathState.Present && isFolder && !CanInspect(path, out _)) state = PathState.Unknown;
+        return (state, isFolder);
+    }
+
+    private static PathState Read(string path, out FileAttributes attributes)
+    {
+        attributes = default;
+        try
+        {
+            attributes = File.GetAttributes(path);
             return PathState.Present;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -44,6 +65,30 @@ internal static class SourcePresence
     }
 
     public static bool Exists(string path) => Probe(path) == PathState.Present;
+
+    /// <summary>还在，而且就叫这个名字，大小写也一样。看不出来的也算。</summary>
+    public static bool IsExact(string path) => FindSpelling(path) == path;
+
+    /// <summary>
+    /// 按这个写法找得到的，现在叫什么名字。Windows、macOS 和很多移动硬盘、网络盘不区分大小写，只改了大小写的，按原来的写法也找得到，要看文件夹里列出来的是哪一种。
+    /// </summary>
+    /// <returns>完整的路径。写法没有变的、看不出来的就是 <paramref name="path"/>，不在了的为空。</returns>
+    public static string? FindSpelling(string path)
+    {
+        if (Probe(path) is var state and not PathState.Present) return state == PathState.Unknown ? path : null;
+        var (folder, name) = (Path.GetDirectoryName(path)!, Path.GetFileName(path));
+        // 换一种大小写就找不到的，区分大小写，不用列出来
+        if (FlipCase(name) is var other && (other == name || !Path.Exists(Path.Combine(folder, other)))) return path;
+        try
+        {
+            var same = Directory.EnumerateFileSystemEntries(folder).Select(entry => Path.GetFileName(entry)).Where(entry => string.Equals(entry, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+            return same.Length == 0 || same.Contains(name) ? path : Path.Combine(folder, same[0]);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return path; }
+    }
+
+    /// <summary>大写换成小写，小写换成大写。</summary>
+    public static string FlipCase(string name) => string.Concat(name.Select(c => char.IsUpper(c) ? char.ToLowerInvariant(c) : char.ToUpperInvariant(c)));
 
     public static bool IsInside(string root, string path)
     {
@@ -68,6 +113,25 @@ internal static class SourcePresence
         {
             reason = ex.GetType().Name;
         }
+        return false;
+    }
+
+    /// <summary>文件夹读得到，里面什么都没有。</summary>
+    public static bool IsEmpty(string folder)
+    {
+        try { return !Directory.EnumerateFileSystemEntries(folder).Any(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>
+    /// 系统说没有这个名字，其实是它所在的那块存储没有接上：往上找到还在的那一级文件夹，它是一个指向的位置不在了的链接，或者是空的挂载点。
+    /// </summary>
+    /// <param name="root">最多往上找到这一级。</param>
+    /// <param name="isSeparate">它和 <paramref name="root"/> 不在同一块存储上。在同一块存储上的，空文件夹就是真的空了，不能一直说读不到。</param>
+    public static bool IsDisconnected(string path, string root, bool isSeparate, Func<string, FoundFile> inspect)
+    {
+        for (var folder = Path.GetDirectoryName(path); folder != null && IsInside(root, folder); folder = Path.GetDirectoryName(folder))
+            if (inspect(folder).State is var state and not PathState.Missing) return state == PathState.Unknown && (isSeparate || !IsEmpty(folder));
         return false;
     }
 
@@ -105,7 +169,7 @@ internal static class SourcePresence
     {
         if (string.IsNullOrEmpty(path)) return path;
         if (string.Equals(path, from, PathComparison)) return to;
-        var prefix = from + Path.DirectorySeparatorChar;
+        var prefix = Path.EndsInDirectorySeparator(from) ? from : from + Path.DirectorySeparatorChar; // 盘符的根目录自己就带着
         return path.StartsWith(prefix, PathComparison) ? Path.Combine(to, path[prefix.Length..]) : path;
     }
 

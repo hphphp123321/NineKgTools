@@ -1,5 +1,6 @@
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Models.Media.Source;
 
 namespace NineKgTools.Core.Services.Media;
 
@@ -7,6 +8,12 @@ namespace NineKgTools.Core.Services.Media;
 public abstract record IdentificationOutcome
 {
     private IdentificationOutcome() { }
+
+    /// <summary>查询之前来源就已经有识别结果，待入库或者已入库。</summary>
+    internal bool HadResult { get; init; }
+
+    /// <summary>识别时在磁盘上看到的来源。查询可能要等很久，之后登记时不再访问磁盘。</summary>
+    internal MediaSource? Found { get; init; }
 
     public sealed record Existing(int MediaId, string Title, string MediaType) : IdentificationOutcome;
     internal sealed record Pending(MediaBase Preview) : IdentificationOutcome;
@@ -16,12 +23,20 @@ public abstract record IdentificationOutcome
     // 自动扫描不重复查询此前没有结果的来源。来源留在待识别列表，手动识别或重新扫描时再查。
     internal sealed record KnownUnmatched(string Path, int SourceId) : IdentificationOutcome;
     public sealed record CacheMiss : IdentificationOutcome;
-    public sealed record Unavailable(string Reason, bool CanRetry) : IdentificationOutcome;
+    // 有站点没能答复，或者来源所在的存储读不到，不能当成没有匹配。来源同样留在待识别列表，下次扫描照常再试。
+    public sealed record SitesFailed(string Path, int SourceId, IReadOnlyList<SiteFailure> Failures) : IdentificationOutcome;
+    /// <summary>扫描时读不到，读得到之后发现不是作品，不用识别。</summary>
+    internal sealed record Skipped(string Reason) : IdentificationOutcome;
+    /// <summary>识别期间改了名，又没有谁会来识别新的名字，要接着按新的名字识别一次。</summary>
+    internal sealed record Renamed(string NewPath) : IdentificationOutcome;
+    /// <summary>来源状态或识别参数不允许这次识别，重试也不会有结果。</summary>
+    public sealed record Unavailable(string Reason) : IdentificationOutcome;
 
     public string? FailureReason => this switch
     {
         CacheMiss => "仅缓存模式下未找到可用的缓存",
         NoMatch => "所有网站均未找到匹配结果",
+        SitesFailed failed => SiteFailure.Describe(failed.Failures),
         Unavailable failure => failure.Reason,
         _ => null
     };
@@ -33,8 +48,7 @@ public sealed class IdentificationPreview
     public IdentificationOutcome Outcome { get; }
     public MediaDraft? Draft => (Outcome as IdentificationOutcome.Matched)?.Draft;
     public MediaBase? Media { get; }
-    public string? FailureMessage => Outcome is IdentificationOutcome.Unavailable { CanRetry: true }
-        ? "站点暂时不可用，请稍后重试。" : Outcome.FailureReason;
+    public string? FailureMessage => Outcome.FailureReason;
 
     internal IdentificationPreview(IdentificationOutcome outcome, MediaBase? existing = null)
     {

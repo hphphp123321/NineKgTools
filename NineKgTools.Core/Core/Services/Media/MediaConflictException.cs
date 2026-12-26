@@ -1,4 +1,14 @@
 namespace NineKgTools.Core.Services.Media;
 
 /// <summary>需要用户决定的媒体冲突。消息可直接展示，重复提交无法解决冲突。</summary>
-public sealed class MediaConflictException(string message) : InvalidOperationException(message);
+public sealed class MediaConflictException(string message) : InvalidOperationException(message)
+{
+    /// <summary>因为库里已有同名作品而没有入库时，是哪一部。</summary>
+    public LibraryConflict? Existing { get; init; }
+
+    /// <summary>没有入库是因为这个位置上的文件在识别之后换过。用户核对过还是这部作品时可以接着入库。</summary>
+    public bool IsFileReplaced { get; init; }
+
+    /// <summary>说明换过时看到的是哪个文件，见 <see cref="Files.SeenFile"/>。用户核对的就是它。</summary>
+    internal string? FoundFile { get; init; }
+}

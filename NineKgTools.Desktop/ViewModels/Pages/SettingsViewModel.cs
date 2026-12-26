@@ -6,6 +6,7 @@ using Avalonia.Styling;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
 using Serilog;
@@ -24,7 +25,6 @@ public partial class SettingsViewModel : PageViewModelBase
     private readonly ImageCacheService _imageCache;
     private readonly DesktopPreferences _preferences;
     private bool _suppressSave;
-    private CancellationTokenSource? _saveDebounceCts;
 
     public override string Title => "设置";
 
@@ -50,6 +50,15 @@ public partial class SettingsViewModel : PageViewModelBase
     public bool IsGroupSearch => SelectedGroup == SettingsGroup.Search;
     public bool IsGroupLog => SelectedGroup == SettingsGroup.Log;
     public bool IsGroupApplication => SelectedGroup == SettingsGroup.Application;
+
+    // ========== 应用 - 代理 ==========
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasProxyAddressError))]
+    private string _proxyAddress = "";
+    [ObservableProperty] private string _proxyUser = "";
+    [ObservableProperty] private string _proxyPassword = "";
+    public bool HasProxyAddressError => !string.IsNullOrWhiteSpace(ProxyAddress) && !ProxyConfig.IsValidAddress(ProxyAddress);
+    public string ProxyAddressError => $"{ProxyConfig.AddressHint}。写完整后才会生效。";
 
     // ========== 通用 - 主题 ==========
     [ObservableProperty]
@@ -166,13 +175,18 @@ public partial class SettingsViewModel : PageViewModelBase
 
     [ObservableProperty] private string? _saveStatusText;
 
+    /// <summary>有改动没能写进去时的说明在这里。</summary>
+    public AutoSave AutoSave { get; }
+
     private readonly ShellIntegrationService _shellIntegration;
     private readonly AutoStartService _autoStart;
     private readonly UpdateService _updateService;
+    private readonly WatchFolderService _watchFolders;
 
-    public SettingsViewModel(ConfigStore store, ImageCacheService imageCache, DesktopPreferences preferences,
-        ShellIntegrationService shellIntegration, AutoStartService autoStart, UpdateService updateService)
+    public SettingsViewModel(ConfigStore store, WatchFolderService watchFolders, ImageCacheService imageCache, DesktopPreferences preferences,
+        ShellIntegrationService shellIntegration, AutoStartService autoStart, UpdateService updateService, AutoSave autoSave)
     {
+        AutoSave = autoSave;
         _store = store;
         _config = store.Current;
         _imageCache = imageCache;
@@ -180,6 +194,7 @@ public partial class SettingsViewModel : PageViewModelBase
         _shellIntegration = shellIntegration;
         _autoStart = autoStart;
         _updateService = updateService;
+        _watchFolders = watchFolders;
 
         IgnoredFilesEditor = new StringListEditorViewModel(
             placeholder: "如 Thumbs.db（精确文件名，回车添加）",
@@ -270,6 +285,11 @@ public partial class SettingsViewModel : PageViewModelBase
             SearchTimeoutSeconds = _config.Search?.SearchTimeoutSeconds ?? 30;
             SearchDefaultMinRelevance = _config.Search?.DefaultMinRelevanceScore ?? 0.3;
 
+            // 代理
+            ProxyAddress = _config.App?.Proxy?.ProxyAddr ?? "";
+            ProxyUser = _config.App?.Proxy?.ProxyUser ?? "";
+            ProxyPassword = _config.App?.Proxy?.ProxyPassword ?? "";
+
             // 日志
             LogLevelChoice = (_config.Log?.LogLevel ?? LogEventLevel.Information).ToString();
 
@@ -340,7 +360,7 @@ public partial class SettingsViewModel : PageViewModelBase
         {
             var info = await _updateService.CheckAsync();
             _preferences.LastUpdateCheck = DateTime.UtcNow;
-            _preferences.RequestSave();
+            _preferences.RequestSave(isChoice: false);
 
             if (info?.TargetFullRelease is { } rel)
             {
@@ -375,8 +395,8 @@ public partial class SettingsViewModel : PageViewModelBase
     private async Task RerunOnboardingAsync()
     {
         _preferences.FirstRunCompleted = false;
-        await _preferences.SaveAsync();
-        UpdateCheckStatus = "已重置 · 下次启动重新引导";
+        _preferences.RequestSave();
+        UpdateCheckStatus = await _preferences.FlushAsync() ? "已重置 · 下次启动重新引导" : $"没有重置：{DesktopPreferences.NotSaved}";
     }
 
     [RelayCommand]
@@ -463,7 +483,7 @@ public partial class SettingsViewModel : PageViewModelBase
             var ok = _shellIntegration.Register();
             ShellIntegrationRegistered = _shellIntegration.IsRegistered();
             _preferences.ShellIntegrationRegistered = ShellIntegrationRegistered;
-            _preferences.RequestSave();
+            _preferences.RequestSave(isChoice: false); // 以注册表为准，这里只是镜像
             SaveStatusText = ok ? "重置完成 · 已用当前 exe 路径重新注册" : "重置失败，请稍后重试";
         }
         catch (Exception ex)
@@ -487,7 +507,7 @@ public partial class SettingsViewModel : PageViewModelBase
             {
                 ShellIntegrationRegistered = false;
                 _preferences.ShellIntegrationRegistered = false;
-                _preferences.RequestSave();
+                _preferences.RequestSave(isChoice: false);
                 SaveStatusText = "Shell 集成已卸载";
             }
             else
@@ -502,7 +522,7 @@ public partial class SettingsViewModel : PageViewModelBase
             {
                 ShellIntegrationRegistered = true;
                 _preferences.ShellIntegrationRegistered = true;
-                _preferences.RequestSave();
+                _preferences.RequestSave(isChoice: false);
                 SaveStatusText = "Shell 集成已注册（Win11 需「显示更多选项」）";
             }
             else
@@ -526,7 +546,7 @@ public partial class SettingsViewModel : PageViewModelBase
             {
                 AutoStartEnabled = false;
                 _preferences.AutoStartEnabled = false;
-                _preferences.RequestSave();
+                _preferences.RequestSave(isChoice: false);
                 SaveStatusText = "开机自启已关闭";
             }
             else
@@ -541,7 +561,7 @@ public partial class SettingsViewModel : PageViewModelBase
             {
                 AutoStartEnabled = true;
                 _preferences.AutoStartEnabled = true;
-                _preferences.RequestSave();
+                _preferences.RequestSave(isChoice: false);
                 SaveStatusText = "开机自启已开启 · 登录时静默到托盘启动";
             }
             else
@@ -572,6 +592,28 @@ public partial class SettingsViewModel : PageViewModelBase
     {
         if (_suppressSave) return;
         _preferences.SetUseGlassBackground(value);
+    }
+
+    partial void OnProxyAddressChanged(string value)
+    {
+        // 还没写完整的地址不生效，否则输入过程中正在进行的识别会全部失败。
+        if (_suppressSave || HasProxyAddressError) return;
+        (_config.App.Proxy ??= new ProxyConfig()).ProxyAddr = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        DebouncedSave();
+    }
+
+    partial void OnProxyUserChanged(string value)
+    {
+        if (_suppressSave) return;
+        (_config.App.Proxy ??= new ProxyConfig()).ProxyUser = string.IsNullOrEmpty(value) ? null : value;
+        DebouncedSave();
+    }
+
+    partial void OnProxyPasswordChanged(string value)
+    {
+        if (_suppressSave) return;
+        (_config.App.Proxy ??= new ProxyConfig()).ProxyPassword = string.IsNullOrEmpty(value) ? null : value;
+        DebouncedSave();
     }
 
     partial void OnMaxConcurrentIdentificationTasksChanged(int value)
@@ -783,36 +825,10 @@ public partial class SettingsViewModel : PageViewModelBase
         return null;
     }
 
-    /// <summary>500ms 防抖保存到 config.yaml</summary>
-    private void DebouncedSave()
-    {
-        _saveDebounceCts?.Cancel();
-        _saveDebounceCts = new CancellationTokenSource();
-        var token = _saveDebounceCts.Token;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await Task.Delay(500, token);
-                if (token.IsCancellationRequested) return;
+    private void DebouncedSave() => AutoSave.Request(text => SaveStatusText = text);
 
-                await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(async () =>
-                {
-                    try
-                    {
-                        await _store.SaveAsync();
-                        SaveStatusText = $"已保存 · {DateTime.Now:HH:mm:ss}";
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Error(ex, "Settings 保存失败");
-                        SaveStatusText = "保存失败";
-                    }
-                });
-            }
-            catch (TaskCanceledException) { }
-        }, token);
-    }
+    [RelayCommand]
+    private Task SaveAgainAsync() => AutoSave.SaveAgainAsync(text => SaveStatusText = text);
 
     // ========== 危险操作 ==========
 
@@ -872,6 +888,7 @@ public partial class SettingsViewModel : PageViewModelBase
         {
             var backupPath = await _store.ResetAsync();
             LoadFromConfig();
+            await _watchFolders.ApplyAsync();
             SaveStatusText = $"已重置 · 旧配置备份至 {Path.GetFileName(backupPath)}";
             Log.Information("Settings 触发重置默认，旧配置备份至 {Path}", backupPath);
         }

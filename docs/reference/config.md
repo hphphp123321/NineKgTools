@@ -665,6 +665,18 @@ Bangumi 网站配置。
     api_key: your_api_key_here
   ```
 
+#### bangumi.prefer_chinese_title
+
+- **类型**: `bool`
+- **默认值**: `false`
+- **说明**: 入库标题优先用 Bangumi 条目的中文名。条目没有中文名时仍用原名。没用上的那个名字保留在别名里，两个都能搜到。查找时原名和中文名都会参与比较，与这个设置无关。修改后只影响之后识别的作品
+- **使用位置**: Bangumi 服务
+- **示例**:
+  ```yaml
+  bangumi:
+    prefer_chinese_title: true
+  ```
+
 ### steam
 
 Steam 网站配置。只用于游戏。
@@ -724,7 +736,7 @@ Steam 网站配置。只用于游戏。
 
 - **类型**: `List<string>`
 - **默认值**: `["Thumbs.db", ".DS_Store", "desktop.ini", ".gitkeep", ".gitignore"]`
-- **说明**: 忽略的文件名列表（精确匹配，不区分大小写）
+- **说明**: 忽略的文件名列表（精确匹配，不区分大小写）。NAS 和系统自己用的文件夹总是忽略，不用写在这里：`@eaDir`、`@Recycle`、`@Recently-Snapshot`、`#recycle`、`#snapshot`、`$RECYCLE.BIN`、`System Volume Information`、`lost+found`
 - **使用位置**: 文件扫描服务
 - **示例**:
   ```yaml
@@ -1331,6 +1343,7 @@ website:
   bangumi:
     enable: true
     api_key: your_bangumi_api_key
+    prefer_chinese_title: false
   # Steam配置
   steam:
     enable: true

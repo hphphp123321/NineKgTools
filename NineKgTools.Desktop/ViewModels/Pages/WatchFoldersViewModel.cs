@@ -8,6 +8,7 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
 using Serilog;
@@ -24,11 +25,12 @@ namespace NineKgTools.Desktop.ViewModels.Pages;
 /// </summary>
 public partial class WatchFoldersViewModel : PageViewModelBase
 {
-    private readonly ConfigStore _store;
     private readonly Config _config;
     private readonly ScopedOperation<FilesService> _filesService;
     private readonly MonitorService _monitorService;
+    private readonly WatchFolderService _watchFolders;
     private readonly NavigationService _navigation;
+    private readonly StorageProbe _storage;
     private DispatcherTimer? _refreshTimer;
 
     public override string Title => "监视文件夹";
@@ -46,13 +48,14 @@ public partial class WatchFoldersViewModel : PageViewModelBase
     private string? _statusMessage;
 
     public WatchFoldersViewModel(ConfigStore store, ScopedOperation<FilesService> filesService,
-        MonitorService monitorService, NavigationService navigation)
+        MonitorService monitorService, WatchFolderService watchFolders, NavigationService navigation, StorageProbe storage)
     {
-        _store = store;
         _config = store.Current;
         _filesService = filesService;
         _monitorService = monitorService;
+        _watchFolders = watchFolders;
         _navigation = navigation;
+        _storage = storage;
     }
 
     public override Task OnEnterAsync()
@@ -97,7 +100,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
                     Folders.Add(new WatchFolderItemViewModel(path));
                 }
             }
-            foreach (var f in Folders) f.RefreshFrom(_monitorService);
+            RefreshStatesOnly();
 
             ShowEmpty = Folders.Count == 0;
         }
@@ -107,11 +110,12 @@ public partial class WatchFoldersViewModel : PageViewModelBase
         }
     }
 
-    private void RefreshStatesOnly()
+    // 每一行各自更新，读不到的那一个不会拖住别的
+    private async void RefreshStatesOnly()
     {
         try
         {
-            foreach (var f in Folders) f.RefreshFrom(_monitorService);
+            await Task.WhenAll(Folders.Select(f => f.RefreshAsync(_monitorService, _storage)));
         }
         catch (Exception ex)
         {
@@ -153,9 +157,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
 
     private async Task AddPathInternalAsync(string path)
     {
-        if (_config.Source is null) _config.Source = new SourceConfig();
-
-        if (_config.Source.WatchFolders.Contains(path))
+        if (_watchFolders.Contains(path))
         {
             StatusMessage = "该路径已在监视列表中";
             return;
@@ -163,23 +165,30 @@ public partial class WatchFoldersViewModel : PageViewModelBase
 
         try
         {
-            _config.Source.WatchFolders.Add(path);
-            await _store.SaveAsync();
-
-            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path, startMonitoringAfterCompletion: true));
-            StatusMessage = $"已加入监视：{System.IO.Path.GetFileName(path.TrimEnd(System.IO.Path.DirectorySeparatorChar))}（任务 {taskId}）";
-            Log.Information("WatchFoldersViewModel 加入监视：{Path}, TaskId={TaskId}", path, taskId);
-
-            var item = new WatchFolderItemViewModel(path);
-            item.RefreshFrom(_monitorService);
-            Folders.Add(item);
-            ShowEmpty = false;
+            path = await _watchFolders.AddAsync(path);
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "添加监视文件夹失败：{Path}", path);
-            StatusMessage = "添加失败，请稍后重试";
+            Log.Error(ex, "保存监视文件夹失败：{Path}", path);
+            StatusMessage = $"没有加入监视：{ConfigStore.NotSaved}";
+            return;
         }
+
+        try
+        {
+            Folders.Add(new WatchFolderItemViewModel(path));
+            ShowEmpty = false;
+
+            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path));
+            StatusMessage = $"已加入监视：{System.IO.Path.GetFileName(path.TrimEnd(System.IO.Path.DirectorySeparatorChar))}（任务 {taskId}）";
+            Log.Information("WatchFoldersViewModel 加入监视：{Path}, TaskId={TaskId}", path, taskId);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "加入监视之后没能开始扫描：{Path}", path);
+            StatusMessage = $"已加入监视，但{(ex is MediaConflictException ? ex.Message : "没能开始扫描，请稍后点“重新扫描”")}";
+        }
+        RefreshStatesOnly();
     }
 
     [RelayCommand]
@@ -197,13 +206,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
 
         try
         {
-            await _monitorService.StopAsync(item.Path);
-            if (_config.Source is not null)
-            {
-                _config.Source.WatchFolders.RemoveAll(p =>
-                    string.Equals(p, item.Path, StringComparison.OrdinalIgnoreCase));
-                await _store.SaveAsync();
-            }
+            await _watchFolders.RemoveAsync(item.Path);
             Folders.Remove(item);
             ShowEmpty = Folders.Count == 0;
             StatusMessage = "已移除";
@@ -211,7 +214,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "移除监视失败：{Path}", item.Path);
-            StatusMessage = "移除失败，请稍后重试";
+            StatusMessage = $"没有移除，仍然在监视：{ConfigStore.NotSaved}";
         }
     }
 
@@ -223,32 +226,40 @@ public partial class WatchFoldersViewModel : PageViewModelBase
         {
             var options = _config.Identification?.ToIdentificationOptions() ?? new IdentificationOptions();
             options.SkipCache = true;
-            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(item.Path, options, startMonitoringAfterCompletion: false));
+            var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(item.Path, options, startMonitoring: false));
             StatusMessage = $"已开始重新扫描：{item.FolderName}（任务 {taskId}）。未入库的来源会忽略缓存重新查询，已入库的作品保持不变、只补回缺失的图片";
             Log.Information("Rescan (SkipCache=true)：{Path}, TaskId={TaskId}", item.Path, taskId);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "重新扫描失败：{Path}", item.Path);
-            StatusMessage = "重新扫描失败，请稍后重试";
+            StatusMessage = ex is MediaConflictException ? ex.Message : "重新扫描失败，请稍后重试";
         }
     }
 
     [RelayCommand]
-    private void OpenInExplorer(WatchFolderItemViewModel? item)
+    private async Task OpenInExplorerAsync(WatchFolderItemViewModel? item)
     {
         if (item is null || !item.DirectoryExists) return;
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            // 几秒前看到它还在，存储现在可能已经断开。系统打开之前要访问它，窗口不能跟着等
+            var (answered, exists) = await _storage.ReadAsync(item.Path, () => System.IO.Directory.Exists(item.Path), patient: true);
+            if (!exists)
+            {
+                StatusMessage = answered ? "没有打开：找不到这个文件夹" : $"没有打开：{StorageProbe.NoAnswer}";
+                return;
+            }
+            await Task.Run(() => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 FileName = item.Path,
                 UseShellExecute = true,
-            });
+            }));
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "打开资源管理器失败：{Path}", item.Path);
+            StatusMessage = "没有打开：系统没能打开这个文件夹";
         }
     }
 

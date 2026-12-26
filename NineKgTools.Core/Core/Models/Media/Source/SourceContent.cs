@@ -1,0 +1,101 @@
+using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Services.Files;
+using Serilog;
+
+namespace NineKgTools.Core.Models.Media.Source;
+
+/// <summary>
+/// 来源在磁盘上的内容。文件夹要列出里面的全部文件，断开的网络盘可能一直没有答复，要通过
+/// <see cref="StorageProbe"/> 限时读取。
+/// </summary>
+/// <param name="Size">全部文件的大小，单位字节。没能读全时为 0，不能把一部分当成全部。</param>
+/// <param name="Files">每种类型的文件各有几个。</param>
+public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, int> Files)
+{
+    /// <summary>
+    /// 最能代表这部作品的文件，从大到小，之后用它们分辨是不是换了内容：决定分类的那种文件，封面和扫描图不算。游戏看全部文件，各个游戏的启动程序可能一模一样。
+    /// 每种扩展名取最大的几个，这样同一首歌的几种格式都有，删掉其中一种也认得出来。
+    /// </summary>
+    internal IReadOnlyList<MainFile> MainFiles { get; init; } = [];
+
+    /// <summary>放着它的那个文件夹，见 <see cref="FileIdentity"/>。</summary>
+    internal string? Home { get; init; }
+
+    /// <summary>每种扩展名取几个。</summary>
+    internal const int Kept = 10;
+
+    /// <summary>列到一半出错，只看到一部分文件。多半是存储在这时断开了。</summary>
+    public bool IsPartial { get; internal init; }
+
+    public int FileCount => Files.Values.Sum();
+
+    /// <summary>里面有多种文件时按这个顺序决定分类。</summary>
+    public TopCategory Category => new[] { TopCategory.Game, TopCategory.Video, TopCategory.Audio, TopCategory.Picture, TopCategory.Text }
+        .FirstOrDefault(Files.ContainsKey, TopCategory.Unknown);
+
+    // 没有权限的子文件夹跳过，不影响其他的。
+    private static readonly EnumerationOptions Everything = new() { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = true };
+
+    /// <summary>链接自己的大小和修改时间没有意义，要看它指向的文件。指向的文件读不到时只能看链接。</summary>
+    internal static FileInfo Follow(FileInfo file)
+    {
+        try
+        {
+            return file.Attributes.HasFlag(FileAttributes.ReparsePoint) && file.ResolveLinkTarget(true) is FileInfo { Exists: true } target ? target : file;
+        }
+        catch (IOException) { return file; }
+    }
+
+    internal static IEnumerable<FileInfo> List(string folder) => StorageProbe.Reporting(new DirectoryInfo(folder).EnumerateFiles("*", Everything));
+
+    /// <param name="category">按哪一类挑代表作品的文件，默认按里面有什么决定。</param>
+    public static SourceContent Read(string path, bool isFolder, TopCategory? category = null)
+    {
+        var files = new Dictionary<TopCategory, int>();
+        var size = 0L;
+        var found = new List<(TopCategory Kind, MainFile File)>();
+        try
+        {
+            foreach (var entry in isFolder ? List(path) : [new FileInfo(path)])
+            {
+                if (!entry.Exists) continue;
+                var (kind, file) = (MediaSourceExtensions.GetMediaTopCategory(entry.Name), Follow(entry));
+                files[kind] = files.GetValueOrDefault(kind) + 1;
+                size += file.Length;
+                found.Add((kind, new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", FileStamp.Read(file))));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Log.Warning(ex, "没能读全来源的内容：{Path}", path);
+            return new SourceContent(0, files) { IsPartial = true };
+        }
+        var content = new SourceContent(size, files);
+        var chosen = category ?? content.Category;
+        return content with
+        {
+            MainFiles = LargestFirst(found.Where(f => chosen is TopCategory.Game or TopCategory.Unknown || f.Kind == chosen).Select(f => f.File)
+                .GroupBy(f => Path.GetExtension(f.Path), StringComparer.OrdinalIgnoreCase).SelectMany(kind => LargestFirst(kind).Take(Kept))).Take(30).ToArray()
+        };
+    }
+
+    /// <summary>代表作品的文件换成刚刚又看过一遍的。</summary>
+    /// <param name="files">还是那几个，有的又写了一些。</param>
+    internal SourceContent With(IReadOnlyList<MainFile> files) => this with
+    {
+        Size = Size + files.Sum(f => f.Stamp.Size) - MainFiles.Sum(f => f.Stamp.Size),
+        MainFiles = LargestFirst(files).ToArray()
+    };
+
+    /// <summary>代表作品的文件还是那几个，大小和时间都一样。</summary>
+    /// <param name="byIdentity">标识也都没有变。</param>
+    internal bool HasSameFiles(SourceContent other, bool byIdentity = false) => !IsPartial && !other.IsPartial &&
+        MainFiles.Select(f => (f.Path, f.Stamp, byIdentity ? f.Identity : null)).SequenceEqual(other.MainFiles.Select(f => (f.Path, f.Stamp, byIdentity ? f.Identity : null)));
+
+    // 一样大的按名字排，每次选出来的才是同样的几个
+    private static IEnumerable<MainFile> LargestFirst(IEnumerable<MainFile> files) => files.OrderByDescending(f => f.Stamp.Size).ThenBy(f => f.Path, StringComparer.Ordinal);
+}
+
+/// <param name="Path">相对来源的路径，来源就是单个文件时为空。</param>
+/// <param name="Identity">见 <see cref="FileIdentity"/>。只有文件夹里面的才记，来源自己的另外有。</param>
+internal sealed record MainFile(string Path, FileStamp Stamp, string? Identity = null);

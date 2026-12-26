@@ -180,7 +180,7 @@ public class SearchRecoveryTests : VectorLibraryFixture
         Assert.Equal(tag.Id, Assert.Single((await SearchAsync(options)).TagResults).Entity.Id);
         var unchanged = await mappings.RunAsync(s => s.GetMappingByIdAsync(mapping.Id));
         Assert.Equal(0, unchanged!.HitCount);
-        await mappings.RunAsync(s => s.ToggleMappingStatusAsync(mapping.Id));
+        await mappings.RunAsync(s => s.SetMappingActiveAsync(mapping.Id, false));
         Assert.Empty((await SearchAsync(options)).TagResults);
     }
 

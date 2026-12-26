@@ -1,0 +1,217 @@
+using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Source;
+using Xunit.Abstractions;
+
+namespace NineKgTools.Tests.IntegrationTests.Library;
+
+/// <summary>在真实的磁盘上改名、换名字，看标识说的对不对。临时文件夹在哪种文件系统上，测的就是哪一种，storage-check 会在 FAT32 和 exFAT 上也跑一遍。</summary>
+public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
+{
+    private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory("ninekg-identity-");
+
+    public void Dispose() => _folder.Delete(recursive: true);
+
+    private string At(string name) => Path.Combine(_folder.FullName, name);
+
+    private string? Create(string name, bool isFolder)
+    {
+        if (isFolder) Directory.CreateDirectory(At(name));
+        else File.WriteAllText(At(name), name);
+        return FileIdentity.Read(At(name));
+    }
+
+    private void Move(params (string From, string To)[] names)
+    {
+        foreach (var (from, to) in names) Directory.Move(At(from), At(to));
+    }
+
+    private void Report(string what, string? before, string? now) => output.WriteLine($"{new DriveInfo(_folder.FullName).DriveFormat} {what}: {before} -> {now}");
+
+    [Theory]
+    [InlineData(false, "临时")]
+    [InlineData(false, "一个长得多的临时名字")] // 目录项放不下时，FAT 上的编号会变
+    [InlineData(true, "临时")]
+    [InlineData(true, "一个长得多的临时名字")]
+    public void SwappedNames_AreNeitherProvenUnchangedNorTakenForCopies(bool isFolder, string away)
+    {
+        var (mine, its) = (Create("甲", isFolder), Create("乙", isFolder));
+        for (var i = 0; i < 2; i++) // 换过去，再换回来
+        {
+            Move(("甲", away), ("乙", "甲"), (away, "乙"));
+            var (first, second) = (FileIdentity.Read(At("甲")), FileIdentity.Read(At("乙")));
+            Report("甲", mine, first);
+            Report("乙", its, second);
+            var isBack = i == 1;
+            Assert.Equal((isBack, isBack), (FileIdentity.IsSurelySame(mine, first) || isBack && !FileIdentity.IsProof(mine), FileIdentity.IsSurelySame(its, second) || isBack && !FileIdentity.IsProof(its)));
+            Assert.Equal((false, false), isBack ? (FileIdentity.IsCopy(mine, first), FileIdentity.IsCopy(its, second)) : (FileIdentity.IsCopy(mine, second), FileIdentity.IsCopy(its, first)));
+        }
+    }
+
+    /// <summary>两个文件夹里同名的互换。FAT 上腾出来的位置马上又给了换过来的那一个，标识可能一点没有变，这时不能当作证据。</summary>
+    [Fact]
+    public void FilesSwappedBetweenTwoFolders_AreNotProvenUnchanged()
+    {
+        foreach (var folder in new[] { "甲", "乙" }) Directory.CreateDirectory(At(folder));
+        var (mine, its) = (Create(Path.Combine("甲", "a.txt"), false), Create(Path.Combine("乙", "a.txt"), false));
+        Move((Path.Combine("甲", "a.txt"), "a.txt"), (Path.Combine("乙", "a.txt"), Path.Combine("甲", "a.txt")), ("a.txt", Path.Combine("乙", "a.txt")));
+        var (first, second) = (FileIdentity.Read(At(Path.Combine("甲", "a.txt"))), FileIdentity.Read(At(Path.Combine("乙", "a.txt"))));
+        Report("甲/a.txt", mine, first);
+        Report("乙/a.txt", its, second);
+        Assert.Equal((false, false), (FileIdentity.IsSurelySame(mine, first), FileIdentity.IsSurelySame(its, second)));
+        Assert.Equal((false, false), (FileIdentity.IsCopy(mine, second), FileIdentity.IsCopy(its, first)));
+    }
+
+    /// <summary>和标识一次读到的大小、修改时间要和 .NET 给出的一样，不然同一个文件前后两次对不上。经过链接读到的是它指向的那一个。</summary>
+    [Theory]
+    [InlineData("new")]
+    [InlineData("old")]
+    [InlineData("future")]
+    [InlineData("empty")]
+    [InlineData("large")] // 超过 4 GB
+    [InlineData("link")]
+    public void Stamp_IsTheSameAsElsewhere(string kind)
+    {
+        var (path, target) = (At("甲"), At("乙"));
+        if (kind == "large")
+        {
+            var drive = new DriveInfo(_folder.FullName);
+            if (drive.DriveFormat.StartsWith("FAT") || OperatingSystem.IsWindows() && drive.AvailableFreeSpace < 6L << 30) return; // FAT32 上放不下，Windows 上要占那么多空间
+            using var file = File.Create(path);
+            file.SetLength((5L << 30) + 7);
+        }
+        else if (kind == "link")
+        {
+            if (OperatingSystem.IsWindows()) return; // 要有权限才能建
+            File.WriteAllText(target, "指向的文件");
+            File.SetLastWriteTimeUtc(target, new DateTime(2020, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+            File.CreateSymbolicLink(path, target);
+        }
+        else File.WriteAllText(path, kind == "empty" ? "" : "内容");
+        if (kind is "old" or "future") File.SetLastWriteTimeUtc(path, new DateTime(kind == "old" ? 1985 : 2050, 1, 2, 3, 4, 6, DateTimeKind.Utc).AddTicks(1234567));
+        var (identity, stamp) = FileIdentity.ReadWithStamp(path);
+        output.WriteLine($"{new DriveInfo(_folder.FullName).DriveFormat} {kind}: {stamp}");
+        Assert.NotNull(stamp);
+        Assert.Equal((FileIdentity.Read(path), FileStamp.Read(path)), (identity, stamp));
+    }
+
+    /// <summary>刚刚还变过的，多半正在往里写。时间在将来的不算，时间坏了、.NET 表示不了的也不算，不能报错：因为一个文件，整个文件夹都扫描不了。</summary>
+    [Fact]
+    public void RecentlyWrittenOnes_AreRecognised()
+    {
+        var storage = new StorageProbe();
+        Create("甲", isFolder: false);
+        Create("专辑", isFolder: true);
+        foreach (var name in new[] { "甲", "专辑" })
+        {
+            Assert.True(storage.IsRecent(At(name)));
+            foreach (var minutes in new[] { -11, 11 })
+            {
+                Directory.SetLastWriteTimeUtc(At(name), DateTime.UtcNow.AddMinutes(minutes));
+                Assert.False(storage.IsRecent(At(name)));
+            }
+        }
+        Assert.False(storage.IsRecent(At("没有这个文件")));
+        if (!Directory.Exists("/dev/shm")) return; // 别的文件系统上存不下这样的时间
+        var broken = Path.Combine(Directory.CreateDirectory(Path.Combine("/dev/shm", Path.GetRandomFileName())).FullName, "01.mp3");
+        try
+        {
+            File.WriteAllText(broken, "内容");
+            using (var touch = System.Diagnostics.Process.Start("touch", ["-d", "@999999999999999", broken, Path.GetDirectoryName(broken)!])) touch.WaitForExit();
+            Assert.Throws<ArgumentOutOfRangeException>(() => File.GetLastWriteTimeUtc(broken));
+            Assert.False(storage.IsRecent(broken));
+            Assert.Equal(DateTime.MinValue, FileStamp.ReadTime(new DirectoryInfo(Path.GetDirectoryName(broken)!)));
+            var stamp = new FileStamp(6, DateTime.MinValue);
+            Assert.Equal((stamp, stamp), (FileIdentity.ReadWithStamp(broken).Stamp, FileStamp.Read(broken)));
+            Assert.Equal([new MainFile("01.mp3", stamp)], SourceContent.Read(Path.GetDirectoryName(broken)!, isFolder: true).MainFiles);
+            Assert.True(UnnoticedRenames.HasSize(Path.GetDirectoryName(broken)!, isFolder: true, 6));
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(broken)!, recursive: true); }
+    }
+
+    /// <summary>Samba 没有真正的创建时间，往里放一个文件它就变了，监视不能因此重新来过。macOS 上卷的编号会给别的卷用，每个卷的根目录又都是同一个编号，还是要看创建时间。</summary>
+    [Fact]
+    public void WatchedFolder_IsStillTheSameWhenItsCreationTimeChanges()
+    {
+        var before = WatchRoot.Read(_folder.FullName);
+        Assert.NotNull(before);
+        Directory.SetCreationTimeUtc(_folder.FullName, new DateTime(2020, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+        Assert.Equal(!OperatingSystem.IsMacOS(), before == WatchRoot.Read(_folder.FullName));
+        var (path, moved) = (_folder.FullName, _folder.FullName + "-moved"); // 移走之后又建了一个同名的，就不是同一个
+        Directory.Move(path, moved);
+        Directory.CreateDirectory(path);
+        Assert.NotEqual(before, WatchRoot.Read(path));
+        Directory.Delete(moved);
+    }
+
+    [Theory]
+    [InlineData("win:1:2:a", "win:1:2:b", true)]
+    [InlineData("win:1:2:a", "win:1:3:a", false)]
+    [InlineData("win:1:2:a", "win:9:2:a", false)] // 换了一块盘
+    [InlineData("mac:1:2:a:b", "mac:1:2:c:d", true)]
+    public void Object_IsTheVolumeAndTheNumber(string one, string other, bool isSame) =>
+        Assert.Equal(isSame, FileIdentity.GetObject(one) == FileIdentity.GetObject(other));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnotherOneUnderAReusedName_IsNotProvenToBeTheSame(bool isFolder)
+    {
+        var before = Create("甲", isFolder);
+        if (isFolder) Directory.Delete(At("甲"));
+        else File.Delete(At("甲"));
+        Thread.Sleep(50); // 创建时间没有那么细，再快的话两个分不开
+        var now = Create("甲", isFolder);
+        Report("删掉之后马上新建", before, now);
+        Assert.False(FileIdentity.IsSurelySame(before, now));
+        if (OperatingSystem.IsWindows() && FileIdentity.IsProof(now)) Assert.True(FileIdentity.IsSurelyAnother(before, now)); // 创建时间沿用了原来的，编号不会
+    }
+
+    /// <summary>放着来源的几级文件夹只看同一块存储上的。外面那一块还在，说明不了接在里面的那一块。</summary>
+    [Theory]
+    [InlineData("mac:1000004:10:5f000000:1", "mac:1000004:11:5f000001:1", true)]
+    [InlineData("mac:1000004:10:5f000000:1", "mac:1000011:2:5f000000:1", false)] // /Volumes 和里面接着的盘
+    [InlineData("win:1a:3c2a00020000", "win:1a:3c2b00050000", true)]
+    [InlineData("win:1a:3c2a00020000", "win:1ab:3c2a00020000", false)]
+    [InlineData("win:1a:3c2a00020000", null, false)]
+    [InlineData(null, null, false)] // 系统说不出来
+    public void Folder_TellsWhetherItIsOnTheSameStorage(string? one, string? other, bool isSame)
+    {
+        Assert.Equal(isSame, new WatchRoot(0, 0, 0, one).IsOnSameStorage(new(0, 0, 0, other)));
+        Assert.Equal(isSame, new WatchRoot(0, 0, 0, other).IsOnSameStorage(new(0, 0, 0, one)));
+    }
+
+    [Theory]
+    [InlineData(1, 5, true)]
+    [InlineData(2, 5, false)]
+    [InlineData(1, 6, false)] // 同一块盘又挂载在别处
+    public void Folder_TellsWhetherItIsOnTheSameMount(ulong device, ulong mount, bool isSame) =>
+        Assert.Equal(isSame, new WatchRoot(1, 10, 5).IsOnSameStorage(new(device, 11, mount)));
+
+    /// <summary>不区分大小写的存储上只改了大小写，按哪一种写法去问，说的都是文件夹里列出来的那一种。FAT32 和 exFAT 上可能改了等于没有改。</summary>
+    [Theory]
+    [InlineData("Song.mp3", "SONG.mp3")]
+    [InlineData("Some song.mp3", "SOME SONG.mp3")] // 短文件名放不下的
+    public void RenamedInCaseOnly_IsFoundUnderTheListedName(string from, string to)
+    {
+        var before = Create(from, isFolder: false);
+        if (!File.Exists(At(to))) return;
+        Move((from, to));
+        var listed = Path.GetFileName(Assert.Single(Directory.EnumerateFileSystemEntries(_folder.FullName)));
+        Report($"{from} 改成 {to}，列出来的是 {listed}", before, FileIdentity.Read(At(to)));
+        Assert.Equal((At(listed), At(listed)), (SourcePresence.FindSpelling(At(from)), SourcePresence.FindSpelling(At(to))));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RenamedOne_IsStillRecognised(bool isFolder)
+    {
+        var before = Create("甲", isFolder);
+        Move(("甲", "一个长得多的新名字"));
+        var now = FileIdentity.Read(At("一个长得多的新名字"));
+        Report("改了名", before, now);
+        Assert.True(FileIdentity.IsSame(before, now) || FileIdentity.CanBeRenamed(before, now));
+        Assert.False(FileIdentity.IsCopy(before, now));
+    }
+}

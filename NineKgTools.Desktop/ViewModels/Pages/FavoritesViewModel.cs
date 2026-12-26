@@ -426,6 +426,7 @@ public partial class FavoritesViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "重命名收藏夹失败：{Id}", item.Id);
+            await FailureDialog.ShowAsync("收藏夹没有重命名", ex);
         }
     }
 

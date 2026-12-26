@@ -401,6 +401,24 @@ Text: Color.Info (青色)
            ShowControls="true" />
 ```
 
+### 离开前确认 (UnsavedChangesGuard)
+
+带“保存”按钮的页面都放一个 [UnsavedChangesGuard](../../NineKgTools.Web/Components/Common/UnsavedChangesGuard.razor.cs)。有没保存的修改时，站内跳转由它询问，刷新和关闭标签页由浏览器询问。正在保存时，站内跳转等它写完再走，没有保存成功就留在原处。刷新和关闭等不了，写完之前仍然询问。
+
+```razor
+<UnsavedChangesGuard Unsaved="@(() => _saved.Differs(GetContent()) ? "站点配置" : null)" Saving="@(() => _saved.Saving)"/>
+<MudContainer data-unsaved-guard="">
+```
+
+- `Unsaved` 返回没保存的内容叫什么，没有修改时返回 `null`。用 [SavedContent](../../NineKgTools.Web/Components/Common/SavedContent.cs) 记住读取和保存时的内容再比较，改回原样就不再询问。写入都交给它的 `SaveAsync`，保存期间又改的内容会算作没保存，没有成功会回到上一次写好的内容，连着几次都没有成功也一样。写进配置文件的用 `ConfigStore.UpdateAsync`，写不进去时配置恢复原样，用户放弃之后，别的页面保存时不会把它带进文件。
+- `Saving` 返回正在进行的保存，没有时返回 `null`。“提交后没有再改”不等于“已经保存”，写好之前不能放用户离开，草稿只在这个页面上。写好之后还要更新搜索索引时，用 [UntilWritten](../../NineKgTools.Core/Core/Services/UntilWritten.cs) 包住写入，写好就返回，剩下的在后台做完，页面马上可以接着编辑。
+- 创作者、社团、标签和映射保存时，把页面打开时的内容和现在的一起交给服务，服务只写两者不同的字段，列表按加入和去掉的合并。页面打开之后，入库和另一个窗口可能补充、合并过同一条记录，那些内容要留着。保存之后以刚提交的内容作为新的起点。
+- 保存期间锁住表单：编辑区域加上 `lock-while-saving` 类，保存时设 `inert`，并在写入之前 `await Task.Yield()`，让界面先锁住。锁住之前发出的输入、先前开始的翻译仍可能在这期间到达，保存之后再比较一次，有新的修改就留在编辑状态，不能用保存的结果盖掉。
+- 服务里的写入方法找不到要改的记录时抛出 `MediaConflictException`，不能直接返回，否则页面会当作保存成功。页面显示它的说明，填写的内容留着，离开前照样询问。
+- 选好就保存的内容（收藏、相关作品、入口文件）不算在内。
+- 输入框没有设 `Immediate` 时，内容在离开输入框后才交给服务器。给编辑区域加上 `data-unsaved-guard`，正在输入时刷新或关闭也会询问。
+- 页面自己的“刷新”等按钮会丢掉修改时，先调用组件的 `ConfirmAsync()`。
+
 ## 表单设计规范
 
 ### 输入框样式

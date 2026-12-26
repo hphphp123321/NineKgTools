@@ -1,5 +1,7 @@
-﻿using NineKgTools.Core.Models.Media.Source;
+﻿using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media.Source;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 
 namespace NineKgTools.Core.DbContexts;
 
@@ -25,6 +27,12 @@ public partial class MediaDbContext
             entity.Property(e => e.EntryFileKey);
             entity.Property(e => e.Identified);
             entity.Property(e => e.InDatabase);
+            entity.Property(e => e.SiteFailures)
+                .HasConversion(v => JsonColumns.Write(v!), v => JsonColumns.ReadSiteFailures(v))
+                .Metadata.SetValueComparer(new ValueComparer<IReadOnlyList<SiteFailure>>(
+                    (a, b) => ReferenceEquals(a, b) || a != null && b != null && a.SequenceEqual(b),
+                    v => v.Aggregate(0, (hash, failure) => HashCode.Combine(hash, failure)),
+                    v => v));
 
             entity.HasOne(e => e.MediaBase)
                 .WithOne(e => e.Source)
@@ -40,6 +48,7 @@ public partial class MediaDbContext
             entity.Property(e => e.Id).ValueGeneratedOnAdd();
             entity.Property(e => e.MediaTypeName).HasMaxLength(64).IsRequired();
             entity.Property(e => e.MediaBaseJson).IsRequired();
+            entity.Property(e => e.Match).HasConversion(v => JsonColumns.Write(v!), v => JsonColumns.ReadMatch(v));
             entity.Property(e => e.IdentifiedAt).IsRequired();
 
             entity.HasOne(e => e.MediaSource)

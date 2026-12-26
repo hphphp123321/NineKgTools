@@ -10,7 +10,7 @@ namespace NineKgTools.Core.Services.Tasks.ScheduledTasks;
 /// <summary>
 /// 沿用已有的定时任务键。文件系统探测只能给出候选，移除媒体必须由用户确认。
 /// </summary>
-public class MediaCleanupTask(MediaService mediaService, Config config) : ScheduledTaskBase
+public class MediaCleanupTask(MediaService mediaService, Config config, StorageProbe storage) : ScheduledTaskBase
 {
     public override TaskType TaskType => TaskType.MediaCleanup;
     public override string TaskName => "媒体清理任务";
@@ -23,11 +23,10 @@ public class MediaCleanupTask(MediaService mediaService, Config config) : Schedu
         {
             cancellationToken.ThrowIfCancellationRequested();
             var media = await mediaService.GetAllMedia();
-            var roots = config.Source.WatchFolders.Where(p => !string.IsNullOrWhiteSpace(p))
-                .Select(Path.GetFullPath)
-                .OrderByDescending(p => p.Length)
-                .Select(path => (Path: path, Available: CanInspect(path)))
-                .ToArray();
+            // 断开的网络盘可能一直没有答复，每个位置都限时检查，否则任务永远结束不了，也占着后面的定时任务。
+            var roots = new List<(string Path, bool Available)>();
+            foreach (var path in config.Source.WatchFolders.Where(p => !string.IsNullOrWhiteSpace(p)).Select(Path.GetFullPath).OrderByDescending(p => p.Length))
+                roots.Add((path, (await storage.ReadAsync(path, () => CanInspect(path), cancellationToken, patient: true)).Value));
             var missing = 0;
             var skipped = 0;
             var orphaned = 0;
@@ -55,11 +54,15 @@ public class MediaCleanupTask(MediaService mediaService, Config config) : Schedu
                     continue;
                 }
 
-                // 路径本身读不到（没有权限、I/O 出错），或它所在的那一级目录不可用
+                // 路径本身读不到（没有权限、I/O 出错、没有答复），或它所在的那一级目录不可用
                 //（监控目录里单独挂载的存储离线后是空目录或失效的链接）时无法判断，和监控目录不可用一样跳过。
-                var state = SourcePresence.Probe(path);
-                if (state == PathState.Present) continue;
-                if (state == PathState.Unknown || !SourcePresence.CanInspectParent(path))
+                var (answered, state) = await storage.ReadAsync(path, () => SourcePresence.Probe(path) switch
+                {
+                    PathState.Missing when !SourcePresence.CanInspectParent(path) => PathState.Unknown,
+                    var found => found
+                }, cancellationToken, patient: true);
+                if (answered && state == PathState.Present) continue;
+                if (!answered || state == PathState.Unknown)
                 {
                     skipped++;
                     continue;

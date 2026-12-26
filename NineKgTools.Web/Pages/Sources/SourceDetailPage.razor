@@ -1,6 +1,7 @@
 @page "/source/{Id:int}"
 @using NineKgTools.Components.FileExplorer
 @using NineKgTools.Core.Models.Categories
+@using NineKgTools.Core.Models.Identification
 
 <PageTitle>媒体源详情</PageTitle>
 
@@ -92,6 +93,13 @@ else if (_source != null)
                            OnClick="HandleReidentifyAsync">
                     重新识别
                 </MudButton>
+                <MudButton Variant="Variant.Outlined"
+                           Color="Color.Primary"
+                           StartIcon="@(_source.InDatabase ? Icons.Material.Filled.SwapHoriz : Icons.Material.Filled.FindReplace)"
+                           Size="Size.Medium"
+                           OnClick="HandleRematchAsync">
+                    @(_source.InDatabase ? "换成另一部作品" : "重新匹配")
+                </MudButton>
                 @if (!IsRemoteAccess)
                 {
                     <MudButton Variant="Variant.Outlined"
@@ -104,6 +112,18 @@ else if (_source != null)
                 }
             </Actions>
         </PageHeader>
+
+        @if (_occupant != null)
+        {
+            <MudAlert Severity="Severity.Warning" Class="my-4">@($"{_occupant.Describe()}。")</MudAlert>
+        }
+
+        @if (_source.SiteFailures is { } failures)
+        {
+            <MudAlert Severity="Severity.Warning" Class="my-4">
+                没能识别这个来源。@SiteFailure.Describe(failures)下次启动时会自动再试。
+            </MudAlert>
+        }
 
         <MudGrid>
             <!-- 左侧：基本信息和操作 -->
@@ -160,7 +180,7 @@ else if (_source != null)
                             <MudIcon Icon="@Icons.Material.Filled.Storage" Size="Size.Small" Color="Color.Info" Class="mr-2"/>
                             <MudText Typo="Typo.subtitle2" Class="mr-2">大小</MudText>
                             <MudSpacer/>
-                            <MudText Typo="Typo.body2" Class="source-detail-value-num">@FormatFileSize(_source.GetSize())</MudText>
+                            <MudText Typo="Typo.body2" Class="source-detail-value-num">@SizeText</MudText>
                         </div>
 
                         <!-- 文件数量 -->
@@ -170,13 +190,13 @@ else if (_source != null)
                                 <MudIcon Icon="@Icons.Material.Filled.Description" Size="Size.Small" Color="Color.Info" Class="mr-2"/>
                                 <MudText Typo="Typo.subtitle2" Class="mr-2">文件</MudText>
                                 <MudSpacer/>
-                                <MudText Typo="Typo.body2" Class="source-detail-value-num">@_source.GetFileCount() 个</MudText>
+                                <MudText Typo="Typo.body2" Class="source-detail-value-num">@(_content == null ? "—" : $"{_content.FileCount} 个")</MudText>
                             </div>
                             <div class="d-flex align-center">
                                 <MudIcon Icon="@GetCategoryIcon(_source.PossibleTopCategory)" Size="Size.Small" Color="@GetCategoryColor(_source.PossibleTopCategory)" Class="mr-2"/>
                                 <MudText Typo="Typo.subtitle2" Class="mr-2">@GetCategoryName(_source.PossibleTopCategory) 文件</MudText>
                                 <MudSpacer/>
-                                <MudText Typo="Typo.body2" Class="source-detail-value-num">@_relevantFiles.Count 个</MudText>
+                                <MudText Typo="Typo.body2" Class="source-detail-value-num">@(_content == null ? "—" : $"{RelevantFiles} 个")</MudText>
                             </div>
                         }
                     </MudCardContent>
@@ -305,9 +325,15 @@ else if (_source != null)
                                         </MudChip>
                                         <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined"
                                                  Icon="@Icons.Material.Filled.Storage">
-                                            @FormatFileSize(_source.GetSize())
+                                            @SizeText
                                         </MudChip>
-                                        @if (_fileExists)
+                                        @if (_content == null)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">
+                                                @(_isSilent ? "读不到文件" : "正在检查文件")
+                                            </MudChip>
+                                        }
+                                        else if (_content.FileCount > 0)
                                         {
                                             <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined"
                                                      Icon="@Icons.Material.Filled.CheckCircle">
@@ -329,7 +355,7 @@ else if (_source != null)
 
                     <!-- 入口文件操作栏 -->
                     <MudPaper Elevation="0" Class="pa-3 d-flex align-center gap-3 flex-wrap source-detail-entry-bar">
-                        @if (_relevantFiles.Count == 0)
+                        @if (_content != null && RelevantFiles == 0)
                         {
                             <MudIcon Icon="@Icons.Material.Filled.Warning" Size="Size.Small" Color="Color.Warning"/>
                             <MudText Typo="Typo.body2" Color="Color.Warning">
@@ -352,7 +378,7 @@ else if (_source != null)
                                 <MudButton Color="Color.Success"
                                            StartIcon="@(_source.PossibleTopCategory == TopCategory.Game ? Icons.Material.Filled.PlayArrow : Icons.Material.Filled.OpenInNew)"
                                            OnClick="HandleOpenEntryFileAsync"
-                                           Disabled="@(string.IsNullOrEmpty(_selectedEntryFile) || IsRemoteAccess)">
+                                           Disabled="@(_isOpening || string.IsNullOrEmpty(_selectedEntryFile) || IsRemoteAccess)">
                                     @(_source.PossibleTopCategory == TopCategory.Game ? "启动" : "打开")
                                 </MudButton>
                                 <MudButton Color="Color.Primary"
@@ -365,7 +391,7 @@ else if (_source != null)
                         }
                     </MudPaper>
 
-                    @if (IsRemoteAccess && _relevantFiles.Count > 0)
+                    @if (IsRemoteAccess && RelevantFiles > 0)
                     {
                         <MudAlert Severity="Severity.Warning" Dense="true" Class="rounded-0" Variant="Variant.Filled">
                             远程访问时无法打开本地文件

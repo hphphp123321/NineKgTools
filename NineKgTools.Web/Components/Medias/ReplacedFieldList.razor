@@ -1,0 +1,16 @@
+@using NineKgTools.Core.Services.Media
+
+<dl class="replaced-fields">
+    @foreach (var field in Fields)
+    {
+        <dt>@field.Name</dt>
+        <dd>
+            <span class="replaced-fields__before">@field.Before</span>
+            <span class="replaced-fields__after"><span aria-hidden="true">→ </span><span class="visually-hidden">换成</span>@(field.After.Length > 0 ? field.After : "（没有）")</span>
+        </dd>
+    }
+</dl>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<ReplacedField> Fields { get; set; } = [];
+}

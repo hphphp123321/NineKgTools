@@ -19,7 +19,6 @@ public class FolderMonitorTask : IBackgroundTask
 {
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private readonly string _folderPath;
-    private readonly bool _reconcileOnStart;
     private readonly IdentificationOptions? _options;
 
     public string TaskId { get; }
@@ -29,6 +28,12 @@ public class FolderMonitorTask : IBackgroundTask
     public TaskPriority Priority { get; set; }
     public string? ParentTaskId { get; set; }
 
+    /// <summary>还要不要监控。启动前要等存储答复，用户可能在这期间把它移出了监视列表。</summary>
+    internal Func<bool>? IsWanted { get; init; }
+
+    /// <summary>刚加进监视列表，不是启动时接着监视。</summary>
+    internal bool IsNew { get; init; }
+
     // IBackgroundTask properties
     public bool IsRunning { get; private set; }
     public DateTime? StartedAt { get; private set; }
@@ -37,12 +42,10 @@ public class FolderMonitorTask : IBackgroundTask
         IServiceScopeFactory serviceScopeFactory,
         string folderPath,
         IdentificationOptions? options = null,
-        TaskPriority priority = TaskPriority.Low,
-        bool reconcileOnStart = false)
+        TaskPriority priority = TaskPriority.Low)
     {
         _serviceScopeFactory = serviceScopeFactory;
         _folderPath = folderPath;
-        _reconcileOnStart = reconcileOnStart;
         _options = options;
         Priority = priority;
         TaskId = Guid.NewGuid().ToString();
@@ -73,12 +76,24 @@ public class FolderMonitorTask : IBackgroundTask
             // 通知开始
             await progressReporter.StartAsync("正在启动文件夹监控");
 
-            // 启动监控（非阻塞）
-            var success = monitorService.TryStart(_folderPath, TaskId, _options);
+            // 还没挂载好、正在休眠的网络盘先登记，恢复后自动开始。
+            var obstacle = await scope.ServiceProvider.GetRequiredService<FilesService>().FindFolderObstacleAsync(_folderPath, cancellationToken);
+            var success = await monitorService.StartAsync(_folderPath, TaskId, _options, isReady: obstacle == null, IsNew);
+
+            if (success && IsWanted?.Invoke() == false)
+            {
+                // 移除的时候还没有登记，那边没有什么可停的
+                await monitorService.StopAsync(_folderPath);
+                await progressReporter.CompleteAsync("文件夹已经移出监视列表", 0, 0);
+                return TaskResult.CreateSuccess(TaskId, TaskName, "文件夹已经移出监视列表");
+            }
 
             if (success)
             {
-                if (_reconcileOnStart) await monitorService.ReconcileAsync(_folderPath);
+                // 启动期间的扫描可能因为存储断开没能进行。还在等它恢复的，恢复之后自己会补
+                var status = monitorService.GetStatus(_folderPath);
+                var isWatching = status is { IsRecovering: false };
+                if (isWatching) _ = monitorService.ScanMissedAsync(_folderPath); // 要先把登记过的来源核对一遍，启动不用等它
 
                 // 标记任务为运行中
                 IsRunning = true;
@@ -86,12 +101,13 @@ public class FolderMonitorTask : IBackgroundTask
 
                 // 监控成功启动，任务立即完成返回
                 // 监控在后台持续运行，通过MonitorService管理
-                await progressReporter.CompleteAsync("文件夹监控已启动，正在后台运行", 0, 0);
+                var message = isWatching ? "监控已启动，正在后台运行" : $"{obstacle ?? "现在还不能监听这个文件夹"}{(obstacle == null && status?.Problem is { } problem ? $"（{problem}）" : "")}。恢复后自动开始监控，并补上漏掉的内容";
+                await progressReporter.CompleteAsync(message, 0, 0);
 
-                Log.Information("文件夹监控任务已启动: {FolderPath} (TaskId: {TaskId})",
-                    _folderPath, TaskId);
+                Log.Information("文件夹监控任务已启动: {FolderPath} (TaskId: {TaskId})，{Message}",
+                    _folderPath, TaskId, message);
 
-                return TaskResult.CreateSuccess(TaskId, TaskName, "监控已启动，正在后台运行");
+                return TaskResult.CreateSuccess(TaskId, TaskName, message);
             }
             else
             {
@@ -112,13 +128,8 @@ public class FolderMonitorTask : IBackgroundTask
         }
     }
 
-    public bool ValidateParameters()
-    {
-        if (string.IsNullOrEmpty(_folderPath))
-            return false;
-
-        return Directory.Exists(_folderPath);
-    }
+    // 只看参数，能不能读由执行时的限时检查负责。
+    public bool ValidateParameters() => !string.IsNullOrEmpty(_folderPath);
 
     /// <summary>
     /// 获取后台任务的统计信息

@@ -8,21 +8,21 @@ using NineKgTools.Core.Services.Tasks.Interfaces;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Tasks;
+using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
+using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
-public partial class BatchSchedulingTests : LibraryFixture
+public partial class BatchSchedulingTests(ITestOutputHelper output) : LibraryFixture
 {
     private UnifiedTaskService Tasks => Root.GetRequiredService<UnifiedTaskService>();
     private TaskProgressService Progress => Root.GetRequiredService<TaskProgressService>();
     private TaskMetadataStore Metadata => Root.GetRequiredService<TaskMetadataStore>();
-    private BatchSourceIdentificationTask Batch(bool monitor = false) =>
-        new(Root.GetRequiredService<IServiceScopeFactory>(), Folder, maxDepth: 0,
-            startMonitoringAfterCompletion: monitor);
+    private BatchSourceIdentificationTask Batch() => new(Root.GetRequiredService<IServiceScopeFactory>(), Folder, maxDepth: 0);
 
     private sealed class Activator(IServiceProvider provider) : JobActivator
     {
@@ -236,7 +236,7 @@ public partial class BatchSchedulingTests : LibraryFixture
     public async Task CancelRealBatch_ExcludesCancelledFilesFromFailures()
     {
         Source("one.mp3");
-        var batch = Batch(monitor: true);
+        var batch = Batch();
         await Tasks.SubmitParentTaskAsync(batch);
         await Tasks.ExecuteParentTaskAsync(batch.TaskId, null);
         Assert.Single(Metadata.GetActiveTaskIds(), id => id != batch.TaskId);
@@ -258,7 +258,7 @@ public partial class BatchSchedulingTests : LibraryFixture
         var completed = new Work(async _ =>
         {
             committed.SetResult();
-            await release.Task; // 已提交，正在返回结果。
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(30)); // 已提交，正在返回结果。
         });
         var batch = new Group(completed, new Work());
         await Tasks.SubmitParentTaskAsync(batch);
@@ -277,21 +277,16 @@ public partial class BatchSchedulingTests : LibraryFixture
     }
 
     [Fact]
-    public async Task EmptyFolder_RegistersMonitorOnce()
+    public async Task ScanningAWatchedFolder_StartsOneMonitorThatCanBeCancelled()
     {
         var monitor = Root.GetRequiredService<MonitorService>();
-        var batch = Batch(monitor: true);
-        using var general = Server("default");
+        var files = Root.GetRequiredService<ScopedOperation<FilesService>>();
         try
         {
-            await Tasks.SubmitParentTaskAsync(batch);
-            await UntilAsync(() => !Metadata.TaskExists(batch.TaskId) && monitor.GetStatus(Folder) is not null);
-            await Tasks.ExecuteParentTaskAsync(batch.TaskId, null);
+            for (var i = 0; i < 2; i++) await files.RunAsync(s => s.IdentifyBatchMedia(Folder));
             var active = Assert.Single(monitor.GetStatuses());
-            await Metadata.WaitForCompletionAsync(active.TaskId, TimeSpan.FromSeconds(45));
             Assert.True(await Tasks.CancelByIdAsync(active.TaskId));
             Assert.Null(monitor.GetStatus(Folder));
-            Assert.Equal(TaskExecutionStatus.Succeeded, Progress.GetProgress(batch.TaskId)!.Status);
         }
         finally
         {
@@ -365,6 +360,7 @@ public partial class BatchSchedulingTests : LibraryFixture
     [Fact]
     public async Task DispatchFailure_AccountsForInvalidChildAndRunsOthers()
     {
+        Source("other.mp3"); // 文件夹里还有别的内容，才看得出那个文件是真的不在了，不是存储断开
         var invalid = new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(),
             Path.Combine(Folder, "gone.mp3"));
         var group = new Group(invalid, new Work());

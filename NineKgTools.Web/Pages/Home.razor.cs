@@ -33,9 +33,11 @@ public partial class Home : ComponentBase, IDisposable
 
     // 待处理入口：待识别和待入库数量，用于主页 inbox 导航卡片
     private int _unidentifiedCount;
+    private int _failedCount;
     private int _pendingCount;
     private int _reviewCount;
     private bool HasPendingItems => _unidentifiedCount > 0 || _pendingCount > 0 || _reviewCount > 0;
+    private string UnidentifiedHint => _failedCount > 0 ? $"{_failedCount} 个因为站点没有答复，可以重试" : "尚未识别的媒体源";
 
     // 加载/错误状态
     private bool _isLoading = true;
@@ -110,7 +112,7 @@ public partial class Home : ComponentBase, IDisposable
     private async Task LoadPendingCounts()
     {
         var counts = await Pending.RunAsync(service => service.GetInboxCountsAsync(_cts.Token));
-        (_unidentifiedCount, _pendingCount, _reviewCount) = counts;
+        (_unidentifiedCount, _pendingCount, _reviewCount, _failedCount) = counts;
     }
 
     /// <summary>

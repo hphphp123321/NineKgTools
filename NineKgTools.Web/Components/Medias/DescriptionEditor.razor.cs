@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Components;
-using MudBlazor;
 using NineKgTools.Utils;
 
 namespace NineKgTools.Components.Medias;
@@ -14,8 +13,8 @@ public partial class DescriptionEditor : ComponentBase
 
     [Parameter] public EventCallback OnTranslateRequested { get; set; }
     [Parameter] public bool IsTranslating { get; set; }
-
-    [Inject] private ISnackbar Snackbar { get; set; } = null!;
+    /// <summary>改动要随作品一起保存，所以只在作品的编辑状态下可以改。</summary>
+    [Parameter] public bool IsEditable { get; set; } = true;
 
     private bool _isEditing;
     private bool _isTranslating;
@@ -45,16 +44,11 @@ public partial class DescriptionEditor : ComponentBase
     /// </summary>
     public void ToggleEditMode()
     {
-        if (_isEditing)
-        {
-            // 从编辑模式切换到预览模式，保存更改
-            SaveDescription();
-        }
-        else
-        {
-            // 从预览模式切换到编辑模式
-            StartEditing();
-        }
+        // 内容在输入时已经交给作品的草稿，切回预览不用再保存
+        if (_isEditing) _isEditing = false;
+        else StartEditing();
+        // 由外面的按钮触发，参数没有变化，要自己请求重绘
+        StateHasChanged();
     }
 
     /// <summary>
@@ -73,16 +67,17 @@ public partial class DescriptionEditor : ComponentBase
     {
         _isEditing = false;
         await DescriptionChanged.InvokeAsync(Description);
-        Snackbar.Add("描述已保存", Severity.Success);
     }
 
     /// <summary>
     /// 取消编辑
     /// </summary>
-    private void CancelEditing()
+    private async Task CancelEditing()
     {
         _isEditing = false;
         Description = _originalDescription; // 恢复原始内容
+        // 输入时已经交给了作品的草稿，那里也要改回来。
+        await DescriptionChanged.InvokeAsync(Description);
     }
 
     /// <summary>
@@ -110,13 +105,11 @@ public partial class DescriptionEditor : ComponentBase
     }
 
     /// <summary>
-    /// 退出编辑模式（供外部调用，丢弃未保存的描述修改）
+    /// 退出编辑模式（供外部调用）。作品刚保存或重新读取过，内容以作品的为准
     /// </summary>
     public void ExitEditMode()
     {
-        if (_isEditing)
-        {
-            CancelEditing();
-        }
+        _isEditing = false;
+        StateHasChanged();
     }
 }

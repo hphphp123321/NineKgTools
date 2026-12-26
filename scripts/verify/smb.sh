@@ -54,22 +54,33 @@ mount_share
 dotnet test NineKgTools.Tests -c Release -p:DefineConstants=SMB_ACCEPTANCE \
     --filter FullyQualifiedName~SmbRemount --logger 'console;verbosity=normal' &
 pid=$!
-await_request() {
-    for attempt in {1..600}; do
-        if [[ -f $SMB_WORK/$1 ]]; then return; fi
-        if ! kill -0 "$pid" 2>/dev/null; then wait "$pid"; exit 1; fi
-        sleep 1
+# 两个测试的先后不一定，要什么就做什么
+taken() { [[ -f $SMB_WORK/$1 && ! -f $SMB_WORK/$1.done ]]; }
+for attempt in {1..3000}; do
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    if taken detach; then
+        sudo umount "$volume"
+        [[ -f $volume/README.txt && ! -e $volume/A.mp3 && -f $SMB_WORK/share/A.mp3 ]]
+        echo 'Detached share. Original still on server, only README visible on client.'
+        touch "$SMB_WORK/detach.done"
+    elif taken reconnect; then
+        mount_share
+        [[ -f $volume/A.mp3 && ! -e $volume/README.txt ]]
+        touch "$SMB_WORK/reconnect.done"
+    elif taken remount; then
+        sudo umount "$volume"
+        mount_share
+        echo 'Unmounted and mounted again at once.'
+        touch "$SMB_WORK/remount.done"
+    fi
+    for request in "$SMB_WORK"/put-*.mp3; do
+        if [[ ! -f $request || -f $request.done ]]; then continue; fi
+        file="$SMB_WORK/share/$(<"$request")"
+        echo 'put in on the server' > "$file"
+        chmod 666 "$file"
+        echo "Put ${file##*/} in on the server. The client gets no notification."
+        touch "$request.done"
     done
-    echo "Timed out waiting for $1" >&2
-    exit 1
-}
-await_request detach
-sudo umount "$volume"
-[[ -f $volume/README.txt && ! -e $volume/A.mp3 && -f $SMB_WORK/share/A.mp3 ]]
-echo 'Detached share. Original still on server, only README visible on client.'
-touch "$SMB_WORK/detach.done"
-await_request reconnect
-mount_share
-[[ -f $volume/A.mp3 && ! -e $volume/README.txt ]]
-touch "$SMB_WORK/reconnect.done"
+    sleep 0.2
+done
 wait "$pid"

@@ -36,7 +36,7 @@ public partial class ManualAddMediaDialog : UserControl
         var source = target.Source;
         ArgumentNullException.ThrowIfNull(writer);
 
-        var ctx = new ManualAddMediaDialogContext(source);
+        var ctx = new ManualAddMediaDialogContext(target);
         var view = new ManualAddMediaDialog { DataContext = ctx };
 
         view.PendingHint.IsVisible = target.ReplacesPending;

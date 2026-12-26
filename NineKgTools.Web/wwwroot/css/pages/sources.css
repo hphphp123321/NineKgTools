@@ -254,20 +254,34 @@
    UnknownPage 专用样式
    ============================================ */
 
-/* 名称列单元格 — 截断溢出，宽度跟随表格列自适应 */
-.unknown-cell-name {
+/* 一格两行：上面是名字，下面是目录、匹配依据等补充。名字可以换行，不截断续作编号和副标题 */
+.pending-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    max-width: 26rem;
+    overflow-wrap: anywhere;
 }
 
-/* 路径列单元格 — 截断溢出 */
-.unknown-cell-path {
-    max-width: 400px;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+.pending-cell__main .mud-icon-root {
+    vertical-align: text-bottom;
+    margin-right: var(--spacing-xs);
+}
+
+.pending-cell__path {
+    color: var(--mud-palette-text-secondary);
+    font-size: var(--font-size-sm);
+}
+
+/* 每行一个主要动作，其余在更多菜单里 */
+.pending-row-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-xs);
+}
+
+.pending-row-actions .mud-button-root:not(.mud-icon-button) {
     white-space: nowrap;
 }
 
@@ -276,17 +290,13 @@
     min-height: 300px;
 }
 
-/* 入库 loading 态占位 —— 替换图标按钮时保持等尺寸，避免行内元素宽度抖动。
-   桌面尺寸 = MudIconButton Size.Small (~30px)
-   移动尺寸 = Size.Medium (~40px) */
-.pending-commit-spinner,
-.pending-commit-spinner-mobile {
+.pending-commit-spinner {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    width: 30px;
+    height: 30px;
 }
-.pending-commit-spinner       { width: 30px; height: 30px; }
-.pending-commit-spinner-mobile { width: 40px; height: 40px; }
 
 /* ============================================
    主 Tab 切换器 —— 大块卡片式按钮
@@ -500,6 +510,39 @@
     color: rgb(var(--mud-palette-warning-rgb));
 }
 
+/* 站点没能答复时的提示：说明在左，按钮在右，窄屏时按钮换到下一行 */
+.pending-outage .mud-alert-message {
+    flex: 1;
+}
+
+.pending-outage__body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-md) var(--spacing-xl);
+}
+
+.pending-outage__body > :first-child {
+    flex: 1 1 20rem;
+    min-width: 0;
+}
+
+.pending-outage__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing-sm);
+}
+
+.pending-reason {
+    color: var(--mud-palette-text-secondary);
+    font-size: var(--font-size-sm);
+}
+
+.pending-reason--outage {
+    color: var(--mud-palette-warning);
+}
+
 .pending-filter-summary {
     padding: var(--spacing-md) var(--spacing-xl) 0;
     font-size: var(--font-size-sm);
@@ -589,13 +632,6 @@
    响应式适配
    ============================================ */
 
-/* 大平板 (≤1280px)：收窄单元格 */
-@media (max-width: 1280px) {
-    .unknown-cell-path {
-        max-width: 240px;
-    }
-}
-
 /* 平板：右侧面板高度调整 */
 @media (max-width: 1280px) {
     .sources-explorer-card {
@@ -627,9 +663,6 @@
 /* 平板及以下 (≤960px)：UnknownPage DataGrid 释放高度约束，让整页自然滚动
    —— 因为移动端垂直空间已经被顶部统计卡片 + 筛选栏 + Tab 占据大部分 */
 @media (max-width: 960px) {
-    .unknown-cell-path {
-        max-width: 180px;
-    }
     .unknown-datagrid {
         height: auto !important;
         min-height: 320px;
@@ -665,14 +698,10 @@
         padding: var(--spacing-xs);
     }
 
-    /* UnknownPage 小屏适配 */
-    .unknown-cell-path {
-        max-width: 120px;
-    }
-    /* 最小触摸目标：mobile MudMenu 触发保证 ≥40px */
-    .unknown-datagrid .mud-menu .mud-icon-button {
-        min-width: 40px;
-        min-height: 40px;
+    /* 触屏上的按钮至少 44px 高 */
+    .pending-row-actions .mud-button-root {
+        min-width: 44px;
+        min-height: 44px;
     }
     /* 空状态小屏收窄 */
     .pending-empty-state {

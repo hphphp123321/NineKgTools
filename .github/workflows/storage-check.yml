@@ -1,4 +1,4 @@
-name: SMB storage check
+name: Storage check
 
 on:
   workflow_dispatch:
@@ -7,7 +7,12 @@ on:
     paths:
       - .github/workflows/storage-check.yml
       - scripts/verify/smb.sh
+      - scripts/verify/fat.ps1
       - NineKgTools.Tests/IntegrationTests/Library/SourceMoveTests.cs
+      - NineKgTools.Tests/IntegrationTests/Library/FileIdentityTests.cs
+      - NineKgTools.Tests/IntegrationTests/Library/FileOwnerTests.cs
+      - NineKgTools.Tests/IntegrationTests/Library/SwappedWorkTests.cs
+      - NineKgTools.Tests/IntegrationTests/Library/UnnoticedRenameTests.cs
       - NineKgTools.Core/Core/Services/Source/**
       - NineKgTools.Core/Core/Services/Files/**
       - NineKgTools.Core/Core/DbContexts/MediaDbContextMigrator.cs
@@ -30,3 +35,25 @@ jobs:
         env:
           QUALIFICATION_RUNNER: ${{ runner.environment }}
         run: bash scripts/verify/smb.sh
+
+  fat:
+    name: ${{ matrix.fs }} on Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        fs: [FAT32, exFAT]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet build NineKgTools.Tests -c Release
+      - name: Swap names on a real ${{ matrix.fs }} volume
+        env:
+          QUALIFICATION_RUNNER: ${{ runner.environment }}
+        shell: pwsh
+        run: ./scripts/verify/fat.ps1 -FileSystem ${{ matrix.fs }}

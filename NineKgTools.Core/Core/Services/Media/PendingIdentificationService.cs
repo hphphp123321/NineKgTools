@@ -3,16 +3,19 @@ using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Media;
 
 /// <summary>单个来源只保留一份待确认结果。读取版本必须和批准、丢弃时的版本一致。</summary>
-public partial class PendingIdentificationService(MediaDbContext db)
+public partial class PendingIdentificationService(MediaDbContext db, SourceDiscovery discovery)
 {
-    internal async Task<MediaSource> SaveCandidateAsync(MediaSource candidate, MediaBase media, CancellationToken ct)
+    internal async Task<MediaSource> SaveCandidateAsync(MediaDraft draft, CancellationToken ct)
     {
+        var candidate = draft.Source;
+        var media = draft.Preview;
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var source = await db.MediaSources.Include(s => s.MediaBase)
             .SingleOrDefaultAsync(s => s.FullPath == candidate.FullPath, ct);
@@ -35,7 +38,9 @@ public partial class PendingIdentificationService(MediaDbContext db)
             source.Id = 0;
             db.MediaSources.Add(source);
         }
-        // 新来源已从候选复制。已有来源使用事务内读到的分类和入口，避免回写过期值。
+        // 新来源已从候选复制。已有来源使用事务内读到的分类和入口，避免回写过期值，识别时发现类型变了的除外。
+        source.CorrectType(candidate);
+        source.FileKey = candidate.FileKey;
         source.MarkPending();
 
         if (pending == null)
@@ -45,6 +50,7 @@ public partial class PendingIdentificationService(MediaDbContext db)
         }
         pending.MediaTypeName = media.GetType().Name;
         pending.MediaBaseJson = MediaBaseJsonSerializer.Serialize(media);
+        pending.Match = draft.Match;
         var now = DateTime.UtcNow;
         pending.IdentifiedAt = pending.Id != 0 && pending.IdentifiedAt >= now
             ? pending.IdentifiedAt.AddTicks(1) : now;
@@ -83,7 +89,7 @@ public partial class PendingIdentificationService(MediaDbContext db)
     {
         media.Source = source.Copy();
         media.Source.Revision = SourceRevision.Read(source, entry);
-        return new MediaDraft(media);
+        return new MediaDraft(media, entry.Match);
     }
 
     private IQueryable<PendingIdentification> ReadEntries() =>
@@ -114,6 +120,7 @@ public partial class PendingIdentificationService(MediaDbContext db)
         ReadDraft(entry);
         await RemoveAsync([source.Id], ct);
         await transaction.CommitAsync(ct);
+        discovery.RecordDismissal(source.FullPath, source.FileKey); // 排队的旧任务不会再把它找回来
     }
 
     private async Task RemoveAsync(int[] ids, CancellationToken ct)

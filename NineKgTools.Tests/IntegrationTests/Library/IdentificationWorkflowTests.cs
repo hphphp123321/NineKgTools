@@ -368,7 +368,7 @@ public class IdentificationWorkflowTests : LibraryFixture
     }
 
     [Fact]
-    public async Task MissAndUnavailableAreDifferent_OnlyGenuineNoMatchRegistersASource()
+    public async Task MissAndOutageAreDifferent_BothStayVisibleAndOnlyTheOutageIsRetriedByScans()
     {
         var path = Source("unknown.mp3").FullPath;
         var cached = await RunAsync(path, ById(IdentificationStrategy.CacheOnly));
@@ -378,18 +378,27 @@ public class IdentificationWorkflowTests : LibraryFixture
 
         Website.RespondAsync = (_, _) => throw new HttpRequestException("offline");
         var outage = await RunAsync(path, new IdentificationOptions { PreferredWebsite = Website.Definition.Name });
-        Assert.Equal("Unavailable", outage.ResultData!["outcome"]);
+        Assert.Equal("SitesFailed", outage.ResultData!["outcome"]);
         Assert.True(outage.Retryable);
+        Assert.Equal("连不上 Test，请检查网络或代理。", outage.ErrorMessage);
         Assert.Equal(1, Website.Calls);
-        Assert.False(await Database.RunAsync(db => db.MediaSources.AnyAsync()));
+        var failed = await Database.RunAsync(db => db.MediaSources.SingleAsync());
+        Assert.False(failed.Identified);
+        Assert.Equal(new SiteFailure("Test", SiteProblem.Unreachable), Assert.Single(failed.SiteFailures!));
 
+        // 只识别、不保存时不改动登记的来源。
         Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
         Assert.IsType<IdentificationOutcome.NoMatch>(await Files.RunAsync(s => s.IdentifyAsync(path)));
-        Assert.False(await Database.RunAsync(db => db.MediaSources.AnyAsync()));
+        Assert.NotNull((await Database.RunAsync(db => db.MediaSources.SingleAsync())).SiteFailures);
+
+        // 站点恢复后确实没有匹配：同一条来源改为“没有匹配结果”，不再当成失败。
         var miss = await RunAsync(path, new IdentificationOptions());
         Assert.Equal("NoMatch", miss.ResultData!["outcome"]);
         Assert.False(miss.Retryable);
-        Assert.False((await Database.RunAsync(db => db.MediaSources.SingleAsync())).Identified);
+        var unmatched = await Database.RunAsync(db => db.MediaSources.SingleAsync());
+        Assert.Equal(failed.Id, unmatched.Id);
+        Assert.Null(unmatched.SiteFailures);
+        Assert.False(unmatched.Identified);
     }
 
     [Fact]
@@ -422,9 +431,8 @@ public class IdentificationWorkflowTests : LibraryFixture
             set.SetProperty(p => p.MediaBaseJson, raw).SetProperty(p => p.IdentifiedAt, DateTime.UtcNow.AddYears(-1))));
         await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.CommitAsync(stale)));
         var before = Website.Calls;
-        var unavailable = Assert.IsType<IdentificationOutcome.Unavailable>(
+        Assert.IsType<IdentificationOutcome.Unavailable>(
             await Files.RunAsync(s => s.IdentifyAsync(path, ById(IdentificationStrategy.ForceRefresh))));
-        Assert.False(unavailable.CanRetry);
         Assert.Equal(before, Website.Calls);
         await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.SavePendingAsync(stale)));
         await Assert.ThrowsAsync<MediaConflictException>(() => SaveAsync(Audio("broken.mp3", "Replacement")));

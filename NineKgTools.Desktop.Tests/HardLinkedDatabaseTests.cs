@@ -209,6 +209,7 @@ public sealed class HardLinkedDatabaseTests : IDisposable
     {
         if (OperatingSystem.IsWindows()) return;
         AddLibrary();
+        await OpenLibraryAsync(); // 和启动时一样，先升级到现在的结构
         await using (var vectors = new SqliteConnection($"Data Source={Vectors};Pooling=False"))
         {
             vectors.Open();

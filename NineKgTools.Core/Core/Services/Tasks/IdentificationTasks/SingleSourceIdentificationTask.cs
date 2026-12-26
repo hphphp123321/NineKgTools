@@ -25,7 +25,7 @@ namespace NineKgTools.Core.Services.Tasks.IdentificationTasks;
 public class SingleSourceIdentificationTask : IExecutableTask
 {
     private readonly IServiceScopeFactory _serviceScopeFactory;
-    private readonly string _filePath;
+    private string _filePath; // 识别期间改了名的换成新的
     private readonly IdentificationOptions? _options;
 
     public string TaskId { get; }
@@ -36,9 +36,25 @@ public class SingleSourceIdentificationTask : IExecutableTask
 
     public string? ParentTaskId { get; set; }
 
+    internal string SourcePath => _filePath;
     internal bool IsDiscovery { get; init; }
     internal bool SkipKnownUnmatched { get; init; }
-    internal int? ExpectedUnidentifiedId { get; init; }
+    internal int? ExpectedUnidentifiedId { get; set; }
+
+    /// <summary>
+    /// 这个路径上的来源在提交时的样子。没有指定时，以第一次执行时读到的为准。之后用户可能把它移除、改选了别的结果，
+    /// 同一路径也可能登记成了新的来源，排队的和重试的都不能再碰：移除的会被加回来，改选的会被盖掉，重新登记的归登记它的操作处理。
+    /// </summary>
+    internal SourceBaseline? Baseline { get; set; }
+
+    /// <summary>扫描时读不到这个文件夹，还不知道里面有没有媒体文件。读得到之后先看一眼，不是作品的不识别，仍然读不到的也不登记。</summary>
+    internal bool IsUnchecked { get; init; }
+
+    /// <summary>
+    /// 什么时候开始扫描的，或者监控什么时候发现它的。这之后别的任务已经问过站点、没有匹配上，内容也没有变过的，不再问一遍，见 <see cref="SourceDiscovery.IsAskedSince"/>。
+    /// 扫描一次派发很多任务，不逐个查库，也用它当作 <see cref="SourceBaseline.Moment"/>：轮到之前用户移除或丢弃过的不再识别，否则过几分钟又会回来。
+    /// </summary>
+    internal long? RequestedAt { get; init; }
 
     public SingleSourceIdentificationTask(
         IServiceScopeFactory serviceScopeFactory,
@@ -62,7 +78,6 @@ public class SingleSourceIdentificationTask : IExecutableTask
         var diagnostics = new IdentificationDiagnostics
         {
             SourcePath = _filePath,
-            PossibleTopCategory = TryGetPossibleTopCategory(),
             StartTime = startTime,
             Reporter = progressReporter, // Search 类等深处代码可通过 IdentificationDiagnosticsContext.DebugAsync 写日志
         };
@@ -86,7 +101,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
                 diagnostics.OverallFailureReason = reason;
                 await progressReporter.FailAsync(reason);
                 result = TaskResult.CreateFailure(TaskId, TaskName, reason);
-                result.Retryable = outcome is IdentificationOutcome.Unavailable { CanRetry: true };
+                result.Retryable = outcome is IdentificationOutcome.SitesFailed;
                 result.FailedItems = 1;
             }
             else
@@ -107,7 +122,11 @@ public class SingleSourceIdentificationTask : IExecutableTask
                 else if (outcome is IdentificationOutcome.KnownUnmatched known)
                 {
                     data["sourceId"] = known.SourceId;
-                    message = "此前未匹配到结果，例行扫描不再重复查询。可在待识别列表中手动识别，或对文件夹重新扫描";
+                    message = "此前未匹配到结果，不再重复查询。可在待识别列表中手动识别，或对文件夹重新扫描";
+                }
+                else if (outcome is IdentificationOutcome.Skipped skipped)
+                {
+                    message = skipped.Reason;
                 }
                 else if (outcome is IdentificationOutcome.Pending pending)
                 {
@@ -128,7 +147,9 @@ public class SingleSourceIdentificationTask : IExecutableTask
                     data["mediaType"] = preview.GetType().Name;
                     data["outcome"] = draft.MovedFrom != null ? "Relinked" : draft.Source.InDatabase ? "Imported" : "Pending";
                     message = draft.MovedFrom != null ? $"来源已移动，原记录已跟随到新路径: {preview.Title}"
-                        : draft.Source.InDatabase ? $"已入库: {preview.Title}" : $"已暂存待确认: {preview.Title}";
+                        : draft.Source.InDatabase ? $"已入库: {preview.Title}"
+                        : draft.Match is { IsCertain: false } match ? $"{match.UncertainReason}，已放进待入库等你确认: {preview.Title}"
+                        : $"已暂存待确认: {preview.Title}";
                 }
                 await progressReporter.CompleteAsync(message, 1, 0);
                 result = TaskResult.CreateSuccess(TaskId, TaskName, message, 1);
@@ -165,23 +186,6 @@ public class SingleSourceIdentificationTask : IExecutableTask
     }
 
     /// <summary>
-    /// 用 MediaSourceFactory 解析一次文件名以拿到 PossibleTopCategory（仅用于诊断展示）。
-    /// 失败时退化为 "Unknown"，不影响真实识别流程。
-    /// </summary>
-    private string TryGetPossibleTopCategory()
-    {
-        try
-        {
-            var src = MediaSourceFactory.Create(_filePath);
-            return src.PossibleTopCategory.ToString();
-        }
-        catch
-        {
-            return "Unknown";
-        }
-    }
-
-    /// <summary>
     /// 把诊断对象通过 TaskProgressService 挂到 TaskProgress 上，让运行中查询任务详情时能拿到实时累积的诊断。
     /// </summary>
     private void AttachDiagnosticsToProgress(IdentificationDiagnostics diagnostics)
@@ -204,22 +208,55 @@ public class SingleSourceIdentificationTask : IExecutableTask
         await reporter.StartAsync($"识别媒体: {Path.GetFileName(_filePath)}", 1);
         var files = services.GetRequiredService<FilesService>();
         if (!IsDiscovery) return await IdentifyAndSaveAsync(files, reporter, ct);
-        return await services.GetRequiredService<SourceDiscovery>()
-            .RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct);
+        var discovery = services.GetRequiredService<SourceDiscovery>();
+        var outcome = await discovery.RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct);
+        if (outcome is not IdentificationOutcome.Renamed { NewPath: var name }) return outcome;
+
+        // 只扫描一次的，没有谁会来识别新的名字。登记过的记录先对过去，再从头识别一次。用户又扫描了一遍的，那边已经有任务了
+        if (name == _filePath) await reporter.InfoAsync("识别期间它变过，再识别一次", 0, name); // 刚才没有了，去找新名字的时候又有了
+        else
+        {
+            if (MonitorService.FindQueued(services).Contains(name)) return new IdentificationOutcome.Skipped($"识别期间它改名为“{Path.GetFileName(name)}”，由另一个任务识别");
+            await reporter.InfoAsync($"识别期间它改名为“{Path.GetFileName(name)}”，按新的名字再识别一次", 0, name);
+            await services.GetRequiredService<MonitorService>().AlignAsync(Path.GetDirectoryName(name)!, again: true, ct);
+            (_filePath, Baseline, ExpectedUnidentifiedId) = (name, null, null);
+        }
+        outcome = await discovery.RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct);
+        return outcome is IdentificationOutcome.Renamed ? new IdentificationOutcome.Unavailable("识别期间它又改了名，没有登记。请等它不再变化之后再扫描一次。") : outcome;
     }
 
     private async Task<IdentificationOutcome> IdentifyAndSaveAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)
     {
+        if (IsUnchecked && await files.CheckWorkFolderAsync(_filePath, ct) is { } conclusion) return conclusion;
+        if (Baseline == null)
+        {
+            Baseline = await files.ReadBaselineAsync(_filePath, ct);
+            if (RequestedAt is { } moment) Baseline = Baseline with { Moment = moment };
+        }
         // 后台没有用户确认，不能覆盖已入库记录的字段，所以已入库的来源直接保留，不为它查询站点。
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
-            preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched);
+            preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched,
+            baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual, skipRenamed: IsDiscovery, requestedAt: RequestedAt);
         ct.ThrowIfCancellationRequested();
-        if (outcome is IdentificationOutcome.NoMatch miss && _options?.Strategy != IdentificationStrategy.Manual)
-            await files.RememberUnmatchedAsync(miss, ct);
-        if (outcome is not IdentificationOutcome.Matched match) return outcome;
+        // 已入库和等着确认的不再识别，只把记下的换成现在的。macOS 上接着写的时候，系统会再说一次新增，不只是监控自己看出来的才有
+        if (IsDiscovery && ParentTaskId == null && outcome is IdentificationOutcome.Existing or IdentificationOutcome.Pending) await files.RefreshSeenAsync(_filePath, ct);
+        // 查询期间另一个任务登记了它，用户又移除了。库里已经看不出来，不能再加回来。
+        if (outcome is not IdentificationOutcome.Unavailable && files.IsDismissed(Baseline, _filePath))
+            return new IdentificationOutcome.Unavailable(FilesService.SourceGone);
+        if (outcome is not IdentificationOutcome.Matched match)
+        {
+            if (_options?.Strategy == IdentificationStrategy.Manual) return outcome;
+            var remembered = await files.RememberUnidentifiedAsync(outcome, ct);
+            if (remembered != 0) Baseline = Baseline with { SourceId = remembered };
+            // 没有更新到原来的来源：查询期间它被移除，或者已经由别的操作处理。站点有没有答复都不必再试了。
+            else if (outcome is IdentificationOutcome.NoMatch { SourceId: not 0 } or IdentificationOutcome.SitesFailed { SourceId: not 0 })
+                return new IdentificationOutcome.Unavailable(FilesService.SourceGone);
+            return outcome;
+        }
 
         var draft = match.Draft;
-        if (_options is { AutoAddToDatabase: true, Strategy: not IdentificationStrategy.Manual })
+        // 名称只是相近时可能是续作或另一个版本，即使开了自动入库也先留给用户确认。
+        if (_options is { AutoAddToDatabase: true, Strategy: not IdentificationStrategy.Manual } && draft.Match is { IsCertain: true })
         {
             await reporter.PhaseAsync("正在保存到数据库", 90);
             try
@@ -243,22 +280,8 @@ public class SingleSourceIdentificationTask : IExecutableTask
         return match;
     }
 
-    public bool ValidateParameters()
-    {
-        if (string.IsNullOrEmpty(_filePath))
-            return false;
-
-        // 手动模式可以识别被自动筛选排除的路径，但必须给出所选站点自己的 ID。
-        if (_options?.Strategy == IdentificationStrategy.Manual)
-            return _options.Validate().IsValid;
-
-        // 检查文件/目录是否存在
-        if (!File.Exists(_filePath) && !Directory.Exists(_filePath))
-            return false;
-
-        // 使用统一的文件筛选逻辑（自动识别模式）
-        using var scope = _serviceScopeFactory.CreateScope();
-        var filesService = scope.ServiceProvider.GetRequiredService<FilesService>();
-        return filesService.IsValidMediaSource(_filePath);
-    }
+    // 只看参数。文件在不在、会不会被过滤要访问磁盘，断开的网络盘可能一直没有答复，由提交前和执行时的限时检查负责。
+    // 手动模式可以识别被自动筛选排除的路径，但必须给出所选站点自己的 ID。
+    public bool ValidateParameters() => !string.IsNullOrEmpty(_filePath) &&
+        (_options?.Strategy != IdentificationStrategy.Manual || _options.Validate().IsValid);
 }

@@ -6,6 +6,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
@@ -20,6 +21,7 @@ public partial class CreatorsViewModel : PageViewModelBase
 {
     private readonly ScopedOperation<CreatorService> _creatorService;
     private readonly ImageCacheService _imageCache;
+    private readonly StorageProbe _storage;
 
     public override string Title => "创作者";
 
@@ -101,6 +103,7 @@ public partial class CreatorsViewModel : PageViewModelBase
     /// <summary>头像 draft：用户选了新图后存这里，Save 时构造 Image 实例传给 service</summary>
     private byte[]? _editingAvatarBytes;
     private string? _editingAvatarExt;
+    private PickedImages _pickedImages;
 
     /// <summary>类型 toggle 列表（§4.2 P2）——编辑模式下 chip 多选；Save 时 collect IsSelected=true</summary>
     public ObservableCollection<CreatorTypeToggleVm> EditingCreatorTypes { get; } = new();
@@ -125,10 +128,12 @@ public partial class CreatorsViewModel : PageViewModelBase
     public string? DetailDescription => SelectedCreator?.Description;
     public bool HasDescription => !string.IsNullOrWhiteSpace(SelectedCreator?.Description);
 
-    public CreatorsViewModel(ScopedOperation<CreatorService> creatorService, ImageCacheService imageCache)
+    public CreatorsViewModel(ScopedOperation<CreatorService> creatorService, ImageCacheService imageCache, StorageProbe storage)
     {
         _creatorService = creatorService;
         _imageCache = imageCache;
+        _storage = storage;
+        _pickedImages = new PickedImages(storage);
     }
 
     /// <summary>跨页跳转 pending：configureBeforeEnter 阶段写入；OnEnterAsync 检测到则进入详情。
@@ -261,6 +266,8 @@ public partial class CreatorsViewModel : PageViewModelBase
             if (creator is null)
             {
                 Log.Warning("找不到 Creator: {Id}", id);
+                await FailureDialog.ShowAsync("打不开", new MediaConflictException("这个创作者已经被删除或合并。"));
+                await LoadAsync();
                 return;
             }
             SelectedCreator = creator;
@@ -290,7 +297,23 @@ public partial class CreatorsViewModel : PageViewModelBase
         }
     }
 
+    public override Task? Saving => SaveDetailCommand.ExecutionTask is { IsCompleted: false } saving ? saving : null;
+
+    /// <summary>编辑后还没有保存时是创作者的名字。</summary>
+    public override string? UnsavedChanges => IsDetailEditMode && SelectedCreator is { } current &&
+        (_editingAvatarBytes != null || _pickedImages.IsReading || !EditingAliases.SequenceEqual(current.AliasNames) ||
+         EditingDescription.Trim() != (current.Description ?? "").Trim() ||
+         !EditingCreatorTypes.Where(t => t.IsSelected).Select(t => t.Type).ToHashSet().SetEquals(current.Types)) ? current.Name : null;
+
+    internal override string? UnsavedContent => UnsavedChanges == null ? null
+        : string.Join('\n', [EditingDescription, .. EditingAliases, .. EditingCreatorTypes.Where(t => t.IsSelected).Select(t => t.Type.ToString()), $"{_editingAvatarBytes?.GetHashCode()} {_pickedImages.IsReading}"]);
+
     [RelayCommand]
+    private async Task GoBackToListAsync()
+    {
+        if (await CanDiscardAsync()) GoBackToList();
+    }
+
     private void GoBackToList()
     {
         SelectedCreator = null;
@@ -311,6 +334,7 @@ public partial class CreatorsViewModel : PageViewModelBase
         EditingDescription = SelectedCreator.Description ?? "";
         _editingAvatarBytes = null;
         _editingAvatarExt = null;
+        _pickedImages = new PickedImages(_storage);
 
         // 重建 7 项类型 toggle，按当前 SelectedCreator.Types 标 IsSelected
         EditingCreatorTypes.Clear();
@@ -342,14 +366,18 @@ public partial class CreatorsViewModel : PageViewModelBase
 
         // 还原头像 Bitmap（用户可能选过新图）
         DetailAvatar = null;
-        if (SelectedCreator?.Avatar?.Name is { } name)
+        if (SelectedCreator is { Avatar.Name: { } name } current)
         {
             _ = Task.Run(async () =>
             {
                 try
                 {
                     var bm = await _imageCache.GetOrLoadAsync(name);
-                    await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => DetailAvatar = bm);
+                    await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        // 这时可能已经打开了另一个，或者又选了新图
+                        if (SelectedCreator == current && _editingAvatarBytes is null) DetailAvatar = bm;
+                    });
                 }
                 catch { /* 失败保持 null */ }
             });
@@ -360,6 +388,9 @@ public partial class CreatorsViewModel : PageViewModelBase
     private async Task ChangeAvatarAsync()
     {
         if (!IsDetailEditMode || SelectedCreator is null) return;
+        // 图片在很慢的网络盘上时要等一会儿，用户这时可能已经保存、取消或者打开了另一个，也可能取消之后又重新编辑。
+        var editing = _pickedImages;
+        bool IsStillEditing() => IsDetailEditMode && _pickedImages == editing;
 
         var topLevel = GetTopLevel();
         if (topLevel?.StorageProvider is null) return;
@@ -382,19 +413,23 @@ public partial class CreatorsViewModel : PageViewModelBase
             var path = file?.TryGetLocalPath();
             if (string.IsNullOrEmpty(path)) return;
 
-            var bytes = await File.ReadAllBytesAsync(path);
-            _editingAvatarBytes = bytes;
-            _editingAvatarExt = Path.GetExtension(path);
+            await editing.ReadAsync(async () =>
+            {
+                var bytes = await editing.ReadFileAsync(path);
+                if (!IsStillEditing()) return;
 
-            // UI 即时反馈
-            using var ms = new MemoryStream(bytes);
-            DetailAvatar = new Bitmap(ms);
-            Log.Information("ChangeAvatarAsync: 已加载新头像 {Path} ({Size} bytes)", path, bytes.Length);
+                // 解码成功后再更新草稿
+                using var ms = new MemoryStream(bytes);
+                DetailAvatar = new Bitmap(ms);
+                _editingAvatarBytes = bytes;
+                _editingAvatarExt = Path.GetExtension(path);
+                Log.Information("ChangeAvatarAsync: 已加载新头像 {Path} ({Size} bytes)", path, bytes.Length);
+            });
         }
         catch (Exception ex)
         {
             Log.Error(ex, "ChangeAvatarAsync 失败");
-            DetailSaveError = "头像加载失败，请稍后重试。";
+            if (IsStillEditing()) DetailSaveError = "头像加载失败，请稍后重试。";
         }
     }
 
@@ -407,6 +442,7 @@ public partial class CreatorsViewModel : PageViewModelBase
 
         try
         {
+            if (!await _pickedImages.WaitAsync()) return;
             // 用 draft 字段构造 Creator 实例传给 FindAndUpdateCreatorAsync
             // Types 来自 EditingCreatorTypes 中 IsSelected=true 的项
             var pickedTypes = EditingCreatorTypes
@@ -419,6 +455,7 @@ public partial class CreatorsViewModel : PageViewModelBase
                 Name = SelectedCreator.Name,
                 AliasNames = EditingAliases.ToList(),
                 Description = string.IsNullOrWhiteSpace(EditingDescription) ? null : EditingDescription.Trim(),
+                DescriptionTranslated = SelectedCreator.DescriptionTranslated,
                 Types = pickedTypes,
             };
 
@@ -437,7 +474,7 @@ public partial class CreatorsViewModel : PageViewModelBase
                 updated.Avatar = SelectedCreator.Avatar;
             }
 
-            await _creatorService.RunAsync(service => service.FindAndUpdateCreatorAsync(updated));
+            await _creatorService.RunAsync(service => service.FindAndUpdateCreatorAsync(updated, SelectedCreator));
             Log.Information("CreatorDetail 保存成功：Id={Id}, Name={Name}", updated.Id, updated.Name);
 
             // 重新加载详情拿真实 db 状态
@@ -449,7 +486,7 @@ public partial class CreatorsViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "CreatorDetail 保存失败：Id={Id}", SelectedCreator?.Id);
-            DetailSaveError = "保存失败，请稍后重试。";
+            DetailSaveError = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
         }
         finally
         {

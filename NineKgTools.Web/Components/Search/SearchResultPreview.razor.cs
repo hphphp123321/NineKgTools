@@ -102,7 +102,6 @@ public partial class SearchResultPreview : ComponentBase
     protected void NavigateToMedia(int mediaId)
     {
         Navigation.NavigateTo($"/media/{mediaId}");
-        Navigation.Refresh();
     }
     
     /// <summary>

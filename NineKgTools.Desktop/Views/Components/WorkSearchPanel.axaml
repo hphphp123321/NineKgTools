@@ -1,0 +1,35 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:NineKgTools.Desktop.ViewModels.Components"
+             x:Class="NineKgTools.Desktop.Views.Components.WorkSearchPanel"
+             x:DataType="vm:WorkSearchViewModel"
+             x:Name="Panel">
+
+    <!-- 候选在上，查找在下。查找之后列表换成查到的结果。 -->
+    <StackPanel Spacing="8">
+        <ScrollViewer MaxHeight="240" HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding Works}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:WorkChoice">
+                        <Button Command="{Binding #Panel.((vm:WorkSearchViewModel)DataContext).ChooseCommand}"
+                                CommandParameter="{Binding}"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                Padding="12,8" Margin="0,0,0,6">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Detail}" FontSize="12" Opacity="0.7" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Button>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+        <TextBlock Text="{Binding Note}" IsVisible="{Binding HasNote}" TextWrapping="Wrap" />
+        <TextBlock Text="正在各个站点上查找…" IsVisible="{Binding IsSearching}" Opacity="0.7" />
+        <Grid ColumnDefinitions="*,8,Auto">
+            <TextBox x:Name="Query" Text="{Binding Text, Mode=TwoWay}" PlaceholderText="作品名称、编号或作品页地址"
+                     AutomationProperties.Name="作品名称、编号或作品页地址" />
+            <Button Grid.Column="2" Content="查找" Command="{Binding SearchCommand}" />
+        </Grid>
+    </StackPanel>
+</UserControl>

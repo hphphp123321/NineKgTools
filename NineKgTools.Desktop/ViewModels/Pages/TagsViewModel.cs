@@ -254,6 +254,8 @@ public partial class TagsViewModel : PageViewModelBase
             if (tag is null)
             {
                 Log.Warning("OpenDetailByIdAsync: 未找到 Tag id={Id}", tagId);
+                await FailureDialog.ShowAsync("打不开", new MediaConflictException("这个标签已经被删除。"));
+                await LoadTopTagsAsync();
                 return;
             }
 
@@ -396,6 +398,8 @@ public partial class TagsViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "重命名顶级标签失败：{Id}", item.Id);
+            await FailureDialog.ShowAsync("分组没有重命名", ex);
+            await LoadTopTagsAsync();
         }
     }
 
@@ -448,12 +452,8 @@ public partial class TagsViewModel : PageViewModelBase
 
         try
         {
-            await _tagService.RunAsync(service => service.AddTagAsync(new Tag
-            {
-                Name = result.Name,
-                Description = result.Description,
-                TopTag = result.TopTag,
-            }));
+            var added = new Tag { Name = result.Name, Description = result.Description, TopTag = result.TopTag };
+            await UntilWritten.RunAsync(written => _tagService.RunAsync(service => service.AddTagAsync(added, written)));
 
             // 视情况刷新
             if (SelectedTopTag is not null)
@@ -464,6 +464,7 @@ public partial class TagsViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "新建子标签失败：{Name}", result.Name);
+            await FailureDialog.ShowAsync("标签没有添加", ex);
         }
     }
 
@@ -484,13 +485,8 @@ public partial class TagsViewModel : PageViewModelBase
 
         try
         {
-            await _tagService.RunAsync(service => service.UpdateTagAsync(new Tag
-            {
-                Id = item.Id,
-                Name = result.Name,
-                Description = result.Description,
-                TopTag = result.TopTag,
-            }));
+            var edited = new Tag { Id = item.Id, Name = result.Name, Description = result.Description, TopTag = result.TopTag };
+            await UntilWritten.RunAsync(written => _tagService.RunAsync(service => service.UpdateTagAsync(edited, item.Source, written)));
 
             // 重命名 / 改顶级后都重新拉当前列表（顶级如果改了，当前列表也可能少一项）
             if (SelectedTopTag is not null)
@@ -499,6 +495,8 @@ public partial class TagsViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "编辑子标签失败：{Id}", item.Id);
+            await FailureDialog.ShowAsync("标签没有保存", ex);
+            if (SelectedTopTag is not null) await SelectTopTagAsync(SelectedTopTag);
         }
     }
 

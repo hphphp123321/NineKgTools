@@ -23,6 +23,15 @@ public class CreatorMergeTests : LibraryFixture
             .Where(c => c.Name == name).Select(c => c.Id).SingleAsync();
     }
 
+    /// <summary>和详情页一样保存：打开时的内容留一份，改过的另外提交。</summary>
+    private async Task EditAsync(int id, Action<Creator> change)
+    {
+        var shown = (await People.RunAsync(s => s.GetCreatorAsync(id)))!;
+        var edited = new Creator { Name = shown.Name, Types = shown.Types, AliasNames = shown.AliasNames };
+        change(edited);
+        await People.RunAsync(s => s.FindAndUpdateCreatorAsync(edited, shown));
+    }
+
     [Fact]
     public async Task Import_KeepsMaintainedNameAliasesAndDescription()
     {
@@ -30,11 +39,7 @@ public class CreatorMergeTests : LibraryFixture
         first.VoiceActors = [Person("声优甲", CreatorType.VoiceActor)];
         await SaveAsync(first);
         var id = await IdOf("声优甲");
-        await People.RunAsync(s => s.FindAndUpdateCreatorAsync(new Creator
-        {
-            Id = id, Name = "声优甲", Types = [CreatorType.VoiceActor],
-            AliasNames = ["艺名", "旧名"], Description = "手工填写的介绍"
-        }));
+        await EditAsync(id, c => (c.AliasNames, c.Description) = (["艺名", "旧名"], "手工填写的介绍"));
 
         // 站点资料只有名字。第二部作品按别名匹配到同一人，并带来新的职责。
         var second = Audio("B.mp3", "第二部");
@@ -58,10 +63,7 @@ public class CreatorMergeTests : LibraryFixture
         media.VoiceActors = [Person("多面手", CreatorType.VoiceActor, CreatorType.Musician)];
         await SaveAsync(media);
         var id = await IdOf("多面手");
-        await People.RunAsync(s => s.FindAndUpdateCreatorAsync(new Creator
-        {
-            Id = id, Name = "多面手", Types = [CreatorType.VoiceActor]
-        }));
+        await EditAsync(id, c => c.Types = [CreatorType.VoiceActor]);
         Assert.Equal([CreatorType.VoiceActor], (await People.RunAsync(s => s.GetCreatorAsync(id)))!.Types);
     }
 
@@ -82,11 +84,7 @@ public class CreatorMergeTests : LibraryFixture
         await SaveAsync(solo);
         await SaveAsync(book);
         var (target, source) = (await IdOf("本名"), await IdOf("马甲"));
-        await People.RunAsync(s => s.FindAndUpdateCreatorAsync(new Creator
-        {
-            Id = source, Name = "马甲", Types = [CreatorType.VoiceActor, CreatorType.Illustrator, CreatorType.Author],
-            AliasNames = ["别号"], Description = "只有马甲有介绍"
-        }));
+        await EditAsync(source, c => (c.AliasNames, c.Description) = (["别号"], "只有马甲有介绍"));
 
         await People.RunAsync(s => s.MergeCreatorsAsync(source, target));
 
@@ -121,5 +119,34 @@ public class CreatorMergeTests : LibraryFixture
         await Assert.ThrowsAsync<MediaConflictException>(() => People.RunAsync(s => s.MergeCreatorsAsync(id, id)));
         await Assert.ThrowsAsync<MediaConflictException>(() => People.RunAsync(s => s.MergeCreatorsAsync(id, id + 100)));
         Assert.NotNull(await People.RunAsync(s => s.GetCreatorAsync(id)));
+    }
+
+    [Fact]
+    public async Task Deleting_UnlinksTheWorksInsteadOfFailing()
+    {
+        var text = new TextMedia
+        {
+            Title = "小说",
+            Source = Source("A.txt"),
+            Category = StaticCategories.Novel,
+            Circle = new Circle { Name = "社团甲" },
+            Author = Person("作者甲", CreatorType.Author)
+        };
+        await SaveAsync(text);
+        var audio = Audio("B.mp3", "音声");
+        (audio.Circle, audio.VoiceActors) = (new Circle { Name = "社团甲" }, [Person("作者甲", CreatorType.VoiceActor)]);
+        await SaveAsync(audio);
+        var database = Root.GetRequiredService<ScopedOperation<MediaDbContext>>();
+        var circle = await database.RunAsync(db => db.Circles.Select(c => c.Id).SingleAsync());
+
+        await People.RunAsync(s => s.DeleteCircleAsync(circle));
+        await People.RunAsync(async s => await s.DeleteCreatorAsync(await IdOf("作者甲")));
+        await database.RunAsync(async db =>
+        {
+            Assert.False(await db.Circles.AnyAsync());
+            Assert.False(await db.Creators.AnyAsync());
+            var left = await db.Medias.Include(m => m.Circle).Include(m => m.Creators).OrderBy(m => m.Title).ToListAsync();
+            Assert.Equal([("小说", true, 0), ("音声", true, 0)], left.Select(m => (m.Title, m.Circle == null, m.Creators.Count)));
+        });
     }
 }

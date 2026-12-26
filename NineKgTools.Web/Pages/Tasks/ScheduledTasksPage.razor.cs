@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
+using NineKgTools.Components.Common;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Utils;
@@ -19,6 +20,9 @@ public partial class ScheduledTasksPage : ComponentBase
     private List<ScheduledTaskConfig>? _taskConfigs;
     private Dictionary<string, DateTime?> _lastExecutionTimes = new();
     private readonly HashSet<string> _executingTasks = new();
+
+    private readonly SavedContent _saved = new();
+    private UnsavedChangesGuard? _guard;
 
     // UI 状态
     private bool _isLoading = true;
@@ -41,6 +45,7 @@ public partial class ScheduledTasksPage : ComponentBase
         {
             // 编辑的是副本：没点保存的改动不能直接落到运行中的配置上。
             _taskConfigs = Config.Tasks.ScheduledTasks?.Select(t => t.Copy()).ToList() ?? new List<ScheduledTaskConfig>();
+            _saved.Remember(_taskConfigs);
 
             // 获取执行历史
             LoadExecutionHistory();
@@ -58,6 +63,14 @@ public partial class ScheduledTasksPage : ComponentBase
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 刷新会重新读取配置，有没保存的修改时先问一句
+    /// </summary>
+    private async Task RefreshAsync()
+    {
+        if (_guard == null || await _guard.ConfirmAsync()) await LoadTasksAsync();
     }
 
     /// <summary>
@@ -104,8 +117,14 @@ public partial class ScheduledTasksPage : ComponentBase
             }
 
             // 更新配置。保存后任务服务会按新配置重新登记调度，启用、停用和 Cron 的改动立即生效。
-            Config.Tasks.ScheduledTasks = _taskConfigs.Select(t => t.Copy()).ToList();
-            await SettingsStore.SaveAsync();
+            // 写不进去时恢复原样，不让别的页面保存时带进文件。
+            var tasks = _taskConfigs.Select(t => t.Copy()).ToList();
+            await _saved.SaveAsync(_taskConfigs, () => SettingsStore.UpdateAsync(config =>
+            {
+                var before = config.Tasks.ScheduledTasks;
+                config.Tasks.ScheduledTasks = tasks;
+                return () => config.Tasks.ScheduledTasks = before;
+            }));
 
             Snackbar.Add("定时任务配置已保存并生效", Severity.Success);
         }

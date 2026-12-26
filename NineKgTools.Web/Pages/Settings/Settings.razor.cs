@@ -87,9 +87,46 @@ public partial class Settings : ComponentBase
         ".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a"
     };
 
-    protected override async Task OnInitializedAsync()
+    // 每个标签页各自保存。记住每一页上次读取或保存时的内容，和现在的不同就是有没保存的修改。
+    private static readonly string[] Tabs = ["app", "log", "ai", "files", "tasks", "tag_matching", "search", "identification"];
+    private readonly Dictionary<string, SavedContent> _saved = Tabs.ToDictionary(tab => tab, _ => new SavedContent());
+
+    /// <summary>会写入配置的内容。多选项的先后没有意义，排好序再比较。</summary>
+    private object GetContent(string tab)
     {
-        // 初始化配置对象
+        switch (tab)
+        {
+            case "app": return _appConfig;
+            case "log":
+                var log = LogForSave();
+                log.LogTypes = log.LogTypes.Order().ToList();
+                return log;
+            case "ai": return _aiConfig;
+            case "files":
+                var files = FilesForSave();
+                files.IgnoredFiles.Sort();
+                files.IgnoredPatterns.Sort();
+                files.AllowedExtensions.Sort();
+                return files;
+            case "tasks":
+                var tasks = _tasksConfig.Copy();
+                tasks.ScheduledTasks = []; // 在“定时任务”页面维护，不从这里保存
+                return tasks;
+            case "tag_matching": return _tagMatchingConfig;
+            case "search": return _searchConfig;
+            case "identification": return _identificationConfig;
+            default: throw new ArgumentException($"未知的配置标签页: {tab}");
+        }
+    }
+
+    private string? GetUnsavedTabs()
+    {
+        var names = Tabs.Where(tab => _saved[tab].Differs(GetContent(tab))).Select(_getTabDisplayName).ToArray();
+        return names.Length == 0 ? null : string.Join("、", names);
+    }
+
+    private void ReadConfig()
+    {
         _appConfig = Config.App.Copy();
         _aiConfig = Config.Ai.Copy();
         _filesConfig = Config.Files.Copy();
@@ -105,6 +142,13 @@ public partial class Settings : ComponentBase
         _selectedIgnoredPatterns = _filesConfig.IgnoredPatterns?.ToList() ?? new List<string>();
         _selectedAllowedExtensions = _filesConfig.AllowedExtensions?.ToList() ?? new List<string>();
 
+        foreach (var tab in Tabs) _saved[tab].Remember(GetContent(tab));
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        ReadConfig();
+
         // 加载当前用户信息
         await LoadCurrentUser();
 
@@ -113,34 +157,26 @@ public partial class Settings : ComponentBase
 
     #region 保存和重置方法
 
+    // 地址不完整时每个站点都会连不上，保存前先拦住。
+    private bool CheckProxyAddress()
+    {
+        if (!_appConfig.Proxy.IsConfigured || ProxyConfig.IsValidAddress(_appConfig.Proxy.ProxyAddr)) return true;
+        Snackbar.Add($"没有保存。{ProxyConfig.AddressHint}", Severity.Warning);
+        return false;
+    }
+
     /// <summary>
     /// 保存全部配置
     /// </summary>
     private async Task _saveAllConfig()
     {
-        if (_saveProcessing) return;
+        if (_saveProcessing || !CheckProxyAddress()) return;
         _saveProcessing = true;
         Log.Debug("开始保存全部配置项");
 
         try
         {
-            // 同步多选状态回配置对象
-            _logConfig.LogTypes = _selectedLogTypes;
-            _filesConfig.IgnoredFiles = _selectedIgnoredFiles.ToList();
-            _filesConfig.IgnoredPatterns = _selectedIgnoredPatterns.ToList();
-            _filesConfig.AllowedExtensions = _selectedAllowedExtensions.ToList();
-
-            // 保存所有配置
-            Config.App = _appConfig.Copy();
-            Config.Ai = _aiConfig.Copy();
-            Config.Files = _filesConfig.Copy();
-            Config.Log = _logConfig.Copy();
-            Config.Tasks = TasksForSave();
-            Config.TagMatching = _tagMatchingConfig.Copy();
-            Config.Search = _searchConfig.Copy();
-            Config.Identification = _identificationConfig.Copy();
-
-            await SettingsStore.SaveAsync();
+            await WriteAsync(Tabs);
             Snackbar.Add("所有配置保存成功", Severity.Success);
         }
         catch (Exception ex)
@@ -157,26 +193,15 @@ public partial class Settings : ComponentBase
     /// <summary>
     /// 重置全部配置
     /// </summary>
-    private void _resetAllConfig()
+    private async Task _resetAllConfig()
     {
         Log.Debug("开始重置全部配置项");
 
         try
         {
-            _appConfig = Config.App.Copy();
-            _aiConfig = Config.Ai.Copy();
-            _filesConfig = Config.Files.Copy();
-            _logConfig = Config.Log.Copy();
-            _tasksConfig = Config.Tasks.Copy();
-            _tagMatchingConfig = Config.TagMatching.Copy();
-            _searchConfig = Config.Search.Copy();
-            _identificationConfig = Config.Identification.Copy();
-
-            _selectedLogTypes = _logConfig.LogTypes?.ToList() ?? new List<LogType>();
-            _selectedIgnoredFiles = _filesConfig.IgnoredFiles?.ToList() ?? new List<string>();
-            _selectedIgnoredPatterns = _filesConfig.IgnoredPatterns?.ToList() ?? new List<string>();
-            _selectedAllowedExtensions = _filesConfig.AllowedExtensions?.ToList() ?? new List<string>();
-
+            // 正在写的先等它有结果。现在就读的话，读到的是写进去之前的，页面上和实际生效的就不一样了
+            while (_saved.Values.Select(saved => saved.Saving).OfType<Task>().ToArray() is { Length: > 0 } saving) await Task.WhenAll(saving);
+            ReadConfig();
             Snackbar.Add("所有配置已重置", Severity.Info);
         }
         catch (Exception ex)
@@ -197,49 +222,19 @@ public partial class Settings : ComponentBase
             Snackbar.Add("上一次保存还没有完成，请稍后再点一次保存", Severity.Warning);
             return;
         }
+        if (tabName == "app" && !CheckProxyAddress()) return;
         _tabSaveProcessing = true;
         Log.Debug("保存{TabName}配置", tabName);
 
         try
         {
-            switch (tabName.ToLower())
+            if (tabName == "ai")
             {
-                case "app":
-                    Config.App = _appConfig.Copy();
-                    break;
-                case "log":
-                    // 同步多选状态回配置
-                    _logConfig.LogTypes = _selectedLogTypes;
-                    Config.Log = _logConfig.Copy();
-                    break;
-                case "ai":
-                    await SaveAiConfigWithSyncCheck();
-                    return; // 已经在方法内处理了保存和提示
-                case "files":
-                    // 同步多选状态回配置
-                    _filesConfig.IgnoredFiles = _selectedIgnoredFiles.ToList();
-                    _filesConfig.IgnoredPatterns = _selectedIgnoredPatterns.ToList();
-                    _filesConfig.AllowedExtensions = _selectedAllowedExtensions.ToList();
-                    Config.Files = _filesConfig.Copy();
-                    break;
-                case "tasks":
-                    // 定时任务配置已移至定时任务页面，这里只保存缓存清理等配置
-                    Config.Tasks = TasksForSave();
-                    break;
-                case "tag_matching":
-                    Config.TagMatching = _tagMatchingConfig.Copy();
-                    break;
-                case "search":
-                    Config.Search = _searchConfig.Copy();
-                    break;
-                case "identification":
-                    Config.Identification = _identificationConfig.Copy();
-                    break;
-                default:
-                    throw new ArgumentException($"未知的配置标签页: {tabName}");
+                await SaveAiConfigWithSyncCheck();
+                return; // 已经在方法内处理了保存和提示
             }
 
-            await SettingsStore.SaveAsync();
+            await WriteAsync(tabName);
             Snackbar.Add($"{_getTabDisplayName(tabName)}保存成功", Severity.Success);
         }
         catch (Exception ex)
@@ -253,15 +248,67 @@ public partial class Settings : ComponentBase
         }
     }
 
-    /// <summary>
-    /// 任务设置的保存内容。定时任务列表在“定时任务”页面维护，这里的副本是打开设置页时读到的，
-    /// 不能拿它覆盖之后在那个页面做的修改。
-    /// </summary>
-    private TaskConfig TasksForSave()
+    /// <summary>把这几页写进配置文件。写不进去时配置恢复原样，填写的还在页面上：用户放弃之后，别的页面保存时才不会把它们带进去。</summary>
+    private Task WriteAsync(params string[] tabs)
     {
-        var tasks = _tasksConfig.Copy();
-        tasks.ScheduledTasks = Config.Tasks.ScheduledTasks;
-        return tasks;
+        // 点下去的时候就取好要写的。等别处写完可能要一会儿，这期间又改的没有检查过，也还算没有保存，不能跟着写进去
+        var changes = tabs.Select(Capture).ToArray();
+        return SavedContent.SaveAsync([.. tabs.Select(tab => (_saved[tab], GetContent(tab)))], () => SettingsStore.UpdateAsync(config =>
+        {
+            var undo = changes.Select(apply => apply(config)).ToArray();
+            return () => Array.ForEach(undo, action => action());
+        }));
+    }
+
+    /// <summary>取出这一页现在的内容。</summary>
+    /// <returns>写进配置，结果是换回原来的。</returns>
+    private Func<Config, Action> Capture(string tab)
+    {
+        switch (tab)
+        {
+            case "app": return Set(_appConfig.Copy(), config => config.App, (config, value) => config.App = value);
+            case "log": return Set(LogForSave(), config => config.Log, (config, value) => config.Log = value);
+            case "ai": return Set(_aiConfig.Copy(), config => config.Ai, (config, value) => config.Ai = value);
+            case "files": return Set(FilesForSave(), config => config.Files, (config, value) => config.Files = value);
+            case "tasks":
+                // 定时任务列表在“定时任务”页面维护。这里的副本是打开设置页时读到的，写的时候换成那时最新的
+                var set = Set(_tasksConfig.Copy(), config => config.Tasks, (config, value) => config.Tasks = value);
+                return config =>
+                {
+                    var scheduled = config.Tasks.ScheduledTasks;
+                    var undo = set(config);
+                    config.Tasks.ScheduledTasks = scheduled;
+                    return undo;
+                };
+            case "tag_matching": return Set(_tagMatchingConfig.Copy(), config => config.TagMatching, (config, value) => config.TagMatching = value);
+            case "search": return Set(_searchConfig.Copy(), config => config.Search, (config, value) => config.Search = value);
+            case "identification": return Set(_identificationConfig.Copy(), config => config.Identification, (config, value) => config.Identification = value);
+            default: throw new ArgumentException($"未知的配置标签页: {tab}");
+        }
+
+        static Func<Config, Action> Set<T>(T now, Func<Config, T> get, Action<Config, T> set) => config =>
+        {
+            var before = get(config);
+            set(config, now);
+            return () => set(config, before);
+        };
+    }
+
+    // 多选项单独绑定，保存时合进配置。
+    private LogConfig LogForSave()
+    {
+        var log = _logConfig.Copy();
+        log.LogTypes = _selectedLogTypes.ToList();
+        return log;
+    }
+
+    private FilesConfig FilesForSave()
+    {
+        var files = _filesConfig.Copy();
+        files.IgnoredFiles = _selectedIgnoredFiles.ToList();
+        files.IgnoredPatterns = _selectedIgnoredPatterns.ToList();
+        files.AllowedExtensions = _selectedAllowedExtensions.ToList();
+        return files;
     }
 
     /// <summary>
@@ -284,8 +331,7 @@ public partial class Settings : ComponentBase
             var newTagVectorEnable = _aiConfig.Vector?.Tag?.Enable ?? false;
 
             // 保存配置
-            Config.Ai = _aiConfig.Copy();
-            await SettingsStore.SaveAsync();
+            await WriteAsync("ai");
             Snackbar.Add("AI配置保存成功", Severity.Success);
 
             // 检测是否需要触发同步
@@ -456,9 +502,9 @@ public partial class Settings : ComponentBase
             return;
         }
 
-        if (!Uri.TryCreate(proxyAddr, UriKind.Absolute, out _))
+        if (!ProxyConfig.IsValidAddress(proxyAddr))
         {
-            Snackbar.Add("代理地址格式无效，请输入完整地址（如 http://127.0.0.1:7890）", Severity.Warning);
+            Snackbar.Add(ProxyConfig.AddressHint, Severity.Warning);
             return;
         }
 
@@ -611,8 +657,7 @@ public partial class Settings : ComponentBase
         try
         {
             // 仅保存AI配置用于测试，不保存全部配置
-            Config.Ai = _aiConfig.Copy();
-            await SettingsStore.SaveAsync();
+            await WriteAsync("ai");
 
             await OpenaiService.Init();
             var resp = await OpenaiService.Chat("hello")!;

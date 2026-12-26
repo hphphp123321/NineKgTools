@@ -113,8 +113,8 @@ public partial class FileExplorer : ComponentBase, IDisposable
         RefreshSystemDirectories();
         await LoadRecentAsync();
         var start = StartingDirectory ?? await Task.Run(DefaultDirectory);
-        // 等待期间用户可能已经从侧栏或地址栏去了别的目录，不要再跳回默认位置
-        if (_loadId == 0) await SetDirectoryAsync(start);
+        // 等待期间用户可能已经从侧栏或地址栏去了别的目录，不要再跳回默认位置。地址栏里写好了还没有按回车的也留着
+        if (_loadId == 0) await OpenDirectoryAsync(start, keepInput: _pathInput.Length > 0);
     }
 
     public void Dispose() => _confirming = null;
@@ -122,7 +122,7 @@ public partial class FileExplorer : ComponentBase, IDisposable
     // 依次尝试上次选择的位置、已监控的文件夹、用户目录
     private string DefaultDirectory() => _recent
         .Concat(SettingsStore.Current.Source.WatchFolders)
-        .Append(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
+        .Append(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.DoNotVerify))
         .FirstOrDefault(Directory.Exists) ?? Path.GetPathRoot(Directory.GetCurrentDirectory())!;
 
     // 用户去别的目录。上一个目录还没读完也可以去，以最后一次为准
@@ -132,7 +132,7 @@ public partial class FileExplorer : ComponentBase, IDisposable
         return OpenDirectoryAsync(path, clearHistory);
     }
 
-    private async Task OpenDirectoryAsync(string path, bool clearHistory = true)
+    private async Task OpenDirectoryAsync(string path, bool clearHistory = true, bool keepInput = false)
     {
         // 地址栏可以被清空或填入无法解析的内容。这里不拦住的话，异常会一路抛到 Blazor 回路，整个页面都得刷新。
         string fullPath;
@@ -157,7 +157,8 @@ public partial class FileExplorer : ComponentBase, IDisposable
         if (clearHistory)
             PopHistory();
 
-        _currentDirectory = _pathInput = fullPath;
+        _currentDirectory = fullPath;
+        if (!keepInput) _pathInput = fullPath;
         _isAtRoot = Directory.GetParent(_currentDirectory) == null;
 
         if (clearHistory)

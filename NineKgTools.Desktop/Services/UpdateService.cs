@@ -96,11 +96,11 @@ public class UpdateService(DesktopShutdown shutdown)
     }
 
     /// <summary>下载指定更新并应用 + 重启。应用阶段会立即退出进程，方法通常不会正常返回。</summary>
-    public async Task DownloadAndApplyAsync(UpdateInfo info, Action<int>? onProgress = null)
+    /// <returns>没有退出时为 false：用户要先处理没保存的修改，或者正在进行的写入没有成功。更新已经下载，下次不用再下。</returns>
+    public async Task<bool> DownloadAndApplyAsync(UpdateInfo info, Action<int>? onProgress = null)
     {
         await Manager.DownloadUpdatesAsync(info, onProgress);
         // 退出当前进程 → Update.exe 接管落地新版 → 重启
-        if (!await shutdown.TryExitAsync(() => Manager.ApplyUpdatesAndRestart(info.TargetFullRelease)))
-            throw new InvalidOperationException("未能安全退出，请检查保存结果后重试更新。");
+        return await shutdown.ExitAsync(() => Manager.ApplyUpdatesAndRestart(info.TargetFullRelease));
     }
 }

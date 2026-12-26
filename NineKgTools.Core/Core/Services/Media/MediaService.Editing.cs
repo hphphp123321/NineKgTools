@@ -16,17 +16,39 @@ public sealed class MediaEdit
     public MediaBase Draft { get; }
     internal int Id { get; }
     private readonly string _original;
+    private readonly string _content;
     private readonly int[] _originalFavorites;
 
+    /// <summary>草稿里有还没保存的修改。收藏单独看 <see cref="FavoritesChanged"/>，相关作品和入口文件是即时保存的，都不算在内。</summary>
+    public bool HasChanges => _content != Content;
+
+    /// <summary>草稿此刻的内容。保存前后各取一次，就知道保存期间有没有又改过。</summary>
+    public string Content => MediaFields.Fingerprint(Draft);
+
+    /// <summary>保存期间草稿又有改动时告诉用户的话。</summary>
+    public const string ChangedWhileSaving = "已经保存。保存期间又有新的修改还没有保存，请核对后再保存一次。";
+
     // Web 收藏选择器即时写入，桌面端则允许在草稿里改收藏。未编辑时保留数据库中的最新值。
-    internal bool FavoritesChanged => !_originalFavorites.SequenceEqual(Draft.Favorites.Select(f => f.Id).Order());
+    public bool FavoritesChanged => !_originalFavorites.SequenceEqual(Draft.Favorites.Select(f => f.Id).Order());
 
     internal MediaEdit(EntityEntry<MediaBase> entry)
     {
         Draft = entry.Entity;
         Id = Draft.Id;
         _original = Snapshot(entry);
+        _content = MediaFields.Fingerprint(Draft);
         _originalFavorites = Draft.Favorites.Select(f => f.Id).Order().ToArray();
+    }
+
+    private MediaEdit(MediaBase draft, MediaEdit saved) => (Draft, Id, _original, _content, _originalFavorites) =
+        (draft, saved.Id, saved._original, saved._content, saved._originalFavorites);
+
+    /// <summary>接着编辑同一份草稿，以刚保存的版本为准比较和核对。用于保存期间草稿又有改动的时候，那些改动不能被保存的结果盖掉。</summary>
+    public MediaEdit ContinueFrom(MediaEdit saved)
+    {
+        // 没有在草稿里改过收藏时跟上最新的。另一个窗口可能刚改过，留着旧的，下次保存会把它改回去。
+        if (!FavoritesChanged) Draft.Favorites = [.. saved.Draft.Favorites];
+        return new MediaEdit(Draft, saved);
     }
 
     internal bool Matches(EntityEntry<MediaBase> current) =>
@@ -34,13 +56,13 @@ public sealed class MediaEdit
         && (!FavoritesChanged || _originalFavorites.SequenceEqual(current.Entity.Favorites.Select(f => f.Id).Order()));
 
     // 标量含分类、社团、海报等外键。多对多只比较成员 ID，避免 EF 返回顺序造成误报。
-    // 相关媒体、来源入口和打开时间有独立写入入口，保存详情时不覆盖。
+    // 相关媒体、来源入口和打开时间有独立写入入口，大小由监控按磁盘上的更新，保存详情时不覆盖。
     internal static string Snapshot(EntityEntry<MediaBase> entry)
     {
         var media = entry.Entity;
         return JsonSerializer.Serialize(new
         {
-            Values = entry.Properties.Where(p => p.Metadata.Name != nameof(MediaBase.LastOpenDate))
+            Values = entry.Properties.Where(p => p.Metadata.Name is not (nameof(MediaBase.LastOpenDate) or nameof(MediaBase.Size)))
                 // SQLite 的 DateTime 列不保存 Kind。按原始刻度比较，避免本地日期回读后误报冲突。
                 .ToDictionary(p => p.Metadata.Name, p => p.CurrentValue is DateTime date ? date.Ticks : p.CurrentValue),
             Tags = media.Tags.Select(t => t.Id).Order(),
@@ -71,8 +93,9 @@ public static class MediaEditing
     public static Task<MediaEdit?> LoadEditAsync(this ScopedOperation<MediaService> services, int id) =>
         services.RunAsync(service => service.ReadDraftAsync(id));
 
-    public static Task<MediaEdit> SaveEditAsync(this ScopedOperation<MediaService> services, MediaEdit edit) =>
-        services.RunAsync(service => service.ApplyDraftAsync(edit));
+    /// <param name="written">写进数据库后，带着保存的结果调用。之后还要更新搜索索引，可能要等网络，见 <see cref="UntilWritten"/>。</param>
+    public static Task<MediaEdit> SaveEditAsync(this ScopedOperation<MediaService> services, MediaEdit edit, Action<MediaEdit>? written = null) =>
+        services.RunAsync(service => service.ApplyDraftAsync(edit, written));
 }
 
 public partial class MediaService
@@ -83,7 +106,7 @@ public partial class MediaService
         return media == null ? null : new MediaEdit(_dbContext.Entry(media));
     }
 
-    internal async Task<MediaEdit> ApplyDraftAsync(MediaEdit edit)
+    internal async Task<MediaEdit> ApplyDraftAsync(MediaEdit edit, Action<MediaEdit>? written = null)
     {
         var draft = edit.Draft;
         MediaBase current;
@@ -108,9 +131,9 @@ public partial class MediaService
 
                 // 在改动任何职责（包括文本作者外键）之前，区分直接建立的关联。
                 var independent = MediaEdit.IndependentCreators(entry).ToArray();
-                var lastOpened = current.LastOpenDate;
+                var kept = (current.LastOpenDate, current.Size);
                 entry.CurrentValues.SetValues(draft);
-                current.LastOpenDate = lastOpened;
+                (current.LastOpenDate, current.Size) = kept;
                 current.Category = category;
                 current.Circle = draft.Circle == null ? null : await RequireAsync<Circle>(draft.Circle.Id);
                 current.Poster = poster;
@@ -141,8 +164,17 @@ public partial class MediaService
         }
 
         await _imageService.StoreDeferredImagesAsync(allowNetwork: false);
-        await _index.AfterCommitAsync(current.Id);
-        return new MediaEdit(_dbContext.Entry(current));
+        return await FinishAsync(current, written);
+    }
+
+    // 内容已经写好，先把结果交出去，再更新搜索索引
+    private async Task<MediaEdit> FinishAsync(MediaBase current, Action<MediaEdit>? written)
+    {
+        var saved = new MediaEdit(_dbContext.Entry(current));
+        _dbContext.ChangeTracker.Clear(); // 界面拿到之后马上可能接着编辑，不能再由这里带进数据库
+        written?.Invoke(saved);
+        await _index.AfterCommitAsync(saved.Id);
+        return saved;
     }
 
     private async Task<T> RequireAsync<T>(int id) where T : class =>

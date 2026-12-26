@@ -149,6 +149,10 @@
                                                     </MudText>
                                                 }
                                             </div>
+                                            @if (task.Problem is { } problem)
+                                            {
+                                                <MudText Typo="Typo.caption" Color="Color.Warning">现在不能监听：@problem（会自动重试）</MudText>
+                                            }
                                         </div>
                                     </div>
                                     <div class="d-flex align-center gap-2 flex-shrink-0">

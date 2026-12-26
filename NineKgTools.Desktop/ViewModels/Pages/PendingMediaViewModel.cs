@@ -1,10 +1,14 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Avalonia;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Progress;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
@@ -20,8 +24,53 @@ public partial class PendingMediaViewModel : PageViewModelBase
     private readonly DesktopMediaWriter _writer;
     private readonly IdentificationFlowService _identificationFlow;
     private readonly ManualAddMediaHelper _manualAdd;
+    private readonly TaskProgressService _progress;
+    private readonly NavigationService _navigation;
+    private readonly StorageProbe _storage;
+
+    // 后台还在进行的识别。识别完的作品会离开列表，没识别成的会补上原因，所以跟着刷新。
+    private IdentificationActivity _loadedAt;
+    private DateTime _lastLoad;
+    private int _loadId;
+    private bool _reload; // 正在读取时又要求刷新
+    private bool _readingSizes;
+    private DispatcherTimer? _activityTimer;
+    private readonly HashSet<int> _retrying = [];
 
     public override string Title => "待处理";
+
+    /// <summary>页面显示时由视图填写，对话框打开在它所在的窗口里。</summary>
+    internal Visual? Owner { get; set; }
+
+    /// <summary>还有识别在进行时的说明，没有时为空。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsIdentifying))]
+    [NotifyPropertyChangedFor(nameof(IdentifyEmptyTitle))]
+    [NotifyPropertyChangedFor(nameof(IdentifyEmptyText))]
+    private string? _activityText;
+    public bool IsIdentifying => ActivityText != null;
+
+    /// <summary>因为站点没能答复而没识别成、也还没有重新排队的来源。</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasOutage))]
+    [NotifyPropertyChangedFor(nameof(OutageTitle))]
+    [NotifyPropertyChangedFor(nameof(OutageText))]
+    [NotifyPropertyChangedFor(nameof(HasSiteOutage))]
+    private IReadOnlyList<PendingMediaItemViewModel> _outages = [];
+    public bool HasOutage => Outages.Count > 0;
+    /// <summary>有的是站点连不上。只是存储读不到时不用去设置代理。</summary>
+    public bool HasSiteOutage => Outages.Any(row => row.Source.SiteFailures!.Any(f => f.Problem != SiteProblem.Storage));
+    public string OutageTitle => $"{Outages.Count} 个作品没能识别";
+    public string OutageText =>
+        SiteFailure.Describe(Outages.SelectMany(row => row.Source.SiteFailures!)) + "解决后点“全部重试”，下次启动时也会自动再试。";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IdentifyEmptyTitle))]
+    [NotifyPropertyChangedFor(nameof(IdentifyEmptyText))]
+    private bool _nothingImported;
+    public string IdentifyEmptyTitle => IsIdentifying ? "还在识别" : NothingImported ? "还没有导入过作品" : "没有待识别的媒体源";
+    public string IdentifyEmptyText => IsIdentifying ? "没识别成的和需要你确认的会出现在这里。"
+        : NothingImported ? "先到媒体源页面添加文件夹。没识别成的作品会留在这里，并写明原因。" : "扫描到的作品都有识别结果了。";
 
     [ObservableProperty]
     private ObservableCollection<PendingMediaItemViewModel> _pendingIdentifyItems = new();
@@ -55,8 +104,8 @@ public partial class PendingMediaViewModel : PageViewModelBase
     public bool HasSelection => SelectedCount > 0;
     public bool ShowBatchActions => CurrentItems.Count > 0;
     public string SelectAllLabel => SelectedCount == CurrentItems.Count ? "取消全选" : "全选";
-    public string PrimaryAction => SelectedTabIndex == 0 ? "加入识别队列" : "批量入库";
-    public string SecondaryAction => SelectedTabIndex == 0 ? "移除来源" : "批量丢弃";
+    public string PrimaryAction => SelectedTabIndex == 0 ? "重新识别" : "批量入库";
+    public string SecondaryAction => SelectedTabIndex == 0 ? "从列表移除" : "丢弃结果";
 
     private IReadOnlyList<PendingMediaItemViewModel> CurrentItems => SelectedTabIndex switch
     {
@@ -84,8 +133,14 @@ public partial class PendingMediaViewModel : PageViewModelBase
         ScopedOperation<PendingIdentificationService> pendingService,
         DesktopMediaWriter writer,
         IdentificationFlowService identificationFlow,
-        ManualAddMediaHelper manualAdd)
+        ManualAddMediaHelper manualAdd,
+        TaskProgressService progress,
+        NavigationService navigation,
+        StorageProbe storage)
     {
+        _storage = storage;
+        _progress = progress;
+        _navigation = navigation;
         _batches = batches;
         _sourceService = sourceService;
         _pendingService = pendingService;
@@ -94,23 +149,86 @@ public partial class PendingMediaViewModel : PageViewModelBase
         _manualAdd = manualAdd;
     }
 
-    public override Task OnEnterAsync() => RefreshAsync();
+    public override async Task OnEnterAsync()
+    {
+        await RefreshAsync();
+        await OnResumeAsync();
+    }
+
+    public override Task OnResumeAsync()
+    {
+        _activityTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        _activityTimer.Tick += (_, _) => _ = FollowActivityAsync();
+        _activityTimer.Start();
+        return Task.CompletedTask;
+    }
+
+    public override Task OnLeaveAsync()
+    {
+        _activityTimer?.Stop();
+        _activityTimer = null;
+        return Task.CompletedTask;
+    }
+
+    private IdentificationActivity ReadActivity()
+    {
+        var activity = _progress.GetIdentificationActivity();
+        ActivityText = activity.IsIdle ? null : activity.Describe();
+        return activity;
+    }
+
+    /// <summary>识别有进展时更新列表。整批还没做完时隔一段时间更新一次，大批导入不会反复读取全部待处理项。</summary>
+    internal async Task FollowActivityAsync()
+    {
+        var activity = ReadActivity();
+        if (activity.IsIdle) _retrying.Clear();
+        if (activity.Finished != _loadedAt.Finished && !IsLoading &&
+            (activity.IsIdle || DateTime.UtcNow - _lastLoad > TimeSpan.FromSeconds(10)))
+            await LoadAsync(quiet: true);
+    }
 
     [RelayCommand]
-    private async Task RefreshAsync()
+    private Task RefreshAsync() => LoadAsync(quiet: false);
+
+    /// <param name="quiet">后台识别有进展时的更新：页面保持可用，也保留用户已经勾选的行。</param>
+    private async Task LoadAsync(bool quiet)
     {
-        if (IsLoading) return;
-        IsLoading = true;
+        if (IsLoading)
+        {
+            // 正在读取的可能还是处理之前的内容，读完再来一次
+            _reload |= !quiet;
+            return;
+        }
+        _reload = false;
+        var id = ++_loadId;
+        IsLoading = !quiet;
 
         try
         {
+            _loadedAt = ReadActivity();
+            _lastLoad = DateTime.UtcNow;
             var inbox = await _pendingService.RunAsync(service => service.LoadInboxAsync());
+            // 等待期间又刷新过，或者开始了批量操作（它结束后会自己刷新），以后面的为准，旧结果不能盖上去。
+            if (id != _loadId || quiet && IsLoading) return;
+            var selected = !quiet ? [] : PendingIdentifyItems.Concat(PendingDatabaseItems).Where(row => row.IsSelected).ToArray();
+            var sizes = !quiet ? [] : PendingIdentifyItems.ToDictionary(row => row.Source.FullPath, row => row.SizeText);
             foreach (var row in PendingIdentifyItems.Concat(PendingDatabaseItems))
                 row.PropertyChanged -= RowChanged;
-            PendingIdentifyItems = new(inbox.Unidentified.Select(source => new PendingMediaItemViewModel(source)));
-            PendingDatabaseItems = new(inbox.Drafts.Select(draft => new PendingMediaItemViewModel(draft)));
+            PendingIdentifyItems = new(inbox.Unidentified.Select(source => new PendingMediaItemViewModel(source)
+            {
+                IsRetrying = _retrying.Contains(source.Id),
+                SizeText = sizes.GetValueOrDefault(source.FullPath)
+            }));
+            PendingDatabaseItems = new(inbox.Drafts.Select(draft =>
+                new PendingMediaItemViewModel(draft, inbox.TakenTitles.Contains(draft.Preview.Title))));
             foreach (var row in PendingIdentifyItems.Concat(PendingDatabaseItems))
+            {
+                // 只保留内容没有变过的行，不能让一次批量操作处理用户没看过的新结果。
+                row.IsSelected = selected.Any(row.IsSameAs);
                 row.PropertyChanged += RowChanged;
+            }
+            Outages = PendingIdentifyItems.Where(row => row.IsOutage).ToArray();
+            NothingImported = inbox.NothingImported;
             PendingIdentifyCount = PendingIdentifyItems.Count;
             PendingDatabaseCount = PendingDatabaseItems.Count;
             ShowIdentifyEmpty = PendingIdentifyCount == 0;
@@ -118,6 +236,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
             Issues = inbox.Issues;
             if (!HasIssues && SelectedTabIndex == 2) SelectedTabIndex = 0;
             UpdateSelection();
+            _ = FillSizesAsync();
         }
         catch (Exception ex)
         {
@@ -125,9 +244,60 @@ public partial class PendingMediaViewModel : PageViewModelBase
         }
         finally
         {
-            IsLoading = false;
+            if (!quiet) IsLoading = false;
+        }
+        if (_reload) await LoadAsync(quiet: false);
+    }
+
+    // 逐个在后台限时读取，网络盘没有答复时页面照常可用，其余的照样显示。同一时间只读一个，列表反复刷新也不会越等越多。
+    private async Task FillSizesAsync()
+    {
+        if (_readingSizes) return;
+        _readingSizes = true;
+        try
+        {
+            while (PendingIdentifyItems.FirstOrDefault(row => row.SizeText == null) is { } row)
+                row.SizeText = (await _storage.ListAsync(row.Source.FullPath, () => PendingMediaItemViewModel.ReadSize(row.Source))).Value ?? "";
+        }
+        finally
+        {
+            _readingSizes = false;
         }
     }
+
+    /// <summary>站点恢复后，把没识别成的来源全部重新排队。</summary>
+    [RelayCommand]
+    private Task RetryFailedAsync() => QueueAsync(Outages);
+
+    /// <summary>重新识别一个来源。它在列表里标成“正在重新识别”，不另外弹出结果。</summary>
+    [RelayCommand]
+    private Task RetryAsync(PendingMediaItemViewModel? item) => QueueAsync(item == null ? [] : [item]);
+
+    private async Task QueueAsync(IReadOnlyList<PendingMediaItemViewModel> rows)
+    {
+        if (IsLoading || rows.Count == 0) return;
+        IsLoading = true;
+        try
+        {
+            var batch = await _batches.QueueAsync(rows.Select(row => row.Source));
+            LastBatch = rows.Count > 1 || batch.Failed > 0 ? batch : null;
+            ReportExpanded = batch.Failed > 0;
+            TrackQueued(batch);
+        }
+        finally
+        {
+            IsLoading = false;
+            await RefreshAsync();
+        }
+    }
+
+    // 排队的作品在识别完之前仍在列表里，标出来，免得用户以为没有生效又点一次。
+    private void TrackQueued(PendingBatchResult batch) =>
+        _retrying.UnionWith(batch.Items.Where(item => item.Success).Select(item => item.SourceId));
+
+    [RelayCommand]
+    private Task OpenProxySettingsAsync() =>
+        _navigation.NavigateToAsync<SettingsViewModel>(page => page.SelectedGroup = SettingsGroup.Application);
 
     partial void OnSelectedTabIndexChanged(int value)
     {
@@ -174,7 +344,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
         {
             (true, true) => "清除所选识别结果，保留来源并退回待识别。",
             (true, false) => "逐项确认入库。失败的结果会保留，其他项目继续入库。",
-            (false, true) => "从媒体库移除所选来源，磁盘文件会保留。",
+            (false, true) => "只移除选中的记录，磁盘上的文件不会删除。还在监视文件夹里的，下次扫描会重新出现。",
             _ => "将所选来源加入识别队列，后台将按当前自动入库设置处理。"
         };
         if (!await NineKgConfirmDialog.ShowAsync(owner, $"确认{action}", message,
@@ -193,6 +363,7 @@ public partial class PendingMediaViewModel : PageViewModelBase
             };
             LastBatch = result;
             ReportExpanded = result.Failed > 0;
+            if (!pending && !destructive) TrackQueued(result);
         }
         finally
         {
@@ -201,23 +372,34 @@ public partial class PendingMediaViewModel : PageViewModelBase
         }
     }
 
-    // ========== 待识别 Tab 行操作 ==========
+    // ========== 行操作 ==========
+
+    private async Task HandleAsync(Func<Task<IdentificationFlowResult>> run)
+    {
+        // 入库后这一行会离开列表；失败多半是来源在别处被处理过，也要换成最新内容。取消时什么都没变。
+        if (await run() is not (IdentificationFlowResult.Canceled or IdentificationFlowResult.UserDeclined))
+            await RefreshAsync();
+    }
+
+    /// <summary>按名称、编号或作品页重新找一部作品，核对后入库。</summary>
+    [RelayCommand]
+    private Task RematchAsync(PendingMediaItemViewModel? item) =>
+        item == null ? Task.CompletedTask : HandleAsync(() => _identificationFlow.RematchAsync(Owner, item.Source));
+
+    /// <summary>自己选择站点、编号和策略。已有识别结果时跳过缓存。</summary>
+    [RelayCommand]
+    private Task IdentifyAsync(PendingMediaItemViewModel? item) =>
+        item == null ? Task.CompletedTask : HandleAsync(() => _identificationFlow.RunInteractiveAsync(item.FullPath,
+            item.Draft == null ? IdentificationFlowKind.FirstTime : IdentificationFlowKind.Reidentify, item.Source));
 
     [RelayCommand]
-    private async Task IdentifyAsync(PendingMediaItemViewModel? item)
-    {
-        if (item is null) return;
+    private Task ReviewAsync(PendingMediaItemViewModel? item) =>
+        item?.Draft is { } draft ? HandleAsync(() => _identificationFlow.ReviewAsync(Owner, draft)) : Task.CompletedTask;
 
-        // 走 IdentificationFlowService：选项 → 进度+诊断 → 预览/入库。
-        // 入库成功（Imported）该行就会从"待识别"列表消失——刷新两个 Tab。
-        // 其他结果（取消 / 未匹配 / 用户拒绝）不影响状态，不需要刷新（页面已经在最新态）。
-        var result = await _identificationFlow.RunInteractiveAsync(item.FullPath, IdentificationFlowKind.FirstTime, item.Source);
-
-        if (result == IdentificationFlowResult.Imported)
-        {
-            await RefreshAsync();
-        }
-    }
+    /// <summary>不打开预览，直接入库。</summary>
+    [RelayCommand]
+    private Task ImportAsync(PendingMediaItemViewModel? item) =>
+        item?.Draft is { } draft ? HandleAsync(() => _identificationFlow.ImportAsync(Owner, draft)) : Task.CompletedTask;
 
     [RelayCommand]
     private async Task ManualAddAsync(PendingMediaItemViewModel? item)
@@ -236,15 +418,15 @@ public partial class PendingMediaViewModel : PageViewModelBase
     }
 
     [RelayCommand]
-    private async Task DiscardIdentifyAsync(PendingMediaItemViewModel? item)
+    private async Task RemoveAsync(PendingMediaItemViewModel? item)
     {
         if (item is null) return;
-        var confirmed = await NineKgConfirmDialog.ShowAsync(null,
-            title: "丢弃媒体源",
-            message: "丢弃后该媒体源将不再出现在待识别列表中。已识别且入库的媒体不受影响。",
+        var confirmed = await NineKgConfirmDialog.ShowAsync(Owner,
+            title: "从列表移除",
+            message: "只移除这条记录，磁盘上的文件不会删除。它还在监视文件夹里时，下次扫描会重新出现。",
             intent: DialogIntent.Destructive,
             targetName: item.DisplayName,
-            confirmText: "确认丢弃");
+            confirmText: "移除");
         if (!confirmed) return;
 
         try
@@ -255,56 +437,20 @@ public partial class PendingMediaViewModel : PageViewModelBase
         catch (Exception ex)
         {
             if (ex is MediaConflictException)
-                await NineKgConfirmDialog.ShowAsync(null, "未能移除", ex.Message, confirmText: "知道了", cancelText: "");
-            Log.Error(ex, "丢弃媒体源失败：{Path}", item.FullPath);
+                await NineKgConfirmDialog.ShowAsync(Owner, "未能移除", ex.Message, confirmText: "知道了", cancelText: "");
+            Log.Error(ex, "移除媒体源失败：{Path}", item.FullPath);
         }
     }
 
-    // ========== 待入库 Tab 行操作 ==========
-
     [RelayCommand]
-    private async Task ApproveDatabaseAsync(PendingMediaItemViewModel? item)
+    private async Task DiscardAsync(PendingMediaItemViewModel? item)
     {
         if (item?.Draft is not { } draft) return;
-        try
-        {
-            await _writer.CommitAsync(draft);
-            Log.Information("已入库：{Title}", draft.Preview.Title);
-            await RefreshAsync();
-        }
-        catch (Exception ex)
-        {
-            if (ex is MediaConflictException)
-                await NineKgConfirmDialog.ShowAsync(null, "未能入库", ex.Message, confirmText: "知道了", cancelText: "");
-            Log.Error(ex, "入库失败：{Path}", item.FullPath);
-        }
-    }
-
-    [RelayCommand]
-    private async Task ReidentifyAsync(PendingMediaItemViewModel? item)
-    {
-        if (item is null) return;
-
-        // 走 IdentificationFlowService：选项 → 进度+诊断 → 预览/入库。Reidentify 语义会自动
-        // 把 SkipCache=true 预填进选项。入库成功 → 旧 Pending 行被 CommitAsync 清理 + source
-        // 标 InDatabase=true，该行从"待入库"列表消失。用户取消预览（UserDeclined）则旧 Pending 行还在。
-        var result = await _identificationFlow.RunInteractiveAsync(item.FullPath, IdentificationFlowKind.Reidentify, item.Source);
-
-        if (result == IdentificationFlowResult.Imported)
-        {
-            await RefreshAsync();
-        }
-    }
-
-    [RelayCommand]
-    private async Task DiscardDatabaseAsync(PendingMediaItemViewModel? item)
-    {
-        if (item?.Draft is not { } draft) return;
-        var confirmed = await NineKgConfirmDialog.ShowAsync(null,
+        var confirmed = await NineKgConfirmDialog.ShowAsync(Owner,
             title: "丢弃识别结果",
             message: "丢弃后此识别结果将被清除，来源回到待识别列表。",
             intent: DialogIntent.Destructive,
-            targetName: item.IdentifiedTitle ?? item.DisplayName,
+            targetName: draft.Preview.Title,
             confirmText: "确认丢弃");
         if (!confirmed) return;
 
@@ -316,21 +462,8 @@ public partial class PendingMediaViewModel : PageViewModelBase
         catch (Exception ex)
         {
             if (ex is MediaConflictException)
-                await NineKgConfirmDialog.ShowAsync(null, "未能丢弃", ex.Message, confirmText: "知道了", cancelText: "");
+                await NineKgConfirmDialog.ShowAsync(Owner, "未能丢弃", ex.Message, confirmText: "知道了", cancelText: "");
             Log.Error(ex, "丢弃待入库记录失败：{Path}", item.FullPath);
-        }
-    }
-
-    [RelayCommand]
-    private async Task PreviewDatabaseAsync(PendingMediaItemViewModel? item)
-    {
-        if (item is null || item.IdentifiedMedia is null) return;
-
-        // 弹预览 dialog；用户在预览里点"确认入库"则 ApproveDatabaseAsync 直接走一遍，省掉返回列表再点入库的二次操作
-        var approve = await PendingMediaPreviewDialog.ShowAsync(item.IdentifiedMedia, item.Source);
-        if (approve)
-        {
-            await ApproveDatabaseAsync(item);
         }
     }
 }

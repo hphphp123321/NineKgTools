@@ -11,6 +11,7 @@ using NineKgTools.Core.Models.Media.Picture;
 using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Models.Tags;
+using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Models.Tasks.Diagnostics;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Cache;
@@ -18,7 +19,9 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Http;
 using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.Diagnostics;
+using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 using NineKgTools.Core.Services.Websites;
 using NineKgTools.Core.Services.Websites.Bangumi;
 
@@ -174,11 +177,156 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         Assert.Null(Cache.Find(BangumiService.Site, "45"));
     }
 
+    private const string Train = """
+        {"id":60,"type":2,"name":"雲の列車","name_cn":"云端列车","infobox":[{"key":"别名","value":"Kumo no Ressha"}]}
+        """;
+
+    [Theory]
+    [InlineData(false, "雲の列車", new[] { "云端列车", "Kumo no Ressha" })]
+    [InlineData(true, "云端列车", new[] { "雲の列車", "Kumo no Ressha" })]
+    public async Task ChineseFileName_MatchesByTheChineseNameAndKeepsBothNames(bool preferChinese, string title, string[] aliases)
+    {
+        Config.Website.Bangumi.PreferChineseTitle = preferChinese;
+        _json["/v0/subjects/60"] = Train;
+        _search = """{"results":1,"list":[{"id":60,"type":2,"name":"雲の列車","name_cn":"云端列车"}]}""";
+        var match = Assert.IsType<IdentificationOutcome.Matched>(await Identify("云端列车 - 01.mp4"));
+        Assert.Equal(title, match.Draft.Preview.Title);
+        Assert.Equal(aliases, match.Draft.Preview.AliasTitles);
+        Assert.Equal(WorkMatchKind.SameTitle, match.Draft.Match!.Kind);
+        Assert.Equal("雲の列車（云端列车）", Assert.Single(match.Draft.Match.Candidates).DisplayTitle);
+
+        // 换了设置之后，不能再用按另一种名字缓存的资料。
+        Config.Website.Bangumi.PreferChineseTitle = !preferChinese;
+        Assert.Null(Cache.Find(BangumiService.Site, "60"));
+        Assert.NotEqual(title, (await Match("云端列车 - 01.mp4", "60")).Metadata.Title);
+    }
+
+    private async Task<(TaskResult Result, string[] Links, WorkMatch? Pending)> ImportAsync(string file, IdentificationOptions? options = null)
+    {
+        var priority = Config.Website.Priority;
+        priority.Video = priority.Picture = priority.Unknown = ["Bangumi"];
+        var result = await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskImmediatelyAsync(
+            new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), Source(file).FullPath,
+                options ?? new IdentificationOptions { AutoAddToDatabase = true })
+            { IsDiscovery = true });
+        Assert.True(result.Success, result.ErrorMessage);
+        var pending = await Use<PendingIdentificationService>().RunAsync(s => s.GetDraftsAsync());
+        var links = await Use<MediaDbContext>().RunAsync(async db => (await db.Medias.ToListAsync()).Select(m => m.Links[0].ToString()).ToArray());
+        return (result, links, pending.SingleOrDefault()?.Match);
+    }
+
+    /// <summary>站点上有两部作品的名称都对得上，旧版或第一季排在前面。</summary>
+    [Theory]
+    [InlineData("[某某字幕组] 銀の列車' - 01.mkv", "銀の列車", "銀の列車'", true)] // 续作只多一个撇号
+    [InlineData("[某某字幕组] 銀の列車。 - 01.mkv", "銀の列車", "銀の列車。", true)]
+    [InlineData("[某某字幕组] 云端列车 V2 - 01.mkv", "云端列车", "云端列车 V2", true)]
+    [InlineData("[某某字幕组] 云端列车 - 01.mkv", "云端列车", "云端列车", false)] // 旧版和新版完全同名
+    [InlineData("[某某字幕组] 銀の列車 - 01.mkv", "銀の列車'", "銀の列車。", false)] // 两部都只差标点
+    public async Task TwoWorksThatBothMatch_AreOnlyImportedWhenOneIsSpelledTheSame(string file, string first, string second, bool certain)
+    {
+        foreach (var (id, name) in new[] { (101, first), (202, second) })
+            _json[$"/v0/subjects/{id}"] = JsonSerializer.Serialize(new { id, type = 2, name });
+        _search = JsonSerializer.Serialize(new { results = 2, list = new[] { new { id = 101, type = 2, name = first }, new { id = 202, type = 2, name = second } } });
+        var (result, links, pending) = await ImportAsync(file);
+        if (certain)
+        {
+            Assert.Equal(["https://bgm.tv/subject/202"], links);
+            return;
+        }
+        Assert.Empty(links);
+        Assert.Contains("名称一致，但站点上不止一部叫这个名字", result.Message);
+        Assert.Equal((true, false), (pending!.HasNamesake, pending.IsCertain));
+        Assert.Equal(["101", "202"], pending.Candidates.Select(c => c.Id));
+        Assert.Contains("不止一部", pending.Describe());
+    }
+
+    [Theory]
+    [InlineData("Orbit.jpg", 44, 45, "44")] // 同名的漫画和小说，搜索列表里都标成书籍，详情能分清
+    [InlineData("Orbit.jpg", 45, 44, "44")]
+    [InlineData("Orbit.zip", 42, 44, null)] // 看不出类型的压缩包，动画和漫画都有可能
+    public async Task SameNameInAnotherMedium_OnlyMattersWhenTheFileCouldBeEither(string file, int first, int second, string? chosen)
+    {
+        _search = JsonSerializer.Serialize(new { results = 2, list = new[] { first, second }.Select(id => new { id, type = id == 42 ? 2 : 1, name = "Orbit" }) });
+        var (_, links, pending) = await ImportAsync(file);
+        if (chosen != null) Assert.Equal([$"https://bgm.tv/subject/{chosen}"], links);
+        else Assert.True(pending!.HasNamesake);
+        Assert.Equal(chosen == null, links.Length == 0);
+    }
+
+    /// <summary>开着自动入库走完整的识别流程，站点只收录了《云端列车》。</summary>
+    [Theory]
+    [InlineData("【前传】云端列车 - 01.mp4", "名称不完全一致")]
+    [InlineData("[前传][云端列车][01][1080p].mkv", "名称不完全一致")]
+    [InlineData("【某某字幕组 第二季】云端列车 - 01.mp4", "名称不完全一致")]
+    [InlineData("云端列车.S00E01.1080p.mkv", "名称不完全一致")]
+    [InlineData("【海边】云端列车 - 01.mp4", "“海边”")]
+    [InlineData("[海边][云端列车][01][1080p].mkv", "“海边”")]
+    [InlineData("【某某字幕组 海边】云端列车 - 01.mp4", "“某某字幕组 海边”")]
+    [InlineData("[某某字幕组][云端列车][01][1080p].mkv", null)]
+    [InlineData("【某某字幕组】云端列车 - 01.mp4", null)]
+    [InlineData("[Night-Raws] 云端列车 - 01 (BD 1080p x264).mkv", null)]
+    [InlineData("[前传][云端列车][01][1080p].mkv", null, "60")]
+    public async Task VideoFromAReleaseGroup_IsOnlyImportedWhenEveryPrefixIsKnown(string file, string? reason, string? id = null)
+    {
+        _json["/v0/subjects/60"] = Train;
+        _search = """{"results":1,"list":[{"id":60,"type":2,"name":"雲の列車","name_cn":"云端列车"}]}""";
+        var (result, links, pending) = await ImportAsync(file, new IdentificationOptions
+        {
+            AutoAddToDatabase = true,
+            PreferredWebsite = id == null ? null : "Bangumi",
+            WebsiteSpecificId = id
+        });
+        if (reason == null)
+        {
+            Assert.Null(pending);
+            Assert.Equal(["https://bgm.tv/subject/60"], links);
+            return;
+        }
+        Assert.Empty(links);
+        Assert.Contains(reason, result.Message);
+        Assert.Equal((false, "60"), (pending!.IsCertain, pending.Id));
+        Assert.Contains(reason, pending.Describe());
+    }
+
+    /// <summary>搜索列表可能还没有更新，读到作品页才知道真正的名字。</summary>
+    [Theory]
+    [InlineData("雲の列車 第二季", "云端列车 第二季", "", false)]
+    [InlineData("雲の列車", "云端列车", "", true)]
+    [InlineData("雲の列車", "", "云端列车", true)] // 只有别名对得上
+    [InlineData("云端列车", "天空列车", "", true)] // 只有另一种语言的名字对得上
+    [InlineData("雲の列車 第二季", "云端列车 第二季", "", true, "60")] // 用户指定了编号，不看名称
+    public async Task NameOnTheWorkPage_DecidesWhetherTheListedNameWasRight(string original, string chinese, string alias, bool certain, string? id = null)
+    {
+        _json["/v0/subjects/60"] = JsonSerializer.Serialize(new { id = 60, type = 2, name = original, name_cn = chinese, infobox = new[] { new { key = "别名", value = alias } } });
+        _search = """{"results":1,"list":[{"id":60,"type":2,"name":"雲の列車","name_cn":"云端列车"}]}""";
+        var (result, links, pending) = await ImportAsync("云端列车 - 01.mp4", new IdentificationOptions
+        {
+            AutoAddToDatabase = true,
+            PreferredWebsite = id == null ? null : "Bangumi",
+            WebsiteSpecificId = id
+        });
+        Assert.Equal(certain ? ["https://bgm.tv/subject/60"] : [], links);
+        if (certain) return;
+        Assert.Contains("搜索结果里的名称一致，作品页上写的却是“雲の列車 第二季”", result.Message);
+        Assert.Equal((false, true, "60"), (pending!.IsCertain, pending.IsListedDifferently, pending.Id));
+        Assert.Contains("作品页上写的却是“雲の列車 第二季”", pending.Describe());
+    }
+
+    [Fact]
+    public async Task PreferringChinese_FallsBackToTheOriginalNameWhenThereIsNone()
+    {
+        Config.Website.Bangumi.PreferChineseTitle = true;
+        _json["/v0/subjects/42"] = Animation.Replace("轨道", " ");
+        var match = await Match("Orbit.mp4", "42");
+        Assert.Equal("Orbit", match.Metadata.Title);
+        Assert.Equal(["Sky", "Space"], match.Metadata.AliasTitles.ToArray());
+    }
+
     [Fact]
     public async Task IncorrectSubjectId_CannotProducePreviewOrCacheEntry()
     {
         _json["/v0/subjects/42"] = Manga;
-        Assert.IsType<IdentificationOutcome.Unavailable>(
+        Assert.IsType<IdentificationOutcome.SitesFailed>(
             await Identify("Orbit.mp4", "42", IdentificationStrategy.Manual));
         Assert.Single(_responses.Requests);
         Assert.Null(Cache.Find(BangumiService.Site, "42"));
@@ -340,12 +488,25 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         _json[path] = response;
         var diagnostics = new IdentificationDiagnostics();
         using var scope = IdentificationDiagnosticsContext.BeginScope(diagnostics);
-        var result = Assert.IsType<IdentificationOutcome.Unavailable>(
+        var result = Assert.IsType<IdentificationOutcome.SitesFailed>(
             await Identify("Orbit.mp4", "42", IdentificationStrategy.Manual));
-        Assert.True(result.CanRetry);
+        Assert.Equal(new SiteFailure("Bangumi", SiteProblem.Unreadable), Assert.Single(result.Failures));
         Assert.Equal(WebsiteAttemptStatus.Exception, Assert.Single(diagnostics.WebsiteAttempts).Status);
         Assert.Null(diagnostics.FinalChoice);
         Assert.Null(Cache.Find(BangumiService.Site, "42"));
+    }
+
+    [Fact]
+    public async Task UserSearch_TellsAdaptationsApartAndPutsTheGuessedTypeFirst()
+    {
+        _search = """
+            {"results":5,"list":[{"id":44,"type":1,"name":"Orbit"},{"id":46,"type":3,"name":"Orbit"},{"id":43,"type":4,"name":"Orbit"},
+                                 {"id":42,"type":2,"name":"Orbit","name_cn":"轨道"},{"id":47,"type":6,"name":"Orbit"}]}
+            """;
+        var works = (await Use<WebsiteService>().RunAsync(s => s.SearchAsync("Orbit", TopCategory.Video))).Works;
+        // 音乐和三次元条目不能入库，不列出来。
+        Assert.Equal([("42", "动画"), ("44", "书籍"), ("43", "游戏")], works.Select(w => (w.Id, w.Kind)));
+        Assert.Equal(("Orbit（轨道）", "Bangumi · 动画"), (works[0].DisplayTitle, works[0].Describe()));
     }
 
     [Fact]
@@ -354,7 +515,7 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         _search = """{"results":0}""";
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.epub"));
         _search = """{"results":1}""";
-        Assert.IsType<IdentificationOutcome.Unavailable>(await Identify("Orbit.epub"));
+        Assert.IsType<IdentificationOutcome.SitesFailed>(await Identify("Orbit.epub"));
         _search = Books;
         Config.Identification.MinSimilarity = 2;
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.epub"));
@@ -386,9 +547,9 @@ public sealed class BangumiWebsiteTests : LibraryFixture
         var services = scope.ServiceProvider;
         IWebsite site = Assert.Single(services.GetServices<IWebsite>().OfType<BangumiService>());
         var direct = await site.GetWorkAsync(new("", TopCategory.Unknown, "42"));
-        Assert.IsType<WorkDetails.Video>(direct?.Details);
+        Assert.IsType<WorkDetails.Video>(direct?.Work.Details);
         var book = await site.GetWorkAsync(new("Orbit.epub", TopCategory.Text));
-        Assert.Equal("45", book?.ExternalId);
+        Assert.Equal("45", book?.Work.ExternalId);
         var api = new BangumiApi(services.GetRequiredService<HttpService>(), "");
         await api.SearchAsync("a/b?#", CancellationToken.None);
         Assert.Equal("/search/subject/a%2Fb%3F%23", _responses.Requests.Last().AbsolutePath);

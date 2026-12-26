@@ -67,16 +67,16 @@ internal static class WorkPreview
         media.RelatedMedias = work.RelatedTitles.Select(t => new MediaBase { Title = t }).ToList();
         media.Infos = new(work.Infos);
         media.Source = source.Copy();
-        if (!string.IsNullOrEmpty(source.FullPath))
+        // 查询站点之前已经读好，存储在等站点答复时断开也不影响
+        if (source.Content is { } content)
         {
-            media.Size = source.GetSize();
+            media.Size = content.Size;
             if (work.Details.EstimateCountFromSource)
             {
-                if (media is VideoMedia { Episodes: 0 } video)
-                    video.Episodes = source.GetFileCount(TopCategoryExtensions.GetExtensions(TopCategory.Video));
-                if (media is PictureMedia { PageNum: 0 } picture)
-                    picture.PageNum = source.GetFileCount(TopCategoryExtensions.GetExtensions(TopCategory.Picture));
+                if (media is VideoMedia { Episodes: 0 } video) video.Episodes = Count(TopCategory.Video);
+                if (media is PictureMedia { PageNum: 0 } picture) picture.PageNum = Count(TopCategory.Picture);
             }
+            int Count(TopCategory kind) => source.IsFolder ? content.Files.GetValueOrDefault(kind) : 1;
         }
         media.StoreDate = DateTime.Now;
         return media;
