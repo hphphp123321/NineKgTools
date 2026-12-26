@@ -325,6 +325,100 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
     }
 
     /// <summary>
+    /// 知道入库时有多大，升级之后又重新选过入口。挂载点里同名的那一部一样大、差不多大，入口却是另一个文件，就不是它：给它改名，原来的记录、入口、收藏，和里面等着确认的候选都不能跟着走，新的名字当作新放进来的。
+    /// 接回来之后在原来的存储上真的改名，照样都跟过去。
+    /// </summary>
+    /// <param name="size">挂载点里的那一首有多大，存储上的是 1000。</param>
+    /// <param name="to">改成什么名字。只改大小写的那几条，改的时候没有在监视，重新开始时才核对：不区分大小写的系统上，按原来的写法也找得到。</param>
+    [Theory]
+    [InlineData(1000, "B")]
+    [InlineData(1040, "B")]
+    [InlineData(1000, "ALBUM")]
+    [InlineData(1040, "ALBUM")]
+    public async Task OldRecordWithAnotherEntryOfAboutTheSameSize_DoesNotFollow(int size, string to)
+    {
+        var isWatched = to == "B";
+        Write(At("Album", "01.mp3"), new string('a', 1000));
+        Write(At("Album", "02.mp3"), "单独登记的一首，等着确认");
+        await ImportAsync(At("Album"), "作品 A");
+        await StageAsync(At("Album", "02.mp3"), "候选");
+        await MakeOldRecordsAsync(_ => true);
+        await ChooseAsync(1, At("Album", "01.mp3"));
+        var before = await ReadSourcesAsync(2);
+        Assert.Contains("作品 A 收藏 作品 A", before[0].Rest);
+        MoveFolder(Folder, Detached);
+        Write(At("Album", "01.mp3"), new string('b', size));
+        Write(At("Album", "02.mp3"), "挂载点里的");
+        if (!isWatched) MoveFolder(At("Album"), At(to));
+        await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        if (isWatched)
+        {
+            MoveFolder(At("Album"), At(to));
+            await UntilAsync(() => QueuedNames().Contains(to)); // 当作新放进来的
+        }
+        Assert.Equal(before, await ReadSourcesAsync(2));
+        await ScanOnceAsync();
+        Assert.Equal(before, await ReadSourcesAsync(2));
+
+        Attach();
+        await WatchedAgainAsync();
+        await Task.Delay(1000);
+        Assert.Equal(before, await ReadSourcesAsync(2));
+        Assert.Equal((At("Album", "01.mp3"), null), await CheckEntryAsync(1));
+        MoveFolder(At("Album"), At("C"));
+        await UntilRowsAsync("C = 作品 A", "C/02.mp3 = 候选");
+        var after = await ReadSourcesAsync(1);
+        Assert.Equal((1, "C", "C/01.mp3"), (after[0].Id, after[0].Path, after[0].Entry));
+        Assert.Contains("作品 A 收藏 作品 A", after[0].Rest);
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 没有记过是哪些文件的旧记录，选过入口的只看入口还是不是那一个。标识证明不了的，大小、时间和内容都没有变才算，整个库搬到新硬盘上就是这样。入口说不清的时候，一共有多大也不能替它作证。
+    /// </summary>
+    /// <param name="now">那个位置上的入口现在怎样。</param>
+    /// <param name="chosen">选的是哪一个，没有选过的为空。</param>
+    [Theory]
+    [InlineData("the same", true)]
+    [InlineData("the same, rewritten", true)]
+    [InlineData("a copy on a new disk", true)]
+    [InlineData("another one of the same size", false)]
+    [InlineData("another one of the same size and time", false)]
+    [InlineData("another one, 4% larger", false)]
+    [InlineData("missing", false)]
+    [InlineData("the same, without identities", true)]
+    [InlineData("the same, rewritten, without identities", false)]
+    [InlineData("unreadable", null)]
+    [InlineData("another one, 4% larger", true, "outside")] // 放在外面的说明不了这里，和没有选过一样，只看一共有多大
+    [InlineData("another one, 4% larger", true, "none")]
+    [InlineData("another one, twice as large", false, "none")]
+    public void OldRecord_IsProvenByTheEntryIfThereIsOne(string now, bool? expected, string chosen = "inside")
+    {
+        var (place, song) = (At("作品"), At("作品", "01.mp3"));
+        var time = DateTime.UtcNow.AddDays(-3);
+        File.SetLastWriteTimeUtc(Write(song, new string('a', 1000)), time);
+        var entry = chosen == "outside" ? Write(At("启动.exe"), "放在外面的") : song;
+        var (hasIdentity, isUnreadable) = (!now.Contains("without identities"), false);
+        FoundFile Inspect(string path) => isUnreadable ? new(PathState.Unknown, false, null)
+            : _storage.Inspect(path) is var found && hasIdentity ? found : found with { Identity = null };
+        var mark = FileMark.Read(entry, Inspect)!.TakePrint(entry).ToString();
+        var source = new SourceService.SeenSource(1, place, chosen == "none" ? null : entry, chosen == "none" ? null : mark, IsFolder: true, FileKey: null, IsImported: true, Size: 1000, Links: null, Draft: null);
+        if (now.StartsWith("the same, rewritten")) File.AppendAllText(song, "新的标签");
+        else if (now == "missing") File.Move(song, At("作品", "改了名的.mp3"));
+        else if (now.StartsWith("a"))
+        {
+            File.Move(song, At("原来的.mp3")); // 留着，新的用不上它的编号
+            Write(song, new string(now.StartsWith("a copy") ? 'a' : 'b', now.EndsWith("4% larger") ? 1040 : now.EndsWith("twice as large") ? 2000 : 1000));
+            if (now.StartsWith("a copy") || now.EndsWith("time")) File.SetLastWriteTimeUtc(song, time);
+        }
+        isUnreadable = now == "unreadable";
+        if (expected == null) Assert.Throws<IOException>(() => source.IsAt(place, Inspect));
+        else Assert.Equal(expected, source.IsAt(place, Inspect));
+    }
+
+    /// <summary>
     /// 只扫描一次，没有在监视。正在问站点的时候存储断开了，露出来的挂载点里放着一个说明文件，看上去像是只少了正在识别的那一个。不会有谁再来识别它，结果不能丢掉、还说成功了：
     /// 匹配上的等用户确认，站点没有答复的留在待识别。接回来之后再扫描一遍，还是只有这一条，也还认得出是原来的文件。
     /// </summary>

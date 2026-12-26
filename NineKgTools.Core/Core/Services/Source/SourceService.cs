@@ -225,15 +225,19 @@ public class SourceService
     internal sealed record SeenSource(int Id, string FullPath, string? EntryFilePath, string? EntryFileKey, bool IsFolder, string? FileKey, bool IsImported, long Size, List<Uri>? Links, string? Draft)
     {
         /// <summary>
-        /// 升级之前登记的没有记过是哪个文件，一个位置上的是不是它，只看它自己的凭据：升级之后选过入口的，入口还是那一个（放在外面的不算，它不跟着走，说明不了这里）；知道入库、识别时有多大的，还是那么大。
+        /// 升级之前登记的没有记过是哪个文件，一个位置上的是不是它，只看它自己的凭据。升级之后选过入口的，只看入口还是不是那一个：换成了别的、不在了的，一共有多大碰巧差不多也不算。
+        /// 没有选过的，和放在作品外面的（它不跟着走，说明不了这里），看是不是还和入库、识别时一样大。
         /// 别的作品有多少还在、之后又登记过几部，都说明不了它，挂载点里也可能是那样。没有匹配上的例外：记录上只有一个名字，跟错了也没有可丢的，照旧跟过去，按新的名字再识别一次。
         /// </summary>
         /// <exception cref="IOException">没能读全里面的内容。</exception>
         public bool IsAt(string place, Func<string, FoundFile> inspect)
         {
             if (!IsImported && Draft == null) return true;
-            if (FileMark.Parse(EntryFileKey) is { } chosen && EntryFilePath != null && SourcePresence.IsInside(FullPath, EntryFilePath) &&
-                FileIdentity.IsSurelySame(chosen.Identity, inspect(SourcePresence.Rebase(EntryFilePath, FullPath, place)!).Identity)) return true;
+            if (FileMark.Parse(EntryFileKey) is { } chosen && EntryFilePath != null && SourcePresence.IsInside(FullPath, EntryFilePath))
+            {
+                var entry = SourcePresence.Rebase(EntryFilePath, FullPath, place)!;
+                return FileMark.Read(entry, inspect, chosen) is { } now ? now.IsSame(chosen) : inspect(entry).State == PathState.Unknown ? throw new IOException($"读不到入口: {entry}") : false;
+            }
             return ReadSize() is > 0 and var size && UnnoticedRenames.HasSize(place, IsFolder, size);
         }
 
