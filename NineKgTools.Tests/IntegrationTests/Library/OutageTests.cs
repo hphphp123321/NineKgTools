@@ -263,6 +263,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         var failed = await AddFailedAsync();
         Assert.True(await Monitor.StartAsync(Nas, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Nas, again: false, default); // 开始监视时的核对已经做完
+        if (OperatingSystem.IsMacOS()) await Task.Delay(2000); // 刚建好的，开始监听之后也会补发通知，等它过去，不然停下来的可能是它
         var pause = _storage.PauseAt(album);
         Monitor.RetryWhenSeen(Nas, [failed.Id]);
         await pause.Reached;
