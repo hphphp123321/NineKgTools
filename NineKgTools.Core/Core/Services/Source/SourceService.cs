@@ -623,6 +623,9 @@ public class SourceService
         db.MediaSources.Where(s => !s.Identified && !s.InDatabase && s.MediaBase == null &&
             !db.PendingIdentifications.Any(p => p.MediaSourceId == s.Id));
 
+    /// <summary>登记在这个位置上，还没有匹配上。</summary>
+    internal Task<bool> IsUnidentifiedAsync(string path, CancellationToken ct) => Unidentified(_dbContext).AnyAsync(s => s.FullPath == path, ct);
+
     internal Task<bool> IsUnidentifiedAsync(MediaSource source, CancellationToken ct) =>
         Unidentified(_dbContext).AnyAsync(s => s.Id == source.Id && s.FullPath == source.FullPath, ct);
 

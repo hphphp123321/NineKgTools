@@ -456,21 +456,38 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
     /// <summary>
     /// 开始监听的那一下，刚列完里面有什么，或者正要列的时候，一个架子就改了名，另一个删掉了。收到通知时还不知道是哪个文件夹，知道之后要补上。列出来的已经是新名字的，也还是那个架子。
     /// </summary>
+    /// <param name="isLoose">照 macOS 的样子通知，收到的平时要排着队看一眼磁盘再处理，这时不能排在后面：看得慢的话，轮到时已经开始监听了。</param>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ShelfThatChangesWhileSubscribing_IsKeptTrackOf(bool isListedAfterwards)
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ShelfThatChangesWhileSubscribing_IsKeptTrackOf(bool isListedAfterwards, bool isLoose = false)
     {
+        if (isLoose) _storage.HasLooseNotices = true;
         foreach (var shelf in new[] { "按年份整理", "合集" }) Write(At(shelf, "2024", "某张专辑", "01.mp3"), "架子上的");
-        var isChanged = false;
+        var (isChanged, looked) = (false, 0);
+        void Wait(int times)
+        {
+            for (var i = 0; i < times; i++) // 边等边记进展，不算存储没有答复
+            {
+                Thread.Sleep(IsMac ? 500 : 100);
+                StorageProbe.Report();
+            }
+        }
         void Change()
         {
             if (isChanged) return;
             isChanged = true;
             MoveFolder(At("按年份整理"), At("按年份"));
             DeleteFolder(At("合集"));
-            Thread.Sleep(IsMac ? 2500 : 500); // 等系统的通知，不能超过等存储答复的时限
+            Wait(5); // 等系统的通知
         }
+        _storage.Failing = path =>
+        {
+            if (isLoose && isChanged && path == Folder && Interlocked.Exchange(ref looked, 1) == 0) Wait(8);
+            return null;
+        };
         _storage.AlterEntries = (folder, entries) =>
         {
             if (isListedAfterwards && folder == Folder) Change();

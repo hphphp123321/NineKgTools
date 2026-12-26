@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Threading.Channels;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Tasks;
 using Serilog;
@@ -173,14 +174,11 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             var watch = new Watch(FolderPath, root, fault, storage) { IsShared = storage.IsShared(FolderPath) };
             var watcher = storage.Watch(FolderPath);
             // gone 是没有了的名字，arrived 是出现的名字，两个都有就是改名
-            void Dispatch(string? gone, string? arrived)
+            void Dispatch(string? gone, string? arrived, List<Task>? finishing = null)
             {
                 Log.Debug("系统通知：没有了 {Gone}，出现了 {Arrived}", gone, arrived);
                 watch.Note(gone, arrived);
                 if (watch.IsOver) return;
-                // FSEvents 按路径投递。根目录被快速替换时，旧订阅可能先收到新卷的文件事件，
-                // 早于后台轮询。此时只能重新订阅并补扫，不能把原有来源当成新增或改名。
-                if (storage.HasLooseNotices && !watch.Check()) return;
                 Notice notice;
                 lock (_gate)
                 {
@@ -191,27 +189,38 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                     }
                     notice = Tell(gone, arrived, place.Note(gone, arrived), watch, place);
                 }
-                Handle(notice);
+                Handle(notice, finishing);
             }
-            void Handle(Notice notice)
+            void Handle(Notice notice, List<Task>? finishing)
+            {
+                _hasContent = true;
+                if (!TryTrack(() => HandleAsync(notice)) && notice.Renaming != null) finishing?.Add(HandleAsync(notice)); // 正在停止，由 SortAsync 等它做完
+                if (storage.HasLooseNotices) CheckWhenQuiet(notice.Gone, notice.Arrived, check);
+            }
+            async Task HandleAsync(Notice notice)
             {
                 var (gone, arrived, place, earlier, renaming) = notice;
-                _hasContent = true;
-                _ = TrackAsync(async () =>
-                {
-                    if (earlier.Length > 0) await Task.WhenAll(earlier).WaitAsync(renaming != null ? CancellationToken.None : Token); // 停止时，收到了通知的改名都要做完
-                    await (renaming != null ? renamed(renaming) : arrived != null ? created(arrived, place) : deleted(gone!));
-                });
-                if (storage.HasLooseNotices) CheckWhenQuiet(gone, arrived, check);
+                if (earlier.Length > 0) await Task.WhenAll(earlier).WaitAsync(renaming != null ? CancellationToken.None : Token); // 停止时，收到了通知的改名都要做完
+                await (renaming != null ? renamed(renaming) : arrived != null ? created(arrived, place) : deleted(gone!));
             }
-            watcher.Created += (_, e) =>
+            // 通知不太准的系统上，收到的要看一眼磁盘才知道说的是什么，先按先后排着，见 SortAsync
+            var received = storage.HasLooseNotices ? Channel.CreateUnbounded<(string? Gone, string? Arrived)>() : null;
+            void Receive(string? gone, string? arrived)
             {
-                // macOS 上只改了大小写时，两种写法都找得到，说成了两个新增。实际是哪一种，就是改成了哪一种
-                var twin = storage.HasLooseNotices ? watch.FindTwin(e.FullPath) : null;
-                if (twin == null) Dispatch(null, e.FullPath);
-                else if (SourcePresence.IsExact(e.FullPath)) Dispatch(SourcePresence.IsExact(twin) ? null : twin, e.FullPath);
-            };
-            watcher.Deleted += (_, e) => Dispatch(e.FullPath, null);
+                if (received == null)
+                {
+                    Dispatch(gone, arrived);
+                    return;
+                }
+                lock (_gate)
+                {
+                    // 还没有列完第一层，不知道是哪个文件夹的，只是先攒着，见 Watch.Early。只说来了的可能是改了大小写，等知道了再去看
+                    if (watch.Place == null && gone != null) Dispatch(gone, arrived);
+                    else received.Writer.TryWrite((gone, arrived));
+                }
+            }
+            watcher.Created += (_, e) => Receive(null, e.FullPath);
+            watcher.Deleted += (_, e) => Receive(e.FullPath, null);
             // 改名作为一个事件处理，库记录才能跟随到新路径。拆成删除加新增会把原记录留在失效路径上。
             watcher.Renamed += (_, e) =>
             {
@@ -221,9 +230,14 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 var hasNew = !string.IsNullOrEmpty(e.Name);
                 // macOS 上从外面移进来盖住一个同名的，说的是它自己改成了自己。移进来之后又接着写的也可能这样说，所以不是改名，也不能说明原来的没有了，看过才知道。逐字一样才算，只改了大小写的是改名
                 if (e.OldFullPath == e.FullPath) hasOld = false;
-                if (hasOld || hasNew) Dispatch(hasOld ? e.OldFullPath : null, hasNew ? e.FullPath : null);
+                if (hasOld || hasNew) Receive(hasOld ? e.OldFullPath : null, hasNew ? e.FullPath : null);
             };
             watcher.Error += (_, e) => fault.TrySetResult(e.GetException());
+            if (received != null)
+            {
+                _ = fault.Task.ContinueWith(_ => received.Writer.TryComplete(), TaskScheduler.Default);
+                _ = TrackAsync(() => SortAsync(watch, received.Reader, Dispatch));
+            }
             try
             {
                 watcher.EnableRaisingEvents = true;
@@ -233,7 +247,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 var identity = storage.Identify(FolderPath);
                 // 存储可能恰好在这几步之间接上，列出来的和标识不是同一个文件夹的
                 if (!watch.Check()) throw new IOException("监控目录刚刚换成了另一个");
-                return new(watcher, watch, identity, entries, Handle);
+                return new(watcher, watch, identity, entries, notice => Handle(notice, null));
             }
             catch
             {
@@ -244,6 +258,58 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
 
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await Task.WhenAny(started.Task, TrackAsync(() => Task.Run(() => WatchAsync(Subscribe, align, reconcile, isReady, started))));
+    }
+
+    /// <summary>
+    /// 通知不太准的系统上，要看一眼磁盘才知道收到的说的是什么：监听着的还是不是那个文件夹，只有大小写不一样的两个新增是不是改了名。
+    /// 断开的网络盘可能一直没有答复，在系统的回调里看的话，后面的通知就都堵住了。所以先按先后排着，攒着的一起看一次再处理。
+    /// 没有答复的，这一次监听到此为止，和断开了一样：恢复之后重新监听，登记过的、放进来的都整个再对一遍。排着的不再处理，那时可能已经换成了另一个文件夹。
+    /// 停止监视、退出程序时，排着的改名要做完：等下次启动再对的话，升级之前入库的、换过内容的就认不出来了。
+    /// </summary>
+    /// <param name="dispatch">处理一条。正在停止时，还要做完的加到后面的列表里。</param>
+    private async Task SortAsync(Watch watch, ChannelReader<(string? Gone, string? Arrived)> received, Action<string?, string?, List<Task>> dispatch)
+    {
+        var (notices, finishing) = (new List<(string? Gone, string? Arrived)>(), new List<Task>());
+        try
+        {
+            await watch.Begun.WaitAsync(Token);
+            while (await received.WaitToReadAsync(Token))
+            {
+                Take();
+                HashSet<string>? entries = null; // 第一层实际有哪些，要看写法时才列
+                var (answered, isHere) = watch.HasTwins(notices.Select(notice => notice.Arrived).OfType<string>())
+                    ? await storage.ListAsync(FolderPath, Look, Token) : await storage.ReadAsync(FolderPath, watch.Check, Token, patient: true);
+                if (!answered) watch.Fault.TrySetResult(new IOException("监控目录所在的存储没有答复"));
+                // FSEvents 按路径投递。根目录被快速替换时，旧订阅可能先收到新卷的文件事件，早于后台轮询。此时只能重新订阅并补扫，不能把原有来源当成新增或改名
+                if (!answered || !isHere) return;
+                foreach (var (gone, arrived) in notices)
+                {
+                    // macOS 上只改了大小写时，两种写法都找得到，说成了两个新增。实际是哪一种，就是改成了哪一种
+                    var twin = gone == null && entries != null ? watch.FindTwin(arrived!) : null;
+                    if (twin == null) dispatch(gone, arrived, finishing);
+                    else if (entries!.Contains(arrived!)) dispatch(entries.Contains(twin) ? null : twin, arrived, finishing);
+                }
+                notices.Clear();
+
+                bool Look()
+                {
+                    if (!watch.Check()) return false;
+                    entries = storage.List(FolderPath).ToHashSet(StringComparer.Ordinal);
+                    return watch.Check();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (Token.IsCancellationRequested)
+        {
+            Take();
+            var renamed = notices.Where(notice => notice is { Gone: not null, Arrived: not null }).ToArray();
+            if (renamed.Length > 0 && await storage.ReadAsync(FolderPath, watch.Check, CancellationToken.None, patient: true) is (true, true))
+                foreach (var (gone, arrived) in renamed) dispatch(gone, arrived, finishing);
+        }
+        catch (Exception ex) { watch.Fault.TrySetResult(ex); } // 不管是什么原因都重新来过，不能就此不再处理后面的
+        await Task.WhenAll(finishing);
+
+        void Take() { while (received.TryRead(out var notice)) notices.Add(notice); }
     }
 
     /// <param name="Gone">这个名字没有了。</param>

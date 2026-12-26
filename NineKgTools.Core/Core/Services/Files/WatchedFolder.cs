@@ -6,7 +6,7 @@ namespace NineKgTools.Core.Services.Files;
 /// <param name="Since">是什么时候发现的，见 <see cref="FilesService.IdentifyDiscoveredAsync"/>。扫描和核对改名找到的，从开始看磁盘之前算起。</param>
 /// <param name="MayBeOld">可能早就在那里，见 <see cref="WatchedFolder.IsOld"/>。</param>
 /// <param name="IsNoticed">收到了通知的，不是扫描、核对时找到的。</param>
-/// <param name="Takes">补扫找到的，开始看之前的 <see cref="WatchedFolder.Takes"/>。</param>
+/// <param name="Takes">补扫、核对改名找到的，开始看之前的 <see cref="WatchedFolder.Takes"/>。</param>
 internal sealed record Arrival(string Path, long Since, bool MayBeOld, bool IsNoticed = false, long? Takes = null);
 
 /// <summary>

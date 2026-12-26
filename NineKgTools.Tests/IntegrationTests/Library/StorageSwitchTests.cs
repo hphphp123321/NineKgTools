@@ -80,7 +80,9 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         _storage.Hang(Folder);
         MoveFolder(At("新建文件夹"), At("按年份整理"));
         MoveFolder(At("新建文件夹 (2)"), At("某部作品"));
-        await UntilAsync(() => Monitor.FindBeingRenamed().IsSupersetOf([At("按年份整理"), At("某部作品")]));
+        // 通知不太准的系统上，要看一眼磁盘才知道说的是什么，没有答复时都还排着，见 LooseNoticeTests.FolderReplacedWhileANoticeWaits_DoesNotChangeTheRecords
+        if (_storage.HasLooseNotices) await Task.Delay(1500);
+        else await UntilAsync(() => Monitor.FindBeingRenamed().IsSupersetOf([At("按年份整理"), At("某部作品")]));
         Attach();
         await UntilAsync(() => Task.FromResult(IsRecovering), seconds: 60);
         _storage.Recover();

@@ -69,6 +69,28 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
     }
 
     /// <summary>
+    /// 没匹配上的来源改成了好认的名字，macOS 上只说了一半：一个没有了，一个出现了。记录要过几秒才核对出来跟过去，这时收到通知的那一边正在等它写完。
+    /// 等完的时候看，登记过的就是它，内容也没有变，可是还没有按新的名字识别过，不能就这样算了。
+    /// </summary>
+    [Fact]
+    public async Task UnmatchedWorkWithAGoodNewName_IsIdentifiedByIt()
+    {
+        (_storage.IsSilent, _storage.HasLooseNotices) = (true, true);
+        Write(At("看不懂的名字.mp3"), "歌");
+        await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(await ScanOnceAsync(), null);
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        MoveFolder(At("看不懂的名字.mp3"), At("作品的名字.mp3"));
+        _storage.Silent!.Delete("看不懂的名字.mp3");
+        _storage.Silent.Create("作品的名字.mp3");
+        await UntilRowsAsync("作品的名字.mp3 = ");
+        await UntilAsync(() => QueuedNames().Length > 0);
+        await Task.Delay(1000);
+        Assert.Equal(["作品的名字.mp3"], QueuedNames());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
     /// 刚改了名，还没有跟过去，又只改了大小写。没有记过是哪个文件的、换过内容的，要靠通知确定是它。NTFS 上先说没有了，说的就是接着改名的这一个，照样确定。
     /// </summary>
     /// <param name="kind">升级之前入库的，或者改过标签的。</param>

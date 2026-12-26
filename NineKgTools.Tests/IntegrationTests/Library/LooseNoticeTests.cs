@@ -281,6 +281,147 @@ public sealed class LooseNoticeTests : RenameFixture
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>
+    /// 只改了大小写的，要列一遍文件夹才知道，网络盘可能很久没有答复。系统的回调不能跟着等，不然后面的通知都堵住了。答复之后按先后处理，后来的一条也不丢。
+    /// </summary>
+    /// <param name="isStuck">一直没有答复，当作断开了，恢复之后整个再对一遍。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RenameInCaseOnlyOnASlowStorage_DoesNotHoldUpOtherNotices(bool isStuck)
+    {
+        _storage.IsSilent = true;
+        await ImportAsync(Write(At("Song.mp3"), "歌"), "作品");
+        await StartAsync();
+        using var answer = new ManualResetEventSlim();
+        var listing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (isStuck) _storage.Hang(Folder);
+        else _storage.AlterEntries = (_, entries) =>
+        {
+            listing.TrySetResult();
+            answer.Wait(TimeSpan.FromSeconds(20));
+            return entries;
+        };
+        MoveFolder(At("Song.mp3"), At("SONG.mp3"));
+        Write(At("另一首.mp3"), "另一首");
+        var watcher = _storage.Silent!;
+        await Task.Run(() => watcher.Create("SONG.mp3")).WaitAsync(TimeSpan.FromSeconds(5));
+        if (!isStuck) await listing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.Run(() => watcher.Create("另一首.mp3")).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(300);
+        Assert.Equal(["Song.mp3 = 作品"], await RowsAsync());
+        if (isStuck) await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        _storage.AlterEntries = null;
+        answer.Set();
+        _storage.Recover();
+        await UntilRowsAsync("SONG.mp3 = 作品");
+        await UntilAsync(() => QueuedNames().Contains("另一首.mp3"));
+        Assert.Equal(["作品 #1 SONG.mp3"], await LinksAsync());
+        Assert.Equal(["另一首.mp3"], QueuedNames());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>同上，等答复的时候存储断开了，露出来的挂载点里也有一个这样写的。排着的通知说的是原来那个文件夹里的，不能拿来改写记录，接回来之后再对。</summary>
+    [Fact]
+    public async Task FolderReplacedWhileANoticeWaits_DoesNotChangeTheRecords()
+    {
+        _storage.IsSilent = true;
+        await ImportAsync(Write(At("Song.mp3"), "歌"), "作品");
+        await StartAsync();
+        var before = await ReadSourcesAsync(1);
+        using var answer = new ManualResetEventSlim();
+        var listing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _storage.AlterEntries = (_, entries) =>
+        {
+            listing.TrySetResult();
+            answer.Wait(TimeSpan.FromSeconds(20));
+            return entries;
+        };
+        MoveFolder(At("Song.mp3"), At("SONG.mp3"));
+        _storage.Silent!.Create("SONG.mp3");
+        await listing.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        MoveFolder(Folder, Outside);
+        Write(At("SONG.mp3"), "挂载点里的，不是同一首");
+        _storage.AlterEntries = null;
+        answer.Set();
+        await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
+        await Task.Delay(Settled);
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        MoveFolder(Folder, Folder + "-mount");
+        MoveFolder(Outside, Folder);
+        await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        await UntilRowsAsync("SONG.mp3 = 作品");
+        Assert.Equal([before[0] with { Path = "SONG.mp3", Entry = "SONG.mp3" }], await ReadSourcesAsync(1));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>刚收到改名的通知，还没有轮到，就停止监视、退出程序了。每个系统上都要先做完，等下次启动再对的话，升级之前入库的就认不出来了。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RenameNoticedRightBeforeStopping_IsFinished(bool isLoose)
+    {
+        (_storage.IsSilent, _storage.HasLooseNotices) = (true, isLoose);
+        await ImportAsync(Write(At("旧名.mp3"), "歌"), "作品");
+        await ForgetRecordAsync(1);
+        await StartAsync();
+        Move((At("旧名.mp3"), At("改名.mp3")), (At("改名.mp3"), At("又改名.mp3")));
+        _storage.Silent!.Rename("旧名.mp3", "改名.mp3");
+        _storage.Silent.Rename("改名.mp3", "又改名.mp3");
+        await Monitor.StopAsync(Folder);
+        Assert.Equal(["又改名.mp3 = 作品"], await RowsAsync());
+    }
+
+    /// <summary>
+    /// 开始监听的那一下，刚列完里面有什么，早就在那里的架子只改了大小写，说成了两个新增。这时还不知道是哪个文件夹，知道之后再去看，不能当成刚放进来的作品。
+    /// </summary>
+    [Fact]
+    public async Task ShelfRespelledWhileSubscribing_IsNotTakenForANewWork()
+    {
+        _storage.IsSilent = true;
+        Write(At("Shelf", "2024", "某张专辑", "01.mp3"), "架子上的");
+        var isChanged = false;
+        _storage.AlterEntries = (_, entries) =>
+        {
+            if (isChanged) return entries;
+            isChanged = true;
+            var listed = entries.ToArray();
+            MoveFolder(At("Shelf"), At("SHELF"));
+            _storage.Silent!.Create("Shelf");
+            _storage.Silent.Create("SHELF");
+            return listed;
+        };
+        await StartAsync();
+        await Task.Delay(Settled * 2);
+        Assert.True(isChanged);
+        Assert.Empty(QueuedNames());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// macOS 的通知按路径说，存储刚刚断开、还没有发现时，说的可能是露出来的挂载点里的。那里删掉一个和架子同名的，不能记到原来那个文件夹上，不然接回来之后，早就在那里的架子成了刚放进来的。
+    /// </summary>
+    [Fact]
+    public async Task NoticeAboutAnotherFolder_DoesNotMakeTheShelfLookNew()
+    {
+        _storage.IsSilent = true;
+        Write(At("按年份整理", "2024", "某张专辑", "01.mp3"), "架子上的");
+        await StartAsync();
+        MoveFolder(Folder, Outside);
+        Directory.CreateDirectory(Folder);
+        _storage.Silent!.Delete("按年份整理");
+        await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
+        MoveFolder(Folder, Folder + "-mount");
+        MoveFolder(Outside, Folder);
+        await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
+        await Task.Delay(Settled);
+        Assert.Empty(QueuedNames());
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>日文的浊点可以和前面的字合成一个字符，也可以分开，macOS 上按哪一种都找得到。通知里说的和扫描时列出来的是同一个，只登记一条。</summary>
     [Theory]
     [InlineData("\u30ac\u30fc\u30eb\u30ba.mp3")]
@@ -298,9 +439,14 @@ public sealed class LooseNoticeTests : RenameFixture
     }
 
     /// <summary>只改了大小写，马上又改了回来。记录还在原来的名字上，也没有多出来一条。</summary>
-    [Fact]
-    public async Task WorkRenamedInCaseOnlyAndBack_StaysWhereItWas()
+    /// <param name="isLoose">照 macOS 的样子通知，不然就是现在这个系统的。NTFS 上先说原来的名字没有了，再说改了名。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WorkRenamedInCaseOnlyAndBack_StaysWhereItWas(bool isLoose)
     {
+        if (!isLoose && IsMac) return;
+        _storage.HasLooseNotices = isLoose;
         await ImportAsync(Write(At("Song.mp3"), "歌"), "作品");
         await StartAsync();
         _storage.Watcher?.Hold(); // 通知来的时候已经改回来了
@@ -312,22 +458,71 @@ public sealed class LooseNoticeTests : RenameFixture
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>
+    /// 改了大小写又改回来，系统的说法不止一种，由测试来说，在每个系统上都一样。登记过的还是它，不再识别。同样的说法，要是真的换成了另一个，识别一次。
+    /// </summary>
+    /// <param name="notices">两组新增；Windows 上测出来的那种，中间夹着没有了；改了两次名，NTFS 上每次都先说原来的没有了。</param>
+    [Theory]
+    [InlineData("arrivals", false)]
+    [InlineData("arrivals", true)]
+    [InlineData("mixed", false)]
+    [InlineData("mixed", true)]
+    [InlineData("renames", false)]
+    [InlineData("renames", true)]
+    [InlineData("renames, gone first", false)]
+    [InlineData("renames, gone first", true)]
+    public async Task NoticesOfARoundTrip_DoNotIdentifyTheSameWorkAgain(string notices, bool isReplaced)
+    {
+        (_storage.IsSilent, _storage.HasLooseNotices) = (true, !notices.StartsWith("renames"));
+        await ImportAsync(Write(At("Song.mp3"), "歌"), "作品");
+        await StartAsync();
+        var before = await ReadSourcesAsync(1);
+        if (isReplaced) File.Move(Write(Outside + ".mp3", "另一首，长一些"), At("Song.mp3"), overwrite: true);
+        else Move((At("Song.mp3"), At("SONG.mp3")), (At("SONG.mp3"), At("Song.mp3")));
+        var watcher = _storage.Silent!;
+        if (notices.StartsWith("renames"))
+        {
+            watcher.Rename("Song.mp3", "SONG.mp3", notices.EndsWith("gone first"));
+            watcher.Rename("SONG.mp3", "Song.mp3", notices.EndsWith("gone first"));
+        }
+        else
+        {
+            if (notices == "mixed") watcher.Delete("Song.mp3");
+            watcher.Create("Song.mp3");
+            if (notices == "mixed") watcher.Delete("SONG.mp3");
+            else watcher.Create("SONG.mp3");
+            watcher.Create("SONG.mp3");
+            watcher.Create("Song.mp3");
+        }
+        if (isReplaced) await UntilAsync(() => QueuedNames().Length > 0);
+        await Task.Delay(Settled * 2);
+        Assert.Equal(isReplaced ? ["Song.mp3"] : [], QueuedNames());
+        await ExecuteQueuedAsync();
+        Assert.Equal(before, await ReadSourcesAsync(2));
+        Assert.Equal(0, Website.Calls);
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>刚放进来、还没有登记的只改了大小写。只登记改了之后的那一个。</summary>
     /// <param name="when">
     /// 什么时候改的：正在等它写完，断开的时候放进来、补扫找到之后正在等它写完，写完了正要收下，已经在排队等着识别了，等的时候扫描登记过、用户又移除了。最后一种只有通知准的系统上才有，别的系统上扫描也要等一会儿。
     /// </param>
+    /// <param name="isLoose">照 macOS 的样子通知，不然就是现在这个系统的。NTFS 上先说原来的名字没有了，再说改了名。</param>
     [Theory]
     [InlineData("waiting")]
+    [InlineData("waiting", false)]
     [InlineData("found")]
     [InlineData("taken")]
+    [InlineData("taken", false)]
     [InlineData("queued")]
-    [InlineData("removed")]
-    public async Task ArrivalRenamedInCaseOnly_IsRegisteredOnce(string when)
+    [InlineData("queued", false)]
+    [InlineData("removed", false)]
+    public async Task ArrivalRenamedInCaseOnly_IsRegisteredOnce(string when, bool isLoose = true)
     {
-        if (when == "removed" && IsMac) return;
-        _storage.HasLooseNotices = when != "removed";
+        if (!isLoose && IsMac) return;
+        _storage.HasLooseNotices = isLoose;
         await StartAsync();
-        var look = when == "taken" ? _storage.PauseWhen("SeeAsync", At("Song.mp3")) : null;
+        var look = when is "taken" or "removed" ? _storage.PauseWhen("SeeAsync", At("Song.mp3")) : null; // 不然电脑慢的时候，扫描、移除完之前它就收下了
         if (when == "found")
         {
             _storage.Hang(Folder);

@@ -29,6 +29,11 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     /// <summary>监听着的是哪个文件夹。订阅之后就会收到通知，列完里面有什么才知道，在这之前为空。</summary>
     public WatchedFolder? Place => _place;
 
+    private readonly TaskCompletionSource _begun = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>已经知道是哪个文件夹，或者没有监听成。</summary>
+    public Task Begun => Task.WhenAny(_begun.Task, fault.Task);
+
     /// <summary>
     /// 知道是哪个文件夹之前收到的通知，按先后攒着，知道了再处理。没有监听成的，不知道说的是哪个文件夹里的，不算数，监听成的那一次会补扫。
     /// </summary>
@@ -44,6 +49,7 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     {
         if (last != null) Span = last.Span;
         _place = place;
+        _begun.TrySetResult();
     }
 
     /// <summary>已经订阅了，也列出了第一层有什么，从现在起的变化都应该有通知。</summary>
@@ -79,6 +85,13 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     public string? FindTwin(string entry)
     {
         lock (_gate) return _known?.FirstOrDefault(other => other != entry && string.Equals(other, entry, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>出现的这些里面，有没有和第一层已有的、或者互相之间只有大小写不一样的。</summary>
+    public bool HasTwins(IEnumerable<string> arrived)
+    {
+        var names = arrived.Distinct(StringComparer.Ordinal).ToLookup(name => name, StringComparer.OrdinalIgnoreCase);
+        lock (_gate) return _known != null && (names.Any(same => same.Count() > 1) || _known.Any(other => names[other].Any(name => name != other)));
     }
 
     /// <summary>第一层有过变化，还没有核对过。文件特别多的、很慢的，列一遍就歇得久一点。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
