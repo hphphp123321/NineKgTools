@@ -136,7 +136,9 @@ public class SourceService
             var wasThere = IsBefore(created, renamedAt == DateTime.MinValue && !FileIdentity.IsProof(key) ? look.NoticedAt : renamedAt) || FileIdentity.CanBeRenamed(SeenFile.ReadIdentity(seen?.FileKey), key);
             return new
             {
-                IsFolder = Directory.Exists(place), Key = key, RenamedAt = renamedAt, IsSame = seen == null ? look.IsCertain : IsRenamed(seen, key, place, look.IsCertain && (seen.FileKey == null || look.Recognises?.Invoke(oldPath) != false), wasThere)
+                IsFolder = Directory.Exists(place), Key = key, RenamedAt = renamedAt, IsSame = seen == null ? look.IsCertain : IsRenamed(seen, key, place, look.IsCertain && (seen.FileKey == null || look.Recognises?.Invoke(oldPath) != false), wasThere),
+                // 等着确认的，识别之后换成了另一个的也跟着走，但是不能记成那里现在的那一个，不然入库时就看不出换过了。已入库的是用户自己换上了更好的版本
+                IsKnown = seen is not { IsImported: false, FileKey: not null } || FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen.FileKey), key) || SeenFile.HasSameContent(seen.FileKey, place)
             };
         }, ct, patient: true);
         if (!answered || state == PathState.Unknown) look.Unread.Add(look.Path);
@@ -174,7 +176,7 @@ public class SourceService
         if (source != null && isSame && seen?.Matches(source) == true && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == target, ct))
         {
             var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
-            Relocate(source, target, newKey, hasPending);
+            Relocate(source, target, moved.IsKnown ? newKey : null, hasPending);
             result = source.Classify(source.MediaBase != null, hasPending);
         }
 
@@ -205,7 +207,7 @@ public class SourceService
     }
 
     /// <summary>还是那一个，只是位置变了。入口文件跟着换到新的位置下面。</summary>
-    /// <param name="identity">它现在的标识。</param>
+    /// <param name="identity">它现在的标识。看不出还是记着的那一个时为空，记着的不动。</param>
     internal static void Relocate(MediaSource source, string path, string? identity, bool hasPending)
     {
         // 还没识别成功的单个文件：分类是按扩展名猜的，换了扩展名就要重新猜，接下来的识别才会去找对的站点。

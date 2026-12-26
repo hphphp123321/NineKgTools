@@ -106,9 +106,9 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     /// <summary>到现在为止收下过几个。</summary>
     public long Takes { get { lock (_gate) return _takes; } }
 
-    /// <summary>在那之后监视自己收下的。补扫看的时候还没有，轮到提交时，收到通知的那一边可能已经提交了。扫描先收下的不算，见 <see cref="IsSeen"/>。</summary>
+    /// <summary>在那之后监视自己收下的。补扫看的时候还没有，轮到提交时，收到通知的那一边可能已经提交了。扫描先收下的不算，见 <see cref="IsSeen"/>，收下了却没有提交的也不算。</summary>
     /// <param name="takes">那时的 <see cref="Takes"/>。</param>
-    public bool IsTakenAfter(string entry, long takes) { lock (_gate) return _taken.GetValueOrDefault(entry) is var taken && taken.Number > takes && taken.As != FileStabilityChecker.Taken.Unseen; }
+    public bool IsTakenAfter(string entry, long takes) { lock (_gate) return _taken.GetValueOrDefault(entry) is { IsReleased: false } taken && taken.Number > takes && taken.As != FileStabilityChecker.Taken.Unseen; }
 
     /// <summary>还是那时收下的那一个，之后没有改过名、删掉过，也没有又收下过一次。</summary>
     /// <param name="taken">那时是什么样，见 <see cref="MarkSeen"/>。</param>

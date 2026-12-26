@@ -244,34 +244,44 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                     Log.Debug("收下之后没有变过，不用再识别: {FilePath}", filePath);
                     return;
                 }
-                // 等的时候只改了大小写，或者删掉之后又放进来一个只有大小写不一样的，原来的写法也找得到。按现在的写法重新看：
-                // Windows 上比较路径不分大小写，两种写法只有这一边在等，新的那一边不会再来。别的系统上新的自己会来，后到的看得出已经收下了。
-                // 要先收下再看：看过之后才改的，收到通知就不算收下过了，新的那一边会接着来
-                if (await FindSpellingAsync(filePath, context.Token) is var spelling && spelling != filePath)
+                try
                 {
-                    place.Untake(filePath, taken);
-                    if (spelling == null) return;
-                    var next = arrival with { Path = spelling, Since = Math.Max(arrival.Since, place.FindNotice(spelling)) };
-                    // 监听断过的留到重新开始之后：它可能登记过，断开的时候改了写法，记录要那时才对过来
-                    if (!context.TryLeave(place, next)) _ = context.TrackAsync(() => OnArrivedAsync(next, context, place));
-                    return;
-                }
-                // 改了名马上又改回来的、移走又移了回来的，系统也说是新增或者改名。登记过的还是它
-                isRegistered = arrival.IsNoticed && taken != null && await IsRegisteredAsync(filePath, sources, context.Token);
-                if (isRegistered) Log.Debug("登记过的还是它，内容也没有变过，不用再识别: {FilePath}", filePath);
-                else
-                {
-                    Log.Information("文件夹监控检测到新媒体源: {FilePath}", filePath);
-                    Log.Debug("看到的内容: {FilePath}，{Contents}，标识 {Identity}，{Origin}", filePath, taken?.Contents, taken?.Identity, arrival.IsNoticed ? "收到通知" : "核对时发现");
-
-                    // 提交识别任务。扫描先收下了的也要提交：它的任务可能还没有轮到就取消了，也可能只看到一半。已经问过站点、之后没有变过的，轮到时不会再问
-                    context.Token.ThrowIfCancellationRequested();
-                    try { taskId = await scope.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(filePath, context.Options, FindSince(filePath, arrival.Since, taken?.Identity, place), foundAt: arrival.Since); }
-                    catch
+                    // 等的时候只改了大小写，或者删掉之后又放进来一个只有大小写不一样的，原来的写法也找得到。按现在的写法重新看：
+                    // Windows 上比较路径不分大小写，两种写法只有这一边在等，新的那一边不会再来。别的系统上新的自己会来，后到的看得出已经收下了。
+                    // 要先收下再看：看过之后才改的，收到通知就不算收下过了，新的那一边会接着来
+                    if (await FindSpellingAsync(filePath, context.Token) is var spelling && spelling != filePath)
                     {
-                        place.Release(filePath, taken);
-                        throw;
+                        // 没有了的，也可能是存储刚刚断开，露出来的是挂载点。还没有提交，不能就这样算看过了，等它接回来从头再看
+                        if (spelling == null && !await context.IsAtAsync(place, context.Token))
+                        {
+                            place.Release(filePath, taken);
+                            if (!context.TryLeave(place, arrival)) _ = context.TrackAsync(() => OnArrivedAsync(arrival, context, place));
+                            return;
+                        }
+                        place.Untake(filePath, taken);
+                        if (spelling == null) return;
+                        var next = arrival with { Path = spelling, Since = Math.Max(arrival.Since, place.FindNotice(spelling)) };
+                        // 监听断过的留到重新开始之后：它可能登记过，断开的时候改了写法，记录要那时才对过来
+                        if (!context.TryLeave(place, next)) _ = context.TrackAsync(() => OnArrivedAsync(next, context, place));
+                        return;
                     }
+                    // 改了名马上又改回来的、移走又移了回来的，系统也说是新增或者改名。登记过的还是它
+                    isRegistered = arrival.IsNoticed && taken != null && await IsRegisteredAsync(filePath, sources, context.Token);
+                    if (isRegistered) Log.Debug("登记过的还是它，内容也没有变过，不用再识别: {FilePath}", filePath);
+                    else
+                    {
+                        Log.Information("文件夹监控检测到新媒体源: {FilePath}", filePath);
+                        Log.Debug("看到的内容: {FilePath}，{Contents}，标识 {Identity}，{Origin}", filePath, taken?.Contents, taken?.Identity, arrival.IsNoticed ? "收到通知" : "核对时发现");
+
+                        // 提交识别任务。扫描先收下了的也要提交：它的任务可能还没有轮到就取消了，也可能只看到一半。已经问过站点、之后没有变过的，轮到时不会再问
+                        context.Token.ThrowIfCancellationRequested();
+                        taskId = await scope.ServiceProvider.GetRequiredService<FilesService>().IdentifyDiscoveredAsync(filePath, context.Options, FindSince(filePath, arrival.Since, taken?.Identity, place), foundAt: arrival.Since);
+                    }
+                }
+                catch
+                {
+                    place.Release(filePath, taken); // 没有提交成的不算收下，之后再通知、补扫的时候照常识别
+                    throw;
                 }
             }
             finally { place.EndSubmit(filePath); }
@@ -388,7 +398,11 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             var last = taken;
             if (await place.StabilityChecker.WaitForMoreAsync(path, last, quiet, () => place.IsStillTaken(path, last), () => context.IsAtAsync(place, context.Token),
                     file => IsIgnored(path, file), context.Token) is not { } now) break;
-            if (await FindSpellingAsync(path, context.Token) != path) break; // 断开的时候换了写法，没有通知。补扫按现在的写法去看
+            if (await FindSpellingAsync(path, context.Token) is var spelling && spelling != path)
+            {
+                if (spelling == null && !await context.IsAtAsync(place, context.Token)) continue; // 又断开了，露出来的是挂载点，等它接回来再看一轮
+                break; // 断开的时候换了写法，没有通知。补扫按现在的写法去看
+            }
             Log.Information("收下之后又变过，再识别一次: {FilePath}", path);
             Log.Debug("看到的内容: {FilePath}，{Contents}，标识 {Identity}，原来是 {Before}，标识 {IdentityBefore}", path, now.Contents, now.Identity, last.Contents, last.Identity);
             taken = now;

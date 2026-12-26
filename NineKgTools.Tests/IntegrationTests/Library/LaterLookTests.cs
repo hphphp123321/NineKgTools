@@ -58,6 +58,39 @@ public sealed class LaterLookTests(ITestOutputHelper output) : RenameFixture(pat
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>写完了，正要再识别一次的那一刻，存储断开了，露出来的是挂载点。接回来之后再看，不能就这样不管了，一直记着一半的样子。</summary>
+    [Fact]
+    public async Task StorageLostOnceItIsWritten_DoesNotEndTheLook()
+    {
+        var (isSeen, lost, path) = (false, 0, await ImportHalfAsync("作品.mp3"));
+        _storage.Alter = (at, found) =>
+        {
+            if (at == path && Environment.StackTrace.Contains("SeeAsync")) isSeen = true;
+            return found;
+        };
+        _storage.Failing = at =>
+        {
+            if (!isSeen || at != path || Interlocked.Exchange(ref lost, 1) == 1) return null;
+            MoveFolder(Folder, Folder + "-detached");
+            Write(At("挂载点.txt"), "x");
+            return null;
+        };
+        File.AppendAllText(path, "，又接着写完了");
+        bool IsRecovering() => Monitor.GetStatus(Folder)!.IsRecovering;
+        await UntilAsync(() => Volatile.Read(ref lost) == 1 && IsRecovering());
+        await UntilAsync(() => !IsRecovering());
+        MoveFolder(Folder, Folder + "-mount");
+        MoveFolder(Folder + "-detached", Folder);
+        await UntilAsync(IsRecovering);
+        await UntilAsync(() => !IsRecovering());
+        await UntilAsync(async () =>
+        {
+            await RunQueuedAsync(path);
+            return await IsRememberedAsync(path);
+        });
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>收下写到一半的，接着只改了大小写，再写完。到新的名字上接着看，不能一直记着一半的样子。</summary>
     /// <param name="isGoneFirst">NTFS 上先说原来的名字没有了，再说改了名。没有了的就是改名的这一个。</param>
     [Theory]

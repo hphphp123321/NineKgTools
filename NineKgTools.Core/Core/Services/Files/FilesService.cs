@@ -364,7 +364,10 @@ public class FilesService
         // 登记过的也不用：记录跟着改了名的，没有匹配上时会按新的名字再识别一次。没有跟着的，登记的是原来叫这个名字的另一个
         async Task<IdentificationOutcome> SkipRenamedAsync(IdentificationOutcome found)
         {
-            if (!skipRenamed || found is not (IdentificationOutcome.Matched or IdentificationOutcome.NoMatch or IdentificationOutcome.SitesFailed) || !await IsGoneSinceAsync(path, look, cancellationToken)) return found;
+            if (!skipRenamed || found is not (IdentificationOutcome.Matched or IdentificationOutcome.NoMatch or IdentificationOutcome.SitesFailed)) return found;
+            // 改走了又改了回来的，记录还在中间的那个名字上，正等着跟回来，这时再登记就成了两条。没有记录可跟的，那一边会再来识别
+            if (source.Id == 0 && _monitorService.FindBeingRenamed().Contains(path)) return new IdentificationOutcome.Skipped("识别期间又改成了这个名字，等原来的记录跟过来");
+            if (!await IsGoneSinceAsync(path, look, cancellationToken)) return found;
             // 监视着的，新的名字收到通知之后自己会来。只扫描一次的、在监视文件夹更里面的，没有谁会来
             if (_monitorService.IsListening(Path.GetDirectoryName(path)!)) return new IdentificationOutcome.Skipped("识别期间它改了名或者移走了，没有按原来的名字登记");
             return await FindNewNameAsync(path, look, cancellationToken) is { } name ? new IdentificationOutcome.Renamed(name)

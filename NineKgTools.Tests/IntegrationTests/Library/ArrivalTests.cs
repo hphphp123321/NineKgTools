@@ -503,6 +503,48 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         await AssertQueuedAsync("合集");
     }
 
+    /// <summary>
+    /// 写完了、收下了，还没有提交，存储就断开了，露出来的是挂载点。没有提交过的不能当作收下了，也不能当作早就在那里的，接回来之后从头再看。
+    /// </summary>
+    /// <param name="isNoticed">收到通知的，不然就是断开的时候放进来、恢复之后补扫找到的。</param>
+    /// <param name="song">歌都在下一层的，早就在那里的话是整理用的架子，不收。</param>
+    [Theory]
+    [InlineData(true, "01.mp3")]
+    [InlineData(true, "Disc 1/01.mp3")]
+    [InlineData(false, "Disc 1/01.mp3")]
+    public async Task StorageLostOnceAWorkIsTaken_IsLookedAtAgain(bool isNoticed, string song)
+    {
+        await StartAsync();
+        var lost = 0;
+        _storage.Alter = (path, found) =>
+        {
+            if (path == At("专辑") && Environment.StackTrace.Contains("SeeAsync") && Interlocked.Exchange(ref lost, 1) == 0)
+            {
+                MoveFolder(Folder, Folder + "-detached");
+                Write(At("挂载点.txt"), "x");
+            }
+            return found;
+        };
+        void Put()
+        {
+            Write(Path.Combine([Folder + "-in", .. song.Split('/')]), "歌");
+            MoveFolder(Folder + "-in", At("专辑"));
+        }
+        if (isNoticed) Put();
+        else await PauseAsync(Put);
+        bool IsRecovering() => Monitor.GetStatus(Folder)!.IsRecovering;
+        await UntilAsync(() => Volatile.Read(ref lost) == 1 && IsRecovering());
+        await UntilAsync(() => !IsRecovering());
+        MoveFolder(Folder, Folder + "-mount");
+        MoveFolder(Folder + "-detached", Folder);
+        await UntilAsync(IsRecovering);
+        await UntilAsync(() => !IsRecovering());
+        await UntilAsync(() => QueuedNames().Contains("专辑"));
+        await Task.Delay(Settled);
+        Assert.Single(QueuedNames(), "专辑");
+        await Monitor.StopAsync(Folder);
+    }
+
     private static Task<Stability> WaitAsync(FileStabilityChecker checker, string path, bool isOld = false) => checker.WaitAsync(path, () => isOld, _ => false, default);
 
     /// <summary>大文件拷了很久。以前只看六十次，平时是两分钟，之后就没有人管了。</summary>

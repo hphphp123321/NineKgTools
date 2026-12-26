@@ -7,6 +7,7 @@ using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using Xunit.Abstractions;
@@ -113,6 +114,60 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
         _storage.Silent!.Rename("旧名.mp3", "Song.mp3");
         _storage.Silent.Rename("Song.mp3", "SONG.mp3", isGoneFirst);
         await UntilRowsAsync("SONG.mp3 = 作品");
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 改了名，又改了回来。记录跟到了中间的那个名字上，这时又按原来的名字识别了一次，改回来的通知要等它做完。这一次不能另外登记一条，不然记录就跟不回来了。
+    /// </summary>
+    [Fact]
+    public async Task RenamedBackWhileTheSiteIsAsked_IsStillOneRecord()
+    {
+        _storage.IsSilent = true; // 通知什么时候到由测试决定
+        await StageAsync(Write(At("作品.mp3"), "歌"), "作品");
+        var before = await ReadSourcesAsync(1);
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        MoveFolder(At("作品.mp3"), At("改名.mp3"));
+        _storage.Silent!.Rename("作品.mp3", "改名.mp3");
+        await UntilRowsAsync("改名.mp3 = 作品");
+        MoveFolder(At("改名.mp3"), At("作品.mp3"));
+        var site = HoldSite(_ => AudioWork("又识别了一次", "1"));
+        await Use<FilesService>().RunAsync(s => s.IdentifyDiscoveredAsync(At("作品.mp3"), new IdentificationOptions(), 0));
+        var identifying = ExecuteQueuedAsync();
+        await site.UntilAskedAsync();
+        _storage.Silent.Rename("改名.mp3", "作品.mp3");
+        await UntilAsync(() => Monitor.FindBeingRenamed().Contains(At("作品.mp3")));
+        site.Answer();
+        await identifying;
+        await UntilRowsAsync("作品.mp3 = 作品");
+        Assert.Equal(before, await ReadSourcesAsync(2));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 等着确认的，识别之后换成了另一个，监视看着换的。之后再给它改名，候选跟着走，可是它已经不是识别时的那一个了，入库时照样要请用户核对，不能因为改过名就看不出来。
+    /// </summary>
+    [Theory]
+    [InlineData("作品.mp3", "改名.mp3")]
+    [InlineData("专辑", "改名")]
+    [InlineData("架子/作品.mp3", "改名的架子/作品.mp3")] // 改的是它上面的文件夹
+    public async Task CandidateReplacedAndThenRenamed_IsStillCheckedWhenItIsApproved(string from, string to)
+    {
+        var path = At(from.Split('/'));
+        var song = path.EndsWith(".mp3") ? path : Path.Combine(path, "01.mp3");
+        await StageAsync(path.EndsWith(".mp3") ? Write(song, "识别时的那一个") : Path.GetDirectoryName(Write(song, "识别时的那一个"))!, "作品");
+        Write(At("别的", "说明.txt"), "监视文件夹里还有别的");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        File.Move(Write(Folder + "-另一个.mp3", "换上来的另一个，长得多"), song, overwrite: true);
+        await Task.Delay(IsMac ? 5000 : 4000); // 改名之前早就在那里了
+        MoveFolder(At(from.Split('/')[0]), At(to.Split('/')[0]));
+        await UntilRowsAsync($"{to} = 作品");
+        var draft = (await Use<PendingIdentificationService>().RunAsync(s => s.LoadDraftAsync(1)))!;
+        var conflict = await Assert.ThrowsAsync<MediaConflictException>(() => Use<FilesService>().RunAsync(s => s.CommitAsync(draft)));
+        Assert.True(conflict.IsFileReplaced, conflict.Message);
+        Assert.Equal([$"{to} = 作品"], await RowsAsync());
         await Monitor.StopAsync(Folder);
     }
 
