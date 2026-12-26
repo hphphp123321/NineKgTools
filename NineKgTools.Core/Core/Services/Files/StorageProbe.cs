@@ -78,6 +78,16 @@ public class StorageProbe
     /// <summary>多久看一次监视着的文件夹还在不在，见 <see cref="FolderMonitor"/>。</summary>
     internal TimeSpan CheckInterval { get; init; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>开始监视的时候就在那里的，这么久以内还变过，多半正在往里写。</summary>
+    internal TimeSpan WritingLimit { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>文件自己，或者文件夹里的第一层，刚刚还变过，见 <see cref="WritingLimit"/>。链接只看它自己的，指向的可能在别的存储上，不能等它。在限时的读取里调用。</summary>
+    internal bool IsRecent(string path)
+    {
+        try { return File.GetLastWriteTimeUtc(path) > DateTime.UtcNow - WritingLimit; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentOutOfRangeException) { return false; } // 时间可能是坏的，.NET 表示不了
+    }
+
     /// <summary>
     /// 系统的通知不太准，macOS 就是这样：来得慢，挨得很近的几次改名合并成一条，说出来的可能只有一半，开始监听之前刚建好的也补发一条。
     /// </summary>

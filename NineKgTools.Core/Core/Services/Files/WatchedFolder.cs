@@ -172,6 +172,9 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
         }
     }
 
+    /// <summary>开始监听的时候就在里面，可是还在往里写，和后来放进来的一样，写完了还要再看，见 <see cref="MarkScanned"/>。</summary>
+    public void MarkWriting(IEnumerable<string> entries) { lock (_gate) _original.ExceptWith(entries); }
+
     /// <summary>扫描收下了。</summary>
     /// <param name="since">扫描是什么时候开始的。</param>
     /// <returns>后来放进来的，监视自己没有收下过（收下了却没有提交的也算），可能还没有写完，要由它等写完了再看的，是第几个收下的。别的为空。</returns>

@@ -64,7 +64,8 @@ public class BatchSourceIdentificationTask : IParentTask
     #region IParentTask 接口实现
 
     /// <param name="IsUnchecked">里面现在读不到，还不知道是不是作品。</param>
-    private sealed record Found(string Path, bool IsUnchecked = false);
+    /// <param name="IsRecent">刚刚还变过，见 <see cref="StorageProbe.IsRecent"/>。</param>
+    private sealed record Found(string Path, bool IsUnchecked = false, bool IsRecent = false);
 
     /// <summary>
     /// 创建子任务列表 - 为每个文件创建独立的 SingleSourceIdentificationTask
@@ -81,7 +82,8 @@ public class BatchSourceIdentificationTask : IParentTask
         await monitor.AlignAsync(_folderPath, again: !SkipKnownUnmatched, cancellationToken);
         var (others, watched) = (new List<string>(), monitor.FindWatched(_folderPath));
         var found = await FindSourcesAsync(filesService, monitor, scope.ServiceProvider.GetRequiredService<StorageProbe>(), others, cancellationToken);
-        await monitor.CheckScannedAsync(_folderPath, watched, found.Where(f => !f.IsUnchecked).Select(f => f.Path), others, requestedAt, cancellationToken);
+        await monitor.CheckScannedAsync(_folderPath, watched, found.Where(f => !f.IsUnchecked).Select(f => f.Path), others, requestedAt, cancellationToken,
+            found.Where(f => f.IsRecent).Select(f => f.Path));
         var renamed = monitor.FindBeingRenamed();
         found.RemoveAll(f => renamed.Contains(f.Path)); // 有了结论之后自己会接着识别
 
@@ -95,7 +97,7 @@ public class BatchSourceIdentificationTask : IParentTask
 
         // 为每个文件创建独立的子任务
         var childTasks = new List<IExecutableTask>();
-        foreach (var (path, isUnchecked) in found.Where(f => !discovery.IsDismissedSince(f.Path, requestedAt)))
+        foreach (var (path, isUnchecked, _) in found.Where(f => !discovery.IsDismissedSince(f.Path, requestedAt)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var childTask = new SingleSourceIdentificationTask(
@@ -172,10 +174,10 @@ public class BatchSourceIdentificationTask : IParentTask
     // 未能枚举的目录必须报告失败，不能当作一次成功的空扫描。
     private async Task ScanDirectoryAsync(string path, int depth, FilesService filesService, StorageProbe storage, List<Found> results, List<string> others, CancellationToken cancellationToken)
     {
-        var (answered, entries) = await storage.ListAsync(path, () => (Files: StorageProbe.Reporting(Directory.EnumerateFiles(path)).Where(filesService.IsValidMediaSource).ToArray(),
+        var (answered, entries) = await storage.ListAsync(path, () => (Files: StorageProbe.Reporting(Directory.EnumerateFiles(path)).Where(filesService.IsValidMediaSource).Select(file => new Found(file, IsRecent: storage.IsRecent(file))).ToArray(),
             Folders: StorageProbe.Reporting(Directory.EnumerateDirectories(path)).ToArray()), cancellationToken);
         if (!answered) throw new IOException($"没有扫描：{StorageProbe.NoAnswer}。");
-        results.AddRange(entries.Files.Select(file => new Found(file)));
+        results.AddRange(entries.Files);
 
         // 里面可能单独挂载着别的存储，每个文件夹分开限时查看。没有答复的那个留到最后单独重试，不能拖住其余的。
         var folders = new Found?[entries.Folders.Length];
@@ -194,8 +196,8 @@ public class BatchSourceIdentificationTask : IParentTask
     {
         try
         {
-            var (answered, isWork) = await storage.ReadAsync(path, () => IsWorkFolder(path), ct, patient: true);
-            if (answered) return isWork ? new Found(path) : null;
+            var (answered, found) = await storage.ReadAsync(path, () => IsWorkFolder(path) ? new Found(path, IsRecent: storage.IsRecent(path)) : null, ct, patient: true);
+            if (answered) return found;
         }
         catch (UnauthorizedAccessException)
         {

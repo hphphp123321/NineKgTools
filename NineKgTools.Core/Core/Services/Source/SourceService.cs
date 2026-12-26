@@ -673,7 +673,11 @@ public class SourceService
             try
             {
                 var (answered, found) = await _storage.ListAsync(path, () => See(source), ct);
-                if (!answered || found == null) return answered;
+                if (found == null)
+                {
+                    Log.Debug("记下的内容没有换，{Reason}: {Path}", answered ? "不能证明还是原来那些、只是写长了" : "存储没有答复", path);
+                    return answered;
+                }
                 now = found.Value;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -691,6 +695,7 @@ public class SourceService
                     .ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, now.File.FileKey).SetProperty(s => s.EntryFileKey, now.Entry).SetProperty(s => s.PossibleTopCategory, updated.PossibleTopCategory), ct) != 1) continue;
             await _dbContext.Medias.Where(m => m.Source!.Id == source.Id).ExecuteUpdateAsync(set => set.SetProperty(m => m.Size, size), ct);
             await transaction.CommitAsync(ct);
+            Log.Debug("记下的内容{Result}: {Path}，{Size} 字节", now.File.FileKey == source.FileKey ? "没有变过" : "换成了写完之后的", path, size);
             return true;
         }
         return false;

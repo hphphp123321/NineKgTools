@@ -791,7 +791,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// <param name="taken">扫描收下的，也算看过了。</param>
     /// <param name="others">不像作品的文件夹。</param>
     /// <param name="since">扫描是什么时候开始的。</param>
-    internal async Task CheckScannedAsync(string folder, WatchedFolder? scanned, IEnumerable<string> taken, IEnumerable<string> others, long since, CancellationToken ct)
+    /// <param name="writing">收下的里面刚刚还变过的，见 <see cref="StorageProbe.IsRecent"/>。开始监视时就在那里的，多半也没有写完。</param>
+    internal async Task CheckScannedAsync(string folder, WatchedFolder? scanned, IEnumerable<string> taken, IEnumerable<string> others, long since, CancellationToken ct, IEnumerable<string>? writing = null)
     {
         if (scanned == null || !_activeMonitors.TryGetValue(SourceDiscovery.Normalize(folder), out var context)) return;
         if (storage.HasLooseNotices)
@@ -803,6 +804,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         if (!await context.IsAtAsync(scanned, ct)) return;
         // 扫描不等写完。后来放进来、监视自己还没有看过的，再由它等写完了看一次。不能只等通知：网络盘上别的电脑放进来的没有，正在等着的也可能随着存储断开丢掉了
         var renamed = FindBeingRenamed(); // 有了结论之后自己会接着识别
+        scanned.MarkWriting(writing ?? []); // 之后接着写，系统不一定会再通知
         foreach (var path in taken.Where(path => !renamed.Contains(path)))
             if (scanned.MarkScanned(path, since) is { } takes) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: false, Takes: takes), context, scanned));
         var unsettled = others.Where(path => !scanned.IsOld(path)).ToArray();

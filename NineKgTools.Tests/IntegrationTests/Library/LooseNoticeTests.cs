@@ -632,6 +632,7 @@ public sealed class LooseNoticeTests : RenameFixture
     [Fact]
     public async Task SourceRemovedWhileItIsLookedAtAgain_IsNotAddedBack()
     {
+        _storage.IsLooseNoticeSimulated = true; // macOS 不一定会再说一次，由测试来说
         var path = Write(At("移除的作品.mp3"), "没有识别成");
         var source = await Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(path) { SiteFailures = [SiteFailure.Storage] }));
         await StartAsync();
@@ -706,6 +707,7 @@ public sealed class LooseNoticeTests : RenameFixture
     [InlineData(false)]
     public async Task ImportedWorkThatIsNoticedAgain_IsNotIdentifiedAgain(bool isSame)
     {
+        _storage.IsLooseNoticeSimulated |= isSame; // macOS 不一定会再说一次，由测试来说
         var path = Write(At("入库的作品.mp3"), "写了一半");
         await ImportAsync(path, "作品");
         await StartAsync();

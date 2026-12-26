@@ -93,6 +93,29 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         Assert.Equal((FileIdentity.Read(path), FileStamp.Read(path)), (identity, stamp));
     }
 
+    /// <summary>刚刚还变过的，多半正在往里写。时间坏了、.NET 表示不了的不算，也不能报错，扫描一次要看几千个。</summary>
+    [Fact]
+    public void RecentlyWrittenOnes_AreRecognised()
+    {
+        var storage = new StorageProbe();
+        Create("甲", isFolder: false);
+        Create("专辑", isFolder: true);
+        Assert.All(["甲", "专辑"], name => Assert.True(storage.IsRecent(At(name))));
+        foreach (var name in new[] { "甲", "专辑" }) Directory.SetLastWriteTimeUtc(At(name), DateTime.UtcNow.AddMinutes(-11));
+        Assert.All(["甲", "专辑", "没有这个文件"], name => Assert.False(storage.IsRecent(At(name))));
+        if (!Directory.Exists("/dev/shm")) return; // 别的文件系统上存不下这样的时间
+        var broken = Path.Combine("/dev/shm", Path.GetRandomFileName());
+        try
+        {
+            File.WriteAllText(broken, "");
+            using (var touch = System.Diagnostics.Process.Start("touch", ["-d", "@999999999999999", broken])) touch.WaitForExit();
+            Assert.Throws<ArgumentOutOfRangeException>(() => File.GetLastWriteTimeUtc(broken));
+            Assert.False(storage.IsRecent(broken));
+            Assert.Null(FileIdentity.ReadWithStamp(broken).Stamp);
+        }
+        finally { File.Delete(broken); }
+    }
+
     /// <summary>Samba 没有真正的创建时间，往里放一个文件它就变了，监视不能因此重新来过。macOS 上卷的编号会给别的卷用，每个卷的根目录又都是同一个编号，还是要看创建时间。</summary>
     [Fact]
     public void WatchedFolder_IsStillTheSameWhenItsCreationTimeChanges()

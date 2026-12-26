@@ -24,6 +24,9 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 /// <summary>模拟断开的网络盘：指定目录下的访问一直不返回。恢复之后读到的是磁盘上真实的文件。</summary>
 internal sealed class HungStorage : StorageProbe
 {
+    // 测试里的文件都是刚刚写的，开始监视时就在那里的当作早就写好了。要测还在写的，另外设置
+    public HungStorage() => WritingLimit = TimeSpan.Zero;
+
     private readonly ManualResetEventSlim _answer = new();
     private volatile string? _folder;
     private int _waiting;

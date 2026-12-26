@@ -216,7 +216,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 {
                     // 还没有列完第一层，不知道是哪个文件夹的，只是先攒着，见 Watch.Early。只说来了的可能是改了大小写，等知道了再去看
                     if (watch.Place == null && gone != null) Dispatch(gone, arrived);
-                    else received.Writer.TryWrite((gone, arrived));
+                    else Log.Debug("收到通知，{Result}：没有了 {Gone}，出现了 {Arrived}", received.Writer.TryWrite((gone, arrived)) ? "先排着" : "这一次监听已经结束，不处理", gone, arrived);
                 }
             }
             watcher.Created += (_, e) => Receive(null, e.FullPath);

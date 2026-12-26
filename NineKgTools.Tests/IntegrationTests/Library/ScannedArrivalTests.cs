@@ -68,6 +68,53 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
     }
 
     /// <summary>
+    /// 开始监视的时候就在那里，还在往里写。之后接着写没有通知，系统本来就只说名字的变化，macOS 多说的那一条也不保证有。扫描收下的只有一半，写完之后记下的大小和内容要换成全部的。
+    /// 已入库和等着确认的不再识别。写的时候换成了另一个的，不动原来的记录。早就写好了的，不用再看一遍。
+    /// </summary>
+    /// <param name="state">开始监视之前登记成什么样，没有登记过的为空。</param>
+    /// <param name="then">written on 是接着写完了，replaced 是换成了另一个，old 是一小时以前就写好了。</param>
+    [Theory]
+    [InlineData("imported", false, "written on")]
+    [InlineData("imported", true, "written on")]
+    [InlineData("pending", false, "written on")]
+    [InlineData("pending", true, "written on")]
+    [InlineData("", false, "written on")]
+    [InlineData("", true, "written on")]
+    [InlineData("imported", false, "replaced")]
+    [InlineData("pending", false, "replaced")]
+    [InlineData("imported", false, "old")]
+    [InlineData("", true, "old")]
+    public async Task WorkStillBeingWrittenWhenWatchingStarts_IsCompletedLater(string state, bool isAlbum, string then)
+    {
+        (_storage.IsSilent, _storage.WritingLimit) = (true, TimeSpan.FromMinutes(10));
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("作品", "1"));
+        var path = At(isAlbum ? "专辑" : "作品.mp3");
+        var last = isAlbum ? At("专辑", "02.mp3") : path;
+        if (isAlbum) Write(At("专辑", "01.mp3"), new string('一', 1000));
+        Write(last, "写了一半");
+        if (then == "old") foreach (var place in new[] { last, path }) Directory.SetLastWriteTimeUtc(place, DateTime.UtcNow.AddHours(-1));
+        if (state == "imported") await ImportAsync(path, "作品");
+        else if (state == "pending") await StageAsync(path, "作品");
+        await StartAsync();
+        if (then == "old") await ScanAsync(new() { AutoAddToDatabase = true });
+        else await ScanWhileWritingAsync(last, autoAdd: true);
+        await IdentifyAsync(QueuedAt(path).Single());
+        var before = await FindAsync(path);
+        if (then == "written on") WriteMore(last, "，写完了");
+        else if (then == "replaced") Cover(path, "换上来的另一个，比原来的长一些，不能当成是写完了");
+        if (then == "old") await Task.Delay(Settled * 2);
+        else await IdentifyAgainAsync(path, []);
+        var after = await FindAsync(path);
+        Assert.Equal((before.Id, then == "written on"), (after.Id, before.FileKey != after.FileKey));
+        Assert.Equal(then != "replaced", SeenFile.HasWholeContent(after.FileKey, path, isAlbum));
+        if (state != "pending") Assert.Equal(then == "replaced" ? before.MediaBase!.Size : new MediaSource(path).Content!.Size, after.MediaBase!.Size);
+        else if (then == "written on") Assert.Null(await CommitAsync(path));
+        Assert.Empty(QueuedAt(path));
+        Assert.Equal(state == "" ? 1 : 0, Website.Calls);
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
     /// 正在往里拷，扫描先收下、登记好了，用户在拷完之前把它移除了。监视等到写完的还是移除的那一个，不能又加回来。移除之后换成了另一个的，照样识别。
     /// </summary>
     /// <param name="how">loose 是通知不太准的系统。unclear 是标识说不清是不是同一个的存储，elsewhere 也是，而且是别的电脑拷的，没有通知。by hand 也是，不是扫描登记的，是用户自己添加的。</param>
