@@ -201,6 +201,7 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
     /// </summary>
     /// <param name="size">挂载点里的那一首有多大，存储上的是 1000。</param>
     /// <param name="to">改成什么名字。只改大小写的那几条，改的时候没有在监视，重新开始时才核对：不区分大小写的系统上，按原来的写法也找得到。</param>
+    /// <param name="isFolderOlder">挂载点里的那个文件夹入库之前就建好了，那时还是空的，里面的歌是后来才放进来的。</param>
     /// <param name="chosen">
     /// 入口是什么时候选的。before the upgrade 是升级之前，只记了是哪一个，没有记下它的样子，挂载点里又根本没有它。without an answer 是升级之后，可是那时存储没有答复，也没能记下。never 是没有选过。
     /// </param>
@@ -215,9 +216,11 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
     [InlineData(1000, "B", "without an answer")]
     [InlineData(1040, "B", "never")]
     [InlineData(1040, "ALBUM", "never")]
-    public async Task OldRecordWithAnotherEntryOfAboutTheSameSize_DoesNotFollow(int size, string to, string chosen = "after the upgrade")
+    [InlineData(1040, "B", "never", true)]
+    public async Task OldRecordWithAnotherEntryOfAboutTheSameSize_DoesNotFollow(int size, string to, string chosen = "after the upgrade", bool isFolderOlder = false)
     {
         var isWatched = to == "B";
+        if (isFolderOlder) Directory.CreateDirectory(Folder + "-早就建好的");
         Write(At("Album", "01.mp3"), new string('a', 1000));
         Write(At("Album", "02.mp3"), "单独登记的一首，等着确认");
         await ImportAsync(At("Album"), "作品 A");
@@ -232,6 +235,8 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         Assert.Equal((chosen == "never" ? null : "Album/01.mp3", chosen.StartsWith("after")), (before[0].Entry, await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AnyAsync(s => s.Id == 1 && s.EntryFileKey != null))));
         var single = new FileInfo(At("Album", "02.mp3")).Length;
         MoveFolder(Folder, Detached);
+        Directory.CreateDirectory(Folder);
+        if (isFolderOlder) MoveFolder(Folder + "-早就建好的", At("Album"));
         Write(At("Album", "02.mp3"), new string('b', (int)single)); // 单独登记的那一首也有同名的，还一样大：放着它的已经看出是另一部了，它不能自己跟过去
         Write(At("Album", chosen.StartsWith("after") || chosen == "never" ? "01.mp3" : "别的.mp3"), new string('b', size));
         if (!isWatched) MoveFolder(At("Album"), At(to));
@@ -258,6 +263,43 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         var after = await ReadSourcesAsync(1);
         Assert.Equal((1, "C", chosen == "never" ? null : "C/01.mp3"), (after[0].Id, after[0].Path, after[0].Entry));
         Assert.Contains("作品 A 收藏 作品 A", after[0].Rest);
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 挂载点里同名的是另一部，比原来的大得多，里面却有一份说明正好和原来的作品一样大，修改时间也更早。入口那里也有一个同名的文件。只有几个文件加起来一样大说明不了什么，记录、入口和收藏都不能跟着走。
+    /// </summary>
+    /// <param name="isChosen">升级之前选过入口，只记了是哪一个。</param>
+    /// <param name="identity">见 <see cref="RenameFixture.Mount"/>。none 是存储说不出是什么时候建的。</param>
+    [Theory]
+    [InlineData(true, "none")]
+    [InlineData(false, "none")]
+    [InlineData(true, "")]
+    [InlineData(false, "")]
+    public async Task NoteAsLargeAsTheAlbum_DoesNotProveTheAlbumNextToIt(bool isChosen, string identity)
+    {
+        Mount(identity);
+        Write(At("A", "01.mp3"), new string('a', 1000));
+        await ImportAsync(At("A"), "作品 A");
+        if (isChosen) await ChooseAsync(1, At("A", "01.mp3"));
+        await MakeOldRecordsAsync(_ => true);
+        var before = await ReadSourcesAsync(1);
+        MoveFolder(Folder, Detached);
+        Write(At("A", "01.mp3"), new string('b', 100000));
+        File.SetLastWriteTimeUtc(Write(At("A", "说明.txt"), new string('n', 1000)), DateTime.UtcNow.AddDays(-3));
+        await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        MoveFolder(At("A"), At("B"));
+        await UntilAsync(() => QueuedNames().Contains("B")); // 当作新放进来的
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        Attach();
+        await WatchedAgainAsync();
+        await Task.Delay(1000);
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        Assert.Equal((isChosen ? At("A", "01.mp3") : null, null), await CheckEntryAsync(1));
+        MoveFolder(At("A"), At("C"));
+        await UntilRowsAsync("C = 作品 A");
         await Monitor.StopAsync(Folder);
     }
 
@@ -591,15 +633,15 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
 
     /// <summary>
     /// 没有记过是哪些文件的旧记录，选过入口的只看入口还是不是那一个。标识证明不了的，大小、时间和内容都没有变才算，整个库搬到新硬盘上就是这样。
-    /// 没有记下入口的样子、没有选过入口的，要和入库时一样大。差一点的，入库的时候它已经在那里了才算，之后才建的、不知道的是说不清。内容现在读不了的要说出来，不能当成是或者不是。
+    /// 没有记下入口的样子、没有选过入口的，要和入库时一样大，差一点的说不清。之后又放进去过别的，入库之前就有的那些加起来一样大，入口也在里面才算；存储说不出创建时间、不知道什么时候入库的说不清。
+    /// 内容现在读不了的要说出来，不能当成是或者不是。
     /// </summary>
     /// <param name="now">那个位置上的现在怎样。another one 是另一个文件夹，后来才放进来的。</param>
     /// <param name="expected">unsure 是说不清，unreadable 是现在读不了，过一会儿再看。</param>
     /// <param name="chosen">
-    /// 入口是怎样选的。not recorded 是没有记下它的样子，outside 是放在作品外面，说明不了这里。none 是没有选过，candidate 也是，而且还没有入库，是等着确认的候选。no size 也没有选过，还不知道入库时有多大。
+    /// 入口是怎样选的。not recorded 是没有记下它的样子，outside 是放在作品外面，说明不了这里。none 是没有选过，candidate 也是，而且还没有入库，是等着确认的候选。no size 也没有选过，还不知道入库时有多大。no date 是手动添加的，不知道什么时候入库的。
     /// </param>
     /// <param name="isLocked">属性读得到，内容读不了。</param>
-    /// <param name="isCertain">能确定那里的是改了名的那一个。</param>
     [Theory]
     [InlineData("the same", "yes")]
     [InlineData("replaced by a file", "no")]
@@ -620,7 +662,7 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
     [InlineData("another one, 4% larger", "no", "inside", true)]
     [InlineData("the same, without identities", "unreadable", "inside", true)]
     [InlineData("the same", "yes", "not recorded", true)]
-    [InlineData("the same, rewritten", "yes", "not recorded")]
+    [InlineData("the same, rewritten", "unsure", "not recorded")]
     [InlineData("a copy on a new disk", "yes", "not recorded")]
     [InlineData("another one, 4% larger", "unsure", "not recorded")]
     [InlineData("missing", "no", "not recorded")]
@@ -630,38 +672,45 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
     [InlineData("another one, 4% larger", "unsure", "outside")]
     [InlineData("the same", "yes", "none")]
     [InlineData("the same, with a new song", "yes", "none")]
-    [InlineData("the same, rewritten", "yes", "none")]
-    [InlineData("the same, rewritten, without identities", "unsure", "none")]
+    [InlineData("the same, with a new song", "yes", "not recorded")]
+    [InlineData("the same, with a new song", "yes", "candidate")]
+    [InlineData("the same, with a new song", "unsure", "no date")]
+    [InlineData("the same, with a new song, without identities", "unsure", "none")]
+    [InlineData("another one with a note of the same size", "no", "none")]
+    [InlineData("another one with a note of the same size", "no", "not recorded")]
+    [InlineData("another one with a note of the same size, without identities", "unsure", "not recorded")]
+    [InlineData("another one next to an old note of the same size", "unsure", "not recorded")]
+    [InlineData("the same, rewritten", "unsure", "none")]
     [InlineData("the same, twice as large", "no", "none")]
+    [InlineData("the same, twice as large", "no", "no date")]
+    [InlineData("the same, twice as large, without identities", "no", "none")]
     [InlineData("a copy on a new disk", "yes", "none")]
     [InlineData("another one, 4% larger", "unsure", "none")]
-    [InlineData("another one, 4% larger, without identities", "unsure", "none")]
-    [InlineData("the same", "yes", "none", false, false)]
-    [InlineData("the same, rewritten", "unsure", "none", false, false)]
-    [InlineData("the same, rewritten", "yes", "inside", false, false)]
     [InlineData("the same", "yes", "candidate")]
-    [InlineData("the same, rewritten", "yes", "candidate")]
+    [InlineData("the same, rewritten", "unsure", "candidate")]
     [InlineData("another one, 4% larger", "unsure", "candidate")]
     [InlineData("the same", "unsure", "no size")]
     [InlineData("another one of the same size", "unsure", "no size")]
-    public void OldRecord_IsProvenByItsOwnEvidence(string now, string expected, string chosen = "inside", bool isLocked = false, bool isCertain = true)
+    public void OldRecord_IsProvenByItsOwnEvidence(string now, string expected, string chosen = "inside", bool isLocked = false)
     {
         var (place, song) = (At("作品"), At("作品", "01.mp3"));
         var time = DateTime.UtcNow.AddDays(-3);
         File.SetLastWriteTimeUtc(Write(song, new string('a', 1000)), time);
-        var entry = chosen == "outside" ? Write(At("启动.exe"), "放在外面的") : chosen is "none" or "candidate" or "no size" ? null : song;
+        var entry = chosen == "outside" ? Write(At("启动.exe"), "放在外面的") : chosen is "none" or "candidate" or "no size" or "no date" ? null : song;
         var (hasIdentity, isUnreadable) = (!now.Contains("without identities"), false);
         FoundFile Inspect(string path) => isUnreadable ? new(PathState.Unknown, false, null)
             : _storage.Inspect(path) is var found && hasIdentity ? found : found with { Identity = null };
         var mark = entry == null || chosen == "not recorded" ? null : FileMark.Read(entry, Inspect)!.TakePrint(entry).ToString();
-        var (size, storedAt) = (chosen == "no size" ? 0 : 1000, DateTime.Now);
+        var note = now.Contains("old note") ? Write(At("早就有的说明.txt"), new string('n', 1000)) : null;
+        Thread.Sleep(50); // 有的系统记创建时间没有那么细
+        var (size, storedAt) = (chosen == "no size" ? 0 : 1000, chosen == "no date" ? (DateTime?)null : DateTime.Now);
         var draft = chosen == "candidate" ? MediaBaseJsonSerializer.Serialize(new AudioMedia { Title = "候选", Size = size, StoreDate = storedAt }) : null;
         var source = draft == null ? new SourceService.SeenSource(1, place, entry, mark, IsFolder: true, FileKey: null, IsImported: true, size, Links: null, storedAt, draft)
             : new(1, place, entry, mark, IsFolder: true, FileKey: null, IsImported: false, Size: 0, Links: null, StoreDate: null, draft);
-        Thread.Sleep(50); // 有的系统记创建时间没有那么细
+        Thread.Sleep(50);
         if (now.StartsWith("the same, rewritten")) File.AppendAllText(song, "新的标签");
-        else if (now == "the same, twice as large") File.AppendAllText(song, new string('b', 1000));
-        else if (now == "the same, with a new song") Write(At("作品", "02.mp3"), "后来放进来的");
+        else if (now.StartsWith("the same, twice as large")) File.AppendAllText(song, new string('b', 1000));
+        else if (now.StartsWith("the same, with a new song")) Write(At("作品", "02.mp3"), "后来放进来的");
         else if (now is "missing" or "a folder")
         {
             File.Move(song, At("作品", "改了名的.mp3")); // 一共还是那么大
@@ -675,93 +724,78 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         else if (now.StartsWith("a"))
         {
             Directory.Move(place, At("原来的")); // 留着，新的用不上它的编号
-            Write(song, new string(now.StartsWith("a copy") ? 'a' : 'b', now.Contains("4% larger") ? 1040 : 1000));
-            MarkAsNew(place);
+            Write(song, new string(now.StartsWith("a copy") ? 'a' : 'b', now.Contains("4% larger") ? 1040 : now.Contains("note") ? 100000 : 1000));
+            if (note != null) File.Move(note, At("作品", "说明.txt")); // 移进来的，还是原来的创建时间
+            else if (now.Contains("a note")) Write(At("作品", "说明.txt"), new string('n', 1000));
+            if (now.Contains("note")) File.SetLastWriteTimeUtc(At("作品", "说明.txt"), time);
             if (now.StartsWith("a copy") || now.EndsWith("time")) File.SetLastWriteTimeUtc(song, time);
         }
         isUnreadable = now == "unreadable";
         using var locked = isLocked ? new FileStream(song, FileMode.Open, FileAccess.Read, FileShare.None) : null;
-        if (expected == "unreadable") Assert.Throws<IOException>(() => source.IsAt(place, Inspect, isCertain));
-        else Assert.Equal(expected switch { "yes" => true, "no" => false, _ => (bool?)null }, source.IsAt(place, Inspect, isCertain));
+        if (expected == "unreadable") Assert.Throws<IOException>(() => source.IsAt(place, Inspect));
+        else Assert.Equal(expected switch { "yes" => true, "no" => false, _ => (bool?)null }, source.IsAt(place, Inspect));
     }
 
     /// <summary>
-    /// 升级之前入库的，之后改过一点：改过标签、存过档、删掉了说明、放进来一张日期更早的封面。改名的时候照样跟过去，不能因为大小差一点就把收藏丢在原处。
-    /// 不知道入库的时候它在不在那里，差一点就分不清是不是挂载点里的另一部，记录留在原处，新的名字当作新放进来的。
+    /// 升级之前入库的，之后改过一点：改过标签、存过档、删掉了说明、移进来一张早就有的封面。只看大小分不清是不是挂载点里的另一部，记录留在原处，新的名字当作新放进来的。
+    /// 之前在原来的存储上认准过的照样跟过去：升级之后选过入口的看入口，已经跟着改过一次名的记下了是哪一个。
     /// </summary>
-    /// <param name="chosen">升级之前选过入口。</param>
-    /// <param name="unclear">为什么不知道。no identities 是存储说不出它是什么时候建的，no date 是手动添加的，没有入库日期，copied 是整个库拷到了新硬盘上，是之后才建的。</param>
+    /// <param name="confirmed">怎样认准过。没有认准过的为空。</param>
     [Theory]
-    [InlineData("tag edited", false)]
-    [InlineData("save game", false)]
-    [InlineData("save game", true)]
-    [InlineData("readme deleted", false)]
-    [InlineData("older cover added", false)]
-    [InlineData("save game", false, "no identities")]
-    [InlineData("save game", false, "no date")]
-    [InlineData("save game", false, "copied")]
-    public async Task OldRecordChangedALittleSinceTheImport_StillFollows(string change, bool chosen, string unclear = "")
+    [InlineData("tag edited", "")]
+    [InlineData("save game", "")]
+    [InlineData("readme deleted", "")]
+    [InlineData("older cover moved in", "")]
+    [InlineData("cover added", "")]
+    [InlineData("tag edited", "entry chosen")]
+    [InlineData("save game", "entry chosen")]
+    [InlineData("tag edited", "renamed before")]
+    [InlineData("save game", "renamed before")]
+    public async Task OldRecordChangedALittleSinceTheImport_FollowsOnceItWasConfirmed(string change, string confirmed)
     {
-        if (unclear == "no identities") Mount("none");
-        var time = DateTime.UtcNow.AddDays(-9);
-        void Put(string name, int size, int hours) => File.SetLastWriteTimeUtc(Write(At("游戏", name), new string('d', size)), time.AddHours(hours));
+        var (time, name) = (DateTime.UtcNow.AddDays(-9), "游戏");
+        void Put(string file, int size, int hours) => File.SetLastWriteTimeUtc(Write(At(name, file), new string('d', size)), time.AddHours(hours));
         for (var i = 1; i <= 5; i++) Put($"data{i}.mp3", 10000 + i, i);
         Put("Game.exe", 3000, 6);
         Put("说明.txt", 6, 7);
-        await ImportAsync(At("游戏"), "作品 A");
-        if (chosen) await ChooseAsync(1, At("游戏", "Game.exe"));
+        var cover = Write(Path.Combine(Folder + "-outside", "cover.jpg"), new string('c', 100));
+        await ImportAsync(At(name), "作品 A");
         await MakeOldRecordsAsync(_ => true);
-        if (unclear == "no date") await ForgetDateAsync();
-        if (unclear == "copied") CopyToANewDisk("游戏");
-        if (change == "tag edited") File.AppendAllText(At("游戏", "data3.mp3"), "新的标签");
-        else if (change == "save game") File.AppendAllText(At("游戏", "data1.mp3"), new string('s', 50));
-        else if (change == "readme deleted") File.Delete(At("游戏", "说明.txt"));
-        else Put("cover.jpg", 100, -9999);
+        if (confirmed == "entry chosen") await ChooseAsync(1, At(name, "Game.exe"));
         await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
-        MoveFolder(At("游戏"), At("新的名字"));
-        if (unclear.Length > 0)
+        if (confirmed == "renamed before")
+        {
+            MoveFolder(At(name), At(name = "改过一次名"));
+            await UntilRowsAsync(name + " = 作品 A"); // 还是那么大
+        }
+        if (change == "tag edited") Retag(At(name, "data3.mp3"));
+        else if (change == "save game") File.AppendAllText(At(name, "data1.mp3"), new string('s', 50));
+        else if (change == "readme deleted") File.Delete(At(name, "说明.txt"));
+        else if (change == "older cover moved in") File.Move(cover, At(name, "cover.jpg")); // 还是原来的创建时间
+        else Write(At(name, "cover.jpg"), new string('c', 100));
+        await Task.Delay(IsMac ? 4000 : 1000);
+        MoveFolder(At(name), At("新的名字"));
+        if (confirmed.Length > 0 || change == "cover added") await UntilRowsAsync("新的名字 = 作品 A"); // 看创建时间就知道，封面是入库之后才放进来的
+        else
         {
             await UntilAsync(() => QueuedNames().Contains("新的名字")); // 当作新放进来的
             Assert.Equal(["游戏 = 作品 A"], await RowsAsync());
         }
-        else
-        {
-            await UntilRowsAsync("新的名字 = 作品 A");
-            Assert.Contains("作品 A 收藏 作品 A", (await ReadSourcesAsync(1))[0].Rest);
-        }
+        Assert.Contains("作品 A 收藏 作品 A", (await ReadSourcesAsync(1))[0].Rest);
         await Monitor.StopAsync(Folder);
     }
 
-    /// <summary>手动添加的没有入库日期。</summary>
-    private Task ForgetDateAsync() => Use<MediaDbContext>().RunAsync(db => db.Medias.ExecuteUpdateAsync(set => set.SetProperty(m => m.StoreDate, (DateTime?)null)));
-
-    /// <summary>连同修改时间拷到新硬盘上，标识和创建时间都变了。</summary>
-    private void CopyToANewDisk(string name)
-    {
-        MoveFolder(At(name), Folder + "-旧硬盘");
-        Directory.CreateDirectory(At(name));
-        MarkAsNew(At(name));
-        foreach (var file in new DirectoryInfo(Folder + "-旧硬盘").GetFiles()) File.SetLastWriteTimeUtc(file.CopyTo(At(name, file.Name)).FullName, file.LastWriteTimeUtc);
-    }
-
-    /// <summary>是现在才建的。Windows 上十几秒以内在同一个地方又建了同名的，会沿用原来的创建时间。</summary>
-    private static void MarkAsNew(string folder)
-    {
-        if (OperatingSystem.IsWindows()) Directory.SetCreationTimeUtc(folder, DateTime.UtcNow);
-    }
-
     /// <summary>
-    /// 只改了大小写，说不清还是不是它：0.3.0 之前从 DLsite 入库的不知道大小，手动添加的没有入库日期、之后又存过档，拷到新硬盘之后又存过档。还是那个位置，记录和里面单独登记过的都照新的写法改，凭据不动，不能又登记一条。
+    /// 只改了大小写，说不清还是不是它：0.3.0 之前从 DLsite 入库的不知道大小，别的之后存过档，大小差了一点。还是那个位置，记录和里面单独登记过的都照新的写法改，凭据不动，不能又登记一条。
     /// </summary>
     /// <param name="isWatched">正在监视的时候改的。不然是没有在监视，重新开始时才核对。</param>
     [Theory]
     [InlineData("unknown size", true)]
     [InlineData("unknown size", false)]
-    [InlineData("no date", true)]
-    [InlineData("copied", true)]
-    [InlineData("copied", false)]
+    [InlineData("changed a little", true)]
+    [InlineData("changed a little", false)]
     public async Task OldRecordThatCannotBeToldApart_IsStillRespelled(string unclear, bool isWatched)
     {
         Write(At("Some game", "data1.mp3"), new string('d', 10000));
@@ -770,8 +804,6 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         await ImportAsync(At("Some game"), "作品 A");
         await ImportAsync(At("Some game", "data2.mp3"), "单曲");
         await MakeOldRecordsAsync(_ => unclear != "unknown size");
-        if (unclear == "no date") await ForgetDateAsync();
-        if (unclear == "copied") CopyToANewDisk("Some game");
         foreach (var name in new[] { "data1.mp3", "data2.mp3" }) File.AppendAllText(At("Some game", name), new string('s', 50));
         await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
         async Task WatchAsync()
@@ -846,6 +878,8 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
             await ImportAsync(At($"番剧 {i:00}"), $"番剧 {i:00}");
         }
         for (var i = 1; i <= count; i++) await ForgetRecordAsync(deleted + i);
+        await Use<MediaDbContext>().RunAsync(db => db.Medias.ExecuteUpdateAsync(set => set.SetProperty(m => m.StoreDate, DateTime.Now.AddHours(-1)))); // 上面当作文件都是一小时以前建的，入库也跟着算早一小时
+        await Task.Delay(50); // 有的系统记创建时间没有那么细
         for (var i = 1; i <= count; i++)
         {
             if (newer.StartsWith("replaced")) Write(At($"番剧 {i:00}", "01.mp3"), new string('改', 50)); // 第一集还换过

@@ -124,7 +124,7 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
             var stamp = new FileStamp(6, DateTime.MinValue);
             Assert.Equal((stamp, stamp), (FileIdentity.ReadWithStamp(broken).Stamp, FileStamp.Read(broken)));
             Assert.Equal([new MainFile("01.mp3", stamp)], SourceContent.Read(Path.GetDirectoryName(broken)!, isFolder: true).MainFiles);
-            Assert.True(UnnoticedRenames.HasSize(Path.GetDirectoryName(broken)!, isFolder: true, 6));
+            Assert.True(UnnoticedRenames.HasSize(Path.GetDirectoryName(broken)!, isFolder: true, 6, storedAt: null, entry: null, _ => default!));
         }
         finally { Directory.Delete(Path.GetDirectoryName(broken)!, recursive: true); }
     }

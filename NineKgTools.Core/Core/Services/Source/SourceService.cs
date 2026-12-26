@@ -240,13 +240,12 @@ public class SourceService
 
         /// <summary>
         /// 升级之前登记的没有记过是哪个文件，一个位置上的是不是它，只看它自己的凭据。选过入口的（放在作品外面的不算，它不跟着走，说明不了这里），入口要还在那里，升级之后选的还要是那一个：换成了别的、不在了的，一共有多大碰巧一样也不算。
-        /// 没有记下入口是哪个文件的，和没有选过的，还要和入库、识别时一样大。只差一点的可能是改过标签、存过档，也可能是挂载点里同名的另一部，入库的时候它就已经在那里了才算。之后才建的说不清，整个库拷到新硬盘上也是这样。
+        /// 没有记下入口是哪个文件的，和没有选过的，还要和入库、识别时一样大，之后又放进去过别的也认得出来，见 <see cref="UnnoticedRenames.HasSize"/>。只差一点的说不清：可能是改过标签、存过档，也可能是挂载点里同名的另一部。放着它的文件夹建得再早，也说明不了里面的内容是什么时候放进来的。
         /// 别的作品有多少还在、之后又登记过几部，都说明不了它，挂载点里也可能是那样。没有匹配上的例外：照旧跟过去，按新的名字再识别一次。
         /// </summary>
-        /// <param name="isCertain">能确定那里的是改了名的那一个，只是不知道改名的是不是在原来的存储上。不能确定的，只差一点就不算了：同一个文件夹里也常有差不多大的另一部。</param>
-        /// <returns>说不清时为空：不知道入库时有多大，或者大小只差一点，又没有别的凭据。</returns>
+        /// <returns>说不清时为空：不知道入库时有多大，或者大小不一样，又看不出是不是另一个。</returns>
         /// <exception cref="IOException">里面的内容现在读不了，过一会儿再看。</exception>
-        public bool? IsAt(string place, Func<string, FoundFile> inspect, bool isCertain = true)
+        public bool? IsAt(string place, Func<string, FoundFile> inspect)
         {
             if (!HasWork) return true;
             var found = inspect(place);
@@ -255,9 +254,8 @@ public class SourceService
             if (entry == null || FileMark.Parse(EntryFileKey) is not { } chosen)
             {
                 var (size, storedAt) = ReadImport();
-                var isSameSize = size > 0 ? UnnoticedRenames.HasSize(place, IsFolder, size) : null;
-                if (isSameSize == false || entry != null && !IsFile(entry)) return false; // 先比大小，对不上的不用管入口读不读得到
-                return isSameSize == true || isCertain && size > 0 && FileIdentity.ReadCreated(found.Identity) <= storedAt ? true : null;
+                var isSameSize = size > 0 ? UnnoticedRenames.HasSize(place, IsFolder, size, storedAt, entry, inspect) : null;
+                return isSameSize == false || entry != null && !IsFile(entry) ? false : isSameSize; // 先比大小，对不上的不用管入口读不读得到
             }
             if (!IsFile(entry)) return false;
             var now = FileMark.Read(entry, inspect, chosen);
@@ -266,7 +264,7 @@ public class SourceService
             bool IsFile(string path) => inspect(path) is var file && (file is { State: PathState.Unknown, IsFolder: false } ? throw new IOException($"读不到入口: {path}") : file is { State: PathState.Present, IsFolder: false });
         }
 
-        /// <summary>入库、识别的时候有多大，不知道时为 0，见 <see cref="UnnoticedRenames.ReadSize"/>。还有是什么时候。</summary>
+        /// <summary>入库、识别的时候有多大，不知道时为 0，见 <see cref="UnnoticedRenames.ReadSize"/>。还有是什么时候，手动添加的不知道。</summary>
         private (long Size, DateTime? At) ReadImport()
         {
             if (Draft == null) return (UnnoticedRenames.ReadSize(Size, Links), StoreDate?.ToUniversalTime());
@@ -333,7 +331,7 @@ public class SourceService
     private async Task<(bool CanTell, bool? IsIt)> IsStillSameAsync(SeenSource source, string place, bool isRenamed, Renaming.Look look, CancellationToken ct)
     {
         if (source.FileKey != null || isRenamed && look.Recognises?.Invoke(source.FullPath) != false) return (true, true);
-        try { return await _storage.ListAsync(place, () => source.IsAt(place, _storage.Inspect, isRenamed), ct); }
+        try { return await _storage.ListAsync(place, () => source.IsAt(place, _storage.Inspect), ct); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Log.Debug(ex, "没能核对改名之后的来源: {Path}", place);

@@ -251,13 +251,30 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         return [.. strangers];
     }
 
-    /// <summary>还和入库时一样大。之后又放进去过别的，最早的那些加起来还是正好那么大的也算。要列出里面的全部文件，在限时的读取里调用。</summary>
-    /// <returns>只差一点的说不清，为空。</returns>
-    public static bool? HasSize(string path, bool isFolder, long expected)
+    /// <summary>
+    /// 还和入库时一样大。比那时大的，可能是之后又放进去过别的，例如番剧更新了几集：入库之前就建好的那些加起来正好那么大，选过的入口也在里面，才算。
+    /// 不管是什么时候建的，只要有几个加起来那么大就算的话，挂载点里正好有一份那么大的说明，旁边放着什么都行。要列出里面的全部文件，在限时的读取里调用。
+    /// </summary>
+    /// <param name="storedAt">什么时候入库的。不知道的，还有存储说不出创建时间的，看不出哪些是后来放进去的。</param>
+    /// <param name="entry">里面的入口，没有选过时为空。</param>
+    /// <returns>说不清时为空：只差一点，或者大得多，又看不出多出来的是不是后来放进去的。</returns>
+    public static bool? HasSize(string path, bool isFolder, long expected, DateTime? storedAt, string? entry, Func<string, FoundFile> inspect)
     {
-        var size = 0L;
-        foreach (var file in (isFolder ? SourceContent.List(path) : [new FileInfo(path)]).Select(SourceContent.Follow).OrderBy(FileStamp.ReadTime))
-            if ((size += file.Length) == expected) return true;
+        var files = (isFolder ? SourceContent.List(path) : [new FileInfo(path)]).Select(file => (Path: file.FullName, Size: SourceContent.Follow(file).Length)).ToArray();
+        var size = files.Sum(file => file.Size);
+        if (size == expected) return true;
+        if (size > expected)
+        {
+            // 一个就比入库时整部还大的，那时一定还没有。剩下的加起来不够，就是另一个，不用知道是什么时候建的
+            var fitting = files.Where(file => file.Size <= expected || SeenFile.IsClose(file.Size, expected)).Sum(file => file.Size);
+            if (fitting < expected && !SeenFile.IsClose(fitting, expected)) return false;
+            var created = storedAt == null ? [] : StorageProbe.Reporting(files).Select(file => (file.Path, file.Size, At: FileIdentity.ReadCreated(inspect(file.Path).Identity))).ToArray();
+            if (storedAt == null || created.Any(file => file.At == null)) return null;
+            var before = created.Where(file => file.At <= storedAt).ToArray();
+            var kept = before.Sum(file => file.Size);
+            if (kept == expected && (entry == null || before.Any(file => Paths.Equals(file.Path, entry)))) return true;
+            if (SeenFile.IsClose(kept, expected)) return null;
+        }
         return SeenFile.IsClose(size, expected) ? null : false;
     }
 
