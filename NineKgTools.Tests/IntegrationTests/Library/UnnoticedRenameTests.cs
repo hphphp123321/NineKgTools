@@ -560,6 +560,27 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     private static async Task<(string? Title, string? Failure)> PreviewAsync(FilesService files, string path) =>
         await files.IdentifyForPreviewAsync(path, new IdentificationOptions()) is var preview ? (preview.Media?.Title, preview.FailureMessage) : default;
 
+    /// <summary>
+    /// 没有在监视的时候专辑改了名，里面单独登记过一首。旁边早就有另一个文件，和它在同一个瞬间建好，一样大，修改时间也一样，标识有一半对得上。
+    /// 改了名的专辑里对应的那一首证明得了，先用它，不能让旁边碰巧像它的抢先。
+    /// </summary>
+    [Fact]
+    public async Task SongInARenamedAlbum_IsProvenBeforeWeakerEvidenceIsTried()
+    {
+        _storage.Alter = (_, found) => found.Identity?.Split(':', 4) is { } parts ? found with { Identity = $"{parts[0]}:{parts[1]}:{parts[2]}:5f000000:0" } : found;
+        var time = DateTime.UtcNow.AddDays(-9);
+        File.SetLastWriteTimeUtc(Write(At("专辑", "01.mp3"), "专辑里的，长一些"), time);
+        File.SetLastWriteTimeUtc(Write(At("专辑", "02.mp3"), "登记过的"), time);
+        File.SetLastWriteTimeUtc(Write(At("别的.mp3"), "不相干的"), time);
+        await ImportAsync(At("专辑"), "专辑");
+        await ImportAsync(At("专辑", "02.mp3"), "单曲");
+        MoveFolder(At("专辑"), At("B"));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        Assert.Equal(["B = 专辑", "B/02.mp3 = 单曲"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
     private Task RemoveFromListAsync()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Root.GetRequiredService<ConfigStore>().ConfigPath)!); // 列表要写进配置文件

@@ -90,6 +90,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             if (source.IsFolder) folders.Add((source.Path, place));
             else if (FindRenamedFolder(source.Path, place) is { } renamed) folders.Add(renamed);
         }
+        await FollowFoldersAsync(); // 先看改了名的文件夹里对应的位置，下面的凭据弱一些，旁边碰巧像它的不能抢先
         // FAT32 上改一次名，文件夹自己的编号就可能变，创建时间和里面的文件不会。只跟里面的走，专辑和它的歌就分开了
         var likely = new ConcurrentDictionary<Registered, string>();
         var halves = identities.SelectMany(place => FileIdentity.GetHalves(place.Value).Select(half => (Half: half, Path: place.Key))).ToLookup(place => place.Half, place => place.Path);
@@ -113,17 +114,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             moves[source] = claims.Key;
             if (source.IsFolder) folders.Add((source.Path, claims.Key));
         }
-        // 文件夹改了名，里面的都跟着，不管原来的位置上现在有什么
-        foreach (var source in displaced.Where(source => !moves.ContainsKey(source) && owners[source.Key] == 1))
-            foreach (var (from, to) in folders.Where(renamed => SourcePresence.IsInside(renamed.From, source.Path)).OrderByDescending(renamed => renamed.From.Length))
-            {
-                var place = SourcePresence.Rebase(source.Path, from, to)!;
-                if (!places.ContainsKey(place)) await LookAsync([place]);
-                if (places.GetValueOrDefault(place) != source.Key && !(IsHalfKnown(source, identities.GetValueOrDefault(place)) &&
-                    await IsAsync(place, () => SeenFile.HasWholeContent(source.FileKey, place, source.IsFolder), ct))) continue;
-                moves[source] = place;
-                break;
-            }
+        await FollowFoldersAsync();
         foreach (var source in moves.Keys.ToArray())
         {
             moves[source] = spell(moves[source]);
@@ -132,6 +123,21 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         foreach (var source in respelled.Values) moves[source] = spell(source.Path);
         var (gone, toRetry) = moves.Count == 0 ? (new Dictionary<int, string>(), []) : await MoveAsync(moves, ct);
         return await FinishAsync(gone, toRetry);
+
+        // 文件夹改了名，里面的都跟着，不管原来的位置上现在有什么
+        async Task FollowFoldersAsync()
+        {
+            foreach (var source in displaced.Where(source => !moves.ContainsKey(source) && owners[source.Key] == 1))
+                foreach (var (from, to) in folders.Where(renamed => SourcePresence.IsInside(renamed.From, source.Path)).OrderByDescending(renamed => renamed.From.Length))
+                {
+                    var place = SourcePresence.Rebase(source.Path, from, to)!;
+                    if (!places.ContainsKey(place)) await LookAsync([place]);
+                    if (places.GetValueOrDefault(place) != source.Key && !(IsHalfKnown(source, identities.GetValueOrDefault(place)) &&
+                        await IsAsync(place, () => SeenFile.HasWholeContent(source.FileKey, place, source.IsFolder), ct))) continue;
+                    moves[source] = place;
+                    break;
+                }
+        }
 
         async Task<Result> FinishAsync(IReadOnlyDictionary<int, string> gone, IReadOnlyList<string> toRetry)
         {
