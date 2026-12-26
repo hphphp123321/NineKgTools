@@ -69,7 +69,8 @@ public class FilesService
     {
         Log.Information("开始解析文件夹: {DirectoryPath}", directoryPath);
         var requestedAt = _discovery.Now; // 先记下时刻，再去看磁盘
-        directoryPath = await _sourceService.UseKnownSpellingAsync(directoryPath, isFolder: true, CancellationToken.None);
+        try { directoryPath = await _sourceService.UseKnownSpellingAsync(directoryPath, isFolder: true, CancellationToken.None); }
+        catch (IOException ex) { throw new MediaConflictException($"没有开始扫描：{ex.Message}。"); }
         // 先开始监视再扫描，扫描期间放进去的文件不会漏掉。两边碰到同一个文件时，后轮到的不会重复登记，也不会再问一遍站点
         startMonitoring &= _watchFolders.Contains(directoryPath);
         if (startMonitoring) await _watchFolders.StartAsync(directoryPath, options, isNew: !automatic);
@@ -137,7 +138,8 @@ public class FilesService
     {
         path = Path.GetFullPath(path);
         if ((await ReadBaselineAsync(path, ct)).SourceId > 0) return (path, null);
-        path = await _sourceService.UseKnownSpellingAsync(path, isFolder: false, ct, onlyWatched: true);
+        try { path = await _sourceService.UseKnownSpellingAsync(path, isFolder: false, ct, onlyWatched: true); }
+        catch (IOException ex) { return (path, ex.Message); }
         // 通知不太准的系统上，记录可能正要跟过来，和监视、扫描一样等它核对完
         var isChecked = await _monitorService.WaitUntilCheckedAsync(path, _sourceService, ct);
         if ((await ReadBaselineAsync(path, ct)).SourceId > 0) return (path, null);
@@ -164,7 +166,13 @@ public class FilesService
                 return (path, $"登记过的“{others[0]}”和它只有大小写不一样，现在读不到，看不出是不是同一个。请检查存储有没有接上、有没有访问权限，再试一次");
             }
         }
-        path = await _sourceService.UseKnownSpellingAsync(path, isFolder: false, ct); // 没有登记过的，和同一个文件夹里登记过的用一样的写法
+        try
+        {
+            // 没有登记过的，和同一个文件夹里登记过的用一样的写法。换过来正好是刚才看出来的另一个的，不换
+            var known = await _sourceService.UseKnownSpellingAsync(path, isFolder: false, ct);
+            if (known != path && (await ReadBaselineAsync(known, ct)).SourceId == 0) path = known;
+        }
+        catch (IOException ex) { return (path, ex.Message); }
         return (path, (await _sourceService.FindBeingRenamedAsync([path], ct)).Count > 0 ? SourceService.BeingRenamed : null);
     }
 

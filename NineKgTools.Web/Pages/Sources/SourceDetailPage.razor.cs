@@ -149,7 +149,7 @@ public partial class SourceDetailPage : ComponentBase, IDisposable
 
         try
         {
-            await SourceService.RunAsync(service => service.SetEntryFileAsync(source, filePath));
+            filePath = await SourceService.RunAsync(service => service.SetEntryFileAsync(source, filePath));
             source.EntryFilePath = filePath;
             if (_source == source) _selectedEntryFile = filePath;
             Snackbar.Add("入口文件已保存", Severity.Success);

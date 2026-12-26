@@ -237,7 +237,18 @@ public partial class SourcesPage : ComponentBase
 
         try
         {
+            var before = Config.Source.WatchFolders; // 每次加入都换成新的列表
             folder = await WatchFolders.AddAsync(folder);
+            if (before.Contains(folder)) // 只是大小写的写法不一样，换成了列表里的
+            {
+                Snackbar.Add("目录已存在", Severity.Warning);
+                return;
+            }
+        }
+        catch (MediaConflictException ex)
+        {
+            Snackbar.Add($"没有添加监控：{ex.Message}", Severity.Error);
+            return;
         }
         catch (Exception ex)
         {

@@ -824,7 +824,7 @@ public partial class MediaDetailViewModel : NineKgTools.Desktop.ViewModels.PageV
             if (string.IsNullOrEmpty(entry))
                 return;
 
-            await _sources.RunAsync(service => service.SetEntryFileAsync(source, entry));
+            entry = await _sources.RunAsync(service => service.SetEntryFileAsync(source, entry));
             Log.Information("入口文件已设置：{Source}, Path={Path}", source.FullPath, entry);
             if (!IsCurrent()) return;
 

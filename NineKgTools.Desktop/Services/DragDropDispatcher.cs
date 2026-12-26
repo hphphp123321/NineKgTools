@@ -225,7 +225,7 @@ public class DragDropDispatcher
         catch (Exception ex)
         {
             Log.Error(ex, "保存监视文件夹失败：{Path}", path);
-            throw new MediaConflictException($"没有加入监视：{ConfigStore.NotSaved}。");
+            throw new MediaConflictException($"没有加入监视：{(ex is MediaConflictException ? ex.Message : ConfigStore.NotSaved + "。")}");
         }
         var taskId = await _filesService.RunAsync(service => service.IdentifyBatchMedia(path));
         if (!string.IsNullOrEmpty(taskId))

@@ -354,6 +354,33 @@ public sealed class SilentStorageTests : WebTest
         first.WaitForAssertion(() => Assert.Equal([other, nas], Settings.Current.Source.WatchFolders)); // 另一个窗口加的还在
     }
 
+    /// <summary>
+    /// 选的和监控着的只有大小写不一样，可能是同一个，也可能是旁边的另一个，要看磁盘才知道。正好读不到时说明原因，什么都不加。恢复之后，同一个的说已经有了，另一个的照常加入。
+    /// </summary>
+    [Fact]
+    public async Task FolderSpelledLikeAWatchedOne_IsComparedOnTheDisk()
+    {
+        var (watched, other) = (Folder("Some shelf"), Folder("SOME SHELF"));
+        var isAnother = Directory.GetDirectories(Path.GetDirectoryName(watched)!).Contains(other);
+        if (isAnother) Directory.Delete(watched); // 两个都列得出来的，不用看就知道不是同一个
+        var listed = watched + Path.DirectorySeparatorChar; // 直接改配置文件时常常带着
+        Settings.Current.Source.WatchFolders = [listed];
+        var page = Render<SourcesPage>();
+        Task AddAsync() => page.InvokeAsync(() => (Task)typeof(SourcesPage).GetMethod("_addSourceFolder", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(page.Instance, [other])!);
+        var seen = 0;
+        _storage.Touching = path => { if (path == other && Interlocked.Increment(ref seen) > 1) throw new IOException("读到一半断开"); }; // 页面自己先看过一眼
+        await AddAsync();
+        AssertToast($"没有添加监控：“{other}”和已经在用的“{watched}”只有大小写不一样，现在读不到，看不出是不是同一个文件夹。请检查存储有没有接上、有没有访问权限，再试一次。");
+        Assert.Equal([listed], Settings.Current.Source.WatchFolders);
+        Assert.False(File.Exists(Settings.ConfigPath));
+
+        _storage.Touching = null;
+        await AddAsync();
+        Assert.Equal(isAnother ? [listed, other] : [listed], Settings.Current.Source.WatchFolders);
+        Assert.Equal(isAnother ? "已添加“SOME SHELF”，正在识别里面的作品" : "目录已存在", Toasts.ShownSnackbars.Last().Message);
+        Assert.Equal(isAnother ? 1 : 0, Jobs.Submitted.Count);
+    }
+
     /// <summary>第一次打开或者刷新页面时，服务器要等所有组件准备好才返回网页。</summary>
     [Fact]
     public async Task FirstResponse_DoesNotWaitForTheStorage()

@@ -309,6 +309,59 @@ public partial class DesktopLifetimeTests
             }
         });
 
+    /// <summary>
+    /// 选的和监视着的只有大小写不一样，要看磁盘才知道是不是同一个。正好读不到时，页面、首次引导和拖进来的都说明原因，什么都不加。恢复之后，同一个的说已经有了，另一个的照常加入。
+    /// </summary>
+    [Fact]
+    public Task FolderSpelledLikeAWatchedOne_IsComparedOnTheDisk()
+    {
+        var storage = new SilentStorage(patience: 5000);
+        return RunDesktopAsync(async (root, folder, ct) =>
+        {
+            var (store, monitors) = (root.GetRequiredService<ConfigStore>(), root.GetRequiredService<MonitorService>());
+            Directory.CreateDirectory(Path.GetDirectoryName(store.ConfigPath)!);
+            var (watched, other) = (Directory.CreateDirectory(Path.Combine(folder, "Some shelf")).FullName, Directory.CreateDirectory(Path.Combine(folder, "SOME SHELF")).FullName);
+            var isAnother = Directory.GetDirectories(folder).Contains(other);
+            if (isAnother) Directory.Delete(watched); // 两个都列得出来的，不用看就知道不是同一个
+            var listed = watched + Path.DirectorySeparatorChar; // 直接改配置文件时常常带着
+            store.Current.Source.WatchFolders = [listed];
+            var reason = $"“{other}”和已经在用的“{watched}”只有大小写不一样，现在读不到，看不出是不是同一个文件夹。请检查存储有没有接上、有没有访问权限，再试一次。";
+            var page = root.GetRequiredService<WatchFoldersViewModel>();
+            var wizard = new FirstRunWizardContext(store, root.GetRequiredService<ScopedOperation<FilesService>>(), root.GetRequiredService<WatchFolderService>(), folder);
+            var window = new Window { Width = 1140, Height = 840 };
+            await page.OnEnterAsync();
+            try
+            {
+                await WithActiveWindowAsync(window, async () =>
+                {
+                    Picker.Install(window, other);
+                    storage.Touching = path => { if (path == other) throw new IOException("读到一半断开"); };
+                    await page.AddFolderCommand.ExecuteAsync(null).WaitAsync(ct);
+                    Assert.Equal("没有加入监视：" + reason, page.StatusMessage);
+                    await wizard.TryAddWatchFolderAsync(other);
+                    Assert.Equal("没有添加：" + reason, wizard.Error);
+                    Assert.Equal([listed], store.Current.Source.WatchFolders);
+
+                    storage.Touching = null;
+                    await page.AddFolderCommand.ExecuteAsync(null).WaitAsync(ct);
+                });
+                Assert.Equal(isAnother ? [listed, other] : [listed], store.Current.Source.WatchFolders);
+                Assert.Equal(isAnother ? [listed, other] : [listed], page.Folders.Select(f => f.Path));
+                if (isAnother) Assert.StartsWith("已加入监视：SOME SHELF", page.StatusMessage);
+                else Assert.Equal("该路径已在监视列表中", page.StatusMessage);
+            }
+            finally
+            {
+                await page.OnLeaveAsync();
+                await monitors.DisposeAsync();
+            }
+        }, services =>
+        {
+            services.RemoveAll<StorageProbe>();
+            services.AddSingleton<StorageProbe>(storage);
+        });
+    }
+
     /// <summary>首次引导里没能保存的要留在这里说明，不能关掉之后就没有了。</summary>
     [Fact]
     public Task FirstRunChoicesThatCannotBeWritten_AreExplained() =>

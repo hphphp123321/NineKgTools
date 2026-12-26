@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.MonitorTasks;
@@ -22,14 +23,21 @@ public sealed class WatchFolderService(ConfigStore store, MonitorService monitor
     private static bool IsSame(string a, string b) => SourceDiscovery.Normalize(a) == SourceDiscovery.Normalize(b);
 
     /// <summary>加入列表。接着用 <see cref="FilesService.IdentifyBatchMedia"/> 开始监视，并识别里面已有的。</summary>
-    /// <returns>写进配置的路径。里面有登记过的，照登记的写法，见 <see cref="SourceService.UseKnownSpellingAsync"/>。</returns>
+    /// <returns>写进配置的路径。已经在列表里的就是列表里的那一项；里面有登记过的，照那种写法，见 <see cref="SourceService.UseKnownSpellingAsync"/>。</returns>
+    /// <exception cref="MediaConflictException">有只有大小写不一样的，现在看不出是不是同一个。</exception>
     public async Task<string> AddAsync(string folder, CancellationToken ct = default)
     {
-        await using (var scope = scopes.CreateAsyncScope()) folder = await scope.ServiceProvider.GetRequiredService<SourceService>().UseKnownSpellingAsync(folder, isFolder: true, ct);
+        await using (var scope = scopes.CreateAsyncScope())
+            try { folder = await scope.ServiceProvider.GetRequiredService<SourceService>().UseKnownSpellingAsync(folder, isFolder: true, ct); }
+            catch (IOException ex) { throw new MediaConflictException($"{ex.Message}。"); }
         await store.UpdateAsync(config =>
         {
             var current = config.Source.WatchFolders;
-            if (Contains(folder)) return null;
+            if (Paths.FirstOrDefault(other => IsSame(other, folder)) is { } listed)
+            {
+                folder = listed;
+                return null;
+            }
             config.Source.WatchFolders = [.. current, folder]; // 后台可能正在读，不能改原来的列表
             return () => config.Source.WatchFolders = current;
         }, ct);

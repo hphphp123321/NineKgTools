@@ -170,7 +170,7 @@ public partial class WatchFoldersViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "保存监视文件夹失败：{Path}", path);
-            StatusMessage = $"没有加入监视：{ConfigStore.NotSaved}";
+            StatusMessage = $"没有加入监视：{(ex is MediaConflictException ? ex.Message : ConfigStore.NotSaved)}";
             return;
         }
         if (Folders.Any(item => item.Path == path))

@@ -159,7 +159,7 @@ public partial class FirstRunWizardContext : ObservableObject
         catch (Exception ex)
         {
             Log.Warning(ex, "首次引导：保存监视文件夹失败 {Path}", path);
-            Error = $"没有添加：{ConfigStore.NotSaved}。";
+            Error = $"没有添加：{(ex is MediaConflictException ? ex.Message : ConfigStore.NotSaved + "。")}";
             return;
         }
         if (!WatchFolders.Contains(path)) WatchFolders.Add(path);
