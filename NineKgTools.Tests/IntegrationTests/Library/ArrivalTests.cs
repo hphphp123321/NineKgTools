@@ -44,6 +44,18 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>等着写完、正要收下、还没有提交的时候，存储断了一下又好了，没有谁会再通知。不管断在哪一步，都要识别，也只识别一次。</summary>
+    [Fact]
+    public async Task ErrorAtAnyStep_IsLookedAtAgain()
+    {
+        await StartAsync();
+        var names = Enumerable.Range(1, 24).Select(step => $"{step}.mp3").ToArray(); // 几号就在第几次看它的时候断
+        var looked = new ConcurrentDictionary<string, int>();
+        _storage.Failing = path => Array.IndexOf(names, Path.GetFileName(path)) is >= 0 and var i && looked.AddOrUpdate(path, 1, (_, times) => times + 1) == i + 1 ? new IOException("网络断了一下") : null;
+        foreach (var name in names) Write(At(name), "内容 " + name);
+        await AssertQueuedAsync(names);
+    }
+
     /// <summary>用户移除过的，又拿另一个盖住了它，是新放进来的，要识别。macOS 上分不清是不是又通知了一遍，等下次扫描。</summary>
     [Fact]
     public async Task FilePutOverOneThatWasRemoved_IsIdentified()

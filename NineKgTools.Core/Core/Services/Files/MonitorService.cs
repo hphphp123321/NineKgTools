@@ -320,6 +320,17 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         {
             Log.Debug("文件处理被取消: {FilePath}", filePath);
         }
+        catch (IOException ex) when (arrival.Failures < 3)
+        {
+            // 写完了，正要收下的时候断开了一下，系统不会再通知。真的断开了的等它接回来，没有的过一会儿再来
+            Log.Information(ex, "收下的时候读不到，过一会儿再看: {FilePath}", filePath);
+            var next = arrival with { Failures = arrival.Failures + 1 };
+            _ = context.TrackAsync(async () =>
+            {
+                await Task.Delay(storage.SettleInterval, context.Token);
+                if (!context.TryLeave(place, next)) await OnArrivedAsync(next, context, place);
+            });
+        }
         catch (Exception ex)
         {
             context.RecordFailure();

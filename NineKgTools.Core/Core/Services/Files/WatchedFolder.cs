@@ -7,7 +7,8 @@ namespace NineKgTools.Core.Services.Files;
 /// <param name="MayBeOld">可能早就在那里，见 <see cref="WatchedFolder.IsOld"/>。</param>
 /// <param name="IsNoticed">收到了通知的，不是扫描、核对时找到的。</param>
 /// <param name="Takes">补扫、核对改名找到的，开始看之前的 <see cref="WatchedFolder.Takes"/>。</param>
-internal sealed record Arrival(string Path, long Since, bool MayBeOld, bool IsNoticed = false, long? Takes = null);
+/// <param name="Failures">正要收下的时候读不到，重新来过几次了。</param>
+internal sealed record Arrival(string Path, long Since, bool MayBeOld, bool IsNoticed = false, long? Takes = null, int Failures = 0);
 
 /// <summary>
 /// 监视的位置上实际的那一个文件夹。存储断开时露出来的挂载点是另一个，接回来的还是原来那一个，见 <see cref="FolderMonitor.IsSameFolder"/>。
