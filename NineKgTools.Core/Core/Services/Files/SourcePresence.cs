@@ -75,20 +75,41 @@ internal static class SourcePresence
     /// <returns>完整的路径。写法没有变的、看不出来的就是 <paramref name="path"/>，不在了的为空。</returns>
     public static string? FindSpelling(string path)
     {
-        if (Probe(path) is var state and not PathState.Present) return state == PathState.Unknown ? path : null;
-        var (folder, name) = (Path.GetDirectoryName(path)!, Path.GetFileName(path));
-        // 换一种大小写就找不到的，区分大小写，不用列出来
-        if (FlipCase(name) is var other && (other == name || !Path.Exists(Path.Combine(folder, other)))) return path;
-        try
-        {
-            var same = Directory.EnumerateFileSystemEntries(folder).Select(entry => Path.GetFileName(entry)).Where(entry => string.Equals(entry, name, StringComparison.OrdinalIgnoreCase)).ToArray();
-            return same.Length == 0 || same.Contains(name) ? path : Path.Combine(folder, same[0]);
-        }
+        try { return ReadSpelling(path); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return path; }
     }
 
-    /// <summary>大写换成小写，小写换成大写。</summary>
-    public static string FlipCase(string name) => string.Concat(name.Select(c => char.IsUpper(c) ? char.ToLowerInvariant(c) : char.ToUpperInvariant(c)));
+    /// <summary>两个路径只有大小写不一样，从外往里，到哪一级文件夹写法还是一样的。盘符写法不一样时就是盘符。</summary>
+    public static string FindCommonFolder(string one, string other)
+    {
+        while (one != other && Path.GetDirectoryName(one) is { } folder) (one, other) = (folder, Path.GetDirectoryName(other)!);
+        return one;
+    }
+
+    /// <summary>
+    /// 按这个写法找得到的，磁盘上实际是哪个位置：从 <paramref name="folder"/> 往里一级一级地看，每一级都换成列出来的写法。两种写法看出来一样的，说的是同一个位置。
+    /// </summary>
+    /// <returns>不在了的为空。</returns>
+    /// <exception cref="IOException">读不到，看不出来。没有权限时是 <see cref="UnauthorizedAccessException"/>。</exception>
+    public static string? FindPlace(string path, string folder) => path.Length <= folder.Length ? folder
+        : FindPlace(Path.GetDirectoryName(path)!, folder) is { } parent ? ReadSpelling(Path.Combine(parent, Path.GetFileName(path))) : null;
+
+    private static string? ReadSpelling(string path)
+    {
+        if (Probe(path) is var state and not PathState.Present) return state == PathState.Missing ? null : throw new IOException($"读不到: {path}");
+        var (folder, name) = (Path.GetDirectoryName(path)!, Path.GetFileName(path));
+        // 换一种大小写就找不到的，区分大小写，不用列出来
+        if (FlipCase(name) is var other && (other == name || !Path.Exists(Path.Combine(folder, other)))) return path;
+        var same = StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Select(entry => Path.GetFileName(entry)).Where(entry => string.Equals(entry, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        return same.Length == 0 || same.Contains(name) ? path : Path.Combine(folder, same[0]);
+    }
+
+    /// <summary>大写换成小写，小写换成大写。有英文字母时只换它们，别的字母怎样算一样，每种文件系统不完全相同。</summary>
+    public static string FlipCase(string name)
+    {
+        var hasEnglish = name.Any(char.IsAsciiLetter);
+        return string.Concat(name.Select(c => hasEnglish && !char.IsAsciiLetter(c) ? c : char.IsUpper(c) ? char.ToLowerInvariant(c) : char.ToUpperInvariant(c)));
+    }
 
     public static bool IsInside(string root, string path)
     {

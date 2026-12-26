@@ -60,14 +60,15 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// 登记的时候放着它的，还是现在这个文件夹。是的话，里面叫这个名字的换过内容也还是它。存储断开时露出来的挂载点、同一个位置上轮流接的另一块盘，都是另一个文件夹，同名的不是一回事。
     /// </summary>
     /// <param name="identity">现在叫这个名字的那一个的标识。</param>
-    /// <param name="home">那个文件夹现在的标识。Windows 上的 Samba 往里放过东西，创建时间就变了，在同一个卷上、只变了一半的也算。FAT 和 exFAT 的根目录没有标识，看是不是同一个卷。</param>
+    /// <param name="home">那个文件夹现在的标识。FAT 和 exFAT 的根目录没有标识，看是不是同一个卷。</param>
     /// <returns>不知道时为空。</returns>
-    public static bool? IsAtHome(string? seen, string? identity, string? home)
-    {
-        if (Parse(seen)?.Home is { Length: > 0 } then && GetHome(identity, home) is { } now)
-            return FileIdentity.IsSame(then, now) || !FileIdentity.IsProof(now) && FileIdentity.IsUnclear(then, now) && FileIdentity.IsOnSameVolume(then, now);
-        return FileIdentity.IsOnSameVolume(ReadIdentity(seen), identity) ? true : null;
-    }
+    public static bool? IsAtHome(string? seen, string? identity, string? home) =>
+        IsInSameFolder(seen, identity, home) ?? (FileIdentity.IsOnSameVolume(ReadIdentity(seen), identity) ? true : null);
+
+    /// <summary>登记的时候放着它的，还是现在这个文件夹。Windows 上的 Samba 往里放过东西，创建时间就变了，在同一个卷上、只变了一半的也算。</summary>
+    /// <returns>没有记过，或者现在没有标识时为空。</returns>
+    public static bool? IsInSameFolder(string? seen, string? identity, string? home) => Parse(seen)?.Home is { Length: > 0 } then && GetHome(identity, home) is { } now
+        ? FileIdentity.IsSame(then, now) || !FileIdentity.IsProof(now) && FileIdentity.IsUnclear(then, now) && FileIdentity.IsOnSameVolume(then, now) : null;
 
     // 它自己就是一个挂载点的，外面的文件夹说明不了挂上来的是哪一个
     private static string? GetHome(string? identity, string? folder) => FileIdentity.IsOnAnotherDevice(identity, folder) ? null : folder;

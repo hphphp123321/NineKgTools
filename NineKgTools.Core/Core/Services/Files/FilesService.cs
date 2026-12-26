@@ -136,14 +136,24 @@ public class FilesService
     {
         path = Path.GetFullPath(path);
         if ((await ReadBaselineAsync(path, ct)).SourceId > 0) return (path, null);
-        if (await _sourceService.FindOtherSpellingAsync(path, ct) is { } registered)
+        if (await _sourceService.FindOtherSpellingsAsync(path, ct) is { Length: > 0 } others)
         {
             // 改了写法的可能是上面的架子，从写法还一样的那一级往里核对
-            var folder = path;
-            while (folder != registered && Path.GetDirectoryName(folder) is { } parent) (folder, registered) = (parent, Path.GetDirectoryName(registered)!);
-            await _monitorService.AlignAsync(folder, again: true, ct);
+            foreach (var folder in others.Select(other => SourcePresence.FindCommonFolder(path, other)).Distinct()) await _monitorService.AlignAsync(folder, again: true, ct);
             // 磁盘上没有变，用户给的是另一种写法，或者改了写法的是监视文件夹自己，登记的写法都不用改，说的就是那一条
-            path = await _sourceService.FindSameUnderOtherSpellingAsync(path, ct) ?? path;
+            try
+            {
+                if (await _sourceService.FindSamePlaceAsync(path, ct) is { } registered)
+                {
+                    Log.Debug("和登记的只有大小写不一样，是同一个: {Path}，登记的是 {Registered}", path, registered);
+                    path = registered;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Information(ex, "和登记的只有大小写不一样，现在看不出是不是同一个: {Path}", path);
+                return (path, $"登记过的“{others[0]}”和它只有大小写不一样，现在读不到，看不出是不是同一个。请检查存储有没有接上、有没有访问权限，再试一次");
+            }
         }
         return (path, (await _sourceService.FindBeingRenamedAsync(ct)).Contains(path) ? SourceService.BeingRenamed : null);
     }

@@ -274,6 +274,21 @@ public class SourceService
             bool IsFile(string path) => inspect(path) is var file && (file is { State: PathState.Unknown, IsFolder: false } ? throw new IOException($"读不到入口: {path}") : file is { State: PathState.Present, IsFolder: false });
         }
 
+        /// <summary>
+        /// 位置没有变，变的只是写法，那里的还是不是它。看得出是另一个的才不是：原来的删掉了，又放进来只有大小写不一样的一个，或者那是露出来的挂载点里的。说不清的算是。
+        /// 自己的名字没有变，变的是上面架子的写法，放着它的又还是登记时的那个文件夹的，换过内容也还是它。
+        /// </summary>
+        /// <param name="identity">那里现在的标识。</param>
+        /// <exception cref="IOException">里面的内容现在读不了。</exception>
+        public bool IsStillAt(string place, string? identity, StorageProbe storage)
+        {
+            if (FileKey == null) return IsAt(place, storage.Inspect) != false;
+            var before = SeenFile.ReadIdentity(FileKey);
+            if (FileIdentity.IsSurelySame(before, identity)) return true;
+            if (Path.GetFileName(place) == Path.GetFileName(FullPath) && SeenFile.IsInSameFolder(FileKey, identity, storage.Identify(Path.GetDirectoryName(place)!)) == true) return true;
+            return !FileIdentity.IsSurelyAnother(before, identity) && SeenFile.FindReplacement(FileKey, identity, place, storage.Inspect) == null;
+        }
+
         /// <summary>入库、识别的时候有多大，不知道时为 0，见 <see cref="UnnoticedRenames.ReadSize"/>。还有是什么时候，手动添加的不知道。</summary>
         private (long Size, DateTime? At) ReadImport()
         {
@@ -388,27 +403,33 @@ public class SourceService
     /// <summary>用户自己识别、添加时，为什么要等一等。</summary>
     internal const string BeingRenamed = "它可能是登记过的来源改了名，要等原来的记录跟过来。请过几分钟再试，一直这样的话，看看里面的文件有没有访问权限、是不是别的程序占着";
 
-    /// <summary>登记过只有大小写不一样的，是哪种写法。</summary>
-    internal Task<string?> FindOtherSpellingAsync(string path, CancellationToken ct) =>
-        _dbContext.MediaSources.Where(s => s.FullPath != path && EF.Functions.Collate(s.FullPath, "NOCASE") == path).Select(s => s.FullPath).FirstOrDefaultAsync(ct);
-
-    /// <summary>这种写法没有登记过，登记过的另一种写法里，就是现在这一个的。标识证明不了的，内容也要没有变。</summary>
-    internal async Task<string?> FindSameUnderOtherSpellingAsync(string path, CancellationToken ct)
+    /// <summary>登记过的里面，只有大小写和它不一样的。SQLite 自己比较时只认得英文字母，所以先找一样长的，取出来再比。</summary>
+    internal async Task<string[]> FindOtherSpellingsAsync(string path, CancellationToken ct)
     {
-        var known = await _dbContext.MediaSources.Where(s => EF.Functions.Collate(s.FullPath, "NOCASE") == path).Select(s => new { s.FullPath, s.FileKey }).ToListAsync(ct);
-        if (known.Count == 0 || known.Any(s => s.FullPath == path)) return null;
-        try
+        var length = path.EnumerateRunes().Count(); // SQLite 也是这样数的
+        return (await _dbContext.MediaSources.Where(s => s.FullPath.Length == length && s.FullPath != path).Select(s => s.FullPath).ToListAsync(ct))
+            .Where(other => string.Equals(other, path, StringComparison.OrdinalIgnoreCase)).ToArray();
+    }
+
+    /// <summary>
+    /// 只有大小写不一样的，登记的是不是同一个位置。不区分大小写的存储上，用户给的写法可以和磁盘上的不一样，所以从写法还一样的那一级往里，看磁盘上实际叫什么，两种写法看出来的一样才是。
+    /// 登记的就是磁盘上的写法时，和用户照着登记的写法给出来的一样，不用再看里面的内容。磁盘上是另一种写法的，可能是原来的删掉了、又放进来只有大小写不一样的一个，看得出是另一个的不算。
+    /// </summary>
+    /// <returns>登记的写法。都不是，或者这种写法自己就登记过时为空。</returns>
+    /// <exception cref="IOException">现在读不到，看不出来。没有权限时是 <see cref="UnauthorizedAccessException"/>。</exception>
+    internal async Task<string?> FindSamePlaceAsync(string path, CancellationToken ct)
+    {
+        var others = await FindOtherSpellingsAsync(path, ct);
+        if (others.Length == 0 || await _dbContext.MediaSources.AnyAsync(s => s.FullPath == path, ct)) return null;
+        var sources = await ReadSeen(_dbContext, _dbContext.MediaSources.Where(s => others.Contains(s.FullPath))).ToListAsync(ct);
+        var (answered, same) = await _storage.ListAsync(path, () => sources.FirstOrDefault(IsHere)?.FullPath, ct);
+        return answered ? same : throw new IOException(StorageProbe.NoAnswer);
+
+        bool IsHere(SeenSource source)
         {
-            return (await _storage.ListAsync(path, () =>
-            {
-                var now = _storage.Identify(path);
-                return known.FirstOrDefault(s => FileIdentity.IsSame(SeenFile.ReadIdentity(s.FileKey), now) && (FileIdentity.IsProof(now) || SeenFile.HasSameContent(s.FileKey, path)))?.FullPath;
-            }, ct)).Value;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Log.Debug(ex, "没能核对登记过的另一种写法: {Path}", path);
-            return null;
+            var folder = SourcePresence.FindCommonFolder(path, source.FullPath);
+            return SourcePresence.FindPlace(path, folder) is { } place && SourcePresence.FindPlace(source.FullPath, folder) == place &&
+                (source.FullPath == place || source.IsStillAt(place, _storage.Identify(place), _storage));
         }
     }
 

@@ -59,10 +59,9 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         await LookAsync(sources.Select(source => source.Path));
         var displaced = sources.Where(source => places.TryGetValue(source.Path, out var now) ? now != source.Key : unclear.ContainsKey(source.Path) && FileIdentity.IsProof(source.Identity)).ToArray();
         var moves = new Dictionary<Registered, string>();
-        // 写法变了的，是不是还是它要写入之前再核对，这里只去掉看得出已经是另一个的
+        // 写法变了的，是不是还是它，写入之前再核对，见 SourceService.SeenSource.IsStillAt
         var spell = await ReadSpellingsAsync(folder, rows[false].Select(row => row.Path).Where(path => places.GetValueOrDefault(path) != ""), ct);
-        var respelled = rows[false].Where(row => spell(row.Path) != row.Path && !FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(row.FileKey), identities.GetValueOrDefault(row.Path)))
-            .ToDictionary(row => row.Id, row => new Registered(row.Id, row.Path, row.IsFolder, row.FileKey, ""));
+        var respelled = rows[false].Where(row => spell(row.Path) != row.Path).ToDictionary(row => row.Id, row => new Registered(row.Id, row.Path, row.IsFolder, row.FileKey, ""));
         if (displaced.Length == 0 && respelled.Count == 0) return await FinishAsync(new Dictionary<int, string>(), []);
 
         // 换到了没有登记过的名字上的，到原来所在的文件夹里去找
@@ -302,8 +301,8 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
     private async Task<(IReadOnlyDictionary<int, string>, IReadOnlyList<string>)> MoveAsync(Dictionary<Registered, string> moves, CancellationToken ct)
     {
         var files = new ConcurrentDictionary<int, FoundFile>();
-        var unseen = moves.Keys.Where(source => source.FileKey == null).Select(source => source.Id).ToArray();
-        var unrecorded = unseen.Length == 0 ? [] : await SourceService.ReadSeen(db, db.MediaSources.Where(s => unseen.Contains(s.Id))).ToDictionaryAsync(source => source.Id, ct);
+        var respelled = moves.Keys.Where(source => source.Key.Length == 0).Select(source => source.Id).ToArray();
+        var known = respelled.Length == 0 ? [] : await SourceService.ReadSeen(db, db.MediaSources.Where(s => respelled.Contains(s.Id))).ToDictionaryAsync(source => source.Id, ct);
         await Parallel.ForEachAsync(moves, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (move, token) =>
         {
             var (source, place) = (move.Key, move.Value);
@@ -328,17 +327,13 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             var file = storage.Inspect(place);
             if (file.State == PathState.Unknown && !(file.IsFolder && SourcePresence.IsEmpty(place))) throw new IOException($"暂时读不到: {place}"); // 空着的不是它
             return file.State == PathState.Present && file.IsFolder == source.IsFolder &&
-                (source.Key.Length == 0 ? IsStillThere(source, file.Identity, place) : FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.FileKey, place, file.IsFolder)
+                (source.Key.Length == 0 ? SourcePresence.Exists(source.Path) && known.GetValueOrDefault(source.Id)?.IsStillAt(place, file.Identity, storage) != false : FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.FileKey, place, file.IsFolder)
                         : file.IsFolder && !FileIdentity.IsProof(file.Identity) && SeenFile.IsMovedTo(source.FileKey, place, storage.Inspect)
                     : file.IsFolder ? SeenFile.FindReplacement(source.FileKey, file.Identity, place, storage.Inspect) == null
                     : FileIdentity.IsProof(file.Identity) || SeenFile.HasSameContent(source.FileKey, place)) ? file : null;
         }
 
-        // 按原来的写法也找得到，不等于还是它：可能删掉之后又放进来只有大小写不一样的另一个，也可能是露出来的挂载点里的。看得出是另一个的不改，说不清的照改
-        bool IsStillThere(Registered source, string? identity, string place) => SourcePresence.Exists(source.Path) && (source.FileKey == null ? unrecorded.GetValueOrDefault(source.Id)?.IsAt(place, storage.Inspect) != false
-            : FileIdentity.IsSurelySame(source.Identity, identity) || !FileIdentity.IsSurelyAnother(source.Identity, identity) && SeenFile.FindReplacement(source.FileKey, identity, place, storage.Inspect) == null);
-
-        var inPlace = moves.Keys.Where(source => source.Key.Length == 0).Select(source => source.Id).ToHashSet(); // 只是写法变了，凭据不动
+        var inPlace = respelled.ToHashSet(); // 只是写法变了，凭据不动
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var ids = files.Keys.ToArray();
         var records = await db.MediaSources.Include(s => s.MediaBase).Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, ct);

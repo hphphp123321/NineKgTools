@@ -512,7 +512,10 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         return can;
     }
 
-    /// <summary>没有在监视的文件夹里，登记过的只改了大小写，用户又单独点了它。先把记录对过来，不能登记成第二条。改了写法的也可能是上面的架子。</summary>
+    /// <summary>
+    /// 没有在监视的文件夹里，登记过的只改了大小写，用户又单独点了它。先把记录对过来，不能登记成第二条。改了写法的也可能是上面的架子，也不只是英文字母才分大小写。
+    /// FAT32 上改成符合 8.3 的名字（SONG.mp3），系统可能还原成以前的长文件名，磁盘上还是原来的写法，说的也是同一个。
+    /// </summary>
     [Theory]
     [InlineData("Some song.mp3", "SOME SONG.mp3", "queue")]
     [InlineData("Some song.mp3", "SOME SONG.mp3", "preview")]
@@ -520,25 +523,92 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     [InlineData("Some shelf/Song.mp3", "SOME SHELF/Song.mp3", "queue")]
     [InlineData("Some shelf/2026/Some song.mp3", "SOME SHELF/2026/SOME SONG.mp3", "preview")]
     [InlineData("Some shelf/Song.mp3", "SOME SHELF/Song.mp3", "manual")]
+    [InlineData("Some shelf/2026/Song.mp3", "SOME SHELF/2026/SONG.mp3", "queue")]
+    [InlineData("Some shelf/2026/Song.mp3", "SOME SHELF/2026/SONG.mp3", "preview")]
+    [InlineData("Some shelf/2026/Song.mp3", "SOME SHELF/2026/SONG.mp3", "manual")]
+    [InlineData("Écho.mp3", "écho.mp3", "queue")]
+    [InlineData("Écho.mp3", "écho.mp3", "preview")]
+    [InlineData("Écho.mp3", "écho.mp3", "manual")]
+    [InlineData("Ёлка/Песня.mp3", "ЁЛКА/Песня.mp3", "preview")]
+    [InlineData("Some µ song.mp3", "SOME µ SONG.mp3", "preview")]
     public async Task RespelledSourceThatIsPicked_IsNotRegisteredTwice(string from, string to, string how)
     {
         string At1(string name) => At(name.Split('/'));
         await ImportAsync(Write(At1(from), "一首歌"), "单曲");
-        if (!File.Exists(At1(to))) return;
+        // 区分大小写的，和别的改名一样：有标识才认得出来，也只在原来的那个文件夹里找
+        if (!File.Exists(At1(to)) && !(FileIdentity.IsProof(FileIdentity.Read(At1(from))) && Path.GetDirectoryName(from) == Path.GetDirectoryName(to))) return;
+        await FavoriteAllAsync();
+        var before = (await ReadSourcesAsync(1))[0];
         for (var (old, name) = (from, to); name.Length > 0; (old, name) = (Path.GetDirectoryName(old)!, Path.GetDirectoryName(name)!)) // 从里往外，一级一级地改
         {
             var place = Path.Combine(Path.GetDirectoryName(At1(old))!, Path.GetFileName(name));
             if (Path.GetFileName(old) != Path.GetFileName(name)) Move((At1(old), At("临时")), (At("临时"), place));
         }
+        await ReportAsync("改了写法之后，磁盘上实际是 " + Listed(to));
         await Use<FilesService>().RunAsync(async s =>
         {
             if (how == "queue") await s.IdentifySingleMedia(At1(to));
-            else if (how == "preview") Assert.Equal("单曲", (await s.IdentifyForPreviewAsync(At1(to), new IdentificationOptions())).Media?.Title);
-            else await s.BeginManualAddAsync(At1(to));
+            else if (how == "preview") Assert.Equal(("单曲", null), await PreviewAsync(s, At1(to)));
+            else Assert.Equal(1, (await s.BeginManualAddAsync(At1(to))).ExistingMediaId);
             return true;
         });
         await ExecuteQueuedAsync();
-        Assert.Equal([to + " = 单曲"], await RowsAsync());
+        Assert.Equal([before with { Path = Listed(to), Entry = Listed(to) }], await ReadSourcesAsync(2));
+    }
+
+    /// <returns>已经入库的标题，或者没有识别成的原因。</returns>
+    private static async Task<(string? Title, string? Failure)> PreviewAsync(FilesService files, string path) =>
+        await files.IdentifyForPreviewAsync(path, new IdentificationOptions()) is var preview ? (preview.Media?.Title, preview.FailureMessage) : default;
+
+    /// <summary>磁盘上没有改过，登记的是等着确认的候选，用户又用另一种写法添加了一次。换的是原来那一条上的候选，没有多出来一条。</summary>
+    /// <param name="identity">存储的标识，见 <see cref="RenameFixture.Mount"/>。</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("none")]
+    [InlineData("reused name")]
+    public async Task CandidateAddedAgainInAnotherSpelling_IsReplaced(string identity)
+    {
+        Mount(identity);
+        await StageAsync(Write(At("Some song.mp3"), "一首歌"), "旧候选");
+        if (!File.Exists(At("SOME SONG.mp3"))) return;
+        await StageAsync(At("SOME SONG.mp3"), "新候选");
+        Assert.Equal((1, "Some song.mp3"), Assert.Single((await ReadSourcesAsync(9)).Select(source => (source.Id, source.Path))));
+        Assert.Equal(["Some song.mp3 = 新候选"], await RowsAsync());
+    }
+
+    /// <summary>登记过的和用户给的只有大小写不一样，现在读不到，看不出是不是同一个。不能就当作新的登记，说明原因。读得到之后，同一个位置的用原来那一条，区分大小写的系统上另一个文件自己登记。</summary>
+    [Fact]
+    public async Task SourcePickedInAnotherSpelling_IsNotRegisteredUntilItCanBeRead()
+    {
+        await ImportAsync(Write(At("Écho.mp3"), "一首歌"), "单曲");
+        var isSamePlace = File.Exists(At("écho.mp3"));
+        if (!isSamePlace) Write(At("écho.mp3"), "另一首歌");
+        _storage.Failing = path => path == At("écho.mp3") ? new IOException("网络断了一下") : null;
+        await Use<FilesService>().RunAsync(async s =>
+        {
+            Assert.Contains("看不出是不是同一个", (await PreviewAsync(s, At("écho.mp3"))).Failure);
+            Assert.Contains("看不出是不是同一个", (await Assert.ThrowsAsync<MediaConflictException>(() => s.IdentifySingleMedia(At("écho.mp3")))).Message);
+            Assert.Contains("看不出是不是同一个", (await Assert.ThrowsAsync<MediaConflictException>(() => s.BeginManualAddAsync(At("écho.mp3")))).Message);
+            return true;
+        });
+        Assert.Equal(["Écho.mp3 = 单曲"], await RowsAsync());
+        _storage.Failing = null;
+        Assert.Equal(isSamePlace ? 1 : null, (await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(At("écho.mp3")))).ExistingMediaId);
+    }
+
+    /// <summary>
+    /// 区分大小写的系统上，没有登记过的架子改成了只有大小写不一样的名字，没有在监视。那是另一个位置，用户点里面的歌时按现在的位置识别，不能去找登记的那个已经没有了的位置。
+    /// </summary>
+    [Fact]
+    public async Task SongInAShelfThatIsRespelledOnACaseSensitiveStorage_IsFoundWhereItIs()
+    {
+        await ImportAsync(Write(At("Some shelf", "Song.mp3"), "一首歌"), "单曲");
+        if (Path.Exists(At("SOME SHELF"))) return;
+        MoveFolder(At("Some shelf"), At("SOME SHELF"));
+        var (title, failure) = await Use<FilesService>().RunAsync(s => PreviewAsync(s, At("SOME SHELF", "Song.mp3")));
+        Assert.Null(title);
+        Assert.DoesNotContain("找不到", failure);
+        Assert.Equal(["SOME SHELF/Song.mp3 = ", "Some shelf/Song.mp3 = 单曲"], (await RowsAsync()).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -559,20 +629,47 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         Assert.Equal(before, await ReadSourcesAsync(2));
     }
 
+    /// <summary>区分大小写的系统上，只有大小写不一样的是两个文件。登记过一个，再添加另一个，各有各的记录。</summary>
+    [Theory]
+    [InlineData("Écho.mp3", "écho.mp3")]
+    [InlineData("Song.mp3", "SONG.mp3")]
+    [InlineData("Some shelf/Song.mp3", "SOME SHELF/Song.mp3")]
+    public async Task AnotherFileWithTheCaseChanged_IsRegisteredOnItsOwn(string registered, string other)
+    {
+        string At1(string name) => At(name.Split('/'));
+        await ImportAsync(Write(At1(registered), "一首歌"), "单曲");
+        if (File.Exists(At1(other))) return;
+        Write(At1(other), "另一首歌");
+        Assert.Null((await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(At1(other), new IdentificationOptions()))).Media);
+        await ImportAsync(At1(other), "另一首");
+        Assert.Equal(new[] { registered + " = 单曲", other + " = 另一首" }.Order(), await RowsAsync());
+    }
+
     /// <summary>
     /// 磁盘上没有改过，用户给的是另一种写法。或者改了写法的是监视文件夹自己，用户从上一级点进来。登记的写法都不用改，说的就是登记过的那一个，不能又登记一条。
     /// FAT32 上改成符合 8.3 的名字，系统可能还原成以前的长文件名，看上去改过，磁盘上还是原来的写法。
     /// </summary>
-    /// <param name="changed">存储的标识，见 <see cref="RenameFixture.Mount"/>。reused name 是 FAT 那样证明不了的。</param>
+    /// <param name="changed">存储的标识，见 <see cref="RenameFixture.Mount"/>。reused name 是 FAT 那样证明不了的，none 是没有标识。</param>
+    /// <param name="since">登记之后：retagged 是改过标签，标识证明不了时看不出还是不是它。old record 是升级之前登记的，没有记过是哪个文件。</param>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     [InlineData(false, "reused name")]
-    public async Task RegisteredSourcePickedInAnotherSpelling_IsTheSameOne(bool isWatchedFolder, string changed = "")
+    [InlineData(false, "none")]
+    [InlineData(false, "", "retagged")]
+    [InlineData(false, "reused name", "retagged")]
+    [InlineData(false, "none", "retagged")]
+    [InlineData(false, "", "old record")]
+    [InlineData(false, "", "old record, retagged")]
+    [InlineData(true, "", "retagged")]
+    [InlineData(true, "", "old record")]
+    public async Task RegisteredSourcePickedInAnotherSpelling_IsTheSameOne(bool isWatchedFolder, string changed = "", string since = "")
     {
         Mount(changed);
         await ImportAsync(Write(At("Some song.mp3"), "一首歌"), "单曲");
         if (!File.Exists(At("SOME SONG.mp3")) || isWatchedFolder && !CanRespell()) return;
+        if (since.Contains("old record")) await ForgetRecordAsync(1);
+        if (since.Contains("retagged")) Retag(At("Some song.mp3"));
         var picked = At("SOME SONG.mp3");
         if (isWatchedFolder)
         {
@@ -584,7 +681,7 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await Use<FilesService>().RunAsync(async s =>
         {
             await s.IdentifySingleMedia(picked);
-            Assert.Equal("单曲", (await s.IdentifyForPreviewAsync(picked, new IdentificationOptions())).Media?.Title);
+            Assert.Equal(("单曲", null), await PreviewAsync(s, picked));
             Assert.Equal(1, (await s.BeginManualAddAsync(picked)).ExistingMediaId);
             return true;
         });
@@ -654,6 +751,49 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await ScanAllAsync();
         Assert.Equal(["SOME GAME = 作品"], await RowsAsync());
         await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 没有在监视的时候，没有登记过的架子只改了大小写，里面的歌又被改标签的软件换过一份，标识也变了。它自己的名字没有变，放着它的还是登记时的那个文件夹，记录跟着改写法，不能又登记一条。
+    /// </summary>
+    [Fact]
+    public async Task RetaggedSongInARespelledShelf_IsStillTheSame()
+    {
+        Write(At("Some shelf", "Song.mp3"), "一首歌");
+        if (!Path.Exists(At("SOME SHELF"))) return;
+        await ImportAsync(At("Some shelf", "Song.mp3"), "单曲");
+        await FavoriteAllAsync();
+        var before = await ReadSourcesAsync(1);
+        Retag(At("Some shelf", "Song.mp3"));
+        Move((At("Some shelf"), At("临时")), (At("临时"), At("SOME SHELF")));
+        await FollowAsync();
+        Assert.Equal([before[0] with { Path = "SOME SHELF/Song.mp3", Entry = "SOME SHELF/Song.mp3" }], await ReadSourcesAsync(1));
+    }
+
+    /// <summary>专辑删掉了，又放进来一张只有大小写不一样的，里面有一首和单独登记过的同名，内容是别的。它的名字没有变，放着它的却是另一张专辑，记录不能跟着改过去。</summary>
+    /// <param name="identity">old record 是单曲在升级之前就登记了，没有记过是哪个文件，换上来的又正好一样大。</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("none")]
+    [InlineData("reused place")]
+    [InlineData("reused name")]
+    [InlineData("old record")]
+    public async Task SongInsideAnotherAlbumWithTheCaseChanged_DoesNotFollow(string identity)
+    {
+        var isOld = identity == "old record";
+        if (!isOld) Mount(identity);
+        Write(At("Some album", "01.mp3"), "专辑里的");
+        if (!Path.Exists(At("SOME ALBUM"))) return;
+        await ImportAsync(At("Some album"), "专辑");
+        await ImportAsync(At("Some album", "01.mp3"), "单曲");
+        await FavoriteAllAsync();
+        if (isOld) await ForgetRecordAsync(2);
+        if (isOld && !FileIdentity.IsProof(FileIdentity.Read(At("Some album")))) return; // 专辑自己也认不出来的，只能看大小
+        var before = await ReadSourcesAsync(2);
+        MoveFolder(At("Some album"), Folder + "-拿走的");
+        Write(At("SOME ALBUM", "01.mp3"), isOld ? "别张上的" : "另一张专辑里的，完全不一样，也长得多");
+        await FollowAsync();
+        Assert.Equal(before, await ReadSourcesAsync(2));
     }
 
     /// <summary>
