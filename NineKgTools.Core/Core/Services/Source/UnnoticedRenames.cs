@@ -83,8 +83,8 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         foreach (var source in displaced)
         {
             if (owners[source.Key] > 1 || at.GetValueOrDefault(source.Key) is not [var place]) continue;
-            // 单个文件的名字又给了没有登记过的文件时分不清：改标签的软件会把原文件改名留作备份，再把写好的改成原来的名字，这时记录要留在原处
-            if (!source.IsFolder && places[source.Path] is { Length: > 0 } now && !owners.ContainsKey(now)) continue;
+            // 单个文件的名字又给了没有登记过的文件时分不清：改标签的软件会把原文件改名留作备份，再把写好的改成原来的名字，这时记录要留在原处。只有大小写不一样的不是它放回来的
+            if (!source.IsFolder && places[source.Path] is { Length: > 0 } now && !owners.ContainsKey(now) && Path.GetFileName(spell(source.Path)) == Path.GetFileName(source.Path)) continue;
             moves[source] = place;
             if (source.IsFolder) folders.Add((source.Path, place));
             else if (FindRenamedFolder(source.Path, place) is { } renamed) folders.Add(renamed);

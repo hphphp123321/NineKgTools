@@ -67,6 +67,61 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
         else await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>
+    /// 同上，改走之后又从外面放进来一个只有大小写不一样的。不区分大小写的系统上，按原来的写法找到的是它，可它不是正在识别的那一个：接着识别改了名的，放进来的等下次扫描。
+    /// </summary>
+    /// <param name="hasIdentity">存储不提供标识的，找不到改成了什么名字，要说没有登记，不能认到放进来的那一个上。</param>
+    /// <param name="isKnown">以前识别过，没有匹配上，已经登记了。记录要跟到新的名字上，不能多出一条。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(false, true, true)]
+    public async Task AnotherOneThatTakesTheOldName_IsNotIdentifiedInstead(bool isMatched, bool hasIdentity = true, bool isKnown = false)
+    {
+        if (!hasIdentity) Mount("none");
+        Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
+        var runner = Root.GetRequiredService<UnifiedTaskService>();
+        Write(At("A.mp3"), "作品");
+        if (isKnown) await runner.ExecuteTaskAsync(await ScanOnceAsync(), null);
+        Write(Folder + "-new.mp3", "另一部作品，长一些");
+        var (asked, site) = (new ConcurrentQueue<string>(), HoldSite(_ => isMatched ? AudioWork("作品", "1") : throw new TimeoutException()));
+        var respond = Website.RespondAsync!;
+        Website.RespondAsync = (query, ct) =>
+        {
+            asked.Enqueue(query.FileName);
+            return respond(query, ct);
+        };
+        var task = await ScanOnceAsync();
+        var original = FileIdentity.Read(At("A.mp3"));
+        var identifying = runner.ExecuteTaskAsync(task, null);
+        await site.UntilAskedAsync();
+        MoveFolder(At("A.mp3"), At("B.mp3"));
+        MoveFolder(Folder + "-new.mp3", At("a.mp3"));
+        site.Answer();
+        await identifying;
+        var ended = runner.GetExecutionHistory().Single(item => item.TaskId == task);
+        Assert.Equal((isMatched && hasIdentity, At(hasIdentity ? "B.mp3" : "A.mp3")), (ended.Success, ended.SourcePath));
+        if (hasIdentity)
+        {
+            Assert.Equal(["A.mp3", "B.mp3"], asked);
+            var source = await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+            Assert.Equal((1, At("B.mp3"), original, isMatched ? null : SiteProblem.Timeout), (source.Id, source.FullPath, SeenFile.ReadIdentity(source.FileKey), source.SiteFailures?.Single().Problem));
+            Assert.True(SeenFile.HasSameContent(source.FileKey, source.FullPath));
+        }
+        else
+        {
+            Assert.Empty(await RowsAsync());
+            Assert.Contains("没有登记。还在这个文件夹里的话，请再扫描一次", ended.Message);
+        }
+        Assert.Null(Monitor.GetStatus(Folder));
+        await ScanOnceAsync(At("a.mp3"));
+        await ExecuteQueuedAsync();
+        Assert.Equal(["B.mp3", "a.mp3"], (await RowsAsync()).Select(row => row.Split(" = ")[0]).Order(StringComparer.Ordinal));
+    }
+
     /// <summary>同上，改名之后用户又扫描了一遍，新的名字已经有任务了，由它识别，不多问一遍站点。</summary>
     [Theory]
     [InlineData("a.mp3")]

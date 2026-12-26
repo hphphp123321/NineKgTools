@@ -266,11 +266,12 @@ public class SourceService
     /// <summary>
     /// 原来的名字空出来了，或者又给了别的（几个文件夹接连换名字）。是文件的话，十分钟以前就有的另一个才算：
     /// 改标签、存文档的软件常常先把原文件改名留作备份，再把刚写好的改成原来的名字，这时记录要留在原处。Windows 上刚写好的会沿用原来的创建时间。
+    /// 不区分大小写的存储上，按原来的写法找到的只差大小写，就不是它们放回来的。
     /// </summary>
     private bool IsVacated(string path, SeenSource? source, DateTime renamedAt)
     {
         if (SourcePresence.Probe(path) is var state and not PathState.Present) return state == PathState.Missing;
-        if (Directory.Exists(path)) return true;
+        if (Directory.Exists(path) || !SourcePresence.IsExact(path)) return true;
         var now = _storage.Inspect(path).Identity;
         return IsBefore(FileIdentity.ReadCreated(now)?.AddMinutes(10), renamedAt) && !FileIdentity.HasSameCreationTime(SeenFile.ReadIdentity(source?.FileKey), now);
     }

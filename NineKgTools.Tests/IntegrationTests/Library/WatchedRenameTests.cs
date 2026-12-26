@@ -270,6 +270,52 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>
+    /// 没有在监视的时候，上面的架子只改了大小写，里面的一首又用改标签的软件改过：原文件留作备份，写好的放回原来的名字。变了写法的是架子，不是这一首，记录还在原来的名字上，不能跟到备份上。
+    /// </summary>
+    [Fact]
+    public async Task SongSavedByWayOfABackupInsideARespelledShelf_KeepsItsRecordInPlace()
+    {
+        await ImportAsync(Write(At("Shelf", "Song.mp3"), "歌"), "作品");
+        MoveFolder(At("Shelf"), At("SHELF"));
+        Write(At("SHELF", "Song.new"), "歌，新的标签");
+        File.Move(At("SHELF", "Song.mp3"), At("SHELF", "Song.bak.mp3"));
+        File.Move(At("SHELF", "Song.new"), At("SHELF", "Song.mp3"));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        Assert.Equal(["shelf/song.mp3 = 作品"], (await RowsAsync()).Select(row => row.ToLowerInvariant()));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 入库的改了名，原来的名字上马上又放进来一个，只有大小写不一样。改标签的软件放回来的写法不会变，所以它是另一个：记录跟着改了名的走，放进来的当作新的识别。
+    /// </summary>
+    /// <param name="isWatched">改名的时候正在监视。没有的话，重新开始时才核对。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnotherOneUnderTheOldNameInAnotherCase_DoesNotKeepTheRecord(bool isWatched)
+    {
+        await ImportAsync(Write(At("Song.mp3"), "歌"), "作品");
+        Write(At("说明.txt"), "x");
+        Write(Folder + "-new.mp3", "另一首，长一些");
+        async Task StartAsync()
+        {
+            Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+            await Monitor.AlignAsync(Folder, again: false, default);
+        }
+        if (isWatched) await StartAsync();
+        MoveFolder(At("Song.mp3"), At("改了名.mp3"));
+        MoveFolder(Folder + "-new.mp3", At("SONG.mp3"));
+        if (!isWatched) await StartAsync();
+        await UntilRowsAsync("改了名.mp3 = 作品");
+        if (isWatched) await UntilAsync(() => QueuedNames().Contains("SONG.mp3"));
+        await Task.Delay(Settled);
+        Assert.DoesNotContain("改了名.mp3", QueuedNames());
+        Assert.Equal(["改了名.mp3 = 作品"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
     [Theory]
     [InlineData("silent")] // 没有答复
     [InlineData("mount point")] // 没有接上，挂载点是空的

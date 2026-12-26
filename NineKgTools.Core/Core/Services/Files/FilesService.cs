@@ -370,28 +370,32 @@ public class FilesService
             if (!await IsGoneSinceAsync(path, look, cancellationToken)) return found;
             // 监视着的，新的名字收到通知之后自己会来。只扫描一次的、在监视文件夹更里面的，没有谁会来
             if (_monitorService.IsListening(Path.GetDirectoryName(path)!)) return new IdentificationOutcome.Skipped("识别期间它改了名或者移走了，没有按原来的名字登记");
-            return await FindNewNameAsync(path, look, cancellationToken) is { } name ? new IdentificationOutcome.Renamed(name)
+            return await FindNewNameAsync(path, look, described?.FileKey, cancellationToken) is { } name ? new IdentificationOutcome.Renamed(name)
                 : new IdentificationOutcome.Unavailable("识别期间它改了名或者移走了，没有登记。还在这个文件夹里的话，请再扫描一次。");
         }
     }
 
     /// <summary>
     /// 看过之后改成了什么名字。只改了大小写的看列出来的是哪一种写法，别的按标识在同一个文件夹里找。删掉了、移到了别处、存储不提供标识的找不到，为空。
+    /// 又有了的（撤销了改名，改标签的软件写好了放回来）还是原来的名字，从头再识别一次。
     /// </summary>
     /// <param name="look">那时看到的。</param>
-    private async Task<string?> FindNewNameAsync(string path, Look look, CancellationToken ct)
+    /// <param name="seen">那时识别的是哪个文件，见 <see cref="SeenFile"/>。没能读到的为空。</param>
+    private async Task<string?> FindNewNameAsync(string path, Look look, string? seen, CancellationToken ct)
     {
-        var folder = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path))!;
-        try
-        {
-            return (await _storage.ListAsync(folder, () => SourcePresence.FindSpelling(path) ?? (look.File?.Identity is { } identity && FileIdentity.IsProof(identity) &&
-                StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Where(entry => FileIdentity.IsSurelySame(identity, _storage.Inspect(entry).Identity)).Take(2).ToArray() is [var only] ? only : null), ct)).Value;
-        }
+        var (folder, before) = (Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path))!, SeenFile.ReadIdentity(seen) ?? look.File?.Identity);
+        try { return (await _storage.ListAsync(folder, Find, ct)).Value; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Log.Debug(ex, "找不到识别期间改成了什么名字: {Path}", path);
             return null;
         }
+
+        string? Find() => SourcePresence.FindSpelling(path) is { } spelling && (spelling == path || IsIt(spelling)) ? spelling
+            : FileIdentity.IsProof(before) && StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Where(entry => FileIdentity.IsSurelySame(before, _storage.Inspect(entry).Identity)).Take(2).ToArray() is [var only] ? only : null;
+
+        // 不区分大小写的存储上，改走之后又放进来一个只有大小写不一样的，按原来的写法找到的是它。标识说不清的看内容
+        bool IsIt(string place) => _storage.Inspect(place).Identity is var now && (FileIdentity.IsSurelySame(before, now) || !FileIdentity.IsSurelyAnother(before, now) && SeenFile.HasSameContent(seen, place));
     }
 
     private async Task<MediaBase> ReadExistingAsync(IdentificationOutcome.Existing existing, bool cacheOnly,
