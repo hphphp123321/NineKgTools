@@ -15,7 +15,7 @@ using Xunit.Abstractions;
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>没有在监听的时候改的名，系统不会再通知。之后要自己把记录对到现在的位置上，对不准的留在原处。</summary>
-public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixture(patience: IsMac ? 3 : 1)
+public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixture(patience: IsMac ? 3 : 1, output: output)
 {
     /// <summary>登记时记下的和现在磁盘上的都写到日志里。FAT32 和 exFAT 上靠它看出判断的依据，列出来的是哪种写法也在里面。</summary>
     private async Task ReportAsync(string when)
@@ -112,6 +112,59 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         if (!isRunning) await StartUpAsync();
         await UntilRowsAsync(rows);
         for (var id = 1; id <= rows.Length; id++) Assert.Null(await FindOccupantAsync(id));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 同上，用户改回来的时候，第一次改名正核对到一半，后面的也改了，通知还没有到。新的名字和另一部那里是先后看的，不是同一时刻的，对不到一起，要重新看。
+    /// </summary>
+    /// <param name="step">第几次去看另一部那里的时候改的。</param>
+    /// <param name="isInTime">后面两次都改完了。没有的话是正在读的那一部改了名，读到一半出错。</param>
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(4, false)]
+    public async Task NamesPutBackWhileTheFirstOneIsChecked_AreLookedAtAgain(int step, bool isInTime)
+    {
+        Mount("renumbered folders");
+        foreach (var (name, id) in new[] { ("E", 1), ("F", 2) })
+        {
+            foreach (var number in new[] { 1, 2, 3 }) Write(At(name, $"0{number}.mp3"), new string(name[0], 1000 * id - 100 * number));
+            await ImportAsync(At(name), $"专辑 {name}");
+        }
+        Retag(At("E", "01.mp3"));
+        Swap(At("E"), At("F"));
+        _storage.IsSilent = true;
+        await StartUpAsync();
+        await Monitor.AlignAsync(Folder, again: false, default);
+        Assert.Equal(["E = 专辑 E", "F = 专辑 F"], await RowsAsync()); // 证明不了搬到了哪里
+        await Task.Delay(IsMac ? 4000 : 1000);
+
+        var (isPutBack, looked) = (false, 0);
+        _storage.Failing = path =>
+        {
+            if (path != At("F") || isPutBack || Interlocked.Increment(ref looked) < step) return null;
+            isPutBack = true; // 看过新的名字了，正在看另一部那里
+            MoveFolder(At("F"), At("E"));
+            if (isInTime) MoveFolder(At("临时"), At("F"));
+            return isInTime ? null : new DirectoryNotFoundException("读到一半改了名");
+        };
+        MoveFolder(At("E"), At("临时"));
+        _storage.Silent!.Rename("E", "临时");
+        await UntilAsync(() => isPutBack);
+        if (isInTime) await Task.Delay(200);
+        _storage.Silent.Rename("F", "E");
+        if (!isInTime)
+        {
+            await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
+            MoveFolder(At("临时"), At("F"));
+        }
+        _storage.Silent.Rename("临时", "F");
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
+        Assert.Equal(["E = 专辑 E", "F = 专辑 F"], await RowsAsync());
+        for (var id = 1; id <= 2; id++) Assert.Null(await FindOccupantAsync(id));
         await Monitor.StopAsync(Folder);
     }
 

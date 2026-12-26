@@ -128,8 +128,16 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     /// </summary>
     /// <param name="source">原来的名字上登记着的那一条。</param>
     /// <returns>那一条登记的位置。不是，或者说不清时为空。</returns>
-    public async Task<string?> FindOwnerPathAsync(Known source, string place, CancellationToken ct) =>
-        await FindAsync(source, place, ct) is { } found ? found.Place ?? found.Owner.FullPath : null;
+    public async Task<string?> FindOwnerPathAsync(Known source, string place, CancellationToken ct)
+    {
+        for (var tries = 1; ; tries++)
+        {
+            try { return await FindOnceAsync(source, place, ct) is { } found ? found.Place ?? found.Owner.FullPath : null; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对这里是谁的文件: {Path}", place); }
+            if (tries >= 3) return null;
+            await Task.Delay(100 * tries, ct); // 正看着的时候另一部也改了名，读到一半就会出错，再看就清楚了
+        }
+    }
 
     private sealed record Finding(Known Owner, bool IsEntryOnly = false, string? Place = null, bool IsUnsure = false);
 
@@ -138,66 +146,69 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     /// <param name="entry">已经读过入口时给出它，不用再读。</param>
     private async Task<Finding?> FindAsync(Known source, string place, CancellationToken ct, Func<FileMark?>? entry = null)
     {
-        var oldPath = place == source.FullPath ? null : source.FullPath;
-        try
-        {
-            var path = oldPath == null && source.EntryFilePath is { Length: > 0 } chosen ? chosen : source.IsFolder ? null : place;
-            var isItself = path != null && Paths.Equals(path, place);
-            var recorded = isItself ? SeenFile.ReadFile(source.FileKey) : FileMark.Parse(source.EntryFileKey);
-            var file = entry != null ? entry() : path == null ? null : await ReadAsync(path, recorded, ct);
-            // 就是登记的那个文件，旁边的换没换过都没有关系
-            if (Compare(recorded, file) == Likeness.Same) return null;
-
-            var (isPresent, isOwn, owner) = await FindOwnerAsync(new Place(place, source.IsFolder, [source.Id], source.FileKey) { OldPath = oldPath, Size = source.Size }, ct);
-            if (owner != null) return new(owner);
-            var isUnchanged = file?.HasSameContent(recorded) == true && !FileIdentity.IsCopy(recorded!.Identity, file.Identity); // 一样大的另一个，标识说得清的不算
-            if (file != null)
-            {
-                // 选的入口可能是单独登记过的一首
-                if (!isItself && !isUnchanged && (await FindOwnerAsync(new Place(path!, IsFolder: false, [source.Id], SeenFile.Describe(recorded)) { IsEntry = true }, ct)).Owner is { } song) return new(song, IsEntryOnly: true);
-                // 看上去没有变的，也可能是另一部一模一样的那一个，标识能证明时才算
-                if ((!isUnchanged || FileIdentity.IsProof(file.Identity)) &&
-                    await FindFileOwnerAsync(source.Id, isItself ? source.FullPath : path!, isItself ? Path.GetDirectoryName(source.FullPath)! : place, file, recorded, isUnchanged, ct) is { Other: { } other } claim)
-                    return new(other, IsEntryOnly: !isItself, IsUnsure: claim is { State: Home.Gone, Likeness: Likeness.Unclear });
-                if (!isItself && !file.HasSameContent(recorded) && await FindEntryElsewhereAsync(source.Id, path!, recorded, file, ct) is { } holder) return new(holder, IsEntryOnly: true, Place: holder.EntryFilePath);
-            }
-            if (isOwn || isUnchanged && isItself) return null;
-
-            // 单看它自己说不清时，上级文件夹换成了另一部作品的，里面的也就是那一部的。没有登记过的上级也要看，登记的可能只是里面的一首
-            var folders = new List<string>();
-            for (var folder = Path.GetDirectoryName(place); folder != null; folder = Path.GetDirectoryName(folder)) folders.Add(folder);
-            var registered = (await FindAsync(s => s.IsFolder && folders.Contains(s.FullPath), ct)).ToDictionary(s => s.FullPath, Paths);
-            var isShelf = false;
-            var isWatched = FindWatchFolder(place) != null;
-            foreach (var folder in folders)
-            {
-                // 刚改过来的，这一级登记着的不是它原来所在的那一部
-                var parent = registered.GetValueOrDefault(folder) is { } found && SourcePresence.IsInside(folder, source.FullPath) ? found : null;
-                if (parent == null && (isShelf = isShelf || !isWatched && folders.IndexOf(folder) >= 2 || await IsShelfAsync(folder, ct))) continue; // 没有监视文件夹时不知道到哪里为止，最多看两级
-                (_, isOwn, owner) = await FindOwnerAsync(new Place(folder, IsFolder: true, parent == null ? [source.Id] : [source.Id, parent.Id], parent?.FileKey)
-                {
-                    Size = parent?.Size ?? 0,
-                    FindThere = FindThere
-                }, ct);
-                if (owner != null) return new(owner);
-                if (isOwn) return null;
-
-                // 应该在这里的，现在在那一部的文件夹里。那一部登记时就有的不算，那是它自己的一份
-                Match FindThere(Known one)
-                {
-                    var from = oldPath != null && SourcePresence.IsInside(folder, oldPath) ? oldPath : place; // 自己改了名的，在那边还是原来的名字
-                    var (file, size) = SeenFile.ReadLargest(source.FileKey) is { File: { Stamp: { } stamp } largest } ? (largest, stamp.Size) : (null, source.Size);
-                    if (file != null ? SeenFile.HasFile(one.FileKey, file) : SeenFile.HasFile(one.FileKey, size)) return Match.None;
-                    var match = Look(source, SourcePresence.Rebase(from, folder, one.FullPath)!);
-                    // 说不清那一部登记时有没有，这里的又只差一点，多半是自己改过标签
-                    return match != Match.Same && SeenFile.MayHaveFile(one.FileKey, size) && Compare(source, new(place, source.IsFolder)) == Match.Like ? Match.None : match;
-                }
-            }
-            // 换过名字的那一部又改过，单看这里的认不出来
-            return isPresent ? await FindExchangedAsync(source, place, ct) : null;
-        }
+        try { return await FindOnceAsync(source, place, ct, entry); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对这里是谁的文件: {Path}", place); }
         return null;
+    }
+
+    /// <exception cref="IOException">有读不到的，说不清。没有权限时是 <see cref="UnauthorizedAccessException"/>。</exception>
+    private async Task<Finding?> FindOnceAsync(Known source, string place, CancellationToken ct, Func<FileMark?>? entry = null)
+    {
+        var oldPath = place == source.FullPath ? null : source.FullPath;
+        var path = oldPath == null && source.EntryFilePath is { Length: > 0 } chosen ? chosen : source.IsFolder ? null : place;
+        var isItself = path != null && Paths.Equals(path, place);
+        var recorded = isItself ? SeenFile.ReadFile(source.FileKey) : FileMark.Parse(source.EntryFileKey);
+        var file = entry != null ? entry() : path == null ? null : await ReadAsync(path, recorded, ct);
+        // 就是登记的那个文件，旁边的换没换过都没有关系
+        if (Compare(recorded, file) == Likeness.Same) return null;
+
+        var (isPresent, isOwn, owner) = await FindOwnerAsync(new Place(place, source.IsFolder, [source.Id], source.FileKey) { OldPath = oldPath, Size = source.Size }, ct);
+        if (owner != null) return new(owner);
+        var isUnchanged = file?.HasSameContent(recorded) == true && !FileIdentity.IsCopy(recorded!.Identity, file.Identity); // 一样大的另一个，标识说得清的不算
+        if (file != null)
+        {
+            // 选的入口可能是单独登记过的一首
+            if (!isItself && !isUnchanged && (await FindOwnerAsync(new Place(path!, IsFolder: false, [source.Id], SeenFile.Describe(recorded)) { IsEntry = true }, ct)).Owner is { } song) return new(song, IsEntryOnly: true);
+            // 看上去没有变的，也可能是另一部一模一样的那一个，标识能证明时才算
+            if ((!isUnchanged || FileIdentity.IsProof(file.Identity)) &&
+                await FindFileOwnerAsync(source.Id, isItself ? source.FullPath : path!, isItself ? Path.GetDirectoryName(source.FullPath)! : place, file, recorded, isUnchanged, ct) is { Other: { } other } claim)
+                return new(other, IsEntryOnly: !isItself, IsUnsure: claim is { State: Home.Gone, Likeness: Likeness.Unclear });
+            if (!isItself && !file.HasSameContent(recorded) && await FindEntryElsewhereAsync(source.Id, path!, recorded, file, ct) is { } holder) return new(holder, IsEntryOnly: true, Place: holder.EntryFilePath);
+        }
+        if (isOwn || isUnchanged && isItself) return null;
+
+        // 单看它自己说不清时，上级文件夹换成了另一部作品的，里面的也就是那一部的。没有登记过的上级也要看，登记的可能只是里面的一首
+        var folders = new List<string>();
+        for (var folder = Path.GetDirectoryName(place); folder != null; folder = Path.GetDirectoryName(folder)) folders.Add(folder);
+        var registered = (await FindAsync(s => s.IsFolder && folders.Contains(s.FullPath), ct)).ToDictionary(s => s.FullPath, Paths);
+        var isShelf = false;
+        var isWatched = FindWatchFolder(place) != null;
+        foreach (var folder in folders)
+        {
+            // 刚改过来的，这一级登记着的不是它原来所在的那一部
+            var parent = registered.GetValueOrDefault(folder) is { } found && SourcePresence.IsInside(folder, source.FullPath) ? found : null;
+            if (parent == null && (isShelf = isShelf || !isWatched && folders.IndexOf(folder) >= 2 || await IsShelfAsync(folder, ct))) continue; // 没有监视文件夹时不知道到哪里为止，最多看两级
+            (_, isOwn, owner) = await FindOwnerAsync(new Place(folder, IsFolder: true, parent == null ? [source.Id] : [source.Id, parent.Id], parent?.FileKey)
+            {
+                Size = parent?.Size ?? 0,
+                FindThere = FindThere
+            }, ct);
+            if (owner != null) return new(owner);
+            if (isOwn) return null;
+
+            // 应该在这里的，现在在那一部的文件夹里。那一部登记时就有的不算，那是它自己的一份
+            Match FindThere(Known one)
+            {
+                var from = oldPath != null && SourcePresence.IsInside(folder, oldPath) ? oldPath : place; // 自己改了名的，在那边还是原来的名字
+                var (file, size) = SeenFile.ReadLargest(source.FileKey) is { File: { Stamp: { } stamp } largest } ? (largest, stamp.Size) : (null, source.Size);
+                if (file != null ? SeenFile.HasFile(one.FileKey, file) : SeenFile.HasFile(one.FileKey, size)) return Match.None;
+                var match = Look(source, SourcePresence.Rebase(from, folder, one.FullPath)!);
+                // 说不清那一部登记时有没有，这里的又只差一点，多半是自己改过标签
+                return match != Match.Same && SeenFile.MayHaveFile(one.FileKey, size) && Compare(source, new(place, source.IsFolder)) == Match.Like ? Match.None : match;
+            }
+        }
+        // 换过名字的那一部又改过，单看这里的认不出来
+        return isPresent ? await FindExchangedAsync(source, place, ct) : null;
     }
 
     /// <summary>一个位置上现在是哪一条来源登记过的，文件夹和单个文件都一样。</summary>

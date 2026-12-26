@@ -179,6 +179,12 @@ public class SourceService
             return null;
         }
         if (look.IsOutdated) return null;
+        // 新的名字、里面的和另一部那里是先后看的。看的时候又改了名，通知还没有到的话，看到的不是同一时刻的，对不到一起，要到最后的名字那里重新看
+        if (await _storage.ReadAsync(place, () => SourcePresence.Probe(place), ct, patient: true) is (true, PathState.Missing))
+        {
+            look.IsMissing = true;
+            return null;
+        }
         var (result, nested) = isSame && seen != null || inside.Count > 0 ? await WriteAsync() : default; // 没有登记过的不用占着库
         look.Finish(left);
         if (nested > 0)
