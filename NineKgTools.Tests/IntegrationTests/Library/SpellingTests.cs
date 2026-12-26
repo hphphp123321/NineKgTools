@@ -211,6 +211,7 @@ public sealed class SpellingTests(ITestOutputHelper output) : RenameFixture(pati
         var isDistinguished = !File.Exists(Path.Combine(folder, "A"));
         File.Delete(file);
         output.WriteLine(isDistinguished ? "区分大小写" : "不区分大小写，没有测");
+        Assert.True(isDistinguished || Environment.GetEnvironmentVariable("NINEKG_NEEDS_CASE_SENSITIVE_FOLDERS") == null, "这里一定要测到，见 scripts/verify/volume.ps1");
         return isDistinguished;
     }
 

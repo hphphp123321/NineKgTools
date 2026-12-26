@@ -7,12 +7,13 @@ on:
     paths:
       - .github/workflows/storage-check.yml
       - scripts/verify/smb.sh
-      - scripts/verify/fat.ps1
+      - scripts/verify/volume.ps1
       - NineKgTools.Tests/IntegrationTests/Library/SourceMoveTests.cs
       - NineKgTools.Tests/IntegrationTests/Library/FileIdentityTests.cs
       - NineKgTools.Tests/IntegrationTests/Library/FileOwnerTests.cs
       - NineKgTools.Tests/IntegrationTests/Library/SwappedWorkTests.cs
       - NineKgTools.Tests/IntegrationTests/Library/UnnoticedRenameTests.cs
+      - NineKgTools.Tests/IntegrationTests/Library/SpellingTests.cs
       - NineKgTools.Core/Core/Services/Source/**
       - NineKgTools.Core/Core/Services/Files/**
       - NineKgTools.Core/Core/DbContexts/MediaDbContextMigrator.cs
@@ -36,14 +37,14 @@ jobs:
           QUALIFICATION_RUNNER: ${{ runner.environment }}
         run: bash scripts/verify/smb.sh
 
-  fat:
+  windows:
     name: ${{ matrix.fs }} on Windows
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        fs: [FAT32, exFAT]
+        fs: [NTFS, FAT32, exFAT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,4 +57,4 @@ jobs:
         env:
           QUALIFICATION_RUNNER: ${{ runner.environment }}
         shell: pwsh
-        run: ./scripts/verify/fat.ps1 -FileSystem ${{ matrix.fs }}
+        run: ./scripts/verify/volume.ps1 -FileSystem ${{ matrix.fs }}
