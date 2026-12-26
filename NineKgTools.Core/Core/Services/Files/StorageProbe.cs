@@ -92,44 +92,67 @@ public class StorageProbe
     /// <summary>一个文件夹的第一层有什么。在限时的读取里调用。测试用它模拟别的电脑放进来的，系统不会通知。</summary>
     internal virtual IEnumerable<string> List(string folder) => Reporting(Directory.EnumerateFileSystemEntries(folder));
 
-    /// <summary>按磁盘上现在的样子描述这个来源，记下看到的是哪个文件。文件夹的分类要看里面的全部文件。</summary>
-    internal Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct) => ListAsync(path, () => See(path), ct);
+    /// <summary>按磁盘上现在的样子描述这个来源，记下看到的是哪个文件。文件夹的分类要看里面的全部文件。一直在换、说不清是哪一个的，和没有答复一样，过一会儿再试。</summary>
+    internal async Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct) =>
+        await ListAsync(path, () => See(path), ct) is (true, { } source) ? (true, source) : (false, null);
 
-    /// <summary>这个位置现在是什么，记下来以后核对，见 <see cref="SeenFile"/>。没有答复、不在了或者没能读全时为空。</summary>
+    /// <summary>这个位置现在是什么，记下来以后核对，见 <see cref="SeenFile"/>。没有答复、不在了、没能读全，或者一直在换的为空。</summary>
     internal async Task<string?> SeeAsync(string path, CancellationToken ct) =>
-        (await ListAsync(path, () => Inspect(path).State == PathState.Present ? See(path).FileKey : null, ct)).Value;
+        (await ListAsync(path, () => Inspect(path).State == PathState.Present ? See(path)?.FileKey : null, ct)).Value;
 
     /// <summary>
-    /// 标识和内容是分开读的，中间可能换成了另一个，不能把两个文件的拼在一起记下来。前后两次的标识不一样的重新看。
-    /// 往 Samba 的文件夹里放东西，它自己的标识也会变，看了三遍还在变的照最后一遍的。现在读不到标识的，多半是刚刚断开了，再看也没有用。
+    /// 标识和内容是分开读的，中间可能换成了另一个，不能把两个文件的拼在一起记下来。前后两次的标识一样才算，不一样的重新看，最多看三遍。
+    /// 标识在变、内容却没有变的也算：往 Samba 的文件夹里放东西，它给的创建时间就会变。编号也每次都不一样的存储，当作不提供标识。
+    /// 在限时的读取里调用。
     /// </summary>
-    private MediaSource See(string path)
+    /// <returns>三遍都在换的说不清是哪一个，为空。后来读不到标识的也是，多半是刚刚断开了，再看也没有用。</returns>
+    private MediaSource? See(string path)
     {
-        var identity = Identify(path);
-        for (var tries = 1; ; tries++)
+        var (before, last) = (Identify(path), default(SourceContent));
+        for (var tries = 1; tries <= 3; tries++)
         {
             var source = DescribeWithIdentity(path);
-            if (Identify(path) is { } now && now != identity)
+            var now = Identify(path);
+            if (now == before || now != null && last != null && source.Content?.HasSameFiles(last) == true)
             {
-                (var isChanged, identity) = (identity != null, now);
-                if (isChanged && tries < 3) continue;
+                source.FileKey = SeenFile.Describe(FileIdentity.GetObject(now) == FileIdentity.GetObject(before) ? now : null, source.Content);
+                return source;
             }
-            source.FileKey = SeenFile.Describe(identity, source.Content);
-            return source;
+            if (now == null) break;
+            (before, last) = (now, source.Content);
         }
+        Log.Information("看的时候一直在换，说不清是哪一个，过一会儿再试: {Path}", path);
+        return null;
     }
 
-    /// <summary>按磁盘上现在的样子描述这个来源。在限时的读取里调用。</summary>
+    /// <summary>按磁盘上现在的样子描述这个来源，里面的文件带着各自的标识。在限时的读取里调用。</summary>
     internal MediaSource DescribeWithIdentity(string path)
     {
         var source = Describe(path);
         if (source.Content is not { MainFiles.Count: > 0 } content) return source;
-        source.Content = content with
+        source.Content = (source.IsFolder ? content.With(content.MainFiles.Select(file => IdentifyInside(source.FullPath, file)).ToArray()) : content) with
         {
-            Home = Path.GetDirectoryName(source.FullPath) is { } folder ? Identify(folder) : null,
-            MainFiles = source.IsFolder ? content.MainFiles.Select(file => file with { Identity = Inspect(Path.Combine(source.FullPath, file.Path)).Identity }).ToArray() : content.MainFiles
+            Home = Path.GetDirectoryName(source.FullPath) is { } folder ? Identify(folder) : null
         };
         return source;
+    }
+
+    /// <summary>
+    /// 文件夹里的一个文件，列出来之后可能换掉了，也可能又写了一些。大小和时间在读标识的前后一样，或者标识在读大小和时间的前后一样，两样才是同一个文件的。
+    /// 只看前一种不行：一直在往里写的，每次看都不一样，没有标识的话，写完之后就证明不了还是它。
+    /// </summary>
+    private MainFile IdentifyInside(string folder, MainFile file)
+    {
+        var (path, before) = (Path.Combine(folder, file.Path), default(string));
+        for (var tries = 1; tries <= 3; tries++)
+        {
+            var identity = Inspect(path).Identity;
+            if (tries > 1 && identity == before) return file with { Identity = identity };
+            if (FileStamp.Read(path) is not { } now) break; // 刚刚删掉或者改了名
+            if (now == file.Stamp) return file with { Identity = identity };
+            (before, file) = (identity, file with { Stamp = now });
+        }
+        return file;
     }
 
     /// <summary>测试用它模拟列到一半出错。</summary>

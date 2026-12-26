@@ -526,14 +526,103 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         Assert.Equal((FileIdentity.Read(path), new FileInfo(path).Length), (SeenFile.ReadIdentity(seen), SeenFile.ReadSize(seen)));
     }
 
-    /// <summary>往 Samba 的文件夹里放东西，它自己的标识也会变。一直在变的不能一直重看。</summary>
+    /// <summary>
+    /// 每看一遍，读完内容就又换成了另一个。看三遍还说不清是哪一个的，不能把这一个的标识和那一个的内容拼在一起记下来，也不能当成识别过了，留着以后再试。不再换了之后，记下来的是同一个的。
+    /// </summary>
+    /// <param name="isFirstUnknown">第一次没能读到标识。</param>
+    /// <param name="isNumberReused">编号还是原来那个的，只有创建时间不一样。Linux 上删掉之后马上再建一个，常常就是这样。</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task FileThatKeepsBeingReplaced_IsTriedAgainLater(bool isFirstUnknown, bool isNumberReused)
+    {
+        var (path, looks, times) = (Path.Combine(Folder, "作品.mp3"), 0, 0);
+        string Next(int i) => Path.Combine(Folder, $"第 {i} 个.tmp");
+        Write(path, 10);
+        for (var i = 1; i <= 9; i++) Write(Next(i), 10 + i * 10);
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("作品", "1"));
+        if (isFirstUnknown) _storage.Alter = (place, found) => place == path && looks == 0 ? found with { Identity = null } : found;
+        if (isNumberReused) _storage.Alter = (place, found) => place == path ? found with { Identity = $"linux:1:2:{(times + 1) * 100:x}:0" } : found;
+        _storage.AlterListing = source =>
+        {
+            looks++;
+            File.Move(Next(++times), path, overwrite: true);
+            return source;
+        };
+        Assert.Null(await _storage.SeeAsync(path, default));
+        Assert.Equal(3, looks);
+        var task = new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), path, new IdentificationOptions { AutoAddToDatabase = true });
+        Assert.True((await Tasks.ExecuteTaskImmediatelyAsync(task)).Retryable);
+        var failed = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        Assert.Equal((null, SiteProblem.Storage, 0), (failed.FileKey, failed.SiteFailures!.Single().Problem, Website.Calls));
+
+        _storage.AlterListing = null;
+        await Tasks.ExecuteTaskImmediatelyAsync(new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), path, new IdentificationOptions { AutoAddToDatabase = true }));
+        var saved = await Database.RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync());
+        Assert.Equal((failed.Id, "作品", isNumberReused ? $"linux:1:2:{(times + 1) * 100:x}:0" : FileIdentity.Read(path), new FileInfo(path).Length),
+            (saved.Id, saved.MediaBase?.Title, SeenFile.ReadIdentity(saved.FileKey), SeenFile.ReadSize(saved.FileKey)));
+    }
+
+    /// <summary>列出文件夹之后、读里面每个文件的标识之前，最大的那个换成了另一个，或者又写了一些。大小和标识要是同一个文件的。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FileInsideThatChangesWhileItIsLookedAt_IsRecordedAsOneFile(bool isReplaced)
+    {
+        var album = Path.Combine(Folder, "专辑");
+        var (song, isDone) = (Path.Combine(album, "01.mp3"), false);
+        Write(song, 100);
+        Write(Path.Combine(album, "02.mp3"), 50);
+        Write(Path.Combine(Folder, "另一首.tmp"), 40);
+        _storage.AlterListing = source =>
+        {
+            if (isDone) return source;
+            isDone = true;
+            if (isReplaced) File.Move(Path.Combine(Folder, "另一首.tmp"), song, overwrite: true);
+            else File.AppendAllText(song, "又写了一些");
+            return source;
+        };
+        var seen = await _storage.SeeAsync(album, default);
+        Assert.True(isDone);
+        var largest = SeenFile.ReadLargest(seen)!.Value;
+        var file = Path.Combine(album, largest.Name);
+        Assert.Equal((isReplaced ? "02.mp3" : "01.mp3", FileIdentity.Read(file), FileStamp.Read(file)), (largest.Name, largest.File.Identity, largest.File.Stamp));
+        Assert.True(SeenFile.HasWholeContent(seen, album, isFolder: true));
+        Assert.Equal(new DirectoryInfo(album).EnumerateFiles().Sum(f => f.Length), SeenFile.ReadSize(seen));
+    }
+
+    /// <summary>一直在往里写的，每次看大小都不一样。还是同一个文件，标识要记下来，不然写完之后证明不了是它，记着的一直是一半的内容。</summary>
     [Fact]
-    public async Task IdentityThatKeepsChanging_DoesNotHoldUpTheLook()
+    public async Task FileInsideThatIsWrittenAllTheTime_KeepsItsIdentity()
+    {
+        var album = Path.Combine(Folder, "专辑");
+        var song = Path.Combine(album, "01.mp3");
+        Write(song, 100);
+        _storage.Alter = (path, found) =>
+        {
+            if (path == song) File.AppendAllText(song, "又写了一些");
+            return found;
+        };
+        var seen = await _storage.SeeAsync(album, default);
+        _storage.Alter = null;
+        Assert.Equal(FileIdentity.Read(song), SeenFile.ReadLargest(seen)!.Value.File.Identity);
+        Assert.True(SeenFile.HasOnlyGrown(seen, FileIdentity.Read(album), album, _storage.Inspect));
+    }
+
+    /// <summary>
+    /// 有的存储给的标识会变：往 Samba 的文件夹里放东西，它的创建时间就变了；有的每次给的编号都不一样。内容没有变的不能一直看下去，也不能永远识别不了。编号靠不住的当作没有标识。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task IdentityThatKeepsChanging_DoesNotHoldUpTheLook(bool isNumberChanging)
     {
         var (path, count) = (Path.Combine(Folder, "作品.mp3"), 0);
         Write(path, 10);
-        _storage.Alter = (_, found) => found with { Identity = $"linux:1:{Interlocked.Increment(ref count):x}:1:0" };
-        Assert.Equal(new FileInfo(path).Length, SeenFile.ReadSize(await _storage.SeeAsync(path, default).WaitAsync(TimeSpan.FromSeconds(10))));
+        _storage.Alter = (_, found) => Interlocked.Increment(ref count) is var i && isNumberChanging ? found with { Identity = $"linux:1:{i:x}:1:0" } : found with { Identity = $"linux:1:2:{i:x}:0" };
+        var seen = await _storage.SeeAsync(path, default).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal((new FileInfo(path).Length, isNumberChanging), (SeenFile.ReadSize(seen), SeenFile.ReadIdentity(seen) == null));
     }
 
     /// <summary>核对改名的时候，存储正好报了读写错误。和没有答复一样，过一会儿再核对，不能当作新放进来的另一个。</summary>

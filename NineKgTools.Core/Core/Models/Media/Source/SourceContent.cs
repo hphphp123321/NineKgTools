@@ -79,6 +79,17 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         };
     }
 
+    /// <summary>代表作品的文件换成刚刚又看过一遍的。</summary>
+    /// <param name="files">还是那几个，有的又写了一些。</param>
+    internal SourceContent With(IReadOnlyList<MainFile> files) => this with
+    {
+        Size = Size + files.Sum(f => f.Stamp.Size) - MainFiles.Sum(f => f.Stamp.Size),
+        MainFiles = LargestFirst(files).ToArray()
+    };
+
+    /// <summary>代表作品的文件还是那几个，大小和时间都一样。</summary>
+    internal bool HasSameFiles(SourceContent other) => !IsPartial && !other.IsPartial && MainFiles.Select(f => (f.Path, f.Stamp)).SequenceEqual(other.MainFiles.Select(f => (f.Path, f.Stamp)));
+
     // 一样大的按名字排，每次选出来的才是同样的几个
     private static IEnumerable<MainFile> LargestFirst(IEnumerable<MainFile> files) => files.OrderByDescending(f => f.Stamp.Size).ThenBy(f => f.Path, StringComparer.Ordinal);
 }
