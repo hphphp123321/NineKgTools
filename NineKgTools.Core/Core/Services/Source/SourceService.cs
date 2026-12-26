@@ -214,7 +214,7 @@ public class SourceService
                 var taken = await Inside(_dbContext, target).Select(s => s.FullPath).ToHashSetAsync(ct);
                 foreach (var (before, key) in inside)
                 {
-                    var path = SourcePresence.Rebase(before.FullPath, oldPath, target)!;
+                    var path = target + before.FullPath[oldPath.Length..];
                     if (!children.TryGetValue(before.Id, out var child) || !before.Matches(child) || !taken.Add(path)) continue;
                     Relocate(child, path, key, hasPending: true); // 自己的名字没有变，不用重新猜分类
                     nested++;
@@ -287,7 +287,19 @@ public class SourceService
             var before = SeenFile.ReadIdentity(FileKey);
             if (FileIdentity.IsSurelySame(before, identity)) return true;
             if (Path.GetFileName(place) == Path.GetFileName(FullPath) && SeenFile.IsInSameFolder(FileKey, identity, storage.Identify(Path.GetDirectoryName(place)!)) == true) return true;
-            return !FileIdentity.IsSurelyAnother(before, identity) && SeenFile.FindReplacement(FileKey, identity, place, storage.Inspect) == null;
+            // 用同一个引擎的游戏，最大的那个文件常常一模一样，标识说了是另一个的，里面的都要在
+            return FileIdentity.IsSurelyAnother(before, identity) ? SeenFile.HasWholeContent(FileKey, place, IsFolder) : SeenFile.FindReplacement(FileKey, identity, place, storage.Inspect) == null;
+        }
+
+        /// <summary>那里的能证明就是它：标识是同一个，或者内容没有变，里面的一个不少。自己的名字没有变，放着它的又证明是登记时的那个文件夹的，换过内容也是。</summary>
+        /// <param name="identity">那里现在的标识。</param>
+        /// <exception cref="IOException">里面的内容现在读不了。</exception>
+        public bool IsProvenAt(string place, string? identity, StorageProbe storage)
+        {
+            if (FileKey == null) return IsAt(place, storage.Inspect) == true;
+            if (FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity)) return true;
+            if (Path.GetFileName(place) == Path.GetFileName(FullPath) && storage.Identify(Path.GetDirectoryName(place)!) is var home && FileIdentity.IsProof(home) && SeenFile.IsInSameFolder(FileKey, identity, home) == true) return true;
+            return SeenFile.HasWholeContent(FileKey, place, IsFolder);
         }
 
         /// <summary>入库、识别的时候有多大，不知道时为 0，见 <see cref="UnnoticedRenames.ReadSize"/>。还有是什么时候，手动添加的不知道。</summary>
@@ -412,7 +424,7 @@ public class SourceService
             // 记录跟过来之后会在哪里
             string[] places = former.Length != renaming.OldPath.Length ? [.. (await FindSpellingsAsync(db, former, ct)).Where(source => renaming.IsLeft(source.Id)).Select(source => place + source.FullPath[renaming.OldPath.Length..])]
                 : renaming.IsOpen ? [place] : [];
-            if (places.Contains(path, SourceDiscovery.PathComparer)) return true;
+            if (places.Contains(path)) return true;
             // 只有大小写不一样的，可能是旁边的另一个。读不到、看不出来的也等
             foreach (var other in places)
                 try { if (await storage.ReadAsync(path, () => FindSharedPlace(path, other), ct) is not (true, null)) return true; }
@@ -450,9 +462,18 @@ public class SourceService
             .Where(source => string.Equals(source.FullPath, path, StringComparison.OrdinalIgnoreCase)).Select(source => (source.Id, source.FullPath)).ToList();
     }
 
-    /// <summary>登记过的里面，只有大小写和它不一样的。</summary>
-    internal async Task<string[]> FindOtherSpellingsAsync(string path, CancellationToken ct) =>
-        [.. (await FindSpellingsAsync(_dbContext, path, ct)).Select(source => source.FullPath).Where(other => other != path)];
+    /// <summary>登记过的里面，只有大小写和它不一样、可能是同一个的。两种写法都列得出来的不是，见 <see cref="SourcePresence.AreListedApart"/>。</summary>
+    internal async Task<string[]> FindOtherSpellingsAsync(string path, CancellationToken ct)
+    {
+        var others = new List<string>();
+        foreach (var other in (await FindSpellingsAsync(_dbContext, path, ct)).Select(source => source.FullPath).Where(other => other != path))
+            if (!await AreListedApartAsync(_storage, path, other, ct)) others.Add(other);
+        return [.. others];
+    }
+
+    /// <summary>同 <see cref="SourcePresence.AreListedApart"/>，限时看。没有答复的也是 false。</summary>
+    internal static async Task<bool> AreListedApartAsync(StorageProbe storage, string path, string other, CancellationToken ct) =>
+        (await storage.ListAsync(SourcePresence.FindFork(path, other), () => SourcePresence.AreListedApart(path, other), ct)).Value;
 
     /// <summary>
     /// 只有大小写不一样的两种写法，现在是不是同一个位置。不区分大小写的存储上，给的写法可以和磁盘上的不一样，所以从写法还一样的那一级往里，看磁盘上实际叫什么，两种写法看出来的一样才是。在限时的读取里调用。
@@ -534,15 +555,27 @@ public class SourceService
     private async Task<(List<(SeenSource Source, string? Key)> Moved, IReadOnlyCollection<int> Left)> FindInsideAsync(string oldPath, string folder, string? folderKey,
         DateTime renamedAt, bool? isSameFolder, bool isSamePlace, bool isNameTaken, Renaming.Look look, CancellationToken ct)
     {
-        var sources = (await ReadSeen(_dbContext, Inside(_dbContext, oldPath)).ToListAsync(ct)).Where(source => look.Renaming.IsLeft(source.Id))
-            .Select(source => (Source: source, Place: SourcePresence.Rebase(source.FullPath, oldPath, folder)!)).ToArray();
+        var registered = (await ReadSeen(_dbContext, Inside(_dbContext, oldPath)).ToListAsync(ct)).Where(source => look.Renaming.IsLeft(source.Id)).ToList();
+        // 查库时不分大小写，旁边只有大小写不一样的另一个文件夹里的也在里面，它还在的不跟着走。不在了、看不出来的，也可能是以前用几种写法登记的同一个，见 SeenSource.IsProvenAt
+        foreach (var beside in registered.Select(source => source.FullPath[..oldPath.Length]).Where(name => name != oldPath).ToHashSet())
+            if (await IsAnotherAsync(beside)) registered.RemoveAll(source => source.FullPath.StartsWith(beside, StringComparison.Ordinal));
+        var sources = registered.Select(source => (Source: source, Place: folder + source.FullPath[oldPath.Length..], IsBeside: !source.FullPath.StartsWith(oldPath, StringComparison.Ordinal)))
+            .OrderBy(source => source.IsBeside).ToArray(); // 按改名的这一种写法登记的先占位置
+
+        // 磁盘上另有一个就叫这个名字的文件夹。只看列不列得出来，它自己可能在断开的存储上
+        async Task<bool> IsAnotherAsync(string name)
+        {
+            var parent = Path.GetDirectoryName(name)!;
+            try { return (await _storage.ListAsync(parent, () => StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(parent)).Contains(name), ct)).Value; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
 
         // 往文件夹里放、从里面拿走东西，它的修改时间一定会变。改名之后没有动过的，里面还是改名时的那些
         var untouched = new ConcurrentDictionary<string, bool>();
         bool IsUntouched(string path) => untouched.GetOrAdd(path, _ => IsBefore(FileStamp.ReadTime(new DirectoryInfo(path)), renamedAt) &&
             (path == folder || IsUntouched(Path.GetDirectoryName(path)!)));
 
-        FoundFile? LookAt(SeenSource source, string place, out PathState state, out bool isRenamed)
+        FoundFile? LookAt(SeenSource source, string place, bool isBeside, out PathState state, out bool isRenamed)
         {
             (state, isRenamed) = (PathState.Present, false);
             if (!isSamePlace && IsNewcomer(source, place, look, isNameTaken)) return null;
@@ -559,6 +592,7 @@ public class SourceService
             if (state == PathState.Unknown && now.IsFolder && !isSeparate && SourcePresence.IsEmpty(place))
                 now = new FoundFile(state = PathState.Present, IsFolder: true, _storage.Identify(place));
             if (state == PathState.Unknown || source.FileKey != null && now.IsFolder != source.IsFolder) return null;
+            if (isBeside) return (isRenamed = source.IsProvenAt(place, now.Identity, _storage)) ? now : null; // 通知说的不是它，不能相信通知
             var wasThere = isSameFolder == true && IsUntouched(Path.GetDirectoryName(place)!);
             isRenamed = IsRenamed(source, now.Identity, place, isSameFolder == true && (source.FileKey == null || look.Recognises?.Invoke(source.FullPath) != false), wasThere, isInside: true);
             return isRenamed || isSameFolder != false && MustProve(source) ? now : null;
@@ -568,13 +602,13 @@ public class SourceService
         var (left, unsure) = (new ConcurrentBag<int>(), new ConcurrentBag<int>());
         await Parallel.ForEachAsync(Enumerable.Range(0, sources.Length), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (i, token) =>
         {
-            var (source, place) = sources[i];
+            var (source, place, isBeside) = sources[i];
             var (answered, state, isRenamed) = (false, PathState.Unknown, false);
             try
             {
                 (answered, found[i]) = await _storage.ReadAsync(place, () =>
                 {
-                    var now = LookAt(source, place, out state, out isRenamed);
+                    var now = LookAt(source, place, isBeside, out state, out isRenamed);
                     if (now != null && !FileIdentity.IsSurelySame(SeenFile.ReadIdentity(source.FileKey), now.Identity) && !SeenFile.HasSameContent(source.FileKey, place)) unsure.Add(i);
                     return now;
                 }, token, patient: true);
@@ -597,7 +631,7 @@ public class SourceService
             var (sample, others) = (unsure.Order().Take(10).ToArray(), 0);
             foreach (var i in sample)
             {
-                var (source, place) = sources[i];
+                var (source, place, _) = sources[i];
                 if (await _owners.FindOwnerPathAsync(source.ToKnown(), place, ct) is { } home && (home == source.FullPath || !SourcePresence.IsInside(oldPath, home))) others++;
             }
             if (others * 2 >= sample.Length) foreach (var i in unsure) found[i] = null;
@@ -941,7 +975,7 @@ public class SourceService
     {
         var known = await _dbContext.MediaSources.AsNoTracking().Where(s => paths.Contains(s.FullPath))
             .Select(s => new { s.FullPath, s.SiteFailures }).ToListAsync(ct);
-        return known.ToDictionary(s => s.FullPath, s => s.SiteFailures?.Any(f => f.Problem == SiteProblem.Storage) != true, SourceDiscovery.PathComparer);
+        return known.ToDictionary(s => s.FullPath, s => s.SiteFailures?.Any(f => f.Problem == SiteProblem.Storage) != true);
     }
 
     public async Task RemoveMediaSourceAsync(MediaSource mediaSource)

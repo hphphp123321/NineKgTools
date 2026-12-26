@@ -249,7 +249,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 try
                 {
                     // 等的时候只改了大小写，或者删掉之后又放进来一个只有大小写不一样的，原来的写法也找得到。按现在的写法重新看：
-                    // Windows 上比较路径不分大小写，两种写法只有这一边在等，新的那一边不会再来。别的系统上新的自己会来，后到的看得出已经收下了。
+                    // 新的写法收到通知之后自己也会来，后到的看得出已经收下了。没有通知的（网络盘上别的电脑改的）只有这一边知道。
                     // 要先收下再看：看过之后才改的，收到通知就不算收下过了，新的那一边会接着来
                     if (await FindSpellingAsync(filePath, context.Token) is var spelling && spelling != filePath)
                     {
@@ -582,7 +582,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         folder = SourceDiscovery.Normalize(folder);
         // 改名还没有处理完的由它们自己去跟，里面单独监视着的文件夹由那一个去对
         var elsewhere = (context?.Renamings ?? []).Where(r => !r.IsFinished).SelectMany(r => new[] { r.OldPath, r.NewPath, r.Path })
-            .Concat(_activeMonitors.Keys.Where(other => !SourceDiscovery.PathComparer.Equals(other, folder) && SourcePresence.IsInside(folder, other))).ToHashSet(SourceDiscovery.PathComparer);
+            .Concat(_activeMonitors.Keys.Where(other => SourcePresence.IsNested(folder, other))).ToHashSet(SourceDiscovery.PathComparer);
         while (true)
             try
             {

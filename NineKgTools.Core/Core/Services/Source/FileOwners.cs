@@ -594,7 +594,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
 
     /// <summary>它所在的监视文件夹。一层套一层的取最外面的。</summary>
     private string? FindWatchFolder(string path) => config.Source.WatchFolders.Where(folder => !string.IsNullOrWhiteSpace(folder)).Select(SourceDiscovery.Normalize)
-        .Where(folder => SourcePresence.IsInside(folder, path) && !Paths.Equals(folder, path)).MinBy(folder => folder.Length);
+        .Where(folder => SourcePresence.IsNested(folder, path)).MinBy(folder => folder.Length);
 
     private static Likeness? Compare(FileMark? recorded, FileMark? now)
     {
@@ -605,9 +605,9 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         return FileIdentity.IsCopy(recorded.Identity, now.Identity) ? Likeness.Copy : Likeness.Unclear;
     }
 
-    /// <summary>是监视的文件夹，或者里面的文件太多，放着的不止一部作品。</summary>
+    /// <summary>就是监视的文件夹（或者监视的在它里面），或者里面的文件太多，放着的不止一部作品。</summary>
     private async Task<bool> IsShelfAsync(string folder, CancellationToken ct) =>
-        config.Source.WatchFolders.Any(watched => !string.IsNullOrWhiteSpace(watched) && Paths.Equals(SourceDiscovery.Normalize(watched), folder)) ||
+        config.Source.WatchFolders.Any(watched => !string.IsNullOrWhiteSpace(watched) && SourcePresence.IsInside(folder, watched)) ||
         (await storage.ListAsync(folder, () => !SourceContent.List(folder).Skip(MostFiles).Any(), ct)).Value != true;
 
     private Task<List<Known>> FindByIdentityAsync(int[] own, string key, CancellationToken ct)

@@ -690,7 +690,11 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     {
         await ImportAsync(Write(At("Écho.mp3"), "一首歌"), "单曲");
         var isSamePlace = File.Exists(At("écho.mp3"));
-        if (!isSamePlace) Write(At("écho.mp3"), "另一首歌");
+        if (!isSamePlace)
+        {
+            File.Move(At("Écho.mp3"), Folder + "-拿走的.mp3"); // 两个都列得出来的，不用看就知道不是同一个
+            Write(At("écho.mp3"), "另一首歌");
+        }
         if (isAway)
         {
             MoveFolder(Folder, Folder + "-detached");

@@ -24,6 +24,9 @@ namespace NineKgTools.Core.Services.Files;
 /// <param name="Name">最大的那个文件的相对路径，来源就是单个文件时为空字符串。</param>
 internal sealed record SeenFile(string Identity, string MainIdentity, TopCategory Category, long Size, FileStamp[] Files, string?[] Identities, string Home, string Name)
 {
+    // 里面的文件名。Windows 上只改了大小写的还算那一个
+    private static readonly StringComparer Names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     private static SeenFile? Parse(string? seen) => seen?.Split('|', 7) is [var identity, var main, var category, var size, var files, var home, var name] &&
         Enum.TryParse<TopCategory>(category, out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
         files.Split(',').Select(file => file.Split('@', 2)).Select(file => (Stamp: FileStamp.Parse(file[0]), Identity: file.ElementAtOrDefault(1))).ToArray() is { Length: > 0 } parts && parts.All(file => file.Stamp != null)
@@ -232,7 +235,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         // 都对不上的，是登记之后改过，或者换成了别的。改过标签、更新过一版的，名字还是那些，大小只差一点
         var (left, original) = (Except(then, shared), Except(now, shared));
         var size = SizeOf(left);
-        var isLikeIts = then.Count > 0 && SizeOf(left.Where(file => original.Any(one => SourceDiscovery.PathComparer.Equals(one.Path, file.Path) && IsClose(one.Stamp.Size, file.Stamp.Size)))) * 2 >= size;
+        var isLikeIts = then.Count > 0 && SizeOf(left.Where(file => original.Any(one => Names.Equals(one.Path, file.Path) && IsClose(one.Stamp.Size, file.Stamp.Size)))) * 2 >= size;
         if (mineOnly.Length > 0 && Except(home.Of(own!.Category), shared) is var others && IsLike(mineOnly, others) && IsNearer(SizeOf(others) - SizeOf(mineOnly), size - SizeOf(itsOnly)) &&
             !(isLikeIts && IsMostlyIn(expected, here.Of(own.Category), than: 0))) return Resident.LikeMine; // 应该在这里的大部分都还在，就没有换过
         return isLikeIts ? Resident.LikeIts : Resident.Stranger;
@@ -292,13 +295,13 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     // 最大的那个还在原来的相对位置上，一多半也都一样。两个游戏常常带着一模一样的运行库，只看最大的那个会认错
     private bool IsSameAs(IReadOnlyList<MainFile> now)
     {
-        if (now.FirstOrDefault(file => SourceDiscovery.PathComparer.Equals(file.Path, Name)) is not { } largest || !largest.Stamp.Matches(Files[0])) return false;
+        if (now.FirstOrDefault(file => Names.Equals(file.Path, Name)) is not { } largest || !largest.Stamp.Matches(Files[0])) return false;
         var kept = GetKept(now) * 2;
         return kept >= SizeOf(Files) && kept >= SizeOf(now);
     }
 
     // 改过标签、更新过一版的，名字还是那个。不看名字的话，大小碰巧差不多的别的文件也算进来了
-    private bool HasLargestOfAboutTheSameSize(IReadOnlyList<MainFile> now) => now.Any(file => SourceDiscovery.PathComparer.Equals(file.Path, Name) && IsClose(file.Stamp.Size, Files[0].Size));
+    private bool HasLargestOfAboutTheSameSize(IReadOnlyList<MainFile> now) => now.Any(file => Names.Equals(file.Path, Name) && IsClose(file.Stamp.Size, Files[0].Size));
 
     // 登记之后又放进来很多，例如只有第一集时就入库的；或者删掉了一大半，剩下的都是登记过的
     private bool HasOnlyGrownOrShrunk(IReadOnlyList<MainFile> now) => GetKept(now) is > 0 and var kept && (kept == SizeOf(Files) || kept == SizeOf(now));

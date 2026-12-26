@@ -402,7 +402,7 @@ public class FilesService
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
         var outcome = await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
         var result = await SkipRenamedAsync(outcome with { HadResult = hadResult, Found = source });
-        // 没有用上的不算问过。Windows 上只改了大小写的是同一个位置，按新的写法来识别时还要问
+        // 没有用上的不算问过
         if (result is IdentificationOutcome.NoMatch && query != null) _discovery.RecordAsked(path, query);
         return result;
 
@@ -434,8 +434,8 @@ public class FilesService
         try
         {
             var (name, isProven) = (await _storage.ListAsync(folder, Find, ct)).Value;
-            // 只是看上去一样的，已经登记过的是另一部。Windows 上只改了大小写的，登记的就是它自己
-            return name == null || isProven || SourceDiscovery.PathComparer.Equals(name, path) || !await _sourceService.IsAnyRegisteredAsync(folder, new HashSet<string>(SourceDiscovery.PathComparer) { name }, ct) ? name : null;
+            // 只是看上去一样的，已经登记过的是另一部
+            return name == null || isProven || name == path || !await _sourceService.IsAnyRegisteredAsync(folder, new HashSet<string>(SourceDiscovery.PathComparer) { name }, ct) ? name : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -869,7 +869,7 @@ public class FilesService
     {
         folder = SourceDiscovery.Normalize(folder);
         // 里面还有别的监视文件夹时，由那一个的扫描去管
-        var nested = WatchedPaths().Where(other => !SourceDiscovery.PathComparer.Equals(other, folder) && SourcePresence.IsInside(folder, other)).ToArray();
+        var nested = WatchedPaths().Where(other => SourcePresence.IsNested(folder, other)).ToArray();
         var (seen, unseen) = (new List<MediaSource>(), new List<MediaSource>());
         foreach (var source in await _sourceService.GetFailedAsync(ct))
             if (SourcePresence.IsInside(folder, source.FullPath) && filter(source) && !nested.Any(other => SourcePresence.IsInside(other, source.FullPath)))

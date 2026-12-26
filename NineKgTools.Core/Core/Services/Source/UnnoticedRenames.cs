@@ -47,8 +47,11 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
     public async Task<Result> FollowAsync(string folder, Func<string, bool> isElsewhere, CancellationToken ct, Func<string, bool>? isDoubtful = null)
     {
         folder = SourceDiscovery.Normalize(folder);
-        var rows = (await SourceService.Inside(db, folder).AsNoTracking()
-            .Select(s => new Row(s.Id, s.FullPath, s.IsFolder, s.FileKey)).ToListAsync(ct)).ToLookup(row => isElsewhere(row.Path));
+        var all = await SourceService.Inside(db, folder).AsNoTracking().Select(s => new Row(s.Id, s.FullPath, s.IsFolder, s.FileKey)).ToListAsync(ct);
+        // 查库时不分大小写，旁边只有大小写不一样的另一个文件夹里的也取了出来，由它自己去对。它可能是断开了的网络盘，一看就没有答复
+        foreach (var beside in all.Select(row => row.Path[..folder.Length]).Where(name => name != folder).ToHashSet())
+            if (await SourceService.AreListedApartAsync(storage, folder, beside, ct)) all.RemoveAll(row => row.Path.StartsWith(beside, StringComparison.Ordinal));
+        var rows = all.ToLookup(row => isElsewhere(row.Path));
         var sources = rows[false].Select(row => FileIdentity.GetKey(SeenFile.ReadIdentity(row.FileKey)) is { } key
             ? new Registered(row.Id, row.Path, row.IsFolder, row.FileKey, key) : null).OfType<Registered>().ToArray();
 

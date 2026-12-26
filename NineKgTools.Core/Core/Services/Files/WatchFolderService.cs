@@ -18,8 +18,8 @@ public sealed class WatchFolderService(ConfigStore store, MonitorService monitor
 
     public bool Contains(string folder) => Paths.Any(path => IsSame(path, folder));
 
-    private static bool IsSame(string a, string b) =>
-        SourceDiscovery.PathComparer.Equals(SourceDiscovery.Normalize(a), SourceDiscovery.Normalize(b));
+    // 逐字比较。只有大小写不一样的可能是旁边的另一个，加入的时候已经到磁盘上看过，是同一个的换成了列表里的写法
+    private static bool IsSame(string a, string b) => SourceDiscovery.Normalize(a) == SourceDiscovery.Normalize(b);
 
     /// <summary>加入列表。接着用 <see cref="FilesService.IdentifyBatchMedia"/> 开始监视，并识别里面已有的。</summary>
     /// <returns>写进配置的路径。里面有登记过的，照登记的写法，见 <see cref="SourceService.UseKnownSpellingAsync"/>。</returns>

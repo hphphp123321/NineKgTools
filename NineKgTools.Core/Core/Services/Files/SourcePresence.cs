@@ -86,6 +86,29 @@ internal static class SourcePresence
         return one;
     }
 
+    /// <summary>只有大小写不一样的两个路径，差的只是盘符或者网络共享的名字。它们从来不分大小写，里面的写法一样就是同一个位置。</summary>
+    public static bool DifferOnlyInRoot(string one, string other) => one[Path.GetPathRoot(one)!.Length..] == other[Path.GetPathRoot(other)!.Length..];
+
+    /// <summary>同 <see cref="FindCommonFolder"/>，盘符写法不一样的不算。</summary>
+    public static string FindFork(string one, string other) => FindCommonFolder(one, Path.GetPathRoot(one) + other[Path.GetPathRoot(other)!.Length..]);
+
+    /// <summary>
+    /// 只有大小写不一样的两个路径，第一处不一样的那一级，两种写法都列得出来。那就是两个，不用再看里面：其中一个可能是断开了的网络盘，一看就没有答复。
+    /// </summary>
+    /// <returns>列不出来的也是 false，要接着往里看。</returns>
+    public static bool AreListedApart(string one, string other)
+    {
+        var folder = FindFork(one, other);
+        if (folder == one) return false;
+        string GetName(string path) => path[folder.Length..].TrimStart(Path.DirectorySeparatorChar).Split(Path.DirectorySeparatorChar)[0];
+        try
+        {
+            var listed = StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Select(entry => Path.GetFileName(entry)).ToHashSet();
+            return listed.Contains(GetName(one)) && listed.Contains(GetName(other));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     /// <summary>
     /// 按这个写法找得到的，磁盘上实际是哪个位置：从 <paramref name="folder"/> 往里一级一级地看，每一级都换成列出来的写法。两种写法看出来一样的，说的是同一个位置。
     /// </summary>
@@ -117,6 +140,9 @@ internal static class SourcePresence
         return !Path.IsPathRooted(relative) && relative != ".." &&
                !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal);
     }
+
+    /// <summary>在它里面，不是它自己。只有大小写不一样的，不知道是同一个还是旁边的另一个，都不算。</summary>
+    public static bool IsNested(string root, string path) => IsInside(root, path) && !IsInside(path, root);
 
     /// <summary>NAS 断开时挂载点本身可能仍存在，但呈现为空目录。只有能列出内容的目录才可信。</summary>
     public static bool CanInspect(string root, out string reason)

@@ -8,8 +8,11 @@ namespace NineKgTools.Core.Services.Files;
 /// <summary>扫描和监控共用同一路径的识别窗口。后到的任务在前一次写入结束后重读库中状态。</summary>
 public sealed class SourceDiscovery
 {
-    internal static StringComparer PathComparer { get; } =
-        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    /// <summary>
+    /// 路径逐字比较，和库里一样。只有大小写不一样的是不是同一个位置，光看路径说不准：Windows 和 macOS 默认不区分，可是 Windows 上能单独给一个文件夹启用区分，移动硬盘和网络盘也各不相同。
+    /// 所以都到磁盘上看，见 <see cref="Source.SourceService.UseKnownSpellingAsync"/> 和 <see cref="Source.SourceService.FindSamePlaceAsync(string, CancellationToken)"/>。
+    /// </summary>
+    internal static StringComparer PathComparer => StringComparer.Ordinal;
 
     internal static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
 
