@@ -83,7 +83,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         var folders = new List<(string From, string To)>(); // 认准了改过名的
         foreach (var source in displaced)
         {
-            if (owners[source.Key] > 1 || at.GetValueOrDefault(source.Key) is not [var place]) continue;
+            if (owners[source.Key] > 1 || at.GetValueOrDefault(source.Key) is not [var place] || Paths.Equals(place, source.Path)) continue; // 刚才不在、读不到，列文件夹的时候又在原处的，没有改过名
             // 单个文件的名字又给了没有登记过的文件时分不清：改标签的软件会把原文件改名留作备份，再把写好的改成原来的名字，这时记录要留在原处。只有大小写不一样的不是它放回来的
             var isTaken = places.GetValueOrDefault(source.Path) is { Length: > 0 } now ? !owners.ContainsKey(now) : unclear.ContainsKey(source.Path);
             if (!source.IsFolder && isTaken && Path.GetFileName(spell(source.Path)) == Path.GetFileName(source.Path)) continue;
@@ -267,8 +267,12 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
     /// <summary>两个位置只有中间某一级的名字不一样时，是那一级的文件夹改了名。</summary>
     private static (string From, string To)? FindRenamedFolder(string from, string to)
     {
-        if (!Paths.Equals(Path.GetFileName(from), Path.GetFileName(to))) return null;
-        while (Paths.Equals(Path.GetFileName(from), Path.GetFileName(to))) (from, to) = (Path.GetDirectoryName(from)!, Path.GetDirectoryName(to)!);
+        if (Paths.Equals(from, to) || !Paths.Equals(Path.GetFileName(from), Path.GetFileName(to))) return null;
+        while (Paths.Equals(Path.GetFileName(from), Path.GetFileName(to)))
+        {
+            if (Path.GetDirectoryName(from) is not { } one || Path.GetDirectoryName(to) is not { } other) return null; // 到顶了，不在同一个盘上
+            (from, to) = (one, other);
+        }
         return Paths.Equals(Path.GetDirectoryName(from), Path.GetDirectoryName(to)) ? (from, to) : null;
     }
 

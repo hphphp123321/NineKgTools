@@ -403,6 +403,40 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         Assert.Equal(["SOME SONG.mp3 = ", "Some album = 专辑", "Some shelf/Some album = 架子上的", "Some song.mp3 = 单曲"], (await RowsAsync()).Order(StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// 核对的那一下读不到标识，或者正好不在，接着列文件夹的时候又在原处了：别的程序占了一下，改了名又马上撤销。没有换过名字，记录不动，也不能一直停在那里：扫描和之后的改名都等着它。
+    /// </summary>
+    /// <param name="how">第一次看的时候怎样。</param>
+    [Theory]
+    [InlineData("专辑", "unreadable")]
+    [InlineData("歌.mp3", "unreadable")]
+    [InlineData("专辑", "away")]
+    [InlineData("歌.mp3", "away")]
+    public async Task SourceThatIsBackWhenItsFolderIsListed_HasNotMoved(string name, string how)
+    {
+        Write(At(name, name.EndsWith(".mp3") ? "" : "01.mp3").TrimEnd(Path.DirectorySeparatorChar), "作品");
+        await ImportAsync(At(name), "作品");
+        Write(At("说明.txt"), "x");
+        var isSeen = false;
+        if (how == "away") MoveFolder(At(name), Folder + "-拿走了");
+        _storage.Failing = path =>
+        {
+            if (isSeen && path == Folder && !Path.Exists(At(name))) MoveFolder(Folder + "-拿走了", At(name));
+            isSeen |= how == "away" && path == At(name);
+            return null;
+        };
+        _storage.Alter = (path, found) =>
+        {
+            if (how == "away" || isSeen || path != At(name)) return found;
+            isSeen = true;
+            return found with { Identity = null };
+        };
+        var result = await Task.Run(FollowAsync).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(isSeen && Path.Exists(At(name)));
+        Assert.Empty(result.Moved);
+        Assert.Equal([name + " = 作品"], await RowsAsync());
+    }
+
     /// <summary>登记一首歌、一张专辑和架子上的一张。前两个入了库、收藏了，专辑选过入口，最后一个等着确认。</summary>
     /// <returns>不区分大小写。</returns>
     private async Task<bool> ImportNamesAsync(string identity)
