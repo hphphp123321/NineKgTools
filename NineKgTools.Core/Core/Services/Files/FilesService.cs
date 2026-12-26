@@ -376,7 +376,7 @@ public class FilesService
     }
 
     /// <summary>
-    /// 看过之后改成了什么名字。只改了大小写的看列出来的是哪一种写法，别的按标识在同一个文件夹里找。删掉了、移到了别处、存储不提供标识的找不到，为空。
+    /// 看过之后改成了什么名字：在同一个文件夹里按标识找，标识说不清的看内容。删掉了、移到了别处的找不到，不只一个像它的分不清，都为空。
     /// 又有了的（撤销了改名，改标签的软件写好了放回来）还是原来的名字，从头再识别一次。
     /// </summary>
     /// <param name="look">那时看到的。</param>
@@ -384,18 +384,36 @@ public class FilesService
     private async Task<string?> FindNewNameAsync(string path, Look look, string? seen, CancellationToken ct)
     {
         var (folder, before) = (Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path))!, SeenFile.ReadIdentity(seen) ?? look.File?.Identity);
-        try { return (await _storage.ListAsync(folder, Find, ct)).Value; }
+        try
+        {
+            var (name, isProven) = (await _storage.ListAsync(folder, Find, ct)).Value;
+            // 只是看上去一样的，已经登记过的是另一部。Windows 上只改了大小写的，登记的就是它自己
+            return name == null || isProven || SourceDiscovery.PathComparer.Equals(name, path) || !await _sourceService.IsAnyRegisteredAsync(folder, new HashSet<string>(SourceDiscovery.PathComparer) { name }, ct) ? name : null;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Log.Debug(ex, "找不到识别期间改成了什么名字: {Path}", path);
             return null;
         }
 
-        string? Find() => SourcePresence.FindSpelling(path) is { } spelling && (spelling == path || IsIt(spelling)) ? spelling
-            : FileIdentity.IsProof(before) && StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Where(entry => FileIdentity.IsSurelySame(before, _storage.Inspect(entry).Identity)).Take(2).ToArray() is [var only] ? only : null;
+        (string? Name, bool IsProven) Find()
+        {
+            // 不区分大小写的存储上，改走之后又放进来一个只有大小写不一样的，按原来的写法找到的是它，所以写法变了的要能证明还是它
+            if (SourcePresence.FindSpelling(path) is { } spelling && (spelling == path || FileIdentity.IsSurelySame(before, _storage.Inspect(spelling).Identity))) return (spelling, true);
+            var (same, alike) = (new List<string>(), new List<(string Path, string? Identity)>());
+            foreach (var entry in StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)))
+                if (_storage.Inspect(entry) is var now && FileIdentity.IsSurelySame(before, now.Identity)) same.Add(entry);
+                else if (!FileIdentity.IsCopy(before, now.Identity) && IsAlike(entry, now.IsFolder)) alike.Add((entry, now.Identity)); // 标识说不清的看内容
+            // 标识证明是它的先算。只是看上去一样的，不只一个，或者现在读不到它的标识，都分不清
+            return same.Count > 0 ? (same is [var it] ? it : null, true) : (alike is [var only] && (only.Identity != null || before == null) ? only.Path : null, false);
+        }
 
-        // 不区分大小写的存储上，改走之后又放进来一个只有大小写不一样的，按原来的写法找到的是它。标识说不清的看内容
-        bool IsIt(string place) => _storage.Inspect(place).Identity is var now && (FileIdentity.IsSurelySame(before, now) || !FileIdentity.IsSurelyAnother(before, now) && SeenFile.HasSameContent(seen, place));
+        // 用同一个引擎的游戏，最大的那个文件常常一模一样，所以里面的都要在。没有权限的文件夹（lost+found）不影响找别的
+        bool IsAlike(string entry, bool isFolder)
+        {
+            try { return SeenFile.HasWholeContent(seen, entry, isFolder); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
     }
 
     private async Task<MediaBase> ReadExistingAsync(IdentificationOutcome.Existing existing, bool cacheOnly,

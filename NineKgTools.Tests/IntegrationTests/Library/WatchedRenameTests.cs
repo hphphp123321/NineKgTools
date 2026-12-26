@@ -273,14 +273,18 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
     /// <summary>
     /// 没有在监视的时候，上面的架子只改了大小写，里面的一首又用改标签的软件改过：原文件留作备份，写好的放回原来的名字。变了写法的是架子，不是这一首，记录还在原来的名字上，不能跟到备份上。
     /// </summary>
-    [Fact]
-    public async Task SongSavedByWayOfABackupInsideARespelledShelf_KeepsItsRecordInPlace()
+    /// <param name="isUnclear">放回来的那一个，标识正好读不到。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SongSavedByWayOfABackupInsideARespelledShelf_KeepsItsRecordInPlace(bool isUnclear)
     {
         await ImportAsync(Write(At("Shelf", "Song.mp3"), "歌"), "作品");
         MoveFolder(At("Shelf"), At("SHELF"));
         Write(At("SHELF", "Song.new"), "歌，新的标签");
         File.Move(At("SHELF", "Song.mp3"), At("SHELF", "Song.bak.mp3"));
         File.Move(At("SHELF", "Song.new"), At("SHELF", "Song.mp3"));
+        if (isUnclear) _storage.Alter = (place, found) => Path.GetFileName(place) == "Song.mp3" ? found with { Identity = null } : found;
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
         Assert.Equal(["shelf/song.mp3 = 作品"], (await RowsAsync()).Select(row => row.ToLowerInvariant()));
@@ -291,14 +295,22 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
     /// 入库的改了名，原来的名字上马上又放进来一个，只有大小写不一样。改标签的软件放回来的写法不会变，所以它是另一个：记录跟着改了名的走，放进来的当作新的识别。
     /// </summary>
     /// <param name="isWatched">改名的时候正在监视。没有的话，重新开始时才核对。</param>
+    /// <param name="looksAlike">放进来的一样大，修改时间也一样，它的标识正好又读不到。</param>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AnotherOneUnderTheOldNameInAnotherCase_DoesNotKeepTheRecord(bool isWatched)
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task AnotherOneUnderTheOldNameInAnotherCase_DoesNotKeepTheRecord(bool isWatched, bool looksAlike = false)
     {
         await ImportAsync(Write(At("Song.mp3"), "歌"), "作品");
         Write(At("说明.txt"), "x");
-        Write(Folder + "-new.mp3", "另一首，长一些");
+        Write(Folder + "-new.mp3", looksAlike ? "曲" : "另一首，长一些");
+        if (looksAlike)
+        {
+            File.SetLastWriteTimeUtc(Folder + "-new.mp3", File.GetLastWriteTimeUtc(At("Song.mp3")));
+            _storage.Alter = (place, found) => place == At("SONG.mp3") || place == At("Song.mp3") && File.Exists(At("改了名.mp3")) ? found with { Identity = null } : found;
+        }
         async Task StartAsync()
         {
             Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));

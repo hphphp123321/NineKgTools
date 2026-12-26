@@ -20,6 +20,7 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
     /// <param name="answer">站点怎样答复：matched 匹配上了，unmatched 没有匹配上，timeout 没有答复。</param>
     /// <param name="isKnown">以前识别过，没有匹配上，已经登记了。</param>
     /// <param name="shelf">扫描的是监视文件夹里的这个架子。外面这一层正在监视，里面的改名不会有通知。</param>
+    /// <param name="hasIdentity">存储不提供标识的，看哪一个的大小和修改时间都一样。</param>
     [Theory]
     [InlineData("a.mp3", "matched")]
     [InlineData("a.mp3", "unmatched")]
@@ -29,12 +30,18 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
     [InlineData("B.mp3", "timeout")]
     [InlineData("B.mp3", "matched", true)]
     [InlineData("B", "matched", false, "书架")]
-    public async Task SourceRenamedWhileASingleScanAsksTheSite_IsIdentifiedByItsNewName(string to, string answer, bool isKnown = false, string shelf = "")
+    [InlineData("a.mp3", "matched", false, "", false)]
+    [InlineData("a.mp3", "matched", true, "", false)]
+    [InlineData("B.mp3", "timeout", false, "", false)]
+    [InlineData("B", "matched", false, "书架", false)]
+    public async Task SourceRenamedWhileASingleScanAsksTheSite_IsIdentifiedByItsNewName(string to, string answer, bool isKnown = false, string shelf = "", bool hasIdentity = true)
     {
+        if (!hasIdentity) Mount("none");
         Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
         var runner = Root.GetRequiredService<UnifiedTaskService>();
         var (from, song) = shelf.Length > 0 ? ("A", "01.mp3") : ("A.mp3", ""); // 架子上放的是一张专辑，直接放着歌的就不是架子了
         Write(At(shelf, from, song).TrimEnd(Path.DirectorySeparatorChar), "作品");
+        if (isKnown && !hasIdentity && !Path.Exists(At(to))) return; // 区分大小写的，没有标识，登记过的跟不过去
         if (isKnown) await runner.ExecuteTaskAsync(await ScanOnceAsync(), null);
         if (shelf.Length > 0) Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         var (asked, site) = (new ConcurrentQueue<string>(), HoldSite(query => answer switch
@@ -70,8 +77,9 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
     /// <summary>
     /// 同上，改走之后又从外面放进来一个只有大小写不一样的。不区分大小写的系统上，按原来的写法找到的是它，可它不是正在识别的那一个：接着识别改了名的，放进来的等下次扫描。
     /// </summary>
-    /// <param name="hasIdentity">存储不提供标识的，找不到改成了什么名字，要说没有登记，不能认到放进来的那一个上。</param>
+    /// <param name="hasIdentity">存储不提供标识的，看内容。</param>
     /// <param name="isKnown">以前识别过，没有匹配上，已经登记了。记录要跟到新的名字上，不能多出一条。</param>
+    /// <param name="looksAlike">放进来的一样大，修改时间也一样，它的标识正好又读不到。能证明的还是改了名的那一个。存储不提供标识的，两个都像，要说没有登记，不能随便认一个。</param>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -79,14 +87,22 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
     [InlineData(false, false)]
     [InlineData(true, true, true)]
     [InlineData(false, true, true)]
-    public async Task AnotherOneThatTakesTheOldName_IsNotIdentifiedInstead(bool isMatched, bool hasIdentity = true, bool isKnown = false)
+    [InlineData(true, true, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, false, false, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(false, true, true, true)]
+    public async Task AnotherOneThatTakesTheOldName_IsNotIdentifiedInstead(bool isMatched, bool hasIdentity = true, bool isKnown = false, bool looksAlike = false)
     {
         if (!hasIdentity) Mount("none");
+        var isFound = hasIdentity || !looksAlike;
         Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
         var runner = Root.GetRequiredService<UnifiedTaskService>();
         Write(At("A.mp3"), "作品");
         if (isKnown) await runner.ExecuteTaskAsync(await ScanOnceAsync(), null);
-        Write(Folder + "-new.mp3", "另一部作品，长一些");
+        Write(Folder + "-new.mp3", looksAlike ? "别的" : "另一部作品，长一些");
+        File.SetLastWriteTimeUtc(Folder + "-new.mp3", File.GetLastWriteTimeUtc(At("A.mp3")).AddDays(looksAlike ? 0 : 1));
         var (asked, site) = (new ConcurrentQueue<string>(), HoldSite(_ => isMatched ? AudioWork("作品", "1") : throw new TimeoutException()));
         var respond = Website.RespondAsync!;
         Website.RespondAsync = (query, ct) =>
@@ -100,15 +116,17 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
         await site.UntilAskedAsync();
         MoveFolder(At("A.mp3"), At("B.mp3"));
         MoveFolder(Folder + "-new.mp3", At("a.mp3"));
+        if (looksAlike) _storage.Alter = (place, found) => !hasIdentity || string.Equals(place, At("a.mp3"), StringComparison.OrdinalIgnoreCase) ? found with { Identity = null } : found;
         site.Answer();
         await identifying;
         var ended = runner.GetExecutionHistory().Single(item => item.TaskId == task);
-        Assert.Equal((isMatched && hasIdentity, At(hasIdentity ? "B.mp3" : "A.mp3")), (ended.Success, ended.SourcePath));
-        if (hasIdentity)
+        Assert.Equal((isMatched && isFound, At(isFound ? "B.mp3" : "A.mp3")), (ended.Success, ended.SourcePath));
+        if (hasIdentity) _storage.Alter = null;
+        if (isFound)
         {
             Assert.Equal(["A.mp3", "B.mp3"], asked);
             var source = await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
-            Assert.Equal((1, At("B.mp3"), original, isMatched ? null : SiteProblem.Timeout), (source.Id, source.FullPath, SeenFile.ReadIdentity(source.FileKey), source.SiteFailures?.Single().Problem));
+            Assert.Equal((1, At("B.mp3"), hasIdentity ? original : null, isMatched ? null : SiteProblem.Timeout), (source.Id, source.FullPath, SeenFile.ReadIdentity(source.FileKey), source.SiteFailures?.Single().Problem));
             Assert.True(SeenFile.HasSameContent(source.FileKey, source.FullPath));
         }
         else
@@ -207,21 +225,32 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
         if (isWatched) await Monitor.StopAsync(Folder);
     }
 
-    /// <summary>同上，看不出改成了什么名字：存储不提供标识，或者移到了别处。要说没有登记，不能说成功了。还在里面的，再扫描一次就有了。</summary>
+    /// <summary>同上，看不出改成了什么名字：移到了别处，或者存储不提供标识，旁边又有一份一样的拷贝。要说没有登记，不能说成功了。还在里面的，再扫描一次就有了。</summary>
+    /// <param name="lookAlike">
+    /// 移走之后，又放进来一个大小和修改时间都一样的，不能认成是它。unclear 是标识正好读不到，another 是标识说得清是另一个，copy 是访达拷出来的一份，保留了创建时间。
+    /// </param>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RenamedSourceThatCannotBeFound_IsReportedAsNotRegistered(bool isMovedAway)
+    [InlineData(true, "unclear")]
+    [InlineData(true, "another")]
+    [InlineData(true, "copy")]
+    public async Task RenamedSourceThatCannotBeFound_IsReportedAsNotRegistered(bool isMovedAway, string lookAlike = "")
     {
+        if (lookAlike == "copy") _storage.Alter = (place, found) => found with { Identity = $"mac:1:{(string.Equals(place, At("a.mp3"), StringComparison.OrdinalIgnoreCase) && !File.Exists(Folder + "-elsewhere.mp3") ? 1 : 2)}:60000000:0" };
         if (!isMovedAway) Mount("none");
         var runner = Root.GetRequiredService<UnifiedTaskService>();
         Write(At("A.mp3"), "作品");
+        if (lookAlike is "unclear" or "another" && !FileIdentity.IsProof(FileIdentity.Read(At("A.mp3")))) return; // 标识证明不了的只能看内容，分不出来
         Write(At("说明", "说明.txt"), "这里还有别的");
         var site = HoldSite(_ => AudioWork("作品", "1"));
         var task = await ScanOnceAsync(At("A.mp3"));
         var identifying = runner.ExecuteTaskAsync(task, null);
         await site.UntilAskedAsync();
         MoveFolder(At("A.mp3"), isMovedAway ? Folder + "-elsewhere.mp3" : At("B.mp3"));
+        if (!isMovedAway) File.SetLastWriteTimeUtc(Write(At("C.mp3"), "作品"), File.GetLastWriteTimeUtc(At("B.mp3")));
+        if (lookAlike.Length > 0) File.SetLastWriteTimeUtc(Write(At("a.mp3"), "别的"), File.GetLastWriteTimeUtc(Folder + "-elsewhere.mp3"));
+        if (lookAlike == "unclear") _storage.Alter = (place, found) => string.Equals(place, At("a.mp3"), StringComparison.OrdinalIgnoreCase) ? found with { Identity = null } : found;
         site.Answer();
         await identifying;
         Assert.Empty(await RowsAsync());
@@ -231,5 +260,59 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
         if (isMovedAway) return;
         await runner.ExecuteTaskAsync(await ScanOnceAsync(At("B.mp3")), null);
         Assert.Equal(["B.mp3 = 作品"], await RowsAsync());
+    }
+
+    /// <summary>
+    /// 两部游戏用同一个引擎，最大的文件一模一样。存储不提供标识，或者标识证明不了的，看内容找改了名的那一个，不能找到另一部上去：里面别的文件对不上，它又早就登记过了。
+    /// </summary>
+    /// <param name="to">改成的名字，移到了别处的为空，这时要说没有登记。</param>
+    /// <param name="isSame">另一部是一模一样的拷贝，只看得出已经登记过了。</param>
+    [Theory]
+    [InlineData("none", "B")]
+    [InlineData("none", "")]
+    [InlineData("reused name", "")]
+    [InlineData("none", "", true)]
+    public async Task GameRenamedNextToAnotherWithTheSameEngine_IsNotTakenForIt(string identity, string to, bool isSame = false)
+    {
+        Mount(identity);
+        Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
+        var (runner, time) = (Root.GetRequiredService<UnifiedTaskService>(), DateTime.UtcNow.AddDays(-30));
+        foreach (var name in new[] { "A", "C" })
+        {
+            File.SetLastWriteTimeUtc(Write(At(name, "engine.mp3"), new string('e', 5000)), time);
+            File.SetLastWriteTimeUtc(Write(At(name, "game.mp3"), name == "A" || isSame ? "第一部" : "完全不同的另一部，长一些"), time);
+        }
+        await ImportAsync(At("C"), "作品 C");
+        var site = HoldSite(_ => AudioWork("作品 A", "1"));
+        var task = await ScanOnceAsync(At("A"));
+        var identifying = runner.ExecuteTaskAsync(task, null);
+        await site.UntilAskedAsync();
+        MoveFolder(At("A"), to.Length > 0 ? At(to) : Folder + "-elsewhere");
+        site.Answer();
+        await identifying;
+        Assert.Equal(to.Length > 0 ? [to + " = 作品 A", "C = 作品 C"] : ["C = 作品 C"], await RowsAsync());
+        var ended = runner.GetExecutionHistory().Single(item => item.TaskId == task);
+        Assert.Equal((to.Length > 0, to.Length == 0), (ended.Success, ended.Message?.Contains("没有登记") == true));
+    }
+
+    /// <summary>放着它的文件夹里有一个没有权限的，硬盘的根目录上就有（lost+found、System Volume Information）。不能因此就找不到改了名的。用 root 跑的时候没有读不了的，一样要找得到。</summary>
+    [Fact]
+    public async Task AlbumRenamedNextToAFolderWithoutPermission_IsFound()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var runner = Root.GetRequiredService<UnifiedTaskService>();
+        Write(At("A", "01.mp3"), "作品");
+        File.SetUnixFileMode(Directory.CreateDirectory(At("lost+found")).FullName, UnixFileMode.None);
+        try
+        {
+            var site = HoldSite(_ => AudioWork("作品", "1"));
+            var identifying = runner.ExecuteTaskAsync(await ScanOnceAsync(At("A")), null);
+            await site.UntilAskedAsync();
+            MoveFolder(At("A"), At("B"));
+            site.Answer();
+            await identifying;
+            Assert.Equal(["B = 作品"], await RowsAsync());
+        }
+        finally { File.SetUnixFileMode(At("lost+found"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
     }
 }

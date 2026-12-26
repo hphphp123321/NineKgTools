@@ -55,8 +55,9 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         // 每个位置上现在是哪一个，系统说没有这个名字的为空字符串。读不到的不在里面，它们的记录不动
         var places = new ConcurrentDictionary<string, string>(Paths);
         var identities = new ConcurrentDictionary<string, string>(Paths); // 同上，完整的标识
+        var unclear = new ConcurrentDictionary<string, bool>(Paths); // 有这个名字，偏偏读不到它的标识。可能换成了别的，自己在旁边找得到的才算换了名字
         await LookAsync(sources.Select(source => source.Path));
-        var displaced = sources.Where(source => places.TryGetValue(source.Path, out var now) && now != source.Key).ToArray();
+        var displaced = sources.Where(source => places.TryGetValue(source.Path, out var now) ? now != source.Key : unclear.ContainsKey(source.Path) && FileIdentity.IsProof(source.Identity)).ToArray();
         var moves = new Dictionary<Registered, string>();
         // 写法变了的，是不是还是它要写入之前再核对，这里只去掉看得出已经是另一个的
         var spell = await ReadSpellingsAsync(folder, rows[false].Select(row => row.Path).Where(path => places.GetValueOrDefault(path) != ""), ct);
@@ -84,7 +85,8 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         {
             if (owners[source.Key] > 1 || at.GetValueOrDefault(source.Key) is not [var place]) continue;
             // 单个文件的名字又给了没有登记过的文件时分不清：改标签的软件会把原文件改名留作备份，再把写好的改成原来的名字，这时记录要留在原处。只有大小写不一样的不是它放回来的
-            if (!source.IsFolder && places[source.Path] is { Length: > 0 } now && !owners.ContainsKey(now) && Path.GetFileName(spell(source.Path)) == Path.GetFileName(source.Path)) continue;
+            var isTaken = places.GetValueOrDefault(source.Path) is { Length: > 0 } now ? !owners.ContainsKey(now) : unclear.ContainsKey(source.Path);
+            if (!source.IsFolder && isTaken && Path.GetFileName(spell(source.Path)) == Path.GetFileName(source.Path)) continue;
             moves[source] = place;
             if (source.IsFolder) folders.Add((source.Path, place));
             else if (FindRenamedFolder(source.Path, place) is { } renamed) folders.Add(renamed);
@@ -100,7 +102,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             });
         // 重新挂载之后，网络盘上常常只剩编号或者创建时间对得上。原来的名字也没有了的，内容一点没有变才算
         var registered = sources.Select(source => source.Path).ToHashSet(Paths);
-        await Parallel.ForEachAsync(displaced.Where(source => !moves.ContainsKey(source) && owners[source.Key] == 1 && FileIdentity.IsProof(source.Identity) && places[source.Path].Length == 0),
+        await Parallel.ForEachAsync(displaced.Where(source => !moves.ContainsKey(source) && owners[source.Key] == 1 && FileIdentity.IsProof(source.Identity) && places.GetValueOrDefault(source.Path) == ""),
             new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (source, token) =>
                 await FindAsync(source, now => IsHalfKnown(source, now), path => !registered.Contains(path) && SeenFile.HasWholeContent(source.FileKey, path, source.IsFolder), token));
         // 几条记录都像是到了同一个位置的，分不清是哪一条，都留在原处
@@ -136,7 +138,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         {
             var moved = moves.Where(move => gone.ContainsKey(move.Key.Id)).ToDictionary(move => move.Key.Path, move => move.Value, Paths);
             var (skipped, present) = (rows[true].Select(row => row.Path).ToArray(), places.Values.ToHashSet());
-            var changed = displaced.Where(source => !gone.ContainsKey(source.Id) && places[source.Path].Length > 0).ToLookup(source => present.Contains(source.Key) && Paths.Equals(Path.GetDirectoryName(source.Path), folder));
+            var changed = displaced.Where(source => !gone.ContainsKey(source.Id) && places.GetValueOrDefault(source.Path) is { Length: > 0 }).ToLookup(source => present.Contains(source.Key) && Paths.Equals(Path.GetDirectoryName(source.Path), folder));
             var replaced = new List<string>();
             foreach (var source in changed[true])
                 if (!await IsAsync(source.Path, () => SeenFile.HasSameContent(source.FileKey, source.Path), ct)) replaced.Add(source.Path);
@@ -178,10 +180,18 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
         }
 
-        // 单独挂载的存储没有接上时，系统对它上面的文件回答的也是没有这个名字
-        string? Look(string path) => storage.Identify(path) is { } identity && FileIdentity.GetKey(identity) != null ? identity :
-            (SourcePresence.Probe(path) == PathState.Missing && !SourcePresence.IsDisconnected(path, folder, isSeparate: true, storage.Inspect) ? "" : null);
+        string? Look(string path)
+        {
+            if (storage.Identify(path) is { } identity && FileIdentity.GetKey(identity) != null) return identity;
+            var state = SourcePresence.Probe(path);
+            if (state == PathState.Present && HasIdentities(path)) unclear[path] = true;
+            // 单独挂载的存储没有接上时，系统对它上面的文件回答的也是没有这个名字
+            return state == PathState.Missing && !SourcePresence.IsDisconnected(path, folder, isSeparate: true, storage.Inspect) ? "" : null;
+        }
     }
+
+    /// <summary>它所在的文件夹有标识。这样的存储上偏偏读不到它自己的，只是一时，可能已经换成了别的。</summary>
+    private bool HasIdentities(string path) => storage.Identify(Path.GetDirectoryName(path)!) != null;
 
     /// <summary>
     /// 不区分大小写的存储上，每个文件夹里实际叫什么名字。只改了大小写的，按登记的写法也找得到，标识也对，看不出来改过。记录不跟过去的话，扫描时列出来的是另一种写法，会登记成第二条。
