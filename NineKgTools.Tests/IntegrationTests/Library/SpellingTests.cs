@@ -510,6 +510,68 @@ public sealed class SpellingTests(ITestOutputHelper output) : RenameFixture(pati
         Assert.Equal(isSame ? shelf : other, await WatchFolders.AddAsync(other));
     }
 
+    /// <summary>两个窗口同时把同一个文件夹加入监视，写法不一样，那时列表里都还没有它。只留一个。区分大小写的系统上是两个文件夹，都要。</summary>
+    [Fact]
+    public async Task FolderAddedTwiceAtOnceInTwoSpellings_IsWatchedOnce()
+    {
+        ClearWatchFolders();
+        var other = Flip(Folder);
+        var isSame = Directory.Exists(other);
+        Directory.CreateDirectory(other);
+        var added = await Task.WhenAll(Task.Run(() => WatchFolders.AddAsync(Folder)), Task.Run(() => WatchFolders.AddAsync(other)));
+        Assert.Equal(isSame ? 1 : 2, Settings.Source.WatchFolders.Count);
+        Assert.Equal(added.Distinct().Order(), Settings.Source.WatchFolders.Order());
+    }
+
+    /// <summary>
+    /// 两个窗口都在第一次保存之前打开，用两种写法添加同一首没有登记过的歌。那时都没有可以比的记录，保存的时候要再看一次。先保存的留着，后保存的请用户刷新。区分大小写的系统上是两个文件，都登记。
+    /// </summary>
+    /// <param name="first">先保存的那一次：staged 是等着确认，imported 是直接入库，unmatched 是后台识别过、没有匹配上。</param>
+    /// <param name="isImported">后保存的那一次直接入库。</param>
+    /// <param name="identity">存储的标识，见 <see cref="RenameFixture.Mount"/>。</param>
+    [Theory]
+    [InlineData("staged", false)]
+    [InlineData("staged", true)]
+    [InlineData("imported", false)]
+    [InlineData("imported", true)]
+    [InlineData("unmatched", false)]
+    [InlineData("staged", false, "none")]
+    [InlineData("staged", false, "reused name")]
+    public async Task SameSongAddedInTwoFormsInTwoSpellings_IsRegisteredOnce(string first, bool isImported, string identity = "")
+    {
+        ClearWatchFolders();
+        Mount(identity);
+        var (one, other) = (Write(At("Some song.mp3"), "一首歌"), At("SOME SONG.mp3"));
+        var isSame = File.Exists(other);
+        if (!isSame) Write(other, "另一首歌");
+        var forms = await Use<FilesService>().RunAsync(async s => (Mine: await s.BeginManualAddAsync(one), Other: await s.BeginManualAddAsync(other)));
+        await Use<FilesService>().RunAsync(async s =>
+        {
+            var draft = forms.Mine.CreateDraft("先保存的", TopCategory.Audio);
+            if (first == "staged") await s.SavePendingAsync(draft);
+            else if (first == "imported") await s.CommitAsync(draft);
+            else await s.IdentifySingleMedia(one);
+            return true;
+        });
+        await ExecuteQueuedAsync();
+        var saving = Use<FilesService>().RunAsync(async s =>
+        {
+            var draft = forms.Other.CreateDraft("后保存的", TopCategory.Audio);
+            return isImported ? await s.CommitAsync(draft) : await s.SavePendingAsync(draft);
+        });
+        var row = "Some song.mp3 = " + (first == "unmatched" ? "" : "先保存的");
+        if (isSame)
+        {
+            Assert.Contains("只有大小写不一样", (await Assert.ThrowsAsync<MediaConflictException>(() => saving)).Message);
+            Assert.Equal([row], await RowsAsync());
+        }
+        else
+        {
+            await saving;
+            Assert.Equal(new[] { row, "SOME SONG.mp3 = 后保存的" }.Order(), await RowsAsync());
+        }
+    }
+
     /// <summary>选择框给出来的入口和来源只有大小写不一样。是同一个文件夹的照来源的写法存，来源改名之后入口也跟着；旁边另一个里面的就是那一个里的，不跟着。</summary>
     [Theory]
     [InlineData(true)]
@@ -529,5 +591,114 @@ public sealed class SpellingTests(ITestOutputHelper output) : RenameFixture(pati
         await UntilRowsAsync(isFolder ? "X = 游戏" : "X.exe = 游戏");
         Assert.Equal(Path.GetRelativePath(Folder, In(isSame ? "X" : "SOME GAME")).Replace('\\', '/'), Assert.Single(await ReadSourcesAsync(1)).Entry);
         await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>登记过一首只有大小写不一样的，识别另一首的时候，正在问站点存储就断开了。开始时已经看过不是同一首，结果照样留下。</summary>
+    [Theory]
+    [InlineData("scan", true)]
+    [InlineData("scan", false)]
+    [InlineData("user", true)]
+    [InlineData("preview", false)]
+    [InlineData("form", true)]
+    public async Task ResultFoundWhileTheStorageDropped_IsKept(string how, bool isMatched)
+    {
+        ClearWatchFolders();
+        await ImportAsync(Write(At("Some song.mp3"), "一首歌"), "一首歌");
+        var path = At("SOME SONG.mp3");
+        if (File.Exists(path)) return; // 不区分大小写的，说的就是登记过的那一条
+        Write(path, "另一首歌");
+        if (how == "form")
+        {
+            var form = await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(path));
+            _storage.Hang(Folder);
+            await Use<FilesService>().RunAsync(s => s.SavePendingAsync(form.CreateDraft("作品", TopCategory.Audio)));
+        }
+        else
+        {
+            var site = HoldSite(_ => isMatched ? AudioWork("作品", "1") : null);
+            var identifying = how == "preview" ? (Task)Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(path, new IdentificationOptions()))
+                : Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(how == "scan" ? await ScanOnceAsync(path) : await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(path)), null);
+            await site.UntilAskedAsync();
+            _storage.Hang(Folder);
+            site.Answer();
+            await identifying;
+        }
+        _storage.Recover();
+        Assert.Equal(new[] { "SOME SONG.mp3 = " + (isMatched ? "作品" : ""), "Some song.mp3 = 一首歌" }.Order(), await RowsAsync());
+    }
+
+    /// <summary>登记过的那一首不在了，又放进来只有大小写不一样的一首。识别之前到磁盘上比较时正好出错，和存储没有答复一样自己再试一次，结果不会丢掉，也不会记到原来的那一首上。</summary>
+    [Fact]
+    public async Task SongThatCannotBeComparedAtFirst_IsTriedAgain()
+    {
+        ClearWatchFolders();
+        await ImportAsync(Write(At("Some song.mp3"), "一首歌"), "一首歌");
+        File.Move(At("Some song.mp3"), Folder + "-拿走的.mp3");
+        var (path, failed) = (Write(At("SOME SONG.mp3"), "另一首歌，也长得多"), 0);
+        var id = await ScanOnceAsync(path);
+        HoldSite(_ => AudioWork("作品", "1")).Answer();
+        _storage.Failing = at => at == At("Some song.mp3") && Interlocked.Increment(ref failed) == 1 ? new IOException("网络断了一下") : null;
+        await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(id, null);
+        Assert.InRange(failed, 1, int.MaxValue);
+        await ExecuteQueuedAsync(); // 再试的那一次
+        Assert.Equal(new[] { "SOME SONG.mp3 = 作品", "Some song.mp3 = 一首歌" }.Order(), await RowsAsync());
+    }
+
+    /// <summary>窗口打开之后才登记了一首只有大小写不一样的，保存时要到磁盘上看是不是同一首。存储很慢的时候不能占着库，别的照常保存。</summary>
+    [Fact]
+    public async Task LookingAtASlowStorage_DoesNotKeepTheDatabase()
+    {
+        ClearWatchFolders();
+        var path = Write(At("SOME SONG.mp3"), "另一首歌");
+        if (File.Exists(At("Some song.mp3"))) return;
+        var form = await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(path));
+        var other = await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(Write(At("别的.mp3"), "别的")));
+        await ImportAsync(Write(At("Some song.mp3"), "一首歌"), "一首歌");
+        _storage.Hang(Folder);
+        var saving = Use<FilesService>().RunAsync(s => s.SavePendingAsync(form.CreateDraft("另一首歌", TopCategory.Audio)));
+        await UntilAsync(() => _storage.Waiting > 0);
+        await Use<FilesService>().RunAsync(s => s.SavePendingAsync(other.CreateDraft("别的", TopCategory.Audio)));
+        Assert.False(saving.IsCompleted);
+        Assert.Contains("看不出是不是同一个", (await Assert.ThrowsAsync<MediaConflictException>(() => saving)).Message);
+        _storage.Recover();
+        await Use<FilesService>().RunAsync(s => s.SavePendingAsync(form.CreateDraft("另一首歌", TopCategory.Audio)));
+        Assert.Equal(new[] { "SOME SONG.mp3 = 另一首歌", "Some song.mp3 = 一首歌", "别的.mp3 = 别的" }.Order(), await RowsAsync());
+    }
+
+    /// <summary>旁边只有大小写不一样的那一个是断开了的网络盘，一看就没有答复。两个都列得出来，不用看里面就知道不是同一个，这一个照常扫描、添加。</summary>
+    [Fact]
+    public async Task ShelfNextToAHungDrive_CanStillBeUsed()
+    {
+        ClearWatchFolders();
+        await ImportAsync(Write(At("NAS", "01.mp3"), "网络盘上的"), "网络盘上的");
+        if (Path.Exists(At("nas"))) return;
+        Write(At("nas", "01.mp3"), "本机的");
+        Write(At("nas", "02.mp3"), "本机的第二首");
+        _storage.Hang(At("NAS"));
+        await StageAsync(At("nas", "01.mp3"), "本机的");
+        await ScanAllAsync(At("nas"));
+        Assert.Equal(new[] { "NAS/01.mp3 = 网络盘上的", "nas/01.mp3 = 本机的", "nas/02.mp3 = " }.Order(), await RowsAsync());
+        Assert.Equal(0, _storage.Waiting);
+    }
+
+    /// <summary>同上，都是后台识别的：一个扫描照一种写法列出来，另一种写法的先登记好了。不算失败，也不会多出来一条。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SongIdentifiedInTwoSpellingsAtOnce_IsRegisteredOnce(bool isMatched)
+    {
+        ClearWatchFolders();
+        Write(At("Some song.mp3"), "一首歌");
+        var other = Flip(Folder);
+        if (!Directory.Exists(other)) return;
+        var runner = Root.GetRequiredService<UnifiedTaskService>();
+        var site = HoldSite(_ => isMatched ? AudioWork("作品", "1") : null);
+        var (mine, its) = (await ScanOnceAsync(), await ScanOnceAsync(Path.Combine(other, "Some song.mp3"), other)); // 都还没有登记
+        var identifying = new[] { runner.ExecuteTaskAsync(mine, null), runner.ExecuteTaskAsync(its, null) };
+        await site.UntilAskedAsync();
+        site.Answer();
+        await Task.WhenAll(identifying);
+        Assert.Single(await RowsAsync());
+        Assert.Single(runner.GetExecutionHistory().Where(ended => ended.TaskId == mine || ended.TaskId == its), ended => ended.Message?.Contains(FilesService.AlreadyKnown) == true);
     }
 }

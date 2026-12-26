@@ -16,6 +16,7 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
     {
         var candidate = draft.Source;
         var media = draft.Preview;
+        var others = await SourceService.EnsureNotKnownAsync(db, storage, candidate.FullPath, ct, candidate.Distinct);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var source = await db.MediaSources.Include(s => s.MediaBase)
             .SingleOrDefaultAsync(s => s.FullPath == candidate.FullPath, ct);
@@ -35,6 +36,7 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
         if (source == null)
         {
             await SourceService.EnsureNotBeingRenamedAsync(db, discovery, storage, candidate.FullPath, ct);
+            await SourceService.EnsureNotKnownAsync(db, storage, candidate.FullPath, ct, others);
             source = candidate.Copy();
             source.Id = 0;
             db.MediaSources.Add(source);

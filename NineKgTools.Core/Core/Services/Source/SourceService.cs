@@ -451,6 +451,30 @@ public class SourceService
 
     internal Task EnsureNotBeingRenamedAsync(string path, CancellationToken ct) => EnsureNotBeingRenamedAsync(_dbContext, _discovery, _storage, path, ct);
 
+    /// <summary>
+    /// 同上，也不能已经用另一种大小写登记过。打开窗口、开始识别的时候看过一次，这之间别的窗口、别的任务可能刚刚登记了它。
+    /// 要到磁盘上看，网络盘可能很慢，不能一直占着库。所以打开写事务之前先看，在事务里只看这之后新登记的。
+    /// </summary>
+    /// <param name="judged">开始识别时、打开写事务之前看过，不是同一个的，见 <see cref="MediaSource.Distinct"/>。</param>
+    /// <returns>看过了、不是同一个的。</returns>
+    /// <exception cref="MediaConflictException">登记过了，或者看不出来。</exception>
+    internal static async Task<IReadOnlyCollection<string>> EnsureNotKnownAsync(MediaDbContext db, StorageProbe storage, string path, CancellationToken ct, IReadOnlyCollection<string>? judged = null)
+    {
+        string[] others = [.. (await FindSpellingsAsync(db, path, ct)).Select(source => source.FullPath)];
+        if (others.Contains(path) || others.All(other => judged?.Contains(other) == true)) return others;
+        string? known;
+        try { known = await FindSamePlaceAsync(db, storage, path, ct, judged); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Information(ex, "和登记的只有大小写不一样，现在看不出是不是同一个: {Path}", path);
+            throw new MediaConflictException("没有保存：有登记过的和它只有大小写不一样，现在读不到，看不出是不是同一个。请检查存储有没有接上、有没有访问权限，再试一次。");
+        }
+        if (known != null) throw new MediaConflictException($"没有保存：它刚刚已经登记过了，写法是“{known}”，只有大小写不一样。请刷新之后再看。") { IsKnown = true };
+        return others;
+    }
+
+    internal Task<IReadOnlyCollection<string>> EnsureNotKnownAsync(string path, CancellationToken ct, IReadOnlyCollection<string>? judged = null) => EnsureNotKnownAsync(_dbContext, _storage, path, ct, judged);
+
     /// <summary>用户自己识别、添加时，为什么要等一等。</summary>
     internal const string BeingRenamed = "它可能是登记过的来源改了名，要等原来的记录跟过来。请过几分钟再试，一直这样的话，看看里面的文件有没有访问权限、是不是别的程序占着";
 
@@ -495,9 +519,10 @@ public class SourceService
     /// <exception cref="IOException">现在读不到，看不出来。没有权限时是 <see cref="UnauthorizedAccessException"/>。</exception>
     internal Task<string?> FindSamePlaceAsync(string path, CancellationToken ct) => FindSamePlaceAsync(_dbContext, _storage, path, ct);
 
-    private static async Task<string?> FindSamePlaceAsync(MediaDbContext db, StorageProbe storage, string path, CancellationToken ct)
+    /// <param name="judged">已经看过、不是同一个的，不用再看。</param>
+    private static async Task<string?> FindSamePlaceAsync(MediaDbContext db, StorageProbe storage, string path, CancellationToken ct, IReadOnlyCollection<string>? judged = null)
     {
-        var others = (await FindSpellingsAsync(db, path, ct)).Select(source => source.FullPath).ToArray();
+        var others = (await FindSpellingsAsync(db, path, ct)).Select(source => source.FullPath).Except(judged ?? []).ToArray();
         if (others.Length == 0 || others.Contains(path)) return null;
         if (others.FirstOrDefault(other => SourcePresence.DifferOnlyInRoot(other, path)) is { } known) return known; // 不用看磁盘
         var sources = await ReadSeen(db, db.MediaSources.Where(s => others.Contains(s.FullPath))).ToListAsync(ct);
@@ -879,12 +904,13 @@ public class SourceService
     /// <param name="sourceId">查询开始时读到的来源编号。不为 0 时只更新那一条：用户在查询期间移除的来源不会被加回来。</param>
     /// <param name="found">识别时在磁盘上看到的来源。没能读到时为空，这里不再访问磁盘，先按名字登记。</param>
     /// <returns>来源编号。来源已移除、已有识别结果时没有改动，返回 0。</returns>
-    /// <exception cref="MediaConflictException">见 <see cref="EnsureNotBeingRenamedAsync"/>。</exception>
+    /// <exception cref="MediaConflictException">见 <see cref="EnsureNotBeingRenamedAsync(string, CancellationToken)"/> 和 <see cref="EnsureNotKnownAsync(string, CancellationToken, IReadOnlyCollection{string})"/>。</exception>
     internal async Task<int> RememberUnidentifiedAsync(string path, int sourceId, IReadOnlyList<SiteFailure>? failures,
         MediaSource? found, CancellationToken ct)
     {
         var added = sourceId == 0 ? found?.Copy() ?? MediaSource.Guess(path) : null;
         if (added != null) (added.Id, added.SiteFailures) = (0, failures);
+        var others = added == null ? null : await EnsureNotKnownAsync(path, ct, added.Distinct);
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         if (added == null || await _dbContext.MediaSources.AnyAsync(s => s.FullPath == path, ct))
         {
@@ -903,6 +929,7 @@ public class SourceService
             return now.Id;
         }
         await EnsureNotBeingRenamedAsync(path, ct);
+        await EnsureNotKnownAsync(path, ct, others);
         _dbContext.MediaSources.Add(added);
         await _dbContext.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);

@@ -27,21 +27,27 @@ public sealed class WatchFolderService(ConfigStore store, MonitorService monitor
     /// <exception cref="MediaConflictException">有只有大小写不一样的，现在看不出是不是同一个。</exception>
     public async Task<string> AddAsync(string folder, CancellationToken ct = default)
     {
-        await using (var scope = scopes.CreateAsyncScope())
-            try { folder = await scope.ServiceProvider.GetRequiredService<SourceService>().UseKnownSpellingAsync(folder, isFolder: true, ct); }
-            catch (IOException ex) { throw new MediaConflictException($"{ex.Message}。"); }
-        await store.UpdateAsync(config =>
+        while (true)
         {
-            var current = config.Source.WatchFolders;
-            if (Paths.FirstOrDefault(other => IsSame(other, folder)) is { } listed)
+            var (compared, path, isOutdated) = (Paths, folder, false);
+            await using (var scope = scopes.CreateAsyncScope())
+                try { path = await scope.ServiceProvider.GetRequiredService<SourceService>().UseKnownSpellingAsync(folder, isFolder: true, ct); }
+                catch (IOException ex) { throw new MediaConflictException($"{ex.Message}。"); }
+            await store.UpdateAsync(config =>
             {
-                folder = listed;
-                return null;
-            }
-            config.Source.WatchFolders = [.. current, folder]; // 后台可能正在读，不能改原来的列表
-            return () => config.Source.WatchFolders = current;
-        }, ct);
-        return folder;
+                var current = config.Source.WatchFolders;
+                if (Paths.FirstOrDefault(other => IsSame(other, path)) is { } listed)
+                {
+                    path = listed;
+                    return null;
+                }
+                isOutdated = Paths.Except(compared).Any(); // 看的时候别的窗口又加了，可能和它只有大小写不一样，要重新看
+                if (isOutdated) return null;
+                config.Source.WatchFolders = [.. current, path]; // 后台可能正在读，不能改原来的列表
+                return () => config.Source.WatchFolders = current;
+            }, ct);
+            if (!isOutdated) return path;
+        }
     }
 
     /// <summary>移出列表并停止监视。已经入库的作品和磁盘上的文件都不动。</summary>

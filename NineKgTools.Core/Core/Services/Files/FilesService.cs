@@ -233,6 +233,7 @@ public class FilesService
         source = look.IsOutage || await DescribeAsync(source, look, cancellationToken) is not { } described
             ? throw new MediaConflictException($"不能手动添加：{StorageProbe.NoAnswer}。") : described;
         _discovery.RecordLook(path, lookedAt);
+        if (source.Id == 0) source.Distinct = await _sourceService.EnsureNotKnownAsync(path, cancellationToken);
         // 资料是用户对着现在的这个文件填的，提交时要核对还是不是它
         return new ManualAddTarget(source);
     }
@@ -396,11 +397,15 @@ public class FilesService
         var look = await LookAsync(path, options?.Strategy != IdentificationStrategy.Manual, mustExist, cancellationToken);
         if (look is { Obstacle: { } obstacle, IsOutage: false }) return new IdentificationOutcome.Unavailable($"没有识别：{obstacle}。");
         var described = look.IsOutage ? null : await DescribeAsync(source, look, cancellationToken);
+        var unread = new IdentificationOutcome.SitesFailed(path, source.Id, [SiteFailure.Storage]) { HadResult = hadResult };
         // 只是更新已入库作品的资料时用不到文件，其余的等存储恢复后再试，和站点没有答复一样处理。
-        if (described == null && source.MediaBase == null)
-            return await SkipRenamedAsync(new IdentificationOutcome.SitesFailed(path, source.Id, [SiteFailure.Storage]) { HadResult = hadResult });
+        if (described == null && source.MediaBase == null) return await SkipRenamedAsync(unread);
         if (described != null) _discovery.RecordLook(path, lookedAt);
         source = described ?? source;
+        // 登记过只有大小写不一样的，趁现在看好是不是同一个。问完站点再看，存储可能已经断开了，看不出来，结果就留不下来
+        if (source.Id == 0)
+            try { source.Distinct = await _sourceService.EnsureNotKnownAsync(path, cancellationToken); }
+            catch (MediaConflictException ex) { return ex.IsKnown ? new IdentificationOutcome.Skipped(AlreadyKnown) : await SkipRenamedAsync(unread); }
 
         // 类别决定问哪些站点，用户可能刚刚改过。没能读全里面的，不知道变过没有
         var query = source.Content is { IsPartial: false } content ? $"{source.PossibleTopCategory}|{content.Size}|{string.Join('|', content.MainFiles.Select(file => $"{file.Path}:{file.Stamp}"))}|{options?.DescribeQuery()}" : null;
@@ -498,6 +503,7 @@ public class FilesService
     };
 
     internal const string BeingRenamed = "它可能是登记过的来源改了名，先等原来的记录跟过来，没有另外登记";
+    internal const string AlreadyKnown = "它刚刚已经登记过了，只是大小写的写法不一样，没有另外登记";
     internal const string SourceGone = "来源在识别期间已移除或已处理，不再识别。";
     internal const string ResultChanged = "等待期间识别结果已经换过，保留现在的，不再识别。";
 
@@ -529,7 +535,7 @@ public class FilesService
         if (options?.Strategy != IdentificationStrategy.Manual)
         {
             try { await RememberUnidentifiedAsync(outcome, cancellationToken); }
-            catch (MediaConflictException ex) when (ex.IsBeingRenamed) { outcome = new IdentificationOutcome.Unavailable(ex.Message); }
+            catch (MediaConflictException ex) { outcome = new IdentificationOutcome.Unavailable(ex.Message); }
         }
         if (progressReporter != null) await progressReporter.FailAsync(outcome.FailureReason!);
         return new IdentificationPreview(outcome);

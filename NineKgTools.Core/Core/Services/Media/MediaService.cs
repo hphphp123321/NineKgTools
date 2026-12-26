@@ -230,6 +230,7 @@ public partial class MediaService
             size = now.Size ?? SeenFile.ReadSize(fileKey);
             media.Size = size ?? media.Size;
         }
+        var others = await _sourceService.EnsureNotKnownAsync(source.FullPath, cancellationToken, source.Distinct);
         // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
         LibraryConflict? conflict = null;
         await using (var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken))
@@ -244,6 +245,7 @@ public partial class MediaService
                 // 核对之后监控又更新过来源上记着的，那时看到的比刚才核对的新
                 if (recorded != null && current is { MediaBase: null } && current.FileKey != recorded) throw new MediaConflictException(JustChanged);
                 if (current == null && movedCandidate == null) await _sourceService.EnsureNotBeingRenamedAsync(source.FullPath, cancellationToken);
+                if (current == null) await _sourceService.EnsureNotKnownAsync(source.FullPath, cancellationToken, others);
                 if (movedCandidate is { } candidate &&
                     await ConfirmMovedAsync(candidate, media, current, cancellationToken) is { Source: { } old } moved)
                 {

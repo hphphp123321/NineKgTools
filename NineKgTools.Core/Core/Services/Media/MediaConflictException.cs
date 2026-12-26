@@ -12,6 +12,9 @@ public sealed class MediaConflictException(string message) : InvalidOperationExc
     /// <summary>没有登记是因为它多半是登记过的改了名，要等原来的记录跟过来，见 <see cref="Source.SourceService.FindBeingRenamedAsync(IEnumerable{string}, CancellationToken)"/>。</summary>
     internal bool IsBeingRenamed { get; init; }
 
+    /// <summary>没有登记是因为它刚刚已经用另一种大小写登记过了，见 <see cref="Source.SourceService.EnsureNotKnownAsync(string, CancellationToken, IReadOnlyCollection{string})"/>。</summary>
+    internal bool IsKnown { get; init; }
+
     /// <summary>说明换过时看到的是哪个文件，见 <see cref="Files.SeenFile"/>。用户核对的就是它。</summary>
     internal string? FoundFile { get; init; }
 }

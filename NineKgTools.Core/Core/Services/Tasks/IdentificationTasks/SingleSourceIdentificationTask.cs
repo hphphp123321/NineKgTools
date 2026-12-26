@@ -238,6 +238,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
                 IdentificationOutcome found;
                 try { found = isAlone ? await discovery.RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct) : await IdentifyAndSaveAsync(files, reporter, ct); }
                 catch (MediaConflictException ex) when (ex.IsBeingRenamed) { found = new IdentificationOutcome.Skipped(FilesService.BeingRenamed); } // 正要保存的时候才收到
+                catch (MediaConflictException ex) when (ex.IsKnown) { return new IdentificationOutcome.Skipped(FilesService.AlreadyKnown); }
                 if (!canWait || found is not IdentificationOutcome.Skipped) return found;
                 await reporter.InfoAsync("收到了改名的通知，核对完之后再识别一次", 0, _filePath);
                 if (!await services.GetRequiredService<SourceService>().WaitUntilFollowedAsync(_filePath, ct)) return found;
@@ -288,7 +289,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
             {
                 await files.CommitAsync(draft, ct);
             }
-            catch (MediaConflictException ex) when (!draft.Source.InDatabase && !ex.IsBeingRenamed)
+            catch (MediaConflictException ex) when (!draft.Source.InDatabase && ex is { IsBeingRenamed: false, IsKnown: false })
             {
                 // 同名时保留候选。来源版本不一致时暂存也会被拒绝，不能覆盖新结果。
                 await files.SavePendingAsync(draft, ct);
