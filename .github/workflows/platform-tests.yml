@@ -42,7 +42,8 @@ jobs:
         with:
           dotnet-version: '10.0.x'
       - run: dotnet --info
-      - run: dotnet test NineKgTools.Tests -c Release
+      # 大多在等（文件写完、系统的通知、存储的答复），很少占处理器，多开几个线程快得多
+      - run: dotnet test NineKgTools.Tests -c Release -- xUnit.MaxParallelThreads=8
         env:
           TZ: UTC
       - name: Desktop lifecycle, fonts and IPC

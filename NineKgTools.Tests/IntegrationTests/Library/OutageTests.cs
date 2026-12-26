@@ -755,7 +755,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         _storage.Hang(Nas);
         await UntilAsync(() => _storage.Waiting > 0);
         await Task.Delay(1000);
-        Assert.InRange(_storage.Waiting, 1, 12);
+        Assert.InRange(_storage.Waiting, 1, 20); // 等写完的和看像不像作品的，各最多同时看 8 个，另外还有监视自己的
         await Monitor.StopAsync(Nas).WaitAsync(TimeSpan.FromSeconds(5));
     }
 
