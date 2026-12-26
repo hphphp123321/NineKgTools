@@ -173,6 +173,11 @@ public partial class WatchFoldersViewModel : PageViewModelBase
             StatusMessage = $"没有加入监视：{ConfigStore.NotSaved}";
             return;
         }
+        if (Folders.Any(item => item.Path == path))
+        {
+            StatusMessage = "该路径已在监视列表中"; // 只是大小写的写法不一样，换成了列表里的
+            return;
+        }
 
         try
         {

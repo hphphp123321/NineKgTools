@@ -30,7 +30,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     private readonly HashSet<string> _replaced = new(SourceDiscovery.PathComparer); // 一直看着的这一段里，通知说没有了、或者又来了一次的名字，是看着换的
     private bool _isBack; // 以前监听过，不是第一次看到里面有什么
     private readonly HashSet<string> _original = new(SourceDiscovery.PathComparer); // 第一次开始监听时就在里面、一直都在的，不是后来放进来的
-    private HashSet<string>? _strangers; // 登记在这里、最近一次核对时却认不出来的来源，见 UnnoticedRenames.Result。还没有核对过时为空
+    private HashSet<string>? _strangers; // 登记在这里、最近一次核对时却认不出来的来源，见 UnnoticedRenames.Result。还没有核对过时为空。之后只改了大小写的还是认不出来，所以不分大小写
     private object? _checkedIn; // 那一次核对时，从什么时候起一直看着，见 Watch.Span
 
     /// <param name="Number">是第几个收下的。</param>
@@ -281,7 +281,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     public Func<string, bool>? GetDoubts(Watch? watch)
     {
         lock (_gate)
-            return _strangers == null || watch == null || watch.Span != _checkedIn ? _ => true : _strangers.Count == 0 ? null : _strangers.ToHashSet(SourceDiscovery.PathComparer).Contains;
+            return _strangers == null || watch == null || watch.Span != _checkedIn ? _ => true : _strangers.Count == 0 ? null : _strangers.ToHashSet(StringComparer.OrdinalIgnoreCase).Contains;
     }
 
     /// <summary>
@@ -296,7 +296,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
             var before = _strangers;
             if (watch == null || watch.Span != _checkedIn || before == null)
             {
-                _strangers = found?.Strangers.Concat(found.Skipped.Where(source => before?.Contains(source) != false)).ToHashSet(SourceDiscovery.PathComparer);
+                _strangers = found?.Strangers.Concat(found.Skipped.Where(source => before?.Contains(source) != false)).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 _replaced.Clear();
             }
             else if (found != null)

@@ -69,6 +69,7 @@ public class FilesService
     {
         Log.Information("开始解析文件夹: {DirectoryPath}", directoryPath);
         var requestedAt = _discovery.Now; // 先记下时刻，再去看磁盘
+        directoryPath = await _sourceService.UseKnownSpellingAsync(directoryPath, isFolder: true, CancellationToken.None);
         // 先开始监视再扫描，扫描期间放进去的文件不会漏掉。两边碰到同一个文件时，后轮到的不会重复登记，也不会再问一遍站点
         startMonitoring &= _watchFolders.Contains(directoryPath);
         if (startMonitoring) await _watchFolders.StartAsync(directoryPath, options, isNew: !automatic);
@@ -136,10 +137,15 @@ public class FilesService
     {
         path = Path.GetFullPath(path);
         if ((await ReadBaselineAsync(path, ct)).SourceId > 0) return (path, null);
+        path = await _sourceService.UseKnownSpellingAsync(path, isFolder: false, ct, onlyWatched: true);
+        if ((await ReadBaselineAsync(path, ct)).SourceId > 0) return (path, null);
         if (await _sourceService.FindOtherSpellingsAsync(path, ct) is { Length: > 0 } others)
         {
-            // 改了写法的可能是上面的架子，从写法还一样的那一级往里核对
-            foreach (var folder in others.Select(other => SourcePresence.FindCommonFolder(path, other)).Distinct()) await _monitorService.AlignAsync(folder, again: true, ct);
+            // 改了写法的可能是上面的架子，从写法还一样的那一级往里核对。别的程序一直占着库的时候它会一直再试，用户不跟着一直等
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(TimeSpan.FromMinutes(2));
+            try { foreach (var folder in others.Select(other => SourcePresence.FindCommonFolder(path, other)).Distinct()) await _monitorService.AlignAsync(folder, again: true, limit.Token); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return (path, $"登记过的“{others[0]}”和它只有大小写不一样，还没有核对完是不是同一个。请过几分钟再试"); }
             // 磁盘上没有变，用户给的是另一种写法，或者改了写法的是监视文件夹自己，登记的写法都不用改，说的就是那一条
             try
             {
@@ -155,6 +161,7 @@ public class FilesService
                 return (path, $"登记过的“{others[0]}”和它只有大小写不一样，现在读不到，看不出是不是同一个。请检查存储有没有接上、有没有访问权限，再试一次");
             }
         }
+        path = await _sourceService.UseKnownSpellingAsync(path, isFolder: false, ct); // 没有登记过的，和同一个文件夹里登记过的用一样的写法
         return (path, (await _sourceService.FindBeingRenamedAsync([path], ct)).Count > 0 ? SourceService.BeingRenamed : null);
     }
 

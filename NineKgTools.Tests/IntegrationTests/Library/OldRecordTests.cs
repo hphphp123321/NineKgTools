@@ -824,6 +824,35 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
     }
 
     /// <summary>
+    /// 挂载点里同名的另一部先只改了大小写，说不清，记录跟着改写法、凭据不动。接着又改了名：还是说不清，不能因为写法刚跟着改过就当成认得出来。
+    /// </summary>
+    [Fact]
+    public async Task OldRecordThatWasOnlyRespelled_StillNeedsEvidence()
+    {
+        Write(At("Album", "01.mp3"), new string('a', 1000));
+        if (!Path.Exists(At("ALBUM"))) return;
+        await ImportAsync(At("Album"), "作品 A");
+        await MakeOldRecordsAsync(_ => true);
+        var before = await ReadSourcesAsync(1);
+        MoveFolder(Folder, Detached);
+        Write(At("Album", "01.mp3"), new string('b', 1040));
+        await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        MoveFolder(At("Album"), At("ALBUM"));
+        await UntilRowsAsync(SourcePresence.FindSpelling(At("Album")) == At("ALBUM") ? "ALBUM = 作品 A" : "Album = 作品 A"); // FAT 上直接只改大小写不起作用
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
+        MoveFolder(At("ALBUM"), At("Other"));
+        await UntilAsync(() => QueuedNames().Contains("Other")); // 当作新放进来的
+        Assert.DoesNotContain("Other = 作品 A", await RowsAsync());
+        Attach();
+        await WatchedAgainAsync();
+        await UntilRowsAsync("Album = 作品 A");
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
     /// 入口放在作品外面的：别处的启动器，视频旁边的字幕。它不跟着作品走，还在原处只能说明它自己，不能证明挂载点里同名的就是原来的作品。
     /// </summary>
     [Theory]

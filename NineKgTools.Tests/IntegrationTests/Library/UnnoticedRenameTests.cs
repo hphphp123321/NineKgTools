@@ -560,6 +560,90 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     private static async Task<(string? Title, string? Failure)> PreviewAsync(FilesService files, string path) =>
         await files.IdentifyForPreviewAsync(path, new IdentificationOptions()) is var preview ? (preview.Media?.Title, preview.FailureMessage) : default;
 
+    private Task RemoveFromListAsync()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Root.GetRequiredService<ConfigStore>().ConfigPath)!); // 列表要写进配置文件
+        return Root.GetRequiredService<WatchFolderService>().RemoveAsync(Folder);
+    }
+
+    /// <summary>
+    /// 扫描的文件夹给成了另一种写法：监视的那一个从上一级点进来，盘符或者名字的大小写不一样，或者是里面登记过的架子。用的还是登记的写法，不能把里面的全部又登记一遍。
+    /// </summary>
+    /// <param name="shelf">扫描的是监视文件夹里的这个架子。为空时是监视文件夹自己。</param>
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("", false)]
+    [InlineData("Some shelf", true)]
+    public async Task FolderScannedInAnotherSpelling_IsNotRegisteredAgain(string shelf, bool isWatched)
+    {
+        var folder = Path.TrimEndingDirectorySeparator(At(shelf));
+        await ImportAsync(Path.GetDirectoryName(Write(Path.Combine(folder, "Show", "01.mp3"), "一"))!, "专辑");
+        await ImportAsync(Write(Path.Combine(folder, "Song.mp3"), "二"), "单曲");
+        Write(Path.Combine(folder, "New.mp3"), "没有登记过的");
+        var other = Path.Combine(Path.GetDirectoryName(folder)!, SourcePresence.FlipCase(Path.GetFileName(folder)));
+        if (!Directory.Exists(other)) return;
+        if (!isWatched) await RemoveFromListAsync();
+        await ScanAllAsync(other);
+        var prefix = shelf.Length > 0 ? shelf + "/" : "";
+        Assert.Equal(new[] { prefix + "New.mp3 = ", prefix + "Show = 专辑", prefix + "Song.mp3 = 单曲" }.Order(), await RowsAsync());
+    }
+
+    /// <summary>
+    /// 监视列表里外面那一层是另一种写法，里面的架子以前照磁盘上的写法扫描过，都登记好了。给的就是登记的写法，不能换成外面那一层的，不然全部又登记一遍。
+    /// </summary>
+    /// <param name="how">scan 是再扫描一次，watch 是加进监视列表，song 是架子自己也在监视，添加里面的一首。</param>
+    [Theory]
+    [InlineData("scan")]
+    [InlineData("watch")]
+    [InlineData("song")]
+    public async Task SpellingAlreadyInUse_IsKept(string how)
+    {
+        var (config, other) = (Root.GetRequiredService<Config>(), Path.Combine(Path.GetDirectoryName(Folder)!, SourcePresence.FlipCase(Path.GetFileName(Folder))));
+        if (!Directory.Exists(other)) return;
+        config.Source.WatchFolders = how == "song" ? [other, At("Shelf")] : [];
+        if (how != "song") await ImportAsync(Path.GetDirectoryName(Write(At("Shelf", "Show", "01.mp3"), "一"))!, "专辑");
+        await ImportAsync(Write(At("Shelf", "Song.mp3"), "二"), "单曲");
+        if (how != "song") config.Source.WatchFolders = [other];
+        Directory.CreateDirectory(Path.GetDirectoryName(Root.GetRequiredService<ConfigStore>().ConfigPath)!);
+        if (how == "watch") Assert.Equal(At("Shelf"), await Root.GetRequiredService<WatchFolderService>().AddAsync(At("Shelf")));
+        await ScanAllAsync(At("Shelf"));
+        Assert.Equal(how == "song" ? ["Shelf/Song.mp3 = 单曲"] : ["Shelf/Show = 专辑", "Shelf/Song.mp3 = 单曲"], await RowsAsync());
+    }
+
+    /// <summary>没有在监视。架子扫描过，之后从另一种写法的架子里添加新的一首，再扫描一次，不能有两条。</summary>
+    [Fact]
+    public async Task SongAddedThroughAnotherSpellingOfTheShelf_IsRegisteredOnce()
+    {
+        Root.GetRequiredService<Config>().Source.WatchFolders = [];
+        await ImportAsync(Write(At("Some shelf", "Song.mp3"), "一"), "单曲");
+        Write(At("Some shelf", "New.mp3"), "二");
+        if (!Directory.Exists(At("SOME SHELF"))) return;
+        await StageAsync(At("SOME SHELF", "New.mp3"), "新的");
+        await ScanAllAsync(At("Some shelf"));
+        Assert.Equal(["Some shelf/New.mp3 = 新的", "Some shelf/Song.mp3 = 单曲"], await RowsAsync());
+    }
+
+    /// <summary>同上，移出监视列表之后，又用另一种写法加了回来。写进配置的还是登记的写法，里面的改名照样跟得上，也不会又登记一遍。区分大小写的系统上是另一个文件夹，不换。</summary>
+    [Fact]
+    public async Task WatchFolderAddedAgainInAnotherSpelling_KeepsTheRegisteredOne()
+    {
+        await ImportAsync(Path.GetDirectoryName(Write(At("专辑", "01.mp3"), "专辑里的"))!, "专辑");
+        var (folders, other) = (Root.GetRequiredService<WatchFolderService>(), Path.Combine(Path.GetDirectoryName(Folder)!, SourcePresence.FlipCase(Path.GetFileName(Folder))));
+        var isSamePlace = Directory.Exists(other);
+        if (!isSamePlace) Directory.CreateDirectory(other);
+        await RemoveFromListAsync();
+        var added = await folders.AddAsync(other);
+        Assert.Equal(isSamePlace ? Folder : other, added);
+        if (!isSamePlace) return;
+        Assert.True(await Monitor.StartAsync(added, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(added, again: false, default);
+        await RenameAsync(("专辑", "B"));
+        await UntilRowsAsync("B = 专辑");
+        await StageAsync(Path.Combine(other, Path.GetFileName(Write(At("新的.mp3"), "新放进来的"))), "新的"); // 单独添加的也照监视文件夹的写法登记
+        Assert.Equal(["B = 专辑", "新的.mp3 = 新的"], await RowsAsync());
+        await Monitor.StopAsync(added);
+    }
+
     /// <summary>磁盘上没有改过，登记的是等着确认的候选，用户又用另一种写法添加了一次。换的是原来那一条上的候选，没有多出来一条。</summary>
     /// <param name="identity">存储的标识，见 <see cref="RenameFixture.Mount"/>。</param>
     [Theory]
@@ -577,13 +661,21 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     }
 
     /// <summary>登记过的和用户给的只有大小写不一样，现在读不到，看不出是不是同一个。不能就当作新的登记，说明原因。读得到之后，同一个位置的用原来那一条，区分大小写的系统上另一个文件自己登记。</summary>
-    [Fact]
-    public async Task SourcePickedInAnotherSpelling_IsNotRegisteredUntilItCanBeRead()
+    /// <param name="isAway">存储没有接上，露出来的挂载点里什么都没有，系统说的是没有这个名字。不然是读的时候报错。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SourcePickedInAnotherSpelling_IsNotRegisteredUntilItCanBeRead(bool isAway)
     {
         await ImportAsync(Write(At("Écho.mp3"), "一首歌"), "单曲");
         var isSamePlace = File.Exists(At("écho.mp3"));
         if (!isSamePlace) Write(At("écho.mp3"), "另一首歌");
-        _storage.Failing = path => path == At("écho.mp3") ? new IOException("网络断了一下") : null;
+        if (isAway)
+        {
+            MoveFolder(Folder, Folder + "-detached");
+            Directory.CreateDirectory(Folder);
+        }
+        else _storage.Failing = path => path == At("écho.mp3") ? new IOException("网络断了一下") : null;
         await Use<FilesService>().RunAsync(async s =>
         {
             Assert.Contains("看不出是不是同一个", (await PreviewAsync(s, At("écho.mp3"))).Failure);
@@ -593,6 +685,7 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         });
         Assert.Equal(["Écho.mp3 = 单曲"], await RowsAsync());
         _storage.Failing = null;
+        if (isAway) Move((Folder, Folder + "-mount"), (Folder + "-detached", Folder));
         Assert.Equal(isSamePlace ? 1 : null, (await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(At("écho.mp3")))).ExistingMediaId);
     }
 

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Configs;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.MonitorTasks;
 using Serilog;
@@ -21,10 +22,10 @@ public sealed class WatchFolderService(ConfigStore store, MonitorService monitor
         SourceDiscovery.PathComparer.Equals(SourceDiscovery.Normalize(a), SourceDiscovery.Normalize(b));
 
     /// <summary>加入列表。接着用 <see cref="FilesService.IdentifyBatchMedia"/> 开始监视，并识别里面已有的。</summary>
-    /// <returns>写进配置的路径。</returns>
+    /// <returns>写进配置的路径。里面有登记过的，照登记的写法，见 <see cref="SourceService.UseKnownSpellingAsync"/>。</returns>
     public async Task<string> AddAsync(string folder, CancellationToken ct = default)
     {
-        folder = SourceDiscovery.Normalize(folder);
+        await using (var scope = scopes.CreateAsyncScope()) folder = await scope.ServiceProvider.GetRequiredService<SourceService>().UseKnownSpellingAsync(folder, isFolder: true, ct);
         await store.UpdateAsync(config =>
         {
             var current = config.Source.WatchFolders;

@@ -471,12 +471,40 @@ public class SourceService
         var (answered, same) = await _storage.ListAsync(path, () => sources.FirstOrDefault(IsHere)?.FullPath, ct);
         return answered ? same : throw new IOException(StorageProbe.NoAnswer);
 
-        bool IsHere(SeenSource source)
+        bool IsHere(SeenSource source) => FindSharedPlace(path, source.FullPath) is { } place && (source.FullPath == place || source.IsStillAt(place, _storage.Identify(place), _storage));
+    }
+
+    /// <summary>
+    /// 用户给的位置换成已经在用的写法：盘符、从上一级点进来的文件夹，大小写可能和监视列表里、登记过的不一样，库里却是逐字比较的。照着给的去扫描、监视、添加，里面的会又登记一遍，之后改名也跟不上。
+    /// 从最近的一级文件夹往上，找监视着的，或者里面有登记过的。给的就是这种写法的不换。区分大小写的存储上那是另一个文件夹，也不换。里面的写法和磁盘上不一样的，核对时会改过来，见 <see cref="UnnoticedRenames"/>。
+    /// </summary>
+    /// <param name="isFolder">要扫描、监视的文件夹，它自己也算一级。</param>
+    /// <param name="onlyWatched">只看监视列表里的，不看登记过的。登记过的可能在磁盘上刚改了写法，要先核对。</param>
+    internal async Task<string> UseKnownSpellingAsync(string path, bool isFolder, CancellationToken ct, bool onlyWatched = false)
+    {
+        path = SourceDiscovery.Normalize(path);
+        var watched = _config.Source.WatchFolders.Where(folder => !string.IsNullOrWhiteSpace(folder)).Select(SourceDiscovery.Normalize).ToArray();
+        for (var folder = isFolder ? path : Path.GetDirectoryName(path); folder != null; folder = Path.GetDirectoryName(folder))
         {
-            var folder = SourcePresence.FindCommonFolder(path, source.FullPath);
-            return SourcePresence.FindPlace(path, folder) is { } place && SourcePresence.FindPlace(source.FullPath, folder) == place &&
-                (source.FullPath == place || source.IsStillAt(place, _storage.Identify(place), _storage));
+            string[] known = [.. watched.Where(other => string.Equals(other, folder, StringComparison.OrdinalIgnoreCase)), .. onlyWatched ? [] : await FindFolderSpellingsAsync(folder, ct)];
+            if (known.Contains(folder)) return path;
+            foreach (var spelling in known)
+                try
+                {
+                    if (SourceDiscovery.PathComparer.Equals(folder, spelling) || (await _storage.ListAsync(folder, () => FindSharedPlace(folder, spelling), ct)).Value != null) return spelling + path[folder.Length..];
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "看不出是不是同一个文件夹: {Given}，{Known}", folder, spelling); }
         }
+        return path;
+    }
+
+    /// <summary>登记过的里面，这个文件夹是哪几种写法，不分大小写。它自己登记过的也算。</summary>
+    private async Task<string[]> FindFolderSpellingsAsync(string folder, CancellationToken ct)
+    {
+        var length = folder.EnumerateRunes().Count() + 1; // 多取一个，看它是不是到这里为止
+        var starts = await _dbContext.MediaSources.Where(s => s.FullPath.Length >= length - 1).Select(s => s.FullPath.Substring(0, length)).Distinct().ToListAsync(ct);
+        return [.. starts.Where(start => start.StartsWith(folder, StringComparison.OrdinalIgnoreCase) && (start.Length == folder.Length || Path.EndsInDirectorySeparator(folder) || start[folder.Length] == Path.DirectorySeparatorChar))
+            .Select(start => start[..folder.Length]).Distinct()];
     }
 
     internal static IQueryable<MediaSource> Inside(MediaDbContext db, string folder)
