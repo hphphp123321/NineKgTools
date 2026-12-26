@@ -422,7 +422,7 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         var (time, song) = (DateTime.UtcNow.AddDays(-3), from.EndsWith(".mp3") ? "" : "01.mp3");
         string Main(string name) => At(name, song).TrimEnd(Path.DirectorySeparatorChar);
         File.SetLastWriteTimeUtc(Write(Main(from), "作品里的"), time);
-        if (!Path.Exists(At(to))) return; // 区分大小写的，和别的改名一样
+        if (!Path.Exists(At(to)) || when == "watched" && !CanRespell()) return; // 区分大小写的，和别的改名一样
         await ImportAsync(At(from), "作品");
         await FavoriteAllAsync();
         if (why == "old record") await ForgetRecordAsync(1);
@@ -462,13 +462,24 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>直接只改大小写，列出来的就是新的写法。FAT 和 exFAT 上不起作用，要先改成别的名字再改回来，那是两次改名。</summary>
+    private bool CanRespell()
+    {
+        var (name, other) = (Path.Combine(Path.GetDirectoryName(Folder)!, "Respelled"), Path.Combine(Path.GetDirectoryName(Folder)!, "RESPELLED"));
+        Directory.CreateDirectory(name);
+        MoveFolder(name, other);
+        var can = SourcePresence.FindSpelling(other) == other;
+        Directory.Delete(other);
+        return can;
+    }
+
     /// <summary>没有在监视的文件夹里，登记过的只改了大小写，用户又单独点了它。先把记录对过来，不能登记成第二条。改了写法的也可能是上面的架子。</summary>
     [Theory]
     [InlineData("Some song.mp3", "SOME SONG.mp3", "queue")]
     [InlineData("Some song.mp3", "SOME SONG.mp3", "preview")]
     [InlineData("Some song.mp3", "SOME SONG.mp3", "manual")]
     [InlineData("Some shelf/Song.mp3", "SOME SHELF/Song.mp3", "queue")]
-    [InlineData("Some shelf/2026/Song.mp3", "SOME SHELF/2026/SONG.mp3", "preview")]
+    [InlineData("Some shelf/2026/Some song.mp3", "SOME SHELF/2026/SOME SONG.mp3", "preview")]
     [InlineData("Some shelf/Song.mp3", "SOME SHELF/Song.mp3", "manual")]
     public async Task RespelledSourceThatIsPicked_IsNotRegisteredTwice(string from, string to, string how)
     {
@@ -491,14 +502,20 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         Assert.Equal([to + " = 单曲"], await RowsAsync());
     }
 
-    /// <summary>磁盘上没有改过，用户给的是另一种写法。或者改了写法的是监视文件夹自己，用户从上一级点进来。登记的写法都不用改，说的就是登记过的那一个，不能又登记一条。</summary>
+    /// <summary>
+    /// 磁盘上没有改过，用户给的是另一种写法。或者改了写法的是监视文件夹自己，用户从上一级点进来。登记的写法都不用改，说的就是登记过的那一个，不能又登记一条。
+    /// FAT32 上改成符合 8.3 的名字，系统可能还原成以前的长文件名，看上去改过，磁盘上还是原来的写法。
+    /// </summary>
+    /// <param name="changed">存储的标识，见 <see cref="RenameFixture.Mount"/>。reused name 是 FAT 那样证明不了的。</param>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RegisteredSourcePickedInAnotherSpelling_IsTheSameOne(bool isWatchedFolder)
+    [InlineData(false, "reused name")]
+    public async Task RegisteredSourcePickedInAnotherSpelling_IsTheSameOne(bool isWatchedFolder, string changed = "")
     {
+        Mount(changed);
         await ImportAsync(Write(At("Some song.mp3"), "一首歌"), "单曲");
-        if (!File.Exists(At("SOME SONG.mp3")) || !FileIdentity.IsProof(_storage.Identify(At("Some song.mp3")))) return; // FAT 上的标识证明不了
+        if (!File.Exists(At("SOME SONG.mp3")) || isWatchedFolder && !CanRespell()) return;
         var picked = At("SOME SONG.mp3");
         if (isWatchedFolder)
         {
@@ -575,7 +592,7 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         if (isOld) await ForgetRecordAsync(1);
         File.AppendAllText(At("Some game", "data1.mp3"), new string('s', 50));
         File.AppendAllText(At("Some game", "data3.mp3"), "新的标签");
-        MoveFolder(At("Some game"), At("SOME GAME"));
+        Move((At("Some game"), At("临时")), (At("临时"), At("SOME GAME")));
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await ScanAllAsync();
         Assert.Equal(["SOME GAME = 作品"], await RowsAsync());

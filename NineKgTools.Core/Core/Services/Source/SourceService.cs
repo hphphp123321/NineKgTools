@@ -350,13 +350,24 @@ public class SourceService
     internal Task<string?> FindOtherSpellingAsync(string path, CancellationToken ct) =>
         _dbContext.MediaSources.Where(s => s.FullPath != path && EF.Functions.Collate(s.FullPath, "NOCASE") == path).Select(s => s.FullPath).FirstOrDefaultAsync(ct);
 
-    /// <summary>这种写法没有登记过，登记过的另一种写法里，标识证明就是现在这一个的。</summary>
+    /// <summary>这种写法没有登记过，登记过的另一种写法里，就是现在这一个的。标识证明不了的，内容也要没有变。</summary>
     internal async Task<string?> FindSameUnderOtherSpellingAsync(string path, CancellationToken ct)
     {
         var known = await _dbContext.MediaSources.Where(s => EF.Functions.Collate(s.FullPath, "NOCASE") == path).Select(s => new { s.FullPath, s.FileKey }).ToListAsync(ct);
         if (known.Count == 0 || known.Any(s => s.FullPath == path)) return null;
-        var now = (await _storage.ReadAsync(path, () => _storage.Identify(path), ct)).Value;
-        return known.FirstOrDefault(s => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(s.FileKey), now))?.FullPath;
+        try
+        {
+            return (await _storage.ListAsync(path, () =>
+            {
+                var now = _storage.Identify(path);
+                return known.FirstOrDefault(s => FileIdentity.IsSame(SeenFile.ReadIdentity(s.FileKey), now) && (FileIdentity.IsProof(now) || SeenFile.HasSameContent(s.FileKey, path)))?.FullPath;
+            }, ct)).Value;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Debug(ex, "没能核对登记过的另一种写法: {Path}", path);
+            return null;
+        }
     }
 
     internal static IQueryable<MediaSource> Inside(MediaDbContext db, string folder)
