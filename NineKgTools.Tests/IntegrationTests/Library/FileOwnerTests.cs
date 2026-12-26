@@ -807,6 +807,28 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         Assert.True(File.Exists(entry));
     }
 
+    /// <summary>
+    /// 换成了另一个，大小和修改时间碰巧都一样，内容这时又读不了（没有权限，或者别的程序占着）。没有标识可以比的看不出换过没有，要说出来，不能照常打开。标识能证明就是它的不受影响。
+    /// </summary>
+    [Theory]
+    [InlineData("none", true)]
+    [InlineData("none", false)]
+    [InlineData("", false)]
+    public async Task EntryWhoseContentCannotBeRead_IsOnlyOpenedIfItIsProven(string changed, bool isReplaced)
+    {
+        Mount(changed);
+        var (entry, isProven) = (At("甲", "Game.exe"), changed == "" && FileIdentity.IsProof(FileIdentity.Read(Folder)));
+        await ImportGameAsync(At("甲"), ("Game.exe", 'x', 300), ("game.data", 'x', 3000));
+        if (isReplaced) Put(entry, 'y', 300);
+        using (new FileStream(entry, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var (opened, problem) = await CheckEntryAsync(1);
+            Assert.Equal(isProven ? entry : null, opened);
+            if (isProven) Assert.Null(problem); else Assert.StartsWith("读不了入口文件的内容", problem);
+        }
+        if (!isReplaced) Assert.Equal((entry, null), await CheckEntryAsync(1));
+    }
+
     /// <summary>每一集都差不多大，没有标识。删掉了第一集，第二集改成了它的名字。和第二集登记的一点不差，不是第一集改过标签。</summary>
     [Theory]
     [InlineData(true)]

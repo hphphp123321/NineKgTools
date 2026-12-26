@@ -511,6 +511,7 @@ public class SourceService
         if (occupant != null) return (null, occupant.Describe());
         if (last == null) return (null, StorageProbe.NoAnswer);
         if (entry != null && last.Entry?.Stamp == null) return (null, "找不到入口文件，它可能改过名字或者移走了，请重新选择");
+        if (recorded != null && last.Entry?.IsUnclearFrom(recorded) == true) return (null, "读不了入口文件的内容，看不出它换过没有。请检查有没有访问权限、是不是别的程序占着，再打开一次");
         // 换上来的只会变一次。每次看都比上次大，是还在往里写，标识说不准的存储（Samba、exFAT）上只能这样认
         return isReplaced && !isGrowing ? (null, "核对的时候文件又变过，请再打开一次") : (entry, null);
 
