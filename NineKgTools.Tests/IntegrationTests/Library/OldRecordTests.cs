@@ -11,6 +11,7 @@ using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
+using Serilog.Events;
 using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
@@ -498,6 +499,74 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         await UntilAsync(() => QueuedNames().Contains("专辑"));
         await ExecuteQueuedAsync();
         Assert.Equal(["B = 作品 A", "专辑 = "], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 同上，改名之前系统又说了一次原来的新增（macOS 上会补发），那一边正等着它写完，看到的已经是后来放进来的，当作登记过的收下了。记录跟过去之后还要再识别一次，也只有一次。
+    /// 收到的通知和补查都等着这次改名，谁先轮到不一定，后来的看到已经有一边在等它写完就不等了。前一半让先来的停一停，两种先后就都有了。
+    /// </summary>
+    [Fact]
+    public async Task NewWorkTakenWhileTheRecordStillHoldsItsName_IsIdentifiedAgain()
+    {
+        var names = Enumerable.Range(1, 8).Select(i => $"专辑 {i}").ToArray();
+        void Put(string name) => File.SetLastWriteTimeUtc(Write(At(name, "01.mp3"), new string('a', 1000) + name), DateTime.UtcNow.Date.AddDays(-3));
+        foreach (var name in names)
+        {
+            Put(name);
+            await ImportAsync(At(name), name);
+        }
+        await MakeOldRecordsAsync(_ => true);
+        for (var i = 0; i < names.Length; i++)
+        {
+            await ChooseAsync(i + 1, At(names[i], "01.mp3"));
+            MoveFolder(At(names[i]), $"{Folder}-旧硬盘 {i}"); // 整个库拷到了新硬盘，标识都变了
+            Put(names[i]);
+        }
+        await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        _storage.IsSilent = true;
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        _storage.Alter = (path, found) => path.Contains("改了名") && path.EndsWith("01.mp3") ? found with { State = PathState.Unknown } : found;
+        foreach (var name in names)
+        {
+            _storage.Silent!.Create(name);
+            MoveFolder(At(name), At("改了名 " + name));
+            _storage.Silent.Rename(name, "改了名 " + name);
+            Write(At(name, "新的.mp3"), new string('n', 5000) + name);
+            _storage.Silent.Create(name);
+        }
+        await UntilAsync(() => names.All(QueuedNames().Contains)); // 记录还占着名字
+        await ExecuteQueuedAsync();
+        Assert.Equal(names.Select(name => $"{name} = {name}").Order(), await RowsAsync());
+        var (firsts, seconds) = (new ConcurrentDictionary<string, bool>(), names.Take(4).ToDictionary(name => At(name), _ => new ManualResetEventSlim()));
+        _log!.Written = entry =>
+        {
+            if (!entry.MessageTemplate.Text.StartsWith("检测到新文件") || entry.Properties["FilePath"] is not ScalarValue { Value: string path } || !seconds.TryGetValue(path, out var second)) return;
+            if (!firsts.TryAdd(path, true)) second.Set();
+            else if (second.Wait(TimeSpan.FromSeconds(3))) Thread.Sleep(50);
+        };
+        _storage.Alter = null;
+        await UntilRowsAsync([.. names.Select(name => $"改了名 {name} = {name}")]);
+        await UntilAsync(() => names.All(QueuedNames().Contains));
+        Assert.All(seconds.Values, second => Assert.True(second.IsSet));
+        await Task.Delay(Settled);
+        Assert.Equal(names, QueuedNames().Order());
+        await ExecuteQueuedAsync();
+        Assert.Equal(names.SelectMany(name => new[] { $"改了名 {name} = {name}", $"{name} = " }).Order(), await RowsAsync());
+        Assert.Equal(names.Select((name, i) => (i + 1, $"改了名 {name}", (string?)$"改了名 {name}/01.mp3")), (await ReadSourcesAsync(names.Length)).Select(source => (source.Id, source.Path, source.Entry)));
+
+        // 用户这时移除的，不会又加回来
+        var removed = await Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(s => s.FullPath == At(names[0])).Select(s => s.Id).SingleAsync());
+        await Use<SourceService>().RunAsync(async s =>
+        {
+            await s.RemoveUnidentifiedAsync(removed);
+            return true;
+        });
+        await Task.Delay(Settled);
+        Assert.Empty(QueuedNames());
+        Assert.DoesNotContain($"{names[0]} = ", await RowsAsync());
         await Monitor.StopAsync(Folder);
     }
 

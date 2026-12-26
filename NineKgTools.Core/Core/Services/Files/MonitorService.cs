@@ -672,7 +672,11 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         }
 
         // 等的时候记录还占着原来的名字，那里又放进来的另一部看着像登记过的。有通知的正等着这次改名，没有的（监听断过，网络盘上别的电脑放进来的）没有别的机会了。整理用的架子也可能改成了这个名字
-        if (hasWaited) _ = context.TrackAsync(() => OnArrivedAsync(new(oldPath, since, MayBeOld: true, Takes: place.Takes), context, place));
+        if (hasWaited)
+        {
+            place.Release(oldPath, place.FindTaken(oldPath)); // 等的时候可能已经收下、提交过了，那时识别看到的是登记过的。两边谁先来都要再识别一次
+            _ = context.TrackAsync(() => OnArrivedAsync(new(oldPath, since, MayBeOld: true, Takes: place.Takes), context, place));
+        }
         if (moved != SourceState.Unidentified) place.MarkSeen(newPath, isTaken: true, renaming.Taken); // 没有匹配上的，下面再识别的时候才算收下
         context.RecordActivity();
         Log.Information("媒体源已改名，库记录跟随到新路径: {OldPath} -> {NewPath}", oldPath, newPath);

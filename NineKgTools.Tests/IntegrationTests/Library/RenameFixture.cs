@@ -25,7 +25,7 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 /// <param name="output">失败时附上日志，见 <see cref="TestLog"/>。</param>
 public abstract class RenameFixture(double patience, double settle = 2, double check = 5, ITestOutputHelper? output = null) : LibraryFixture, IDisposable
 {
-    private TestLog? _log;
+    private protected TestLog? _log;
     protected static readonly bool IsMac = OperatingSystem.IsMacOS(); // 通知来得慢，挨得很近的几次改名还会合并成一条
 
     // 再看一次的间隔设得很长，测试里能跟过去就说明不是碰巧等到的
