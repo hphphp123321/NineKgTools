@@ -101,30 +101,41 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
     /// <param name="others">挂载点里还有哪几部同名的。</param>
     /// <param name="isOnlyOne">别的作品知道入库时有多大，挂载点里的是它们的拷贝。</param>
     /// <param name="isPending">还没有入库，等着用户确认。</param>
+    /// <param name="to">改成什么名字。区分大小写的存储上，只有大小写不一样的也是另一个名字，和别的改名一样核对。不区分的还是那个位置，写法照改，凭据不动，接回来之后又改回来。</param>
+    /// <param name="inside">登记的是改名的那个架子里面的这一部。</param>
     [Theory]
     [InlineData("")]
     [InlineData("X")]
     [InlineData("XY")]
     [InlineData("XY", true)]
     [InlineData("XY", true, true)]
-    public async Task OldRecordWithoutASize_DoesNotFollowInAMountPoint(string others, bool isOnlyOne = false, bool isPending = false)
+    [InlineData("X", false, false, "a")]
+    [InlineData("X", false, true, "a")]
+    [InlineData("X", false, false, "a", "第一卷")]
+    [InlineData("X", false, true, "a", "第一卷")]
+    [InlineData("X", false, false, "B", "第一卷")]
+    public async Task OldRecordWithoutASize_DoesNotFollowInAMountPoint(string others, bool isOnlyOne = false, bool isPending = false, string to = "B", string inside = "")
     {
+        string Work(string name) => Path.TrimEndingDirectorySeparator(At(name, inside));
         foreach (var name in new[] { "A", "X", "Y" })
         {
-            Write(At(name, "01.mp3"), "存储上的 " + name);
-            await (isPending && name == "A" ? StageAsync(At(name), "作品 A") : ImportAsync(At(name), "作品 " + name));
+            Write(Path.Combine(Work(name), "01.mp3"), "存储上的 " + name);
+            await (isPending && name == "A" ? StageAsync(Work(name), "作品 A") : ImportAsync(Work(name), "作品 " + name));
         }
-        if (!isPending) await ChooseAsync(1, At("A", "01.mp3"));
+        if (!isPending) await ChooseAsync(1, Path.Combine(Work("A"), "01.mp3"));
         await MakeOldRecordsAsync(media => isOnlyOne && media.Title != "作品 A");
         var before = await ReadSourcesAsync(3);
         MoveFolder(Folder, Detached);
-        foreach (var name in "A" + others) Write(At(name.ToString(), "01.mp3"), (isOnlyOne && name != 'A' ? "存储上的 " : "挂载点里的，不是同一部 ") + name);
+        foreach (var name in "A" + others) Write(Path.Combine(Work(name.ToString()), "01.mp3"), (isOnlyOne && name != 'A' ? "存储上的 " : "挂载点里的，不是同一部 ") + name);
         await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
-        MoveFolder(At("A"), At("B"));
-        await UntilAsync(() => QueuedNames().Contains("B"));
-        Assert.Equal(before, await ReadSourcesAsync(3));
+        MoveFolder(At("A"), At(to));
+        var isSamePlace = Path.Exists(At("A")); // 按原来的写法也找得到
+        if (isSamePlace) await UntilAsync(async () => (await ReadSourcesAsync(1))[0].Path.StartsWith(to));
+        else if (inside.Length == 0) await UntilAsync(() => QueuedNames().Contains(to));
+        else await Task.Delay(Settled);
+        Assert.Equal(isSamePlace ? [before[0] with { Path = to + before[0].Path[1..], Entry = before[0].Entry is { } entry ? to + entry[1..] : null }, before[1], before[2]] : before, await ReadSourcesAsync(3));
         Attach();
         await WatchedAgainAsync();
         await Task.Delay(1000);

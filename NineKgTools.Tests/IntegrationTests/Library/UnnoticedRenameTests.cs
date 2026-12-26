@@ -462,6 +462,45 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>
+    /// 直接只改大小写，没有经过别的名字。FAT 和 exFAT 上这样改不起作用，磁盘上还是原来的写法，系统说不说改了都有可能。不管改没改成、有没有通知，都只有原来的那一条，写法和磁盘上的一样，编号、入口和收藏不变。
+    /// </summary>
+    /// <param name="notice">real 是系统自己说。told in vain 是说改了，磁盘上却没有变。untold 是改了没有说。not watched 是没有在监视。</param>
+    [Theory]
+    [InlineData("Some album", "SOME ALBUM", "real")]
+    [InlineData("Some album", "SOME ALBUM", "told in vain")]
+    [InlineData("Some album", "SOME ALBUM", "untold")]
+    [InlineData("Some album", "SOME ALBUM", "not watched")]
+    [InlineData("Écho.mp3", "écho.mp3", "real")]
+    [InlineData("Écho.mp3", "écho.mp3", "told in vain")]
+    [InlineData("Écho.mp3", "écho.mp3", "untold")]
+    [InlineData("Écho.mp3", "écho.mp3", "not watched")]
+    public async Task SourceRespelledDirectly_KeepsItsOnlyRecord(string from, string to, string notice)
+    {
+        var song = from.EndsWith(".mp3") ? At(from) : At(from, "01.mp3");
+        Write(song, "作品里的");
+        if (!Path.Exists(At(to))) return; // 区分大小写的，和别的改名一样
+        await ImportAsync(At(from), "作品");
+        await ChooseAsync(1, song);
+        await FavoriteAllAsync();
+        var before = (await ReadSourcesAsync(1))[0];
+        _storage.IsSilent = notice is "told in vain" or "untold";
+        if (notice != "not watched")
+        {
+            Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+            await Monitor.AlignAsync(Folder, again: false, default);
+        }
+        if (notice == "told in vain") _storage.Silent!.Rename(from, to);
+        else MoveFolder(At(from), At(to));
+        await Task.Delay(Settled);
+        await ExecuteQueuedAsync();
+        if (notice == "told in vain") Assert.Equal([before], await ReadSourcesAsync(2)); // 不能改成磁盘上没有的写法
+        await ReportAsync("直接只改了大小写之后");
+        await ScanAllAsync();
+        Assert.Equal([before with { Path = Listed(to), Entry = before.Entry!.Replace(from, Listed(to)) }], await ReadSourcesAsync(2));
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>直接只改大小写，列出来的就是新的写法。FAT 和 exFAT 上不起作用，要先改成别的名字再改回来，那是两次改名。</summary>
     private bool CanRespell()
     {
@@ -500,6 +539,24 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         });
         await ExecuteQueuedAsync();
         Assert.Equal([to + " = 单曲"], await RowsAsync());
+    }
+
+    /// <summary>
+    /// 区分大小写的系统上，同一个文件夹里正好有两个只有大小写不一样的，不能当成不区分。旧记录的名字没有了，旁边有一个只有大小写不一样的、现在读不到，那是另一个名字，不能照着改写法。
+    /// </summary>
+    [Fact]
+    public async Task FolderWithBothSpellings_IsCaseSensitive()
+    {
+        await ImportAsync(Path.GetDirectoryName(Write(At("Album", "01.mp3"), "专辑"))!, "专辑");
+        await ForgetRecordAsync(1);
+        await ImportAsync(Write(At("X.mp3"), "大写的"), "大写");
+        if (File.Exists(At("x.MP3"))) return;
+        Write(At("x.MP3"), "小写的");
+        var before = await ReadSourcesAsync(2);
+        MoveFolder(At("Album"), At("album"));
+        _storage.Alter = (path, found) => path == At("album") ? new(PathState.Unknown, IsFolder: true, Identity: null) : found;
+        await FollowAsync();
+        Assert.Equal(before, await ReadSourcesAsync(2));
     }
 
     /// <summary>

@@ -129,7 +129,10 @@ public class SourceService
             if ((state = SourcePresence.Probe(place)) != PathState.Present) return null;
             var key = _storage.Identify(place);
             var renamedAt = look.GetTime(FileStamp.ReadTime(new DirectoryInfo(Path.GetDirectoryName(place)!)));
-            var isSamePlace = onlyCase && !SourcePresence.IsExact(oldPath);
+            // 按原来的写法也找得到，列出来的却只有新的写法，才是只改了大小写的同一个位置。原来的写法找不到的，区分大小写，那是另一个名字，和别的改名一样核对
+            var listed = onlyCase ? SourcePresence.FindSpelling(oldPath) : null;
+            var isSamePlace = listed == place;
+            if (listed == oldPath && SourcePresence.FindSpelling(place) == oldPath) return null; // 列出来的还是原来的写法：又改了回来，或者没有改成，FAT 上直接只改大小写就是这样
             if (!isSamePlace && !IsVacated(oldPath, seen, renamedAt)) return null;
             var created = FileIdentity.ReadCreated(key);
             // FAT 和 exFAT 说不出是什么时候改的名。它们接在本机上，时间是同一个，和收到通知的时候比

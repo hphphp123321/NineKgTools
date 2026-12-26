@@ -225,9 +225,12 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         }
 
         // 换一种大小写就找不到的，区分大小写，不用列出来。看一个就知道
-        static string[]? List(string folder, IEnumerable<string> names) =>
-            names.FirstOrDefault(name => SourcePresence.FlipCase(name) != name && Path.Exists(Path.Combine(folder, name))) is { } one && Path.Exists(Path.Combine(folder, SourcePresence.FlipCase(one)))
-                ? StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Select(entry => Path.GetFileName(entry)).ToArray() : null;
+        static string[]? List(string folder, IEnumerable<string> names)
+        {
+            if (names.FirstOrDefault(name => SourcePresence.FlipCase(name) != name && Path.Exists(Path.Combine(folder, name))) is not { } one || !Path.Exists(Path.Combine(folder, SourcePresence.FlipCase(one)))) return null;
+            var listed = StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Select(entry => Path.GetFileName(entry)).ToArray();
+            return listed.Contains(one) && listed.Contains(SourcePresence.FlipCase(one)) ? null : listed; // 两种写法都有，是两个文件，还是区分大小写
+        }
     }
 
     /// <summary>
