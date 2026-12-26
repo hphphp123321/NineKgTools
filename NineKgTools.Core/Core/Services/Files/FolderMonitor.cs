@@ -392,6 +392,21 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         lock (_gate) return Task.WhenAll(_changes.Select(changes => changes.Checked.Task));
     }
 
+    /// <summary>它，或者放着它的第一层的文件夹，看过了。没有看过的可能刚刚才出现，通知还在路上。</summary>
+    public bool IsSeen(string path) => Place.IsSeen(Path.Combine(FolderPath, Path.GetRelativePath(FolderPath, path).Split(Path.DirectorySeparatorChar)[0]));
+
+    /// <summary>它，或者放着它的第一层的文件夹，通知里提到过、还没有核对的，同时还提到过哪些别的名字。收到了完整的改名通知、知道改成了什么的不算。没有提到过它的为空。</summary>
+    public IReadOnlySet<string> FindMentionedWith(string path)
+    {
+        lock (_gate)
+        {
+            var names = _changes.SelectMany(changes => changes.Names).ToHashSet(SourceDiscovery.PathComparer);
+            if (names.RemoveWhere(name => SourcePresence.IsInside(name, path)) == 0) names.Clear();
+            names.ExceptWith(Renamings.Select(renaming => renaming.OldPath));
+            return names;
+        }
+    }
+
     /// <summary>见 <see cref="Watch.HasUnnoticedChange"/>。</summary>
     private sealed class UnnoticedChange() : IOException("里面有变化，系统却没有通知");
 

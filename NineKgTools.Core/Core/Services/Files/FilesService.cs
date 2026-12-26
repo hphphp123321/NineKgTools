@@ -138,7 +138,10 @@ public class FilesService
         path = Path.GetFullPath(path);
         if ((await ReadBaselineAsync(path, ct)).SourceId > 0) return (path, null);
         path = await _sourceService.UseKnownSpellingAsync(path, isFolder: false, ct, onlyWatched: true);
+        // 通知不太准的系统上，记录可能正要跟过来，和监视、扫描一样等它核对完
+        var isChecked = await _monitorService.WaitUntilCheckedAsync(path, _sourceService, ct);
         if ((await ReadBaselineAsync(path, ct)).SourceId > 0) return (path, null);
+        if (!isChecked) return (path, SourceService.BeingRenamed);
         if (await _sourceService.FindOtherSpellingsAsync(path, ct) is { Length: > 0 } others)
         {
             // 改了写法的可能是上面的架子，从写法还一样的那一级往里核对。别的程序一直占着库的时候它会一直再试，用户不跟着一直等
@@ -331,7 +334,7 @@ public class FilesService
     /// <param name="skipKnownUnmatched">例行扫描遇到此前没有匹配结果的来源时不再联网重查。</param>
     /// <param name="baseline">后台任务提交时来源的版本。它已被移除、同一路径登记成了另一条，或者识别结果已经换过时不再识别。</param>
     /// <param name="mustExist">见 <see cref="LookAsync"/>。</param>
-    /// <param name="skipRenamed">识别期间改了名、移走了就不用结果了。没有谁会来识别新的名字时返回 <see cref="IdentificationOutcome.Renamed"/>。</param>
+    /// <param name="skipRenamed">识别期间改了名、移走了就不用结果了。没有谁会来识别新的名字时返回 <see cref="IdentificationOutcome.Renamed"/>。用户自己点的，找不到新的名字时结果照样留下。</param>
     /// <param name="requestedAt">见 <see cref="SingleSourceIdentificationTask.RequestedAt"/>。</param>
     internal async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options,
         IProgressReporter? reporter, CancellationToken cancellationToken, int? expectedUnidentifiedId,
@@ -411,10 +414,11 @@ public class FilesService
             // 改走了又改了回来的，记录还在中间的那个名字上，正等着跟回来，这时再登记就成了两条。没有记录可跟的，那一边会再来识别
             if (source.Id == 0 && (await _sourceService.FindBeingRenamedAsync([path], cancellationToken)).Count > 0) return new IdentificationOutcome.Skipped(BeingRenamed);
             if (!await IsGoneSinceAsync(path, look, cancellationToken)) return found;
-            // 监视着的，新的名字收到通知之后自己会来。只扫描一次的、在监视文件夹更里面的，没有谁会来
-            if (_monitorService.IsListening(Path.GetDirectoryName(path)!)) return new IdentificationOutcome.Skipped("识别期间它改了名或者移走了，没有按原来的名字登记");
-            return await FindNewNameAsync(path, look, described?.FileKey, cancellationToken) is { } name ? new IdentificationOutcome.Renamed(name)
-                : new IdentificationOutcome.Unavailable("识别期间它改了名或者移走了，没有登记。还在这个文件夹里的话，请再扫描一次。");
+            // 后台发现的，监视着的话，新的名字收到通知之后自己会来。只扫描一次的、在监视文件夹更里面的，没有谁会来
+            if (preservePending && _monitorService.IsListening(Path.GetDirectoryName(path)!)) return new IdentificationOutcome.Skipped("识别期间它改了名或者移走了，没有按原来的名字登记");
+            return await FindNewNameAsync(path, look, described?.FileKey, cancellationToken) is { } name ? new IdentificationOutcome.Renamed(name, found)
+                : preservePending ? new IdentificationOutcome.Unavailable("识别期间它改了名或者移走了，没有登记。还在这个文件夹里的话，请再扫描一次。")
+                : found; // 用户自己点的，结果照样留下，可能只是暂时移走了
         }
     }
 

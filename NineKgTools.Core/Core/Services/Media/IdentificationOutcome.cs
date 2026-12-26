@@ -28,7 +28,8 @@ public abstract record IdentificationOutcome
     /// <summary>扫描时读不到，读得到之后发现不是作品，不用识别。</summary>
     internal sealed record Skipped(string Reason) : IdentificationOutcome;
     /// <summary>识别期间改了名，又没有谁会来识别新的名字，要接着按新的名字识别一次。</summary>
-    internal sealed record Renamed(string NewPath) : IdentificationOutcome;
+    /// <param name="Before">按原来的名字识别的结果。</param>
+    internal sealed record Renamed(string NewPath, IdentificationOutcome Before) : IdentificationOutcome;
     /// <summary>来源状态或识别参数不允许这次识别，重试也不会有结果。</summary>
     public sealed record Unavailable(string Reason) : IdentificationOutcome;
 

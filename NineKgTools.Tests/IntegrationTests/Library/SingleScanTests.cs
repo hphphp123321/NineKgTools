@@ -5,6 +5,7 @@ using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using Xunit.Abstractions;
 
@@ -72,6 +73,112 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
         Assert.True(SeenFile.HasSameContent(source.FileKey, source.FullPath));
         if (shelf.Length == 0) Assert.Null(Monitor.GetStatus(Folder));
         else await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 同上，是用户自己点的识别，不是扫描。照用户选的接着按新的名字识别，只留一条，不能在一个已经没有了的位置上登记。正在监视的文件夹里也一样，监视收到新的名字之后看得出已经登记过了。
+    /// </summary>
+    /// <param name="isQueued">站点答复之前，监视已经把新的名字排进了队列。用户选的只有这一个任务知道，不能让给那一个。</param>
+    [Theory]
+    [InlineData(false, "matched")]
+    [InlineData(false, "unmatched")]
+    [InlineData(true, "matched")]
+    [InlineData(true, "unmatched")]
+    [InlineData(true, "timeout")]
+    [InlineData(true, "matched", true)]
+    [InlineData(true, "unmatched", true)]
+    public async Task SourceRenamedWhileTheUserIsIdentifyingIt_IsRegisteredByItsNewName(bool isWatched, string answer, bool isQueued = false)
+    {
+        Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
+        Write(At("A.mp3"), "作品");
+        if (isWatched)
+        {
+            Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+            await Monitor.AlignAsync(Folder, again: false, default);
+        }
+        var site = HoldSite(_ => answer switch
+        {
+            "matched" => AudioWork("作品", "1"),
+            "timeout" => throw new TimeoutException(),
+            _ => null
+        });
+        var (runner, task) = (Root.GetRequiredService<UnifiedTaskService>(), await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(At("A.mp3"))));
+        var identifying = runner.ExecuteTaskAsync(task, null);
+        await site.UntilAskedAsync();
+        MoveFolder(At("A.mp3"), At("B.mp3"));
+        if (isQueued) await UntilAsync(() => QueuedNames().Contains("B.mp3"));
+        site.Answer();
+        await identifying;
+        Assert.Equal((answer == "matched", At("B.mp3")), (runner.GetExecutionHistory().Single(item => item.TaskId == task) is var ended && ended.Success, ended.SourcePath));
+        if (isWatched)
+        {
+            await Task.Delay(Settled);
+            await ExecuteQueuedAsync();
+        }
+        Assert.Equal([answer == "matched" ? "B.mp3 = 作品" : "B.mp3 = "], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 同上，用户改名之后又在新的名字上自己填好了资料，或者把它从待识别里移除了。先点的那一次按新的名字接着识别时，不能盖掉填好的，也不能又加回来。
+    /// </summary>
+    [Theory]
+    [InlineData("filled in", false)]
+    [InlineData("filled in", true)]
+    [InlineData("removed", false)]
+    public async Task WhatTheUserDidUnderTheNewNameMeanwhile_IsKept(string what, bool isWatched)
+    {
+        Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
+        Write(At("A.mp3"), "作品");
+        var runner = Root.GetRequiredService<UnifiedTaskService>();
+        if (what == "removed") await runner.ExecuteTaskAsync(await ScanOnceAsync(), null); // 没有匹配上，登记了
+        if (isWatched)
+        {
+            Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+            await Monitor.AlignAsync(Folder, again: false, default);
+        }
+        var site = HoldSite(_ => AudioWork("站点上的", "1"));
+        var identifying = runner.ExecuteTaskAsync(await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(At("A.mp3"))), null);
+        await site.UntilAskedAsync();
+        MoveFolder(At("A.mp3"), At("B.mp3"));
+        if (isWatched) await Task.Delay(Settled);
+        if (what == "filled in") await StageAsync(At("B.mp3"), "用户自己填的");
+        else
+        {
+            await Monitor.AlignAsync(Folder, again: true, default); // 记录跟过来了
+            Assert.Equal(["B.mp3 = "], await RowsAsync());
+            await Use<SourceService>().RunAsync(async s =>
+            {
+                await s.RemoveUnidentifiedAsync(1);
+                return true;
+            });
+        }
+        site.Answer();
+        await identifying;
+        Assert.Equal(what == "removed" ? [] : ["B.mp3 = 用户自己填的"], await RowsAsync());
+        Assert.False(runner.GetExecutionHistory().First().Success);
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>同上，登记过的，存储不提供标识，没有在监视的时候记录跟不过去。结果记在原来那一条上，不另外登记，也不能丢掉。</summary>
+    [Theory]
+    [InlineData("matched")]
+    [InlineData("unmatched")]
+    public async Task ResultForASourceThatCannotFollow_StaysOnItsRecord(string answer)
+    {
+        Mount("none");
+        Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
+        Write(At("A.mp3"), "作品");
+        if (File.Exists(At("a.mp3"))) return; // 只有大小写不一样的跟得过去，这里测的是别的名字
+        var runner = Root.GetRequiredService<UnifiedTaskService>();
+        await runner.ExecuteTaskAsync(await ScanOnceAsync(), null);
+        var site = HoldSite(_ => answer == "matched" ? AudioWork("站点上的", "1") : null);
+        var identifying = runner.ExecuteTaskAsync(await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(At("A.mp3"))), null);
+        await site.UntilAskedAsync();
+        MoveFolder(At("A.mp3"), At("B.mp3"));
+        site.Answer();
+        await identifying;
+        Assert.Equal([answer == "matched" ? "A.mp3 = 站点上的" : "A.mp3 = "], await RowsAsync());
     }
 
     /// <summary>

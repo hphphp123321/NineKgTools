@@ -890,4 +890,58 @@ public sealed class LooseNoticeTests : RenameFixture
         Assert.Equal(["两碟专辑"], QueuedNames());
         await Monitor.StopAsync(Folder);
     }
+
+    /// <summary>
+    /// 专辑改了名，系统只说了一半，要安静几秒才核对，记录才跟过来。用户这时识别、添加里面登记过的那一首，也等核对完，用的就是原来那一条，不能又登记一条。
+    /// </summary>
+    [Theory]
+    [InlineData("preview")]
+    [InlineData("manual")]
+    [InlineData("queue")]
+    public async Task RegisteredSongPickedBeforeTheCheck_IsNotRegisteredAgain(string how)
+    {
+        Write(At("专辑", "01.mp3"), "专辑里的");
+        Write(At("专辑", "02.mp3"), "单独登记过的");
+        Write(At("别的.mp3"), "早就在那里的");
+        await ImportAsync(At("专辑"), "专辑");
+        await ImportAsync(At("专辑", "02.mp3"), "单曲");
+        await StartAsync();
+        MoveFolder(At("专辑"), Outside); // 绕到外面，收到的就只有一半
+        MoveFolder(Outside, At("B"));
+        await Task.Delay(IsMac ? 2000 : 700); // 通知已经收到了
+        await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(At("别的.mp3")));
+        Assert.False(Use<SourceService>().RunAsync(s => Monitor.WaitUntilCheckedAsync(At("B", "02.mp3"), s, default)).IsCompleted); // 没有提到过的没有等
+        await Use<FilesService>().RunAsync(async s =>
+        {
+            if (how == "preview") Assert.Equal("单曲", (await s.IdentifyForPreviewAsync(At("B", "02.mp3"), new IdentificationOptions())).Media?.Title);
+            else if (how == "manual") Assert.Equal(2, (await s.BeginManualAddAsync(At("B", "02.mp3"))).ExistingMediaId);
+            else await s.IdentifySingleMedia(At("B", "02.mp3"));
+            return true;
+        });
+        await ExecuteQueuedAsync();
+        await UntilRowsAsync("B = 专辑", "B/02.mp3 = 单曲");
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>改了名马上加入队列，通知还在路上，零点几秒之后才到。先等它一下，不能在核对之前就把新的名字登记成另一条。</summary>
+    [Fact]
+    public async Task WorkQueuedBeforeTheNoticeArrives_IsNotRegisteredAgain()
+    {
+        if (!_storage.IsLooseNoticeSimulated) return; // 真的通知什么时候到，由系统决定
+        await ImportAsync(Path.GetDirectoryName(Write(At("专辑", "01.mp3"), "专辑里的"))!, "专辑");
+        await StartAsync();
+        await Task.Delay(1500);
+        _storage.Watcher!.Hold();
+        MoveFolder(At("专辑"), At("B"));
+        var identifying = Task.Run(async () =>
+        {
+            await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(At("B")));
+            await ExecuteQueuedAsync(); // 加入队列之后马上就轮到
+        });
+        await Task.Delay(500);
+        _storage.Watcher!.Continue();
+        await identifying;
+        await UntilRowsAsync("B = 专辑");
+        await Monitor.StopAsync(Folder);
+    }
 }

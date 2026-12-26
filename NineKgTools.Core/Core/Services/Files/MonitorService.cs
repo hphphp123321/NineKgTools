@@ -796,6 +796,22 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     }
 
     /// <summary>
+    /// 通知不太准的系统上，改名可能只说了一半，提到过的名字要安静几秒才核对，见 <see cref="FolderMonitor.WhenCheckedAsync"/>。用户自己识别、添加的也等它核对完，记录可能正要跟过来。
+    /// 只有提到过这个位置，又有登记过的不知道改成了什么的时候才等。知道是谁变成了谁的，登记之前会逐条对，见 <see cref="SourceService.FindBeingRenamedAsync(IEnumerable{string}, CancellationToken)"/>。
+    /// </summary>
+    /// <returns>等了很久还没有核对完时为 false：存储没有答复，或者别的位置正在识别，还轮不到。</returns>
+    internal async Task<bool> WaitUntilCheckedAsync(string path, SourceService sources, CancellationToken ct)
+    {
+        foreach (var context in _activeMonitors.Values.Where(m => SourcePresence.IsInside(m.FolderPath, path)))
+        {
+            if (storage.HasLooseNotices && !context.IsSeen(path)) await Task.Delay(1000, ct); // 刚刚才出现的，通知可能还在路上，和扫描时一样
+            if (context.WhenCheckedAsync() is not { IsCompleted: false } check || context.FindMentionedWith(path) is not { Count: > 0 } names || !await sources.IsAnyRegisteredAsync(context.FolderPath, names, ct)) continue;
+            if (await Task.WhenAny(check, Task.Delay(TimeSpan.FromSeconds(5) + storage.PatientLimit, ct)) != check) return false; // 最多五秒之后开始核对
+        }
+        return true;
+    }
+
+    /// <summary>
     /// 扫描觉得不像作品的文件夹里，还没有看过的也要识别：刚加进监视列表的文件夹里的，断开期间放进来的。没有在监视的不管。
     /// 存储刚刚接上、监视还没有发现时也不管，这时分不出哪些是后来放进来的，重新监听之后自己会补扫。
     /// </summary>

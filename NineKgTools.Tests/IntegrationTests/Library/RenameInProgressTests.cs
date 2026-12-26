@@ -55,6 +55,7 @@ public sealed class RenameInProgressTests(ITestOutputHelper output) : RenameFixt
 
     /// <summary>用户这时去识别、添加里面登记过的那一首，或者只扫描一次新的专辑文件夹，都不能登记它，也不能因为站点没有匹配、没有答复就留一条待识别的。确实新放进来的照常登记。</summary>
     /// <param name="how">manual 是这时才打开手动添加，draft 是收到通知之前就打开了，queued 是那时已经排着队。scan 是扫描 B 自己。后面是站点的结果，没有写的是没有匹配。</param>
+    /// <param name="isLoose">通知不太准的系统。改名说全了，知道是谁变成了谁，不用等整个核对完，不相干的照样可以加。</param>
     [Theory]
     [InlineData("preview", true)]
     [InlineData("preview", false)]
@@ -72,8 +73,11 @@ public sealed class RenameInProgressTests(ITestOutputHelper output) : RenameFixt
     [InlineData("scan", false)]
     [InlineData("scan, matched", true)]
     [InlineData("scan, no answer", true)]
-    public async Task RegisteredSong_IsNotTakenBeforeItIsLookedAt(string how, bool isImported)
+    [InlineData("preview", true, true)]
+    [InlineData("manual", true, true)]
+    public async Task RegisteredSong_IsNotTakenBeforeItIsLookedAt(string how, bool isImported, bool isLoose = false)
     {
+        _storage.HasLooseNotices |= isLoose;
         var before = await RenameAlbumAsync(isImported);
         var asked = new ConcurrentBag<string>();
         Website.RespondAsync = (query, _) =>
@@ -95,6 +99,7 @@ public sealed class RenameInProgressTests(ITestOutputHelper output) : RenameFixt
             await UntilAsync(async () => (await FindBeingRenamedAsync()).Contains(At("B")));
             await TryAsync(how, target);
             Assert.Equal(before, await ReadSourcesAsync(2));
+            if (how.StartsWith("queued")) Assert.False(Root.GetRequiredService<UnifiedTaskService>().GetExecutionHistory().First().Success); // 用户自己点的，结果没有留下，不能说成功了
             if (how.StartsWith("scan")) Assert.Equal(["01", "03"], asked.Select(name => Path.GetFileNameWithoutExtension(name)).Distinct().Order()); // 不用白问一次站点
             await StageAsync(At("B", "03.mp3"), "新的");
         }
