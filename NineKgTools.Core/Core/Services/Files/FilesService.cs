@@ -155,7 +155,7 @@ public class FilesService
                 return (path, $"登记过的“{others[0]}”和它只有大小写不一样，现在读不到，看不出是不是同一个。请检查存储有没有接上、有没有访问权限，再试一次");
             }
         }
-        return (path, (await _sourceService.FindBeingRenamedAsync(ct)).Contains(path) ? SourceService.BeingRenamed : null);
+        return (path, (await _sourceService.FindBeingRenamedAsync([path], ct)).Count > 0 ? SourceService.BeingRenamed : null);
     }
 
     /// <param name="discoveredAt">监控发现的才有，见 <see cref="IdentifyDiscoveredAsync"/>。</param>
@@ -402,7 +402,7 @@ public class FilesService
         {
             if (!skipRenamed || found is not (IdentificationOutcome.Matched or IdentificationOutcome.NoMatch or IdentificationOutcome.SitesFailed)) return found;
             // 改走了又改了回来的，记录还在中间的那个名字上，正等着跟回来，这时再登记就成了两条。没有记录可跟的，那一边会再来识别
-            if (source.Id == 0 && (await _sourceService.FindBeingRenamedAsync(cancellationToken)).Contains(path)) return new IdentificationOutcome.Skipped(BeingRenamed);
+            if (source.Id == 0 && (await _sourceService.FindBeingRenamedAsync([path], cancellationToken)).Count > 0) return new IdentificationOutcome.Skipped(BeingRenamed);
             if (!await IsGoneSinceAsync(path, look, cancellationToken)) return found;
             // 监视着的，新的名字收到通知之后自己会来。只扫描一次的、在监视文件夹更里面的，没有谁会来
             if (_monitorService.IsListening(Path.GetDirectoryName(path)!)) return new IdentificationOutcome.Skipped("识别期间它改了名或者移走了，没有按原来的名字登记");

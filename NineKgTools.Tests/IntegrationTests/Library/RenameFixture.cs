@@ -207,8 +207,18 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
         Directory.Delete(path);
     }
 
-    /// <summary>登记过的改到了哪些位置，记录还没有跟过来。</summary>
-    private protected Task<HashSet<string>> FindBeingRenamedAsync() => Use<SourceService>().RunAsync(s => s.FindBeingRenamedAsync(default));
+    /// <summary>改了名、记录还没有跟过来的位置，改名的那一个自己没有登记过的也算。见 <see cref="SourceService.FindBeingRenamedAsync(IEnumerable{string}, CancellationToken)"/>。</summary>
+    private protected Task<HashSet<string>> FindBeingRenamedAsync() => Use<MediaDbContext>().RunAsync(async db =>
+    {
+        var places = new HashSet<string>(SourceDiscovery.PathComparer);
+        foreach (var renaming in Root.GetRequiredService<SourceDiscovery>().FindRenamings().Where(renaming => !renaming.IsFinished))
+        {
+            if (renaming.IsOpen) places.Add(renaming.Path);
+            foreach (var source in (await SourceService.Inside(db, renaming.OldPath).AsNoTracking().ToListAsync()).Where(source => renaming.IsLeft(source.Id)))
+                places.Add(SourcePresence.Rebase(source.FullPath, renaming.OldPath, renaming.Path)!);
+        }
+        return places;
+    });
 
     /// <summary>不动内容，只改一下属性。通知不太准的系统上会再说一次新增，说的还是原来那一个。</summary>
     private protected static void Touch(string path)

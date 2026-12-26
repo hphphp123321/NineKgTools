@@ -31,7 +31,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         try
         {
             folderPath = SourceDiscovery.Normalize(folderPath);
-            var context = new FolderMonitor(folderPath, taskId, options, storage, isNew);
+            var context = new FolderMonitor(folderPath, taskId, options, storage, discovery, isNew);
 
             // 注册和应用停机共用一个入口，避免补扫任务在停机后重新启动监控。锁里只登记：开始监听要访问磁盘，
             // 断开的网络盘可能一直不返回，这时别的文件夹还要能启动和停止，程序也要能退出。
@@ -583,17 +583,24 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         // 改名还没有处理完的由它们自己去跟，里面单独监视着的文件夹由那一个去对
         var elsewhere = (context?.Renamings ?? []).Where(r => !r.IsFinished).SelectMany(r => new[] { r.OldPath, r.NewPath, r.Path })
             .Concat(_activeMonitors.Keys.Where(other => !SourceDiscovery.PathComparer.Equals(other, folder) && SourcePresence.IsInside(folder, other))).ToHashSet(SourceDiscovery.PathComparer);
-        try
-        {
-            using var scope = scopes.CreateScope();
-            return await scope.ServiceProvider.GetRequiredService<UnnoticedRenames>().FollowAsync(folder, path => elsewhere.Any(other => SourcePresence.IsInside(other, path)), ct,
-                context?.Place.GetDoubts(context.Current));
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            Log.Warning(ex, "没能核对登记过的来源是不是换过名字: {Path}", folder);
-            return null;
-        }
+        while (true)
+            try
+            {
+                using var scope = scopes.CreateScope();
+                return await scope.ServiceProvider.GetRequiredService<UnnoticedRenames>().FollowAsync(folder, path => elsewhere.Any(other => SourcePresence.IsInside(other, path)), ct,
+                    context?.Place.GetDoubts(context.Current));
+            }
+            catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteBusy)
+            {
+                // 别的操作一直占着库。就这样算了的话，新的名字会登记成另一条，原来的就再也对不过来了
+                Log.Information(ex, "核对登记过的来源时写不进库里，再核对一次: {Path}", folder);
+                await Task.Delay(1000, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Log.Warning(ex, "没能核对登记过的来源是不是换过名字: {Path}", folder);
+                return null;
+            }
     }
 
     /// <summary>
@@ -658,6 +665,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         var (oldPath, newPath) = (renaming.OldPath, renaming.Path);
         if (moved == null)
         {
+            place.Release(newPath, place.FindTaken(newPath)); // 扫描先列到的，监视可能已经收下、提交过了，可是还没有结论的时候识别都跳过了。现在要重新来过，不能当作没有变过
             await Task.WhenAll(OnFileDeletedAsync(oldPath, context), OnArrivedAsync(new(newPath, since, MayBeOld: true, IsNoticed: true), context, place));
             return;
         }
@@ -809,8 +817,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         using var scope = scopes.CreateScope();
         var sources = scope.ServiceProvider.GetRequiredService<SourceService>();
         // 扫描不等写完。后来放进来、监视自己还没有看过的，再由它等写完了看一次。不能只等通知：网络盘上别的电脑放进来的没有，正在等着的也可能随着存储断开丢掉了
-        var renamed = await sources.FindBeingRenamedAsync(ct); // 有了结论之后自己会接着识别
-        renamed.UnionWith(context.Renamings.Where(r => r.IsOpen).Select(r => r.OldPath)); // 记录还占着原来的名字，那里又放进来的另一部，跟走之后也要识别
+        var renamed = context.Renamings.Where(r => r.IsOpen).Select(r => r.OldPath).ToHashSet(SourceDiscovery.PathComparer); // 记录还占着原来的名字，那里又放进来的另一部，跟走之后也要识别
+        renamed.UnionWith(await sources.FindBeingRenamedAsync(taken, ct)); // 有了结论之后自己会接着识别
         scanned.MarkWriting(writing ?? []); // 之后接着写，系统不一定会再通知
         foreach (var path in taken.Where(path => !renamed.Contains(path)))
             if (scanned.MarkScanned(path, since) is { } takes) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: false, Takes: takes), context, scanned));

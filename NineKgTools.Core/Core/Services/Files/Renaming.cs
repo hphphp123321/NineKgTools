@@ -28,6 +28,9 @@ internal sealed class Renaming(string oldPath, string newPath)
     /// <summary>是哪一次监听收到的。改的是那个文件夹里的，换成了别的时要等它回来再看。</summary>
     public Watch? Watch { get; init; }
 
+    /// <summary>收到通知的时刻，见 <see cref="SourceDiscovery.Tick"/>。之后才去看过、登记在原来的名字上的，是又放进来的另一个。不是监视收到的不知道，当作没有。</summary>
+    public long Moment { get; init; } = long.MaxValue;
+
     /// <summary>监视收下它的时候是什么样。它可能还在接着写，跟到新的名字上之后要接着看。不是监视收下的时候为空。</summary>
     public FileStabilityChecker.Taken? Taken { get; init; }
 
@@ -53,6 +56,16 @@ internal sealed class Renaming(string oldPath, string newPath)
 
     /// <summary>登记在 <see cref="OldPath"/> 里面的这条来源还没有结论，看完了、还没有写进库里的也算。已经有了的不再看：换成了别的文件的，时间久了反而分不清，跟过去了的，原来的位置上可能又有了别的。</summary>
     public bool IsLeft(int sourceId) { lock (_gate) return _left?.Contains(sourceId) != false; }
+
+    /// <summary>
+    /// 改名之后在这个位置上的，原来在哪里。不是改名的那一个、也不在它里面的为空。里面的又改了写法，系统不会通知，所以不分大小写，由调用的一方看是不是同一个位置。
+    /// </summary>
+    /// <returns>Former 是原来的位置，Place 是改名的那一个现在的名字。</returns>
+    public (string Former, string Place)? FindFormer(string path)
+    {
+        var place = Path;
+        return path.StartsWith(place, StringComparison.OrdinalIgnoreCase) && (path.Length == place.Length || path[place.Length] == System.IO.Path.DirectorySeparatorChar) ? (OldPath + path[place.Length..], place) : null;
+    }
 
     public bool Concerns(string? path) => path != null && (Same.Equals(path, OldPath) || Same.Equals(path, NewPath) || Same.Equals(path, Path));
 

@@ -8,7 +8,7 @@ namespace NineKgTools.Core.Services.Files;
 
 /// <summary>一个目录从启动到停止的完整生命周期。重连只替换系统监听器，保留任务编号、计数和正在处理的路径。</summary>
 /// <param name="isNew">刚加进监视列表，里面的都还没有看过。</param>
-internal sealed class FolderMonitor(string folderPath, string taskId, IdentificationOptions? options, StorageProbe storage, bool isNew)
+internal sealed class FolderMonitor(string folderPath, string taskId, IdentificationOptions? options, StorageProbe storage, SourceDiscovery discovery, bool isNew)
 {
     public string FolderPath { get; } = folderPath;
     public string TaskId { get; } = taskId;
@@ -329,7 +329,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         var earlier = related.Where(r => r.IsOpen && (r.Concerns(gone) || r.Concerns(arrived))).Select(r => (Task)r.Conclusion).ToArray();
         foreach (var other in related) other.Note(gone, arrived);
         if (gone == null || arrived == null) return new(gone, arrived, place, earlier, null);
-        var renaming = new Renaming(gone, arrived) { Watch = watch, Taken = taken };
+        var renaming = new Renaming(gone, arrived) { Watch = watch, Taken = taken, Moment = discovery.Tick() };
         _renamings.Add(renaming);
         if (watch.IsOver) renaming.Miss();
         return new(gone, arrived, place, earlier, renaming);

@@ -20,7 +20,7 @@ public sealed class SourceDiscovery
     private readonly ConcurrentDictionary<string, (long Moment, string Query)> _asked = new(PathComparer);
     private long _moment;
 
-    /// <summary>正在监视的文件夹里还没有处理完的改名，由 <see cref="MonitorService"/> 提供。登记新的来源之前要核对，见 <see cref="Source.SourceService.FindBeingRenamedAsync(CancellationToken)"/>。</summary>
+    /// <summary>正在监视的文件夹里还没有处理完的改名，由 <see cref="MonitorService"/> 提供。登记新的来源之前要核对，见 <see cref="Source.SourceService.FindBeingRenamedAsync(IEnumerable{string}, CancellationToken)"/>。</summary>
     internal Func<IEnumerable<Renaming>> FindRenamings { get; set; } = () => [];
 
     /// <summary>现在的时刻，接受请求时记下来，之后用 <see cref="IsDismissedSince"/> 比较。只在内存里，排队的任务也只在内存里。</summary>
@@ -35,6 +35,9 @@ public sealed class SourceDiscovery
     /// <summary>为了识别、添加去看过这个位置，登记下来的是那时看到的。</summary>
     /// <param name="moment">去看之前的 <see cref="Tick"/>。</param>
     internal void RecordLook(string path, long moment) => _looks[Normalize(path)] = moment;
+
+    /// <summary>在这个时刻之后去看过，见 <see cref="RecordLook"/>。</summary>
+    internal bool IsLookedAtSince(string path, long moment) => _looks.GetValueOrDefault(Normalize(path)) > moment;
 
     /// <summary>用户移除、丢弃的那一个。</summary>
     /// <returns>Seen 是哪个文件，见 <see cref="MediaSource.FileKey"/>，没有移除过、没有记过的为空。LookedAt 是登记它的时候什么时候去看的，这次运行之前就登记了的为 0。</returns>

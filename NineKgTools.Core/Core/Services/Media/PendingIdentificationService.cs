@@ -10,7 +10,7 @@ using Serilog;
 namespace NineKgTools.Core.Services.Media;
 
 /// <summary>单个来源只保留一份待确认结果。读取版本必须和批准、丢弃时的版本一致。</summary>
-public partial class PendingIdentificationService(MediaDbContext db, SourceDiscovery discovery)
+public partial class PendingIdentificationService(MediaDbContext db, SourceDiscovery discovery, StorageProbe storage)
 {
     internal async Task<MediaSource> SaveCandidateAsync(MediaDraft draft, CancellationToken ct)
     {
@@ -34,7 +34,7 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
 
         if (source == null)
         {
-            await SourceService.EnsureNotBeingRenamedAsync(db, discovery, candidate.FullPath, ct);
+            await SourceService.EnsureNotBeingRenamedAsync(db, discovery, storage, candidate.FullPath, ct);
             source = candidate.Copy();
             source.Id = 0;
             db.MediaSources.Add(source);
