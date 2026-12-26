@@ -89,6 +89,19 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
         foreach (var id in tasks.GetActiveTaskIds().Where(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask).ToArray()) await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(id, null);
     }
 
+    /// <summary>扫描一次，不监视。</summary>
+    /// <param name="path">要哪一个的，里面只有一个时不用说。</param>
+    /// <param name="folder">扫描哪个文件夹，默认是监视文件夹。</param>
+    /// <returns>识别它的任务，还排着队。扫描之前就在排队的不算。</returns>
+    private protected async Task<string> ScanOnceAsync(string? path = null, string? folder = null)
+    {
+        var tasks = Root.GetRequiredService<TaskMetadataStore>();
+        var before = tasks.GetActiveTaskIds();
+        await Root.GetRequiredService<UnifiedTaskService>().ExecuteParentTaskAsync(
+            await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(folder ?? Folder, new IdentificationOptions { AutoAddToDatabase = false }, startMonitoring: false)), null);
+        return tasks.GetActiveTaskIds().Except(before).Single(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask task && (path == null || task.SourcePath == path));
+    }
+
     private protected static async Task UntilAsync(Func<Task<bool>> condition, int seconds = 30)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));

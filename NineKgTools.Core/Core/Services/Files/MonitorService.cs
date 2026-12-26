@@ -99,6 +99,10 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     internal bool IsIntact(string? folderPath) => folderPath != null &&
         _activeMonitors.GetValueOrDefault(SourceDiscovery.Normalize(folderPath)) is { IsIntact: true };
 
+    /// <summary>正在监听这个文件夹，第一层有什么变化都会知道。更里面的不会。</summary>
+    internal bool IsListening(string folderPath) =>
+        _activeMonitors.GetValueOrDefault(SourceDiscovery.Normalize(folderPath)) is { Current.IsOver: false, Status.IsRecovering: false };
+
     public IReadOnlyList<FolderMonitorStatus> GetStatuses() =>
         _activeMonitors.Values.Select(m => m.Status).ToArray();
 
@@ -571,7 +575,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     }
 
     /// <summary>正在排队、正在识别的位置。大小写不一样的不算，Windows 上也是：排队的时候只改了大小写的，原来的写法轮到时不登记，现在的写法还要提交。</summary>
-    private static HashSet<string> FindQueued(IServiceProvider services)
+    internal static HashSet<string> FindQueued(IServiceProvider services)
     {
         var tasks = services.GetRequiredService<TaskMetadataStore>();
         return tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Select(task => task.SourcePath).ToHashSet();

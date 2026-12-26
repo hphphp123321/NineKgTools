@@ -98,6 +98,27 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         if (OperatingSystem.IsWindows() && FileIdentity.IsProof(now)) Assert.True(FileIdentity.IsSurelyAnother(before, now)); // 创建时间沿用了原来的，编号不会
     }
 
+    /// <summary>放着来源的几级文件夹只看同一块存储上的。外面那一块还在，说明不了接在里面的那一块。</summary>
+    [Theory]
+    [InlineData("mac:1000004:10:5f000000:1", "mac:1000004:11:5f000001:1", true)]
+    [InlineData("mac:1000004:10:5f000000:1", "mac:1000011:2:5f000000:1", false)] // /Volumes 和里面接着的盘
+    [InlineData("win:1a:3c2a00020000", "win:1a:3c2b00050000", true)]
+    [InlineData("win:1a:3c2a00020000", "win:1ab:3c2a00020000", false)]
+    [InlineData("win:1a:3c2a00020000", null, false)]
+    [InlineData(null, null, false)] // 系统说不出来
+    public void Folder_TellsWhetherItIsOnTheSameStorage(string? one, string? other, bool isSame)
+    {
+        Assert.Equal(isSame, new WatchRoot(0, 0, 0, one).IsOnSameStorage(new(0, 0, 0, other)));
+        Assert.Equal(isSame, new WatchRoot(0, 0, 0, other).IsOnSameStorage(new(0, 0, 0, one)));
+    }
+
+    [Theory]
+    [InlineData(1, 5, true)]
+    [InlineData(2, 5, false)]
+    [InlineData(1, 6, false)] // 同一块盘又挂载在别处
+    public void Folder_TellsWhetherItIsOnTheSameMount(ulong device, ulong mount, bool isSame) =>
+        Assert.Equal(isSame, new WatchRoot(1, 10, 5).IsOnSameStorage(new(device, 11, mount)));
+
     /// <summary>不区分大小写的存储上只改了大小写，按哪一种写法去问，说的都是文件夹里列出来的那一种。FAT32 和 exFAT 上可能改了等于没有改。</summary>
     [Theory]
     [InlineData("Song.mp3", "SONG.mp3")]

@@ -3,6 +3,10 @@ namespace NineKgTools.Core.Services.Files;
 /// <summary>路径仍存在时，系统监听器也可能挂在已移走的目录或原挂载上。</summary>
 internal readonly record struct WatchRoot(ulong Device, ulong Inode, ulong Mount, string? Key = null)
 {
+    /// <summary>和另一个文件夹在同一块存储上。说不出来的不算。</summary>
+    public bool IsOnSameStorage(WatchRoot other) => Key?.Split(':', 3) is [var system, var device, _]
+        ? other.Key?.StartsWith($"{system}:{device}:", StringComparison.Ordinal) == true : Device != 0 && (Device, Mount) == (other.Device, other.Mount);
+
     public static WatchRoot? Read(string path)
     {
         if (!Directory.Exists(path)) return null;

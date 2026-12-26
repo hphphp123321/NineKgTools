@@ -25,7 +25,7 @@ namespace NineKgTools.Core.Services.Tasks.IdentificationTasks;
 public class SingleSourceIdentificationTask : IExecutableTask
 {
     private readonly IServiceScopeFactory _serviceScopeFactory;
-    private readonly string _filePath;
+    private string _filePath; // 识别期间改了名的换成新的
     private readonly IdentificationOptions? _options;
 
     public string TaskId { get; }
@@ -39,7 +39,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
     internal string SourcePath => _filePath;
     internal bool IsDiscovery { get; init; }
     internal bool SkipKnownUnmatched { get; init; }
-    internal int? ExpectedUnidentifiedId { get; init; }
+    internal int? ExpectedUnidentifiedId { get; set; }
 
     /// <summary>
     /// 这个路径上的来源在提交时的样子。没有指定时，以第一次执行时读到的为准。之后用户可能把它移除、改选了别的结果，
@@ -208,8 +208,21 @@ public class SingleSourceIdentificationTask : IExecutableTask
         await reporter.StartAsync($"识别媒体: {Path.GetFileName(_filePath)}", 1);
         var files = services.GetRequiredService<FilesService>();
         if (!IsDiscovery) return await IdentifyAndSaveAsync(files, reporter, ct);
-        return await services.GetRequiredService<SourceDiscovery>()
-            .RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct);
+        var discovery = services.GetRequiredService<SourceDiscovery>();
+        var outcome = await discovery.RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct);
+        if (outcome is not IdentificationOutcome.Renamed { NewPath: var name }) return outcome;
+
+        // 只扫描一次的，没有谁会来识别新的名字。登记过的记录先对过去，再从头识别一次。用户又扫描了一遍的，那边已经有任务了
+        if (name == _filePath) await reporter.InfoAsync("识别期间它变过，再识别一次", 0, name); // 刚才没有了，去找新名字的时候又有了
+        else
+        {
+            if (MonitorService.FindQueued(services).Contains(name)) return new IdentificationOutcome.Skipped($"识别期间它改名为“{Path.GetFileName(name)}”，由另一个任务识别");
+            await reporter.InfoAsync($"识别期间它改名为“{Path.GetFileName(name)}”，按新的名字再识别一次", 0, name);
+            await services.GetRequiredService<MonitorService>().AlignAsync(Path.GetDirectoryName(name)!, again: true, ct);
+            (_filePath, Baseline, ExpectedUnidentifiedId) = (name, null, null);
+        }
+        outcome = await discovery.RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct);
+        return outcome is IdentificationOutcome.Renamed ? new IdentificationOutcome.Unavailable("识别期间它又改了名，没有登记。请等它不再变化之后再扫描一次。") : outcome;
     }
 
     private async Task<IdentificationOutcome> IdentifyAndSaveAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)

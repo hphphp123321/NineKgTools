@@ -186,8 +186,8 @@ public class FilesService
     /// <param name="Obstacle">不能识别的原因，接在“没有识别：”之类的说明后面。</param>
     /// <param name="IsOutage">是存储读不到，恢复之后可以再试。</param>
     /// <param name="File">看到的文件，不能识别时为空。</param>
-    /// <param name="Folder">看的时候放着它的是哪个文件夹。系统说不出来，或者看的时候正好换了的为空。</param>
-    private sealed record Look(string? Obstacle, bool IsOutage = false, FoundFile? File = null, WatchRoot? Folder = null);
+    /// <param name="Folders">看的时候放着它的是哪些文件夹，见 <see cref="ReadFolders"/>。系统说不出来，或者看的时候正好换了的为空。</param>
+    private sealed record Look(string? Obstacle, bool IsOutage = false, FoundFile? File = null, (string Path, WatchRoot Root)[]? Folders = null);
 
     /// <summary>
     /// 看一眼要识别的位置。断开的网络盘可能一直没有答复，所以有时限：不能卡住界面，也不能让后面的项目轮不到。
@@ -199,7 +199,7 @@ public class FilesService
         var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path));
         var (answered, look) = await _storage.ReadAsync(path, () =>
         {
-            var folder = ReadFolder(parent);
+            var folders = ReadFolders(parent);
             var file = _storage.Inspect(path);
             if (mustExist && file.State != PathState.Present)
             {
@@ -209,26 +209,36 @@ public class FilesService
                 if (isConnected && file.IsFolder && SourcePresence.IsEmpty(path)) return new Look("文件夹里是空的");
                 return new Look("这个位置暂时读不到", IsOutage: true);
             }
-            return filter && !IsValidMediaSource(path) ? new Look("文件名不合法或已被过滤") : new Look(null, File: file, Folder: folder == ReadFolder(parent) ? folder : null);
+            return filter && !IsValidMediaSource(path) ? new Look("文件名不合法或已被过滤") : new Look(null, File: file, Folders: folders is [var (_, nearest), ..] && ReadFolder(parent) == nearest ? folders : null);
         }, ct, patient: true);
         return answered ? look! : new Look(StorageProbe.NoAnswer, IsOutage: true);
     }
 
     private static WatchRoot? ReadFolder(string? folder) => folder != null && WatchRoot.Read(folder) is { } root && root != default ? root : null;
 
+    /// <summary>放着它的文件夹，从最近的一级往上，只看在同一块存储上的：外面的那一块说明不了它，存储断开时，挂载点自己可能也跟着没有了。</summary>
+    private static (string Path, WatchRoot Root)[] ReadFolders(string? parent)
+    {
+        var folders = new List<(string Path, WatchRoot Root)>();
+        for (var folder = parent; ReadFolder(folder) is { } root && (folders.Count == 0 || root.IsOnSameStorage(folders[0].Root)); folder = Path.GetDirectoryName(folder)) folders.Add((folder!, root));
+        return [.. folders];
+    }
+
     /// <summary>
-    /// 看过之后改了名、移走了或者删掉了。要能证明放着它的还是那时的文件夹才算：存储断开时露出来的挂载点里只要有别的东西，看上去也像是只少了它。
+    /// 看过之后改了名、移走了或者删掉了，放着它的文件夹改了名的也算。要能证明还在的那一级是那时的文件夹：存储断开时露出来的挂载点里只要有别的东西，看上去也像是只少了它。
     /// </summary>
     /// <param name="look">那时看到的。</param>
     private async Task<bool> IsGoneSinceAsync(string path, Look look, CancellationToken ct)
     {
-        if (look is not { File.State: PathState.Present, Folder: { } folder }) return false;
-        try
-        {
-            var parent = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path));
-            return (await _storage.ReadAsync(path, () => ReadFolder(parent) == folder && !SourcePresence.IsExact(path) && ReadFolder(parent) == folder, ct, patient: true)).Value;
-        }
+        if (look is not { File.State: PathState.Present, Folders: { } folders }) return false;
+        try { return (await _storage.ReadAsync(path, IsGone, ct, patient: true)).Value; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+
+        bool IsGone()
+        {
+            var (folder, root) = folders.SkipWhile(folder => SourcePresence.Probe(folder.Path) == PathState.Missing).FirstOrDefault();
+            return folder != null && ReadFolder(folder) == root && !SourcePresence.IsExact(path) && ReadFolder(folder) == root;
+        }
     }
 
     /// <summary>
@@ -278,7 +288,7 @@ public class FilesService
     /// <param name="skipKnownUnmatched">例行扫描遇到此前没有匹配结果的来源时不再联网重查。</param>
     /// <param name="baseline">后台任务提交时来源的版本。它已被移除、同一路径登记成了另一条，或者识别结果已经换过时不再识别。</param>
     /// <param name="mustExist">见 <see cref="LookAsync"/>。</param>
-    /// <param name="skipRenamed">识别期间改了名、移走了就不用结果了。</param>
+    /// <param name="skipRenamed">识别期间改了名、移走了就不用结果了。没有谁会来识别新的名字时返回 <see cref="IdentificationOutcome.Renamed"/>。</param>
     /// <param name="requestedAt">见 <see cref="SingleSourceIdentificationTask.RequestedAt"/>。</param>
     internal async Task<IdentificationOutcome> IdentifyAsync(string path, IdentificationOptions? options,
         IProgressReporter? reporter, CancellationToken cancellationToken, int? expectedUnidentifiedId,
@@ -345,14 +355,40 @@ public class FilesService
         if (IdentificationDiagnosticsContext.Current is { } diagnostics) diagnostics.PossibleTopCategory = source.PossibleTopCategory.ToString();
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
         var outcome = await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
-        if (outcome is IdentificationOutcome.NoMatch && query != null) _discovery.RecordAsked(path, query);
-        return await SkipRenamedAsync(outcome with { HadResult = hadResult, Found = source });
+        var result = await SkipRenamedAsync(outcome with { HadResult = hadResult, Found = source });
+        // 没有用上的不算问过。Windows 上只改了大小写的是同一个位置，按新的写法来识别时还要问
+        if (result is IdentificationOutcome.NoMatch && query != null) _discovery.RecordAsked(path, query);
+        return result;
 
-        // 列里面的文件、问站点的时候改了名的，新的名字自己会来识别。还按原来的名字登记的话，同一个文件就有两条，之后再改名分不清该跟哪一条。
+        // 列里面的文件、问站点的时候改了名的，按新的名字识别。还按原来的名字登记的话，同一个文件就有两条，之后再改名分不清该跟哪一条。
         // 登记过的也不用：记录跟着改了名的，没有匹配上时会按新的名字再识别一次。没有跟着的，登记的是原来叫这个名字的另一个
-        async Task<IdentificationOutcome> SkipRenamedAsync(IdentificationOutcome result) =>
-            skipRenamed && result is IdentificationOutcome.Matched or IdentificationOutcome.NoMatch or IdentificationOutcome.SitesFailed && await IsGoneSinceAsync(path, look, cancellationToken)
-                ? new IdentificationOutcome.Skipped("识别期间它改了名或者移走了，没有按原来的名字登记") : result;
+        async Task<IdentificationOutcome> SkipRenamedAsync(IdentificationOutcome found)
+        {
+            if (!skipRenamed || found is not (IdentificationOutcome.Matched or IdentificationOutcome.NoMatch or IdentificationOutcome.SitesFailed) || !await IsGoneSinceAsync(path, look, cancellationToken)) return found;
+            // 监视着的，新的名字收到通知之后自己会来。只扫描一次的、在监视文件夹更里面的，没有谁会来
+            if (_monitorService.IsListening(Path.GetDirectoryName(path)!)) return new IdentificationOutcome.Skipped("识别期间它改了名或者移走了，没有按原来的名字登记");
+            return await FindNewNameAsync(path, look, cancellationToken) is { } name ? new IdentificationOutcome.Renamed(name)
+                : new IdentificationOutcome.Unavailable("识别期间它改了名或者移走了，没有登记。还在这个文件夹里的话，请再扫描一次。");
+        }
+    }
+
+    /// <summary>
+    /// 看过之后改成了什么名字。只改了大小写的看列出来的是哪一种写法，别的按标识在同一个文件夹里找。删掉了、移到了别处、存储不提供标识的找不到，为空。
+    /// </summary>
+    /// <param name="look">那时看到的。</param>
+    private async Task<string?> FindNewNameAsync(string path, Look look, CancellationToken ct)
+    {
+        var folder = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path))!;
+        try
+        {
+            return (await _storage.ListAsync(folder, () => SourcePresence.FindSpelling(path) ?? (look.File?.Identity is { } identity && FileIdentity.IsProof(identity) &&
+                StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Where(entry => FileIdentity.IsSurelySame(identity, _storage.Inspect(entry).Identity)).Take(2).ToArray() is [var only] ? only : null), ct)).Value;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Debug(ex, "找不到识别期间改成了什么名字: {Path}", path);
+            return null;
+        }
     }
 
     private async Task<MediaBase> ReadExistingAsync(IdentificationOutcome.Existing existing, bool cacheOnly,

@@ -339,13 +339,8 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         var answers = 0;
         var site = HoldSite(_ => isMatched || answers++ > 0 ? AudioWork("作品", "1") : throw new TimeoutException());
         Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
-        var (tasks, runner) = (Root.GetRequiredService<TaskMetadataStore>(), Root.GetRequiredService<UnifiedTaskService>());
-        async Task<string> ScanAsync()
-        {
-            await runner.ExecuteParentTaskAsync(await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Folder, new IdentificationOptions { AutoAddToDatabase = false }, startMonitoring: false)), null);
-            return tasks.GetActiveTaskIds().Single(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask);
-        }
-        var task = await ScanAsync();
+        var runner = Root.GetRequiredService<UnifiedTaskService>();
+        var task = await ScanOnceAsync();
         void Switch(string from, string to)
         {
             MoveFolder(Folder, to);
@@ -375,7 +370,7 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
 
         Attach();
         Assert.True(SeenFile.HasSameContent(source.FileKey, At("A.mp3")));
-        await runner.ExecuteTaskAsync(await ScanAsync(), null);
+        await runner.ExecuteTaskAsync(await ScanOnceAsync(), null);
         Assert.Equal(["A.mp3 = 作品"], await RowsAsync());
         await Use<FilesService>().RunAsync(async s => await s.CommitAsync((await Use<PendingIdentificationService>().RunAsync(p => p.LoadDraftAsync(source.Id)))!));
         Assert.Equal(["A.mp3 = 作品"], await RowsAsync());
