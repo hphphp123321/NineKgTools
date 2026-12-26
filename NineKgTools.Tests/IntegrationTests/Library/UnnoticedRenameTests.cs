@@ -6,6 +6,7 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
@@ -401,6 +402,184 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await ExecuteQueuedAsync();
         Assert.Equal(before, await ReadSourcesAsync(3));
         Assert.Equal(["SOME SONG.mp3 = ", "Some album = 专辑", "Some shelf/Some album = 架子上的", "Some song.mp3 = 单曲"], (await RowsAsync()).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// 只改了大小写，核对的时候正好看不出还是不是它：读不到、读不到标识，或者升级之前的旧记录要比入口的内容，别的程序又占着。还是那个位置，记录照新的写法改过来，凭据不动。
+    /// 不改的话，扫描会当成新的作品又登记一条，之后再改名，记录也跟不过去。
+    /// </summary>
+    /// <param name="when">什么时候改的：开始监视之前，正在监视，或者没有在监视、用户只扫描一次。</param>
+    [Theory]
+    [InlineData("Some album", "SOME ALBUM", "no identity", "before watching")]
+    [InlineData("Some song.mp3", "SOME SONG.mp3", "no identity", "not watched")]
+    [InlineData("Some album", "SOME ALBUM", "unreadable", "before watching")]
+    [InlineData("Some song.mp3", "SOME SONG.mp3", "unreadable", "not watched")]
+    [InlineData("Some album", "SOME ALBUM", "old record", "before watching")]
+    [InlineData("Some album", "SOME ALBUM", "old record", "not watched")]
+    [InlineData("Some album", "SOME ALBUM", "old record", "watched")]
+    public async Task SourceRespelledWhileItCannotBeCompared_IsFollowed(string from, string to, string why, string when)
+    {
+        var (time, song) = (DateTime.UtcNow.AddDays(-3), from.EndsWith(".mp3") ? "" : "01.mp3");
+        string Main(string name) => At(name, song).TrimEnd(Path.DirectorySeparatorChar);
+        File.SetLastWriteTimeUtc(Write(Main(from), "作品里的"), time);
+        if (!Path.Exists(At(to))) return; // 区分大小写的，和别的改名一样
+        await ImportAsync(At(from), "作品");
+        await FavoriteAllAsync();
+        if (why == "old record") await ForgetRecordAsync(1);
+        await ChooseAsync(1, Main(from));
+        if (why == "old record")
+        {
+            MoveFolder(At(from), Folder + "-旧硬盘"); // 整个库拷到了新硬盘，标识都变了
+            File.SetLastWriteTimeUtc(Write(Main(from), "作品里的"), time);
+        }
+        var before = (await ReadSourcesAsync(1))[0];
+        Registered At1(string name) => before with { Path = name, Entry = $"{name}/{song}".TrimEnd('/') };
+        if (when == "watched")
+        {
+            Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+            await Monitor.AlignAsync(Folder, again: false, default);
+        }
+        var looking = when == "watched" ? _storage.PauseAt(At(to)) : null;
+        if (looking == null) Move((At(from), At("临时")), (At("临时"), At(to))); else MoveFolder(At(from), At(to));
+        if (looking != null) await looking.Reached;
+        if (why != "old record") _storage.Alter = (path, found) => !string.Equals(path, At(from), StringComparison.OrdinalIgnoreCase) ? found
+            : why == "unreadable" ? found with { State = PathState.Unknown, Identity = null } : found with { Identity = null };
+        using (why == "old record" ? new FileStream(Main(to), FileMode.Open, FileAccess.Read, FileShare.None) : null)
+        {
+            looking?.Continue();
+            if (when == "before watching") Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+            await (when == "watched" ? UntilRowsAsync(to + " = 作品") : ScanAllAsync());
+            Assert.Equal([At1(to)], await ReadSourcesAsync(2));
+            Assert.Empty(Monitor.FindBeingRenamed());
+        }
+        _storage.Alter = null;
+        await ScanAllAsync();
+        Assert.Equal([At1(to)], await ReadSourcesAsync(2));
+        if (when == "not watched") return;
+        await RenameAsync((to, "新的名字"));
+        await UntilRowsAsync("新的名字 = 作品");
+        Assert.Equal([At1("新的名字")], (await ReadSourcesAsync(2)).Select(source => source with { Rest = before.Rest })); // 旧记录这时认准了，会记下是哪一个
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>没有在监视的文件夹里，登记过的只改了大小写，用户又单独点了它。先把记录对过来，不能登记成第二条。改了写法的也可能是上面的架子。</summary>
+    [Theory]
+    [InlineData("Some song.mp3", "SOME SONG.mp3", "queue")]
+    [InlineData("Some song.mp3", "SOME SONG.mp3", "preview")]
+    [InlineData("Some song.mp3", "SOME SONG.mp3", "manual")]
+    [InlineData("Some shelf/Song.mp3", "SOME SHELF/Song.mp3", "queue")]
+    [InlineData("Some shelf/2026/Song.mp3", "SOME SHELF/2026/SONG.mp3", "preview")]
+    [InlineData("Some shelf/Song.mp3", "SOME SHELF/Song.mp3", "manual")]
+    public async Task RespelledSourceThatIsPicked_IsNotRegisteredTwice(string from, string to, string how)
+    {
+        string At1(string name) => At(name.Split('/'));
+        await ImportAsync(Write(At1(from), "一首歌"), "单曲");
+        if (!File.Exists(At1(to))) return;
+        for (var (old, name) = (from, to); name.Length > 0; (old, name) = (Path.GetDirectoryName(old)!, Path.GetDirectoryName(name)!)) // 从里往外，一级一级地改
+        {
+            var place = Path.Combine(Path.GetDirectoryName(At1(old))!, Path.GetFileName(name));
+            if (Path.GetFileName(old) != Path.GetFileName(name)) Move((At1(old), At("临时")), (At("临时"), place));
+        }
+        await Use<FilesService>().RunAsync(async s =>
+        {
+            if (how == "queue") await s.IdentifySingleMedia(At1(to));
+            else if (how == "preview") Assert.Equal("单曲", (await s.IdentifyForPreviewAsync(At1(to), new IdentificationOptions())).Media?.Title);
+            else await s.BeginManualAddAsync(At1(to));
+            return true;
+        });
+        await ExecuteQueuedAsync();
+        Assert.Equal([to + " = 单曲"], await RowsAsync());
+    }
+
+    /// <summary>磁盘上没有改过，用户给的是另一种写法。或者改了写法的是监视文件夹自己，用户从上一级点进来。登记的写法都不用改，说的就是登记过的那一个，不能又登记一条。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RegisteredSourcePickedInAnotherSpelling_IsTheSameOne(bool isWatchedFolder)
+    {
+        await ImportAsync(Write(At("Some song.mp3"), "一首歌"), "单曲");
+        if (!File.Exists(At("SOME SONG.mp3")) || !FileIdentity.IsProof(_storage.Identify(At("Some song.mp3")))) return; // FAT 上的标识证明不了
+        var picked = At("SOME SONG.mp3");
+        if (isWatchedFolder)
+        {
+            Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+            var respelled = Path.Combine(Path.GetDirectoryName(Folder)!, Path.GetFileName(Folder).ToUpperInvariant());
+            MoveFolder(Folder, respelled);
+            picked = Path.Combine(respelled, "Some song.mp3");
+        }
+        await Use<FilesService>().RunAsync(async s =>
+        {
+            await s.IdentifySingleMedia(picked);
+            Assert.Equal("单曲", (await s.IdentifyForPreviewAsync(picked, new IdentificationOptions())).Media?.Title);
+            Assert.Equal(1, (await s.BeginManualAddAsync(picked)).ExistingMediaId);
+            return true;
+        });
+        await ExecuteQueuedAsync();
+        Assert.Equal(["Some song.mp3 = 单曲"], await RowsAsync());
+        if (isWatchedFolder) await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 原来的专辑删掉了，记录还在。又建了一个只有大小写不一样的文件夹，还没有往里放东西。空着的不是它，不能把记录改过去，不然放进来的另一部就算在原来的收藏上了。
+    /// </summary>
+    /// <param name="when">空着的时候怎样看到它的。</param>
+    /// <param name="isOld">升级之前入库的旧记录。</param>
+    [Theory]
+    [InlineData("scanned", false)]
+    [InlineData("scanned", true)]
+    [InlineData("watching starts", false)]
+    [InlineData("watching starts", true)]
+    [InlineData("noticed", false)]
+    [InlineData("noticed", true)]
+    public async Task EmptyFolderWithAnotherSpelling_IsNotTheAlbumThatIsGone(string when, bool isOld)
+    {
+        Write(At("Some album", "01.mp3"), "作品里的");
+        if (!Path.Exists(At("SOME ALBUM"))) return;
+        Write(At("说明.log"), "x"); // 监视文件夹空着的，当作存储没有接上
+        await ImportAsync(At("Some album"), "作品");
+        await FavoriteAllAsync();
+        if (isOld) await ForgetRecordAsync(1);
+        var before = await ReadSourcesAsync(1);
+        MoveFolder(At("Some album"), Folder + "-删掉的");
+        if (when != "watching starts") Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        Directory.CreateDirectory(At("SOME ALBUM"));
+        if (when == "watching starts") Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        else if (when == "scanned") await ScanAllAsync();
+        else await Task.Delay(Settled);
+        await ExecuteQueuedAsync();
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        Write(At("SOME ALBUM", "另一部.mp3"), new string('z', 4321));
+        await Task.Delay(Settled);
+        await ScanAllAsync();
+        Assert.Equal(before, (await ReadSourcesAsync(2)).Where(source => source.Id == 1));
+        Assert.Equal(["SOME ALBUM = ", "Some album = 作品"], (await RowsAsync()).Order(StringComparer.Ordinal));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>入库之后存过档、改过标签，又只改了大小写。还是同一个文件夹，记录改成新的写法，不能又登记一条。</summary>
+    /// <param name="isOld">升级之前入库的旧记录，只知道入库时有多大。</param>
+    /// <param name="identity">存储提不提供标识。</param>
+    [Theory]
+    [InlineData(true, "")]
+    [InlineData(true, "none")]
+    [InlineData(false, "")]
+    [InlineData(false, "none")]
+    public async Task SourceChangedALittleThenRespelled_IsNotRegisteredTwice(bool isOld, string identity)
+    {
+        if (identity == "none") _storage.Alter = (_, found) => found with { Identity = null };
+        var time = DateTime.UtcNow.AddDays(-9);
+        for (var i = 1; i <= 5; i++) File.SetLastWriteTimeUtc(Write(At("Some game", $"data{i}.mp3"), new string('d', 10000 + i)), time.AddHours(i));
+        if (!Path.Exists(At("SOME GAME"))) return;
+        await ImportAsync(At("Some game"), "作品");
+        await FavoriteAllAsync();
+        if (isOld) await ForgetRecordAsync(1);
+        File.AppendAllText(At("Some game", "data1.mp3"), new string('s', 50));
+        File.AppendAllText(At("Some game", "data3.mp3"), "新的标签");
+        MoveFolder(At("Some game"), At("SOME GAME"));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await ScanAllAsync();
+        Assert.Equal(["SOME GAME = 作品"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
     }
 
     /// <summary>
@@ -1150,7 +1329,7 @@ public sealed class RenamesDuringTheCheckTests() : RenameFixture(patience: 30)
             await Monitor.AlignAsync(Folder, again: false, default);
         }
         var (looking, go) = PauseAt("A");
-        var checking = when == "start" ? Monitor.StartAsync(Folder, "watch", null) : Monitor.AlignAsync(Folder, again: true, default);
+        Task checking = when == "start" ? Monitor.StartAsync(Folder, "watch", null) : Monitor.AlignAsync(Folder, again: true, default);
         await looking.WaitAsync(TimeSpan.FromSeconds(20));
         await RenameAsync(("B", "C"), ("A", "B"));
         await Task.Delay(500);

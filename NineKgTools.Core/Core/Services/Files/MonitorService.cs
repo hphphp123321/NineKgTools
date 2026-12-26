@@ -647,7 +647,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         await Task.Yield();
         var place = renaming.Watch!.Place!;
         renaming.IsStarted = true;
-        if (await LookAsync(renaming, context, CancellationToken.None)) context.Forget(renaming);
+        var hasWaited = !await LookAsync(renaming, context, CancellationToken.None);
+        if (!hasWaited) context.Forget(renaming);
         else if (!context.TryTrack(() => LookAgainAsync(renaming, context))) renaming.Conclude(null); // 正在停止，不等它恢复了
         // 改名的那一个自己读不到时一直等到有结论。只是里面有来源读不到时，不用等它们
         var moved = await renaming.Conclusion.WaitAsync(context.Token);
@@ -658,6 +659,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             return;
         }
 
+        // 等的时候记录还占着原来的名字，那里又放进来的另一部看着像登记过的。有通知的正等着这次改名，没有的（监听断过，网络盘上别的电脑放进来的）没有别的机会了。整理用的架子也可能改成了这个名字
+        if (hasWaited) _ = context.TrackAsync(() => OnArrivedAsync(new(oldPath, since, MayBeOld: true, Takes: place.Takes), context, place));
         if (moved != SourceState.Unidentified) place.MarkSeen(newPath, isTaken: true, renaming.Taken); // 没有匹配上的，下面再识别的时候才算收下
         context.RecordActivity();
         Log.Information("媒体源已改名，库记录跟随到新路径: {OldPath} -> {NewPath}", oldPath, newPath);
@@ -779,9 +782,9 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         }
     }
 
-    /// <summary>刚改了名，还没有结论的位置。要等它们的记录跟过来，扫描时不能当成新的作品。</summary>
+    /// <summary>刚改了名，还没有结论的位置，见 <see cref="Renaming.FindWaiting"/>。要等它们的记录跟过来，扫描时不能当成新的作品。</summary>
     internal HashSet<string> FindBeingRenamed() =>
-        _activeMonitors.Values.SelectMany(m => m.Renamings).Where(r => r.IsOpen).Select(r => r.Path).ToHashSet(SourceDiscovery.PathComparer);
+        _activeMonitors.Values.SelectMany(m => m.Renamings).SelectMany(r => r.FindWaiting()).ToHashSet(SourceDiscovery.PathComparer);
 
     /// <summary>
     /// 扫描觉得不像作品的文件夹里，还没有看过的也要识别：刚加进监视列表的文件夹里的，断开期间放进来的。没有在监视的不管。
@@ -804,6 +807,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
         if (!await context.IsAtAsync(scanned, ct)) return;
         // 扫描不等写完。后来放进来、监视自己还没有看过的，再由它等写完了看一次。不能只等通知：网络盘上别的电脑放进来的没有，正在等着的也可能随着存储断开丢掉了
         var renamed = FindBeingRenamed(); // 有了结论之后自己会接着识别
+        renamed.UnionWith(context.Renamings.Where(r => r.IsOpen).Select(r => r.OldPath)); // 记录还占着原来的名字，那里又放进来的另一部，跟走之后也要识别
         scanned.MarkWriting(writing ?? []); // 之后接着写，系统不一定会再通知
         foreach (var path in taken.Where(path => !renamed.Contains(path)))
             if (scanned.MarkScanned(path, since) is { } takes) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: false, Takes: takes), context, scanned));

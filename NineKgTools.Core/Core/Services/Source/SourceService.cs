@@ -137,7 +137,7 @@ public class SourceService
             isRenamed = seen == null ? look.IsCertain : IsRenamed(seen, key, place, look.IsCertain && (seen.FileKey == null || look.Recognises?.Invoke(oldPath) != false), wasThere);
             return new
             {
-                IsFolder = Directory.Exists(place), Key = key, RenamedAt = renamedAt,
+                IsFolder = Directory.Exists(place), IsSamePlace = isSamePlace, Key = key, RenamedAt = renamedAt,
                 // 等着确认的，识别之后换成了另一个的也跟着走，但是不能记成那里现在的那一个，不然入库时就看不出换过了。已入库的是用户自己换上了更好的版本
                 IsKnown = seen is not { IsImported: false, FileKey: not null } || FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen.FileKey), key) || SeenFile.HasSameContent(seen.FileKey, place)
             };
@@ -149,6 +149,8 @@ public class SourceService
         if (seen != null && (isRenamed || MustProve(seen)))
         {
             var (canTell, isStill) = await IsStillSameAsync(seen, place, isRenamed, look, ct);
+            // 只改了大小写的还是那个位置，按原来的写法也找得到。看不出来、说不清的也照新的写法改，但是不能记成那里现在的那一个
+            if (isStill == null && moved.IsSamePlace) (canTell, isStill, isKnown) = (true, true, false);
             if (!canTell)
             {
                 // 改到了别的名字上的，等看得出来再说，里面单独登记过的和它一起等。等的时候在原来的名字上新登记的不算
@@ -162,7 +164,7 @@ public class SourceService
         // 以前互换过名字、没能对过来的，用户照说明把名字改了回来。改了名的是另一部作品的文件，记录跟着走的话又错开了，留在原处正好对上
         if (isSame && seen != null && await _owners.FindOwnerPathAsync(seen.ToKnown(), place, ct) != null) isSame = false;
         if (seen != null) look.IsAnother = !isSame;
-        var (inside, left) = moved.IsFolder ? await FindInsideAsync(oldPath, place, newKey, moved.RenamedAt, look.IsAnother ? false : isSame ? true : null, look, ct) : ([], new());
+        var (inside, left) = moved.IsFolder ? await FindInsideAsync(oldPath, place, newKey, moved.RenamedAt, look.IsAnother ? false : isSame ? true : null, moved.IsSamePlace, look, ct) : ([], new());
         if (look.IsHere != null && !await look.IsHere())
         {
             look.Unread.Add(look.Path);
@@ -344,6 +346,19 @@ public class SourceService
             .Any(path => names.Contains(path.IndexOf(Path.DirectorySeparatorChar, start) is > 0 and var end ? path[..end] : path));
     }
 
+    /// <summary>登记过只有大小写不一样的，是哪种写法。</summary>
+    internal Task<string?> FindOtherSpellingAsync(string path, CancellationToken ct) =>
+        _dbContext.MediaSources.Where(s => s.FullPath != path && EF.Functions.Collate(s.FullPath, "NOCASE") == path).Select(s => s.FullPath).FirstOrDefaultAsync(ct);
+
+    /// <summary>这种写法没有登记过，登记过的另一种写法里，标识证明就是现在这一个的。</summary>
+    internal async Task<string?> FindSameUnderOtherSpellingAsync(string path, CancellationToken ct)
+    {
+        var known = await _dbContext.MediaSources.Where(s => EF.Functions.Collate(s.FullPath, "NOCASE") == path).Select(s => new { s.FullPath, s.FileKey }).ToListAsync(ct);
+        if (known.Count == 0 || known.Any(s => s.FullPath == path)) return null;
+        var now = (await _storage.ReadAsync(path, () => _storage.Identify(path), ct)).Value;
+        return known.FirstOrDefault(s => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(s.FileKey), now))?.FullPath;
+    }
+
     internal static IQueryable<MediaSource> Inside(MediaDbContext db, string folder)
     {
         var prefix = Path.EndsInDirectorySeparator(folder) ? folder : folder + Path.DirectorySeparatorChar;
@@ -357,8 +372,9 @@ public class SourceService
     /// <param name="folder">改名的文件夹现在的位置。</param>
     /// <param name="folderKey">它的标识。</param>
     /// <param name="isSameFolder">那里还是改名的那个文件夹。不是的话，只有能认出来的才算跟着移动过去了。它自己没有登记过、改名之后又放进来过别的，不能确定的为空，这时里面的各看各的凭据。</param>
+    /// <param name="isSamePlace">只改了大小写，还是那个位置。</param>
     private async Task<(List<(SeenSource Source, string? Key)> Moved, Dictionary<int, string> Left)> FindInsideAsync(string oldPath, string folder, string? folderKey,
-        DateTime renamedAt, bool? isSameFolder, Renaming.Look look, CancellationToken ct)
+        DateTime renamedAt, bool? isSameFolder, bool isSamePlace, Renaming.Look look, CancellationToken ct)
     {
         var sources = (await ReadSeen(_dbContext, Inside(_dbContext, oldPath)).ToListAsync(ct)).Where(source => look.IsLeft(source.Id))
             .Select(source => (Source: source, Place: SourcePresence.Rebase(source.FullPath, oldPath, folder)!)).ToArray();
@@ -404,7 +420,7 @@ public class SourceService
                 }, token, patient: true);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对改名之后的来源: {Path}", place); }
-            if (found[i] != null && await IsStillSameAsync(source, place, isRenamed, look, token) is (var canTell, var isStill) && isStill != true)
+            if (found[i] != null && await IsStillSameAsync(source, place, isRenamed, look, token) is (var canTell, var isStill) && isStill != true && !(isStill == null && isSamePlace))
                 (found[i], state) = (null, canTell ? state : PathState.Unknown);
             if (found[i] != null) return;
             if (answered && state != PathState.Unknown)

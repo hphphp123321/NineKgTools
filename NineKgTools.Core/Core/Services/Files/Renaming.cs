@@ -51,6 +51,12 @@ internal sealed class Renaming(string oldPath, string newPath)
     /// <summary>都有了结论，不用再看。</summary>
     public bool IsFinished { get { lock (_gate) return !IsOpen && _left is not { Count: > 0 }; } }
 
+    /// <summary>登记过的多半改到了这里，还没有结论的位置，里面单独登记过的也算。要等它们的记录跟过来，不能先当成新的作品登记。</summary>
+    public string[] FindWaiting()
+    {
+        lock (_gate) return [.. IsOpen ? new[] { _path } : [], .. (_left?.Values ?? Enumerable.Empty<string>()).Select(path => SourcePresence.Rebase(path, OldPath, _path)!)];
+    }
+
     public bool Concerns(string? path) => path != null && (Same.Equals(path, OldPath) || Same.Equals(path, NewPath) || Same.Equals(path, Path));
 
     /// <summary>

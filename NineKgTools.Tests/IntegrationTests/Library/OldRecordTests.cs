@@ -251,6 +251,258 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
     }
 
     /// <summary>
+    /// 升级之后重新选过入口，取过内容的样本。挂载点里同名的那一部，入口的大小和修改时间碰巧都一样，要看内容才分得清，可是现在读不了（没有权限，或者别的程序占着）。
+    /// 看不出来的先不动，改了名的也先不当成新的作品，用户这时扫描也一样，读得了之后再核对：真的是拷过去的一份才跟着走。
+    /// </summary>
+    /// <param name="shelf">放在这个架子上，改名的是架子。直接放在监视文件夹里的为空。</param>
+    [Theory]
+    [InlineData(true, "")]
+    [InlineData(false, "")]
+    [InlineData(true, "架子")]
+    [InlineData(false, "架子")]
+    public async Task OldRecordWhoseEntryCannotBeRead_IsJudgedOnceItCan(bool isCopy, string shelf)
+    {
+        var time = DateTime.UtcNow.AddDays(-3);
+        var (from, to, renamed) = shelf.Length > 0 ? (At(shelf, "专辑"), At("B", "专辑"), shelf) : (At("专辑"), At("B"), "专辑");
+        var row = Path.GetRelativePath(Folder, to).Replace('\\', '/');
+        File.SetLastWriteTimeUtc(Write(Path.Combine(from, "01.mp3"), new string('a', 1000)), time);
+        await ImportAsync(from, "作品 A");
+        await MakeOldRecordsAsync(_ => true);
+        await ChooseAsync(1, Path.Combine(from, "01.mp3"));
+        var before = await ReadSourcesAsync(1);
+        MoveFolder(Folder, Detached);
+        File.SetLastWriteTimeUtc(Write(Path.Combine(from, "01.mp3"), new string(isCopy ? 'a' : 'b', 1000)), time);
+        for (var folder = from; folder != Folder; folder = Path.GetDirectoryName(folder)!) Directory.SetLastWriteTimeUtc(folder, time);
+        await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+
+        var looking = _storage.PauseAt(to);
+        MoveFolder(At(renamed), At("B"));
+        await looking.Reached;
+        using (new FileStream(Path.Combine(to, "01.mp3"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            looking.Continue();
+            var mark = FileMark.Read(Path.Combine(to, "01.mp3"), _storage.Inspect)!;
+            Assert.Equal((new FileStamp(1000, time), null), (mark.Stamp!.Value with { Modified = time }, mark.TakePrint(Path.Combine(to, "01.mp3")).Print)); // 属性读得到，内容读不了
+            await Task.Delay(3000); // 又看过几遍
+            await ScanAllAsync(Path.GetDirectoryName(to));
+            foreach (var add in new Func<Task>[] { () => Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(to)), () => ImportAsync(to, "又一部") }) // 单独点它、手动添加也一样
+                Assert.Contains("要等原来的记录跟过来", (await Assert.ThrowsAsync<MediaConflictException>(add)).Message);
+            Assert.Equal([before[0].Path + " = 作品 A"], await RowsAsync());
+            Assert.Equal(before, await ReadSourcesAsync(1));
+            Assert.Contains(to, Monitor.FindBeingRenamed());
+            Assert.DoesNotContain("B", QueuedNames());
+        }
+
+        if (isCopy)
+        {
+            await UntilRowsAsync(row + " = 作品 A");
+            var after = await ReadSourcesAsync(1);
+            Assert.Equal((1, row + "/01.mp3"), (after[0].Id, after[0].Entry));
+            Assert.Contains("作品 A 收藏 作品 A", after[0].Rest);
+        }
+        else
+        {
+            await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+            if (shelf.Length == 0) await UntilAsync(() => QueuedNames().Contains("B")); // 是新的
+            await ScanAllAsync(Path.GetDirectoryName(to));
+            Assert.Equal([before[0].Path + " = 作品 A", row + " = "], (await RowsAsync()).OrderByDescending(name => name.EndsWith('A')));
+            Assert.Equal(before, await ReadSourcesAsync(1));
+            Attach();
+            await WatchedAgainAsync();
+            await Task.Delay(1000);
+            Assert.Equal(before, await ReadSourcesAsync(1));
+            Assert.Equal((Path.Combine(from, "01.mp3"), null), await CheckEntryAsync(1));
+        }
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 同上，专辑里面单独登记过一首，和专辑一起等。等的时候扫描不收它们，用户单独点也不会又登记一条。期间又改了一次名、撤销了改名、监听断过、用户扫描时对过来了别的记录，都接着等，读得了之后都跟到最后的名字上。
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("renamed again")]
+    [InlineData("undone")]
+    [InlineData("interrupted")]
+    [InlineData("another record aligned")]
+    public async Task SourceInsideAFolderThatCannotBeCompared_WaitsWithIt(string meanwhile)
+    {
+        void Put()
+        {
+            var time = DateTime.UtcNow.Date.AddDays(-3);
+            File.SetLastWriteTimeUtc(Write(At("专辑", "01.mp3"), new string('a', 1000)), time);
+            File.SetLastWriteTimeUtc(Write(At("专辑", "02.mp3"), "里面的单曲"), time);
+            Directory.SetLastWriteTimeUtc(At("专辑"), time);
+        }
+        Put();
+        await ImportAsync(At("专辑"), "作品 A");
+        await MakeOldRecordsAsync(_ => true);
+        await ChooseAsync(1, At("专辑", "01.mp3"));
+        MoveFolder(At("专辑"), Folder + "-旧硬盘"); // 整个库拷到了新硬盘，标识都变了
+        Put();
+        await ImportAsync(At("专辑", "02.mp3"), "单曲");
+        await ImportAsync(Path.GetDirectoryName(Write(At("架子", "X", "01.mp3"), "架子上的"))!, "架子上的");
+        await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        // Windows 上里面有文件开着时，文件夹改不了名，所以这里不能真的占着它
+        _storage.Alter = (path, found) => path.EndsWith("01.mp3") && !path.Contains("架子") ? found with { State = PathState.Unknown } : found;
+        await RenameAsync(("专辑", "B"));
+        var last = meanwhile switch { "renamed again" => "C", "undone" => "专辑", _ => "B" };
+        await UntilAsync(() => Monitor.FindBeingRenamed().Contains(At("B", "02.mp3")));
+        if (last != "B") await RenameAsync(("B", last));
+        else if (meanwhile == "interrupted")
+        {
+            MoveFolder(Folder, Folder + "-away");
+            await UntilAsync(() => IsRecovering);
+            MoveFolder(Folder + "-away", Folder);
+            await UntilAsync(() => !IsRecovering);
+        }
+        else if (meanwhile == "another record aligned")
+        {
+            MoveFolder(At("架子", "X"), At("架子", "Y")); // 系统只通知第一层的，扫描时才对过来
+            await Monitor.AlignAsync(Folder, again: true, default);
+        }
+        await Task.Delay(1500);
+        if (last != "专辑")
+        {
+            Assert.Equal([At(last), At(last, "02.mp3")], Monitor.FindBeingRenamed().Order());
+            await Use<FilesService>().RunAsync(async s =>
+            {
+                Assert.Contains("要等原来的记录跟过来", (await s.IdentifyForPreviewAsync(At(last), new IdentificationOptions())).FailureMessage);
+                Assert.Contains("要等原来的记录跟过来", (await s.IdentifyForPreviewAsync(At(last, "02.mp3"), new IdentificationOptions())).FailureMessage);
+                await Assert.ThrowsAsync<MediaConflictException>(() => s.IdentifySingleMedia(At(last, "02.mp3")));
+                return true;
+            });
+        }
+        var shelf = meanwhile == "another record aligned" ? "架子/Y" : "架子/X";
+        Assert.Equal(new[] { "专辑 = 作品 A", "专辑/02.mp3 = 单曲", shelf + " = 架子上的" }.Order(), await RowsAsync());
+        _storage.Alter = null;
+        await UntilRowsAsync(last + " = 作品 A", last + "/02.mp3 = 单曲", shelf + " = 架子上的");
+        await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 挂载点里同名的专辑改了名，已经看出是另一部。里面还有一首同名的，正好和单独登记过的一样大，那时读不到，读得到之后再看也是一样：放着它的不是原来的专辑，它也不能跟过去。
+    /// </summary>
+    [Fact]
+    public async Task SourceInsideAnotherAlbum_DoesNotFollowWhenItCanBeReadLater()
+    {
+        Write(At("专辑", "01.mp3"), new string('a', 1000));
+        Write(At("专辑", "02.mp3"), new string('a', 300));
+        await ImportAsync(At("专辑"), "作品 A");
+        await ImportAsync(At("专辑", "02.mp3"), "单曲");
+        await MakeOldRecordsAsync(_ => true);
+        await ChooseAsync(1, At("专辑", "01.mp3"));
+        var before = await ReadSourcesAsync(2);
+        MoveFolder(Folder, Detached);
+        Write(At("专辑", "01.mp3"), new string('b', 1000));
+        Write(At("专辑", "02.mp3"), new string('b', 300));
+        Directory.SetLastWriteTimeUtc(At("专辑"), DateTime.UtcNow.AddDays(-3)); // 改名之前早就在那里了
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        _storage.Alter = (path, found) => path == At("B", "02.mp3") ? found with { State = PathState.Unknown } : found;
+        await RenameAsync(("专辑", "B"));
+        await UntilAsync(() => QueuedNames().Contains("B")); // 专辑自己当作新放进来的
+        Assert.Equal([At("B", "02.mp3")], Monitor.FindBeingRenamed());
+        _storage.Alter = null;
+        await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+        await Task.Delay(1000);
+        Assert.Equal(before, await ReadSourcesAsync(2));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>旧记录改了名，现在看不出来，它原来的名字上又放进来另一部新的。等的时候记录还占着那个名字，扫描过一遍也当成登记过了。记录跟过去之后，新的那一部也要识别。</summary>
+    /// <param name="isNoticed">放进来的时候正在监视，收得到通知。不然就是断开期间放进来的。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NewWorkUnderTheNameOfAWaitingRecord_IsIdentifiedAfterwards(bool isNoticed)
+    {
+        await RenameUnreadableAlbumAsync();
+        if (!isNoticed)
+        {
+            MoveFolder(Folder, Detached);
+            await UntilAsync(() => IsRecovering);
+        }
+        Write(Path.Combine(isNoticed ? Folder : Detached, "专辑", "新的.mp3"), new string('n', 5000));
+        if (!isNoticed)
+        {
+            Attach();
+            await UntilAsync(() => !IsRecovering);
+        }
+        await Task.Delay(Settled);
+        await ScanAllAsync();
+        Assert.Equal(["专辑 = 作品 A"], await RowsAsync());
+        _storage.Alter = null;
+        await UntilRowsAsync("B = 作品 A");
+        await UntilAsync(() => QueuedNames().Contains("专辑"));
+        await ExecuteQueuedAsync();
+        Assert.Equal(["B = 作品 A", "专辑 = "], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>同上，改成原来那个名字的是整理用的架子。记录跟过去之后，架子不能当成一部作品识别。</summary>
+    [Fact]
+    public async Task ShelfRenamedToTheNameOfAWaitingRecord_IsNotAWork()
+    {
+        Write(At("架子", "X", "01.mp3"), "架子上的");
+        await RenameUnreadableAlbumAsync();
+        await RenameAsync(("架子", "专辑"));
+        await Task.Delay(1000);
+        _storage.Alter = null;
+        await UntilRowsAsync("B = 作品 A");
+        await Task.Delay(Settled);
+        Assert.Empty(QueuedNames());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>同上，原来的名字上又放进来一张专辑，用户手动添加了里面的一首，和改了名的那一张里的同名。等完之后它还是它自己，不能跟着改到旧专辑里的那一首上。</summary>
+    [Fact]
+    public async Task SongAddedUnderTheNameOfAWaitingAlbum_StaysThere()
+    {
+        await RenameUnreadableAlbumAsync();
+        await ImportAsync(Write(At("专辑", "01.mp3"), "新的专辑里的第一首，完全不同"), "新的单曲");
+        await Task.Delay(2500); // 又看过几遍
+        _storage.Alter = null;
+        await UntilRowsAsync("B = 作品 A", "专辑/01.mp3 = 新的单曲");
+        await UntilAsync(() => Monitor.FindBeingRenamed().Count == 0);
+        await Task.Delay(1000);
+        Assert.Equal(["B = 作品 A", "专辑/01.mp3 = 新的单曲"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>升级之后选过入口的旧记录，整个库又拷到了新硬盘上，入口的标识变了，要看内容才知道还是不是它。改成 B 之后正好读不了，记录等在原来的名字上。</summary>
+    private async Task RenameUnreadableAlbumAsync()
+    {
+        void Put()
+        {
+            var time = DateTime.UtcNow.Date.AddDays(-3);
+            File.SetLastWriteTimeUtc(Write(At("专辑", "01.mp3"), new string('a', 1000)), time);
+            Directory.SetLastWriteTimeUtc(At("专辑"), time);
+        }
+        Put();
+        await ImportAsync(At("专辑"), "作品 A");
+        await MakeOldRecordsAsync(_ => true);
+        await ChooseAsync(1, At("专辑", "01.mp3"));
+        MoveFolder(At("专辑"), Folder + "-旧硬盘");
+        Put();
+        await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        _storage.Alter = (path, found) => path == At("B", "01.mp3") ? found with { State = PathState.Unknown } : found;
+        await RenameAsync(("专辑", "B"));
+        await UntilAsync(() => Monitor.FindBeingRenamed().Contains(At("B")));
+    }
+
+    /// <summary>
     /// 改名的通知还没有轮到处理，那一个就拿走了，同一个文件夹里另一部早就有的、差不多大的又改成了这个名字。不能确定那里的是谁，只差一点就不算，旧记录不能跟到别人的文件上。
     /// </summary>
     /// <param name="inside">改名的是架子，登记的是里面的这一部。直接放在监视文件夹里的为空。</param>
@@ -283,6 +535,46 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         var rows = await RowsAsync();
         Assert.Contains(Path.GetRelativePath(Folder, Work("A")).Replace('\\', '/') + " = 作品 A", rows);
         Assert.Contains(rows, row => row.EndsWith(" = 作品 C"));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>旧记录改了名，现在看不出来，它原来的名字又给了另一部，或者两部互换了名字。等看得出来了，两部都对得上，不能留一条在别人的文件上。</summary>
+    /// <param name="last">第一部最后叫什么。</param>
+    [Theory]
+    [InlineData("C")]
+    [InlineData("B")]
+    public async Task OldRecordWhoseNameIsTakenWhileItWaits_KeepsItsOwnWork(string last)
+    {
+        void Put(string name, char content, int size)
+        {
+            File.SetLastWriteTimeUtc(Write(At(name, "01.mp3"), new string(content, size)), DateTime.UtcNow.Date.AddDays(-3));
+            Directory.SetLastWriteTimeUtc(At(name), DateTime.UtcNow.Date.AddDays(-3));
+        }
+        Put("A", 'a', 1000);
+        await ImportAsync(At("A"), "作品 A");
+        await MakeOldRecordsAsync(_ => true);
+        await ChooseAsync(1, At("A", "01.mp3"));
+        MoveFolder(At("A"), Folder + "-旧硬盘");
+        Put("A", 'a', 1000);
+        Put("B", 'b', 2000);
+        await ImportAsync(At("B"), "作品 B");
+        await Task.Delay(IsMac ? 4000 : 1000);
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        var looking = _storage.PauseAt(At("C"));
+        MoveFolder(At("A"), At("C"));
+        await looking.Reached;
+        using (new FileStream(At("C", "01.mp3"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            looking.Continue();
+            await UntilAsync(() => Monitor.FindBeingRenamed().Contains(At("C")));
+            await RenameAsync(("B", "A"));
+            await Task.Delay(1500);
+            Assert.Equal(["A = 作品 A", "B = 作品 B"], await RowsAsync());
+        }
+        if (last != "C") await RenameAsync(("C", last));
+        await UntilRowsAsync("A = 作品 B", last + " = 作品 A");
         await Monitor.StopAsync(Folder);
     }
 
@@ -447,6 +739,45 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
     private static void MarkAsNew(string folder)
     {
         if (OperatingSystem.IsWindows()) Directory.SetCreationTimeUtc(folder, DateTime.UtcNow);
+    }
+
+    /// <summary>
+    /// 只改了大小写，说不清还是不是它：0.3.0 之前从 DLsite 入库的不知道大小，手动添加的没有入库日期、之后又存过档，拷到新硬盘之后又存过档。还是那个位置，记录和里面单独登记过的都照新的写法改，凭据不动，不能又登记一条。
+    /// </summary>
+    /// <param name="isWatched">正在监视的时候改的。不然是没有在监视，重新开始时才核对。</param>
+    [Theory]
+    [InlineData("unknown size", true)]
+    [InlineData("unknown size", false)]
+    [InlineData("no date", true)]
+    [InlineData("copied", true)]
+    [InlineData("copied", false)]
+    public async Task OldRecordThatCannotBeToldApart_IsStillRespelled(string unclear, bool isWatched)
+    {
+        Write(At("Some game", "data1.mp3"), new string('d', 10000));
+        Write(At("Some game", "data2.mp3"), new string('e', 5000));
+        if (!Path.Exists(At("SOME GAME"))) return; // 区分大小写的，和别的改名一样
+        await ImportAsync(At("Some game"), "作品 A");
+        await ImportAsync(At("Some game", "data2.mp3"), "单曲");
+        await MakeOldRecordsAsync(_ => unclear != "unknown size");
+        if (unclear == "no date") await ForgetDateAsync();
+        if (unclear == "copied") CopyToANewDisk("Some game");
+        foreach (var name in new[] { "data1.mp3", "data2.mp3" }) File.AppendAllText(At("Some game", name), new string('s', 50));
+        await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
+        async Task WatchAsync()
+        {
+            Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+            await Monitor.AlignAsync(Folder, again: false, default);
+        }
+        if (isWatched) await WatchAsync();
+        MoveFolder(At("Some game"), At("SOME GAME"));
+        if (!isWatched) await WatchAsync();
+        await Task.Delay(Settled);
+        await ExecuteQueuedAsync(); // 排到就执行，不等下次扫描
+        Assert.Equal(["SOME GAME = 作品 A", "SOME GAME/data2.mp3 = 单曲"], await RowsAsync());
+        await ScanAllAsync();
+        Assert.Equal(["SOME GAME = 作品 A", "SOME GAME/data2.mp3 = 单曲"], await RowsAsync());
+        Assert.False(await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AnyAsync(s => s.FileKey != null))); // 没有记成那里现在的那一个
+        await Monitor.StopAsync(Folder);
     }
 
     /// <summary>

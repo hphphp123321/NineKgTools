@@ -128,11 +128,37 @@ public class FilesService
         return await SubmitSingleAsync(path, options, failed?.Id, since, foundAt);
     }
 
+    /// <summary>
+    /// 用户自己点的位置还没有登记过，可能是登记过的来源改成了这个名字。没有在监视、只改了大小写的，先把记录对过来。刚改了名、记录还没有跟过来的不能另外登记一条，不然原来的就跟不过来了。
+    /// </summary>
+    /// <returns>登记的是哪种写法，还有要等的原因，不用等时为空。</returns>
+    private async Task<(string Path, string? Obstacle)> LocateAsync(string path, CancellationToken ct)
+    {
+        path = Path.GetFullPath(path);
+        if ((await ReadBaselineAsync(path, ct)).SourceId > 0) return (path, null);
+        if (await _sourceService.FindOtherSpellingAsync(path, ct) is { } registered)
+        {
+            // 改了写法的可能是上面的架子，从写法还一样的那一级往里核对
+            var folder = path;
+            while (folder != registered && Path.GetDirectoryName(folder) is { } parent) (folder, registered) = (parent, Path.GetDirectoryName(registered)!);
+            await _monitorService.AlignAsync(folder, again: true, ct);
+            // 磁盘上没有变，用户给的是另一种写法，或者改了写法的是监视文件夹自己，登记的写法都不用改，说的就是那一条
+            path = await _sourceService.FindSameUnderOtherSpellingAsync(path, ct) ?? path;
+        }
+        return (path, _monitorService.FindBeingRenamed().Contains(path)
+            ? "它可能是登记过的来源改了名，要等原来的记录跟过来。请过几分钟再试，一直这样的话，看看里面的文件有没有访问权限、是不是别的程序占着" : null);
+    }
+
     /// <param name="discoveredAt">监控发现的才有，见 <see cref="IdentifyDiscoveredAsync"/>。</param>
     private async Task<string> SubmitSingleAsync(string path, IdentificationOptions? options, int? expectedUnidentifiedId,
         long? discoveredAt = null, long? foundAt = null)
     {
         var isDiscovery = discoveredAt != null;
+        if (!isDiscovery)
+        {
+            (path, var waiting) = await LocateAsync(path, CancellationToken.None);
+            if (waiting != null) throw new MediaConflictException($"没有加入队列：{waiting}。");
+        }
         // 先记下来源现在的样子，再去看磁盘。休眠的硬盘可能十几秒才有答复，用户这时改选或丢弃的也算在提交之后，不能再动它。
         var baseline = await ReadBaselineAsync(path, CancellationToken.None);
         if (discoveredAt is { } since) baseline = baseline with { Moment = since };
@@ -170,7 +196,8 @@ public class FilesService
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         cancellationToken.ThrowIfCancellationRequested();
-        path = Path.GetFullPath(path);
+        (path, var waiting) = await LocateAsync(path, cancellationToken);
+        if (waiting != null) throw new MediaConflictException($"不能手动添加：{waiting}。");
         var (source, _) = await _sourceService.ReadForIdentificationAsync(path, cancellationToken);
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified))
             throw new MediaConflictException("来源已移除或已处理，请刷新后核对。");
@@ -366,7 +393,7 @@ public class FilesService
         {
             if (!skipRenamed || found is not (IdentificationOutcome.Matched or IdentificationOutcome.NoMatch or IdentificationOutcome.SitesFailed)) return found;
             // 改走了又改了回来的，记录还在中间的那个名字上，正等着跟回来，这时再登记就成了两条。没有记录可跟的，那一边会再来识别
-            if (source.Id == 0 && _monitorService.FindBeingRenamed().Contains(path)) return new IdentificationOutcome.Skipped("识别期间又改成了这个名字，等原来的记录跟过来");
+            if (source.Id == 0 && _monitorService.FindBeingRenamed().Contains(path)) return new IdentificationOutcome.Skipped("它可能是登记过的来源改了名，先等原来的记录跟过来，没有另外登记");
             if (!await IsGoneSinceAsync(path, look, cancellationToken)) return found;
             // 监视着的，新的名字收到通知之后自己会来。只扫描一次的、在监视文件夹更里面的，没有谁会来
             if (_monitorService.IsListening(Path.GetDirectoryName(path)!)) return new IdentificationOutcome.Skipped("识别期间它改了名或者移走了，没有按原来的名字登记");
@@ -456,7 +483,9 @@ public class FilesService
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (progressReporter != null) await progressReporter.StartAsync($"识别媒体: {Path.GetFileName(path)}", 1);
-        var outcome = await IdentifyAsync(path, options, progressReporter, cancellationToken, null, expectedSource);
+        (path, var waiting) = await LocateAsync(path, cancellationToken);
+        var outcome = waiting != null ? new IdentificationOutcome.Unavailable($"没有识别：{waiting}。")
+            : await IdentifyAsync(path, options, progressReporter, cancellationToken, null, expectedSource);
         cancellationToken.ThrowIfCancellationRequested();
         switch (outcome)
         {

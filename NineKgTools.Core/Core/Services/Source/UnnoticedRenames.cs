@@ -286,23 +286,37 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         var unrecorded = unseen.Length == 0 ? [] : await SourceService.ReadSeen(db, db.MediaSources.Where(s => unseen.Contains(s.Id))).ToDictionaryAsync(source => source.Id, ct);
         await Parallel.ForEachAsync(moves, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (move, token) =>
         {
+            var (source, place) = (move.Key, move.Value);
+            var file = default(FoundFile);
             try
             {
-                if ((await storage.ListAsync(move.Value, () => Check(move.Key, move.Value), token)).Value is { } file) files[move.Key.Id] = file;
+                (var isAnswered, file) = await storage.ListAsync(place, () => Check(source, place), token);
+                if (isAnswered && file == null) return; // 不是它
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对来源: {Path}", move.Value); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对来源: {Path}", place); }
+            // 现在看不出来的，换了位置的不动。只是写法变了的照改：还是那个位置，不改的话，扫描会按现在的写法另外登记一条，它就再也改不过来了
+            if (file != null || source.Key.Length == 0) files[source.Id] = file ?? new(PathState.Unknown, source.IsFolder, Identity: null);
         });
+        // 放着它的已经看出是另一部的，里面没有记过是哪个文件的，碰巧一样大也不能跟着改
+        var others = moves.Keys.Where(source => source.IsFolder && source.Key.Length == 0 && !files.ContainsKey(source.Id)).Select(source => source.Path).ToHashSet(Paths);
+        bool IsInsideAnother(string path) => Path.GetDirectoryName(path) is { } folder && (others.Contains(folder) || IsInsideAnother(folder));
+        foreach (var source in moves.Keys.Where(source => others.Count > 0 && source.FileKey == null && IsInsideAnother(source.Path))) files.TryRemove(source.Id, out _);
 
         // 文件夹还是那一个，里面的却都换过了的，说不清还是不是这部作品，留在原处，由用户核对。单个文件的标识证明不了时，内容也要没有变
-        FoundFile? Check(Registered source, string place) => storage.Inspect(place) is { State: PathState.Present } file && file.IsFolder == source.IsFolder &&
-            (source.Key.Length == 0 ? IsStillThere(source, file.Identity, place) : FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.FileKey, place, file.IsFolder)
-                    : file.IsFolder && !FileIdentity.IsProof(file.Identity) && SeenFile.IsMovedTo(source.FileKey, place, storage.Inspect)
-                : file.IsFolder ? SeenFile.FindReplacement(source.FileKey, file.Identity, place, storage.Inspect) == null
-                : FileIdentity.IsProof(file.Identity) || SeenFile.HasSameContent(source.FileKey, place)) ? file : null;
+        FoundFile? Check(Registered source, string place)
+        {
+            var file = storage.Inspect(place);
+            if (file.State == PathState.Unknown && !(file.IsFolder && SourcePresence.IsEmpty(place))) throw new IOException($"暂时读不到: {place}"); // 空着的不是它
+            return file.State == PathState.Present && file.IsFolder == source.IsFolder &&
+                (source.Key.Length == 0 ? IsStillThere(source, file.Identity, place) : FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.FileKey, place, file.IsFolder)
+                        : file.IsFolder && !FileIdentity.IsProof(file.Identity) && SeenFile.IsMovedTo(source.FileKey, place, storage.Inspect)
+                    : file.IsFolder ? SeenFile.FindReplacement(source.FileKey, file.Identity, place, storage.Inspect) == null
+                    : FileIdentity.IsProof(file.Identity) || SeenFile.HasSameContent(source.FileKey, place)) ? file : null;
+        }
 
-        // 按原来的写法也找得到，不等于还是它：可能删掉之后又放进来只有大小写不一样的另一个，也可能是露出来的挂载点里的。标识证明不了的看内容，没有记过是哪个文件的看它别的凭据
-        bool IsStillThere(Registered source, string? identity, string place) => SourcePresence.Exists(source.Path) && (source.FileKey == null ? unrecorded.GetValueOrDefault(source.Id)?.IsAt(place, storage.Inspect) == true
-            : FileIdentity.IsSurelySame(source.Identity, identity) || !FileIdentity.IsSurelyAnother(source.Identity, identity) && SeenFile.HasWholeContent(source.FileKey, place, source.IsFolder));
+        // 按原来的写法也找得到，不等于还是它：可能删掉之后又放进来只有大小写不一样的另一个，也可能是露出来的挂载点里的。看得出是另一个的不改，说不清的照改
+        bool IsStillThere(Registered source, string? identity, string place) => SourcePresence.Exists(source.Path) && (source.FileKey == null ? unrecorded.GetValueOrDefault(source.Id)?.IsAt(place, storage.Inspect) != false
+            : FileIdentity.IsSurelySame(source.Identity, identity) || !FileIdentity.IsSurelyAnother(source.Identity, identity) && SeenFile.FindReplacement(source.FileKey, identity, place, storage.Inspect) == null);
 
         var inPlace = moves.Keys.Where(source => source.Key.Length == 0).Select(source => source.Id).ToHashSet(); // 只是写法变了，凭据不动
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
