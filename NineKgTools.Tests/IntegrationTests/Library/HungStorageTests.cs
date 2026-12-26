@@ -1401,9 +1401,12 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         await Monitor.StopAsync(Nas);
     }
 
-    [Fact]
-    public async Task RemovingTheSilentFolderDuringStartup_DoesNotStopTheRest()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // 移除之后才有答复，不能又扫描一遍，把里面的登记进来
+    public async Task RemovingTheSilentFolderDuringStartup_DoesNotStopTheRest(bool answers)
     {
+        await File.WriteAllTextAsync(Path.Combine(Nas, "网络盘里的.mp3"), "test");
         var other = Directory.CreateDirectory(Path.Combine(Folder, "另一个监视文件夹")).FullName;
         var config = Root.GetRequiredService<Config>();
         config.Source.WatchFolders = [Nas, other];
@@ -1411,6 +1414,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         var starting = Use<FilesService>().RunAsync(s => s.StartProcessConfiguredFolders());
         await UntilAsync(() => _storage.Waiting > 0);
         config.Source.WatchFolders.Remove(Nas);
+        if (answers) _storage.Recover();
         await starting.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.Single(Queued<BatchSourceIdentificationTask>());
     }

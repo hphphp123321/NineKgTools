@@ -81,6 +81,7 @@ public class FilesService
             throw new MediaConflictException("现在读不到这个文件夹，恢复连接后会自动扫描并开始监视。");
         }
 
+        if (automatic && !_watchFolders.Contains(directoryPath)) throw new MediaConflictException("等存储答复的时候移出了监视列表，不再扫描。");
         if (maxDepth != 0) Log.Warning("当前仅扫描第一层目录，忽略 maxDepth={MaxDepth}", maxDepth);
 
         // 创建文件夹批量识别任务
