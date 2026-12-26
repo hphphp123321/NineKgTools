@@ -6,6 +6,7 @@ using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
@@ -334,12 +335,33 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
     }
 
     /// <summary>移除的时候界面上说的是“下次扫描会重新出现”。存储停顿了一下、别的电脑往网络盘里放了别的，都不是扫描，不能把它加回来。删掉之后又放进来同名的是新的。</summary>
-    [Fact]
-    public async Task RemovedWork_IsNotBroughtBackByAPause()
+    /// <param name="work">identified 是识别过、没有匹配上的。not recorded 是没有记过是哪个文件的。retagged 是入库之后改过标签的，记着的是改之前的那一个，移除的是改过的。</param>
+    [Theory]
+    [InlineData("identified")]
+    [InlineData("not recorded")]
+    [InlineData("retagged")]
+    public async Task RemovedWork_IsNotBroughtBackByAPause(string work)
     {
-        var work = await RegisterAsync(Write(At("作品.mp3"), "内容"));
+        var path = Write(At("作品.mp3"), "内容");
+        var source = work == "not recorded" ? await RegisterAsync(path) : null;
+        if (work == "retagged")
+        {
+            await ImportAsync(path, "作品");
+            Retag(path);
+        }
         await StartAsync();
-        await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(work.Id));
+        if (work == "identified")
+        {
+            await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(path, new IdentificationOptions()));
+            await ExecuteQueuedAsync();
+            source = await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        }
+        if (source != null) await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(source.Id));
+        else await Use<MediaService>().RunAsync(async s =>
+        {
+            await s.RemoveMediaAsync((await s.GetMediaIdByFullPathAsync(path))!.Value);
+            return true;
+        });
         await PauseAsync();
         await Task.Delay(Settled);
         Assert.DoesNotContain("作品.mp3", QueuedNames());
