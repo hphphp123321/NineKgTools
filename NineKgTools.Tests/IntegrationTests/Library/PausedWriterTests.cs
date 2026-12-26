@@ -148,7 +148,7 @@ public sealed class PausedWriterTests(ITestOutputHelper output) : PausedWriterFi
         else File.Delete(whole + ".aria2");
         if (isFile) await UntilRowsAsync("电影.mkv = 作品");
         if (kind == "renamed") File.AppendAllText(whole, "，最后一点");
-        if (kind == "renamed late") await UntilAsync(async () => SeenFile.HasSameContent((await FindAsync(work)).FileKey, work));
+        if (kind == "renamed late") await UntilAsync(async () => SeenFile.HasSameFiles((await FindAsync(work)).FileKey, new MediaSource(work).Content!)); // 记录先跟过来，再按新的名字换类别
         else await IdentifyAgainAsync(work, queued);
         var source = await FindAsync(work);
         Assert.True(SeenFile.HasSameFiles(source.FileKey, new MediaSource(work).Content!));
