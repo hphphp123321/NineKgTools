@@ -62,7 +62,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
                 var (kind, file) = (MediaSourceExtensions.GetMediaTopCategory(entry.Name), Follow(entry));
                 files[kind] = files.GetValueOrDefault(kind) + 1;
                 size += file.Length;
-                found.Add((kind, new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", new(file.Length, file.LastWriteTimeUtc))));
+                found.Add((kind, new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", FileStamp.Read(file))));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)

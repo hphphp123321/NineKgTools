@@ -172,6 +172,9 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
         }
     }
 
+    /// <summary>第一次开始监听时就在里面、一直都在的。</summary>
+    public bool IsOriginal(string entry) { lock (_gate) return _original.Contains(entry); }
+
     /// <summary>开始监听的时候就在里面，可是还在往里写，和后来放进来的一样，写完了还要再看，见 <see cref="MarkScanned"/>。</summary>
     public void MarkWriting(IEnumerable<string> entries) { lock (_gate) _original.ExceptWith(entries); }
 

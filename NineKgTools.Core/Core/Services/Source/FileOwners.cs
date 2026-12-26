@@ -498,7 +498,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
             // 里面登记的位置不一样，例如两张专辑各登记了一首，不是同一首
             bool IsLikeInside(Known other, string at) => other.IsFolder ? stamps.Count > 0 && !Paths.Equals(at, now) && Directory.Exists(at) && Compare(other, new(at, isFolder: true)) != Match.None
                 : stamps.TryGetValue(at, out var file) && (SeenFile.ReadFile(other.FileKey)?.Stamp is { } seen
-                    ? new FileStamp(file.Length, file.LastWriteTimeUtc) is var stamp && (stamp.Matches(seen) || SeenFile.IsClose(stamp, seen)) : other.FileKey == null && file.Length == other.Size);
+                    ? FileStamp.Read(file) is var stamp && (stamp.Matches(seen) || SeenFile.IsClose(stamp, seen)) : other.FileKey == null && file.Length == other.Size);
         }, ct);
         // 换过的是上面这一级的话，两个架子上别的也都不在自己的位置上了。是它自己的话，里面单独登记的可能已经跟过去了，说明不了什么
         var neighbours = others.Where(other => SourcePresence.IsInside(name, other.FullPath)).Select(other => (Other: other, At: SourcePresence.Rebase(other.FullPath, name, now)!)).ToArray();

@@ -95,7 +95,7 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     }
 
     /// <summary>第一层有过变化，还没有核对过。文件特别多的、很慢的，列一遍就歇得久一点。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
-    public bool IsChanged() => (!_isSure || Directory.GetLastWriteTimeUtc(folderPath) != _settled) && Stopwatch.GetElapsedTime(_listing.At) >= _listing.Took * 20;
+    public bool IsChanged() => (!_isSure || FileStamp.ReadTime(new DirectoryInfo(folderPath)) != _settled) && Stopwatch.GetElapsedTime(_listing.At) >= _listing.Took * 20;
 
     /// <summary>
     /// 第一层有什么变了，系统却没有通知。一种是存储卸载之后马上又挂载上，看上去还是原来那个，监听其实已经失效了。
@@ -105,7 +105,7 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     public bool HasUnnoticedChange()
     {
         var notices = Volatile.Read(ref _notices);
-        var (modified, startedAt) = (Directory.GetLastWriteTimeUtc(folderPath), Stopwatch.GetTimestamp());
+        var (modified, startedAt) = (FileStamp.ReadTime(new DirectoryInfo(folderPath)), Stopwatch.GetTimestamp());
         var differing = storage.List(folderPath).ToHashSet(SourceDiscovery.PathComparer);
         _listing = (Stopwatch.GetTimestamp(), Stopwatch.GetElapsedTime(startedAt));
         lock (_gate)

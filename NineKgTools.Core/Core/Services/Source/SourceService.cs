@@ -128,7 +128,7 @@ public class SourceService
         {
             if ((state = SourcePresence.Probe(place)) != PathState.Present) return null;
             var key = _storage.Identify(place);
-            var renamedAt = look.GetTime(Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(place)!));
+            var renamedAt = look.GetTime(FileStamp.ReadTime(new DirectoryInfo(Path.GetDirectoryName(place)!)));
             var isSamePlace = onlyCase && !SourcePresence.IsExact(oldPath);
             if (!isSamePlace && !IsVacated(oldPath, seen, renamedAt)) return null;
             var created = FileIdentity.ReadCreated(key);
@@ -365,7 +365,7 @@ public class SourceService
 
         // 往文件夹里放、从里面拿走东西，它的修改时间一定会变。改名之后没有动过的，里面还是改名时的那些
         var untouched = new ConcurrentDictionary<string, bool>();
-        bool IsUntouched(string path) => untouched.GetOrAdd(path, _ => IsBefore(Directory.GetLastWriteTimeUtc(path), renamedAt) &&
+        bool IsUntouched(string path) => untouched.GetOrAdd(path, _ => IsBefore(FileStamp.ReadTime(new DirectoryInfo(path)), renamedAt) &&
             (path == folder || IsUntouched(Path.GetDirectoryName(path)!)));
 
         FoundFile? LookAt(SeenSource source, string place, out PathState state, out bool isRenamed)

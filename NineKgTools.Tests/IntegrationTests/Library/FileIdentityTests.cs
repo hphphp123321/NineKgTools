@@ -1,4 +1,6 @@
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Source;
 using Xunit.Abstractions;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
@@ -93,27 +95,38 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         Assert.Equal((FileIdentity.Read(path), FileStamp.Read(path)), (identity, stamp));
     }
 
-    /// <summary>刚刚还变过的，多半正在往里写。时间坏了、.NET 表示不了的不算，也不能报错，扫描一次要看几千个。</summary>
+    /// <summary>刚刚还变过的，多半正在往里写。时间在将来的不算，时间坏了、.NET 表示不了的也不算，不能报错：因为一个文件，整个文件夹都扫描不了。</summary>
     [Fact]
     public void RecentlyWrittenOnes_AreRecognised()
     {
         var storage = new StorageProbe();
         Create("甲", isFolder: false);
         Create("专辑", isFolder: true);
-        Assert.All(["甲", "专辑"], name => Assert.True(storage.IsRecent(At(name))));
-        foreach (var name in new[] { "甲", "专辑" }) Directory.SetLastWriteTimeUtc(At(name), DateTime.UtcNow.AddMinutes(-11));
-        Assert.All(["甲", "专辑", "没有这个文件"], name => Assert.False(storage.IsRecent(At(name))));
+        foreach (var name in new[] { "甲", "专辑" })
+        {
+            Assert.True(storage.IsRecent(At(name)));
+            foreach (var minutes in new[] { -11, 11 })
+            {
+                Directory.SetLastWriteTimeUtc(At(name), DateTime.UtcNow.AddMinutes(minutes));
+                Assert.False(storage.IsRecent(At(name)));
+            }
+        }
+        Assert.False(storage.IsRecent(At("没有这个文件")));
         if (!Directory.Exists("/dev/shm")) return; // 别的文件系统上存不下这样的时间
-        var broken = Path.Combine("/dev/shm", Path.GetRandomFileName());
+        var broken = Path.Combine(Directory.CreateDirectory(Path.Combine("/dev/shm", Path.GetRandomFileName())).FullName, "01.mp3");
         try
         {
-            File.WriteAllText(broken, "");
-            using (var touch = System.Diagnostics.Process.Start("touch", ["-d", "@999999999999999", broken])) touch.WaitForExit();
+            File.WriteAllText(broken, "内容");
+            using (var touch = System.Diagnostics.Process.Start("touch", ["-d", "@999999999999999", broken, Path.GetDirectoryName(broken)!])) touch.WaitForExit();
             Assert.Throws<ArgumentOutOfRangeException>(() => File.GetLastWriteTimeUtc(broken));
             Assert.False(storage.IsRecent(broken));
-            Assert.Null(FileIdentity.ReadWithStamp(broken).Stamp);
+            Assert.Equal(DateTime.MinValue, FileStamp.ReadTime(new DirectoryInfo(Path.GetDirectoryName(broken)!)));
+            var stamp = new FileStamp(6, DateTime.MinValue);
+            Assert.Equal((stamp, stamp), (FileIdentity.ReadWithStamp(broken).Stamp, FileStamp.Read(broken)));
+            Assert.Equal([new MainFile("01.mp3", stamp)], SourceContent.Read(Path.GetDirectoryName(broken)!, isFolder: true).MainFiles);
+            Assert.True(UnnoticedRenames.HasSize(Path.GetDirectoryName(broken)!, isFolder: true, 6));
         }
-        finally { File.Delete(broken); }
+        finally { Directory.Delete(Path.GetDirectoryName(broken)!, recursive: true); }
     }
 
     /// <summary>Samba 没有真正的创建时间，往里放一个文件它就变了，监视不能因此重新来过。macOS 上卷的编号会给别的卷用，每个卷的根目录又都是同一个编号，还是要看创建时间。</summary>

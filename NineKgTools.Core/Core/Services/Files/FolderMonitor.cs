@@ -241,7 +241,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             try
             {
                 watcher.EnableRaisingEvents = true;
-                var modified = Directory.GetLastWriteTimeUtc(FolderPath);
+                var modified = FileStamp.ReadTime(new DirectoryInfo(FolderPath));
                 var entries = storage.List(FolderPath).ToHashSet(SourceDiscovery.PathComparer);
                 watch.Expect(modified, entries);
                 var identity = storage.Identify(FolderPath);

@@ -64,8 +64,8 @@ public class BatchSourceIdentificationTask : IParentTask
     #region IParentTask 接口实现
 
     /// <param name="IsUnchecked">里面现在读不到，还不知道是不是作品。</param>
-    /// <param name="IsRecent">刚刚还变过，见 <see cref="StorageProbe.IsRecent"/>。</param>
-    private sealed record Found(string Path, bool IsUnchecked = false, bool IsRecent = false);
+    /// <param name="IsBeingWritten">多半正在往里写，见 <see cref="IsBeingWritten"/>。</param>
+    private sealed record Found(string Path, bool IsUnchecked = false, bool IsBeingWritten = false);
 
     /// <summary>
     /// 创建子任务列表 - 为每个文件创建独立的 SingleSourceIdentificationTask
@@ -81,11 +81,11 @@ public class BatchSourceIdentificationTask : IParentTask
         var monitor = scope.ServiceProvider.GetRequiredService<MonitorService>();
         await monitor.AlignAsync(_folderPath, again: !SkipKnownUnmatched, cancellationToken);
         var (others, watched) = (new List<string>(), monitor.FindWatched(_folderPath));
-        var found = await FindSourcesAsync(filesService, monitor, scope.ServiceProvider.GetRequiredService<StorageProbe>(), others, cancellationToken);
+        var found = await FindSourcesAsync(filesService, monitor, scope.ServiceProvider.GetRequiredService<StorageProbe>(), watched, others, cancellationToken);
         await monitor.CheckScannedAsync(_folderPath, watched, found.Where(f => !f.IsUnchecked).Select(f => f.Path), others, requestedAt, cancellationToken,
-            found.Where(f => f.IsRecent).Select(f => f.Path));
+            found.Where(f => f.IsBeingWritten).Select(f => f.Path));
         var renamed = monitor.FindBeingRenamed();
-        found.RemoveAll(f => renamed.Contains(f.Path)); // 有了结论之后自己会接着识别
+        found.RemoveAll(f => renamed.Contains(f.Path)); // 改名的那一个有了结论之后，自己会接着识别，里面的等下次扫描
 
         if (found.Count == 0)
         {
@@ -129,7 +129,7 @@ public class BatchSourceIdentificationTask : IParentTask
     #region 辅助方法
 
     /// <param name="others">收下不像作品的文件夹，见 <see cref="IsWorkFolder"/>。</param>
-    private async Task<List<Found>> FindSourcesAsync(FilesService filesService, MonitorService monitor, StorageProbe storage, List<string> others, CancellationToken cancellationToken)
+    private async Task<List<Found>> FindSourcesAsync(FilesService filesService, MonitorService monitor, StorageProbe storage, WatchedFolder? watched, List<string> others, CancellationToken cancellationToken)
     {
         // 排队期间网络盘可能断开了
         if (await filesService.FindFolderObstacleAsync(_folderPath, cancellationToken) is { } obstacle)
@@ -142,7 +142,7 @@ public class BatchSourceIdentificationTask : IParentTask
         {
             try
             {
-                await ScanDirectoryAsync(_folderPath, 0, filesService, storage, found, others, cancellationToken);
+                await ScanDirectoryAsync(_folderPath, 0, filesService, storage, watched, found, others, cancellationToken);
                 break;
             }
             catch (IOException ex)
@@ -172,9 +172,9 @@ public class BatchSourceIdentificationTask : IParentTask
     }
 
     // 未能枚举的目录必须报告失败，不能当作一次成功的空扫描。
-    private async Task ScanDirectoryAsync(string path, int depth, FilesService filesService, StorageProbe storage, List<Found> results, List<string> others, CancellationToken cancellationToken)
+    private async Task ScanDirectoryAsync(string path, int depth, FilesService filesService, StorageProbe storage, WatchedFolder? watched, List<Found> results, List<string> others, CancellationToken cancellationToken)
     {
-        var (answered, entries) = await storage.ListAsync(path, () => (Files: StorageProbe.Reporting(Directory.EnumerateFiles(path)).Where(filesService.IsValidMediaSource).Select(file => new Found(file, IsRecent: storage.IsRecent(file))).ToArray(),
+        var (answered, entries) = await storage.ListAsync(path, () => (Files: StorageProbe.Reporting(Directory.EnumerateFiles(path)).Where(filesService.IsValidMediaSource).Select(file => new Found(file, IsBeingWritten: IsBeingWritten(file, isFolder: false, filesService, storage, watched))).ToArray(),
             Folders: StorageProbe.Reporting(Directory.EnumerateDirectories(path)).ToArray()), cancellationToken);
         if (!answered) throw new IOException($"没有扫描：{StorageProbe.NoAnswer}。");
         results.AddRange(entries.Files);
@@ -182,21 +182,21 @@ public class BatchSourceIdentificationTask : IParentTask
         // 里面可能单独挂载着别的存储，每个文件夹分开限时查看。没有答复的那个留到最后单独重试，不能拖住其余的。
         var folders = new Found?[entries.Folders.Length];
         await Parallel.ForEachAsync(Enumerable.Range(0, folders.Length), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
-            async (i, ct) => folders[i] = await CheckFolderAsync(entries.Folders[i], storage, ct));
+            async (i, ct) => folders[i] = await CheckFolderAsync(entries.Folders[i], filesService, storage, watched, ct));
         results.AddRange(folders.OfType<Found>());
         if (depth == 0) others.AddRange(entries.Folders.Where((_, i) => folders[i] == null));
 
         if (_maxDepth != -1 && depth >= _maxDepth) return;
         foreach (var folder in entries.Folders.Where((_, i) => folders[i] is not { IsUnchecked: true }))
-            await ScanDirectoryAsync(folder, depth + 1, filesService, storage, results, others, cancellationToken);
+            await ScanDirectoryAsync(folder, depth + 1, filesService, storage, watched, results, others, cancellationToken);
     }
 
     /// <returns>不是作品时为空。</returns>
-    private static async Task<Found?> CheckFolderAsync(string path, StorageProbe storage, CancellationToken ct)
+    private static async Task<Found?> CheckFolderAsync(string path, FilesService filesService, StorageProbe storage, WatchedFolder? watched, CancellationToken ct)
     {
         try
         {
-            var (answered, found) = await storage.ReadAsync(path, () => IsWorkFolder(path) ? new Found(path, IsRecent: storage.IsRecent(path)) : null, ct, patient: true);
+            var (answered, found) = await storage.ReadAsync(path, () => IsWorkFolder(path) ? new Found(path, IsBeingWritten: IsBeingWritten(path, isFolder: true, filesService, storage, watched)) : null, ct, patient: true);
             if (answered) return found;
         }
         catch (UnauthorizedAccessException)
@@ -211,6 +211,20 @@ public class BatchSourceIdentificationTask : IParentTask
         }
         Log.Warning("扫描时读不到文件夹，单独重试: {Path}", path);
         return new Found(path, IsUnchecked: true);
+    }
+
+    /// <summary>
+    /// 开始监视时就在那里的，刚刚还变过，多半正在往里写。文件夹还要看第一层里的每一个：接着往已有的文件里写，文件夹自己的修改时间不会变。更里面的不看，一部游戏里可能有几万个文件。
+    /// 一个月没有放进去过东西的不看里面。每次启动都把每一首的时间看一遍的话，作品多、放在网络盘上时要多等几分钟，这样的里面也很少还在写。
+    /// 没有在监视的、后来才放进来的不用看，前者没有谁会接着看，后者监视本来就等它写完。
+    /// </summary>
+    private static bool IsBeingWritten(string path, bool isFolder, FilesService filesService, StorageProbe storage, WatchedFolder? watched)
+    {
+        if (watched?.IsOriginal(path) != true) return false;
+        if (storage.IsRecent(path)) return true;
+        if (!isFolder || !storage.IsRecent(path, TimeSpan.FromDays(30))) return false;
+        try { return StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(path)).Any(entry => !filesService.IsIgnoredInside(path, entry) && storage.IsRecent(entry)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
     // 只看参数，能不能读由提交前和扫描前的限时检查负责。

@@ -158,7 +158,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         if (before.Name.Length == 0) return FileIdentity.IsSurelySame(before.Identity, identity) && FileStamp.Read(path)?.Size >= before.Files[0].Size;
         if (FileIdentity.IsCopy(before.Identity, identity)) return false;
         var left = SourceContent.List(path).Select(file => (Path: Path.GetRelativePath(path, file.FullName), File: SourceContent.Follow(file)))
-            .Select(file => new MainFile(file.Path, new(file.File.Length, file.File.LastWriteTimeUtc))).OrderByDescending(file => file.Stamp.Size).ToList();
+            .Select(file => new MainFile(file.Path, FileStamp.Read(file.File))).OrderByDescending(file => file.Stamp.Size).ToList();
         var identities = new Dictionary<string, string?>();
         var gone = before.Files.Select((stamp, i) => (Stamp: stamp, Identity: i == 0 ? before.MainIdentity : before.Identities[i])).ToList();
         // 一个只能抵一个。标识证明就是它的先对上，几首一样长、时间也一样时才不会对错。其余的看大小和时间都没有变的，标识明确是另一个的不算
@@ -435,7 +435,16 @@ internal sealed record FileMark(string? Identity, FileStamp? Stamp, string? Prin
 internal readonly record struct FileStamp(long Size, DateTime Modified)
 {
     /// <returns>读不到时为空。</returns>
-    public static FileStamp? Read(string path) => SourceContent.Follow(new FileInfo(path)) is { Exists: true } file ? new(file.Length, file.LastWriteTimeUtc) : null;
+    public static FileStamp? Read(string path) => SourceContent.Follow(new FileInfo(path)) is { Exists: true } file ? Read(file) : null;
+
+    public static FileStamp Read(FileInfo file) => new(file.Length, ReadTime(file));
+
+    /// <summary>修改时间。时间坏了、.NET 表示不了的当作公元元年，不能因为一个文件，整个文件夹都读不了。</summary>
+    public static DateTime ReadTime(FileSystemInfo file)
+    {
+        try { return file.LastWriteTimeUtc; }
+        catch (ArgumentOutOfRangeException) { return DateTime.MinValue; }
+    }
 
     public static FileStamp? Parse(string text) => text.Split(':') is [var size, var modified] &&
         long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) && long.TryParse(modified, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var ticks)

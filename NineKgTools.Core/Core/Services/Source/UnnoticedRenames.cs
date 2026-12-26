@@ -253,7 +253,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
     public static bool? HasSize(string path, bool isFolder, long expected)
     {
         var size = 0L;
-        foreach (var file in (isFolder ? SourceContent.List(path) : [new FileInfo(path)]).Select(SourceContent.Follow).OrderBy(file => file.LastWriteTimeUtc))
+        foreach (var file in (isFolder ? SourceContent.List(path) : [new FileInfo(path)]).Select(SourceContent.Follow).OrderBy(FileStamp.ReadTime))
             if ((size += file.Length) == expected) return true;
         return SeenFile.IsClose(size, expected) ? null : false;
     }

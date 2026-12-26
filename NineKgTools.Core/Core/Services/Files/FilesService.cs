@@ -559,6 +559,9 @@ public class FilesService
     internal static bool IsReserved(string path) => ReservedNames.Contains(Path.GetFileName(Path.TrimEndingDirectorySeparator(path)));
 
     /// <summary>作品文件夹里的一个文件是系统、NAS 自己放的，或者在忽略列表里，不算作品的内容。</summary>
+    internal bool IsIgnoredInside(string folder, string file) => IsIgnoredInside(_config.Files, folder, file);
+
+    /// <inheritdoc cref="IsIgnoredInside(string, string)"/>
     internal static bool IsIgnoredInside(FilesConfig? config, string folder, string file)
     {
         var parts = Path.GetRelativePath(folder, file).Split(Path.DirectorySeparatorChar);

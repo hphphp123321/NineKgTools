@@ -72,7 +72,7 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
     /// 已入库和等着确认的不再识别。写的时候换成了另一个的，不动原来的记录。早就写好了的，不用再看一遍。
     /// </summary>
     /// <param name="state">开始监视之前登记成什么样，没有登记过的为空。</param>
-    /// <param name="then">written on 是接着写完了，replaced 是换成了另一个，old 是一小时以前就写好了。</param>
+    /// <param name="then">written on 是接着写完了，in an old folder 是接着往已有的文件里写，文件夹自己的修改时间还是一小时以前的。replaced 是换成了另一个，old 是一小时以前就写好了。</param>
     [Theory]
     [InlineData("imported", false, "written on")]
     [InlineData("imported", true, "written on")]
@@ -80,9 +80,13 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
     [InlineData("pending", true, "written on")]
     [InlineData("", false, "written on")]
     [InlineData("", true, "written on")]
+    [InlineData("imported", true, "written on in an old folder")]
+    [InlineData("pending", true, "written on in an old folder")]
+    [InlineData("", true, "written on in an old folder")]
     [InlineData("imported", false, "replaced")]
     [InlineData("pending", false, "replaced")]
     [InlineData("imported", false, "old")]
+    [InlineData("imported", true, "old")]
     [InlineData("", true, "old")]
     public async Task WorkStillBeingWrittenWhenWatchingStarts_IsCompletedLater(string state, bool isAlbum, string then)
     {
@@ -92,7 +96,9 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
         var last = isAlbum ? At("专辑", "02.mp3") : path;
         if (isAlbum) Write(At("专辑", "01.mp3"), new string('一', 1000));
         Write(last, "写了一半");
-        if (then == "old") foreach (var place in new[] { last, path }) Directory.SetLastWriteTimeUtc(place, DateTime.UtcNow.AddHours(-1));
+        void Age(string place) => Directory.SetLastWriteTimeUtc(place, DateTime.UtcNow.AddHours(-1));
+        if (then == "old") foreach (var song in isAlbum ? Directory.GetFiles(path) : [path]) Age(song);
+        if (isAlbum && then.Contains("old")) Age(path);
         if (state == "imported") await ImportAsync(path, "作品");
         else if (state == "pending") await StageAsync(path, "作品");
         await StartAsync();
@@ -100,17 +106,47 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
         else await ScanWhileWritingAsync(last, autoAdd: true);
         await IdentifyAsync(QueuedAt(path).Single());
         var before = await FindAsync(path);
-        if (then == "written on") WriteMore(last, "，写完了");
+        if (then.StartsWith("written on")) WriteMore(last, "，写完了");
         else if (then == "replaced") Cover(path, "换上来的另一个，比原来的长一些，不能当成是写完了");
         if (then == "old") await Task.Delay(Settled * 2);
         else await IdentifyAgainAsync(path, []);
         var after = await FindAsync(path);
-        Assert.Equal((before.Id, then == "written on"), (after.Id, before.FileKey != after.FileKey));
+        Assert.Equal((before.Id, then.StartsWith("written on")), (after.Id, before.FileKey != after.FileKey));
         Assert.Equal(then != "replaced", SeenFile.HasWholeContent(after.FileKey, path, isAlbum));
         if (state != "pending") Assert.Equal(then == "replaced" ? before.MediaBase!.Size : new MediaSource(path).Content!.Size, after.MediaBase!.Size);
-        else if (then == "written on") Assert.Null(await CommitAsync(path));
+        else if (then.StartsWith("written on")) Assert.Null(await CommitAsync(path));
         Assert.Empty(QueuedAt(path));
         Assert.Equal(state == "" ? 1 : 0, Website.Calls);
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 早就识别过、没有匹配上的专辑，每次启动都不用再问站点。里面有一个文件的时间在将来，或者只是系统刚刚改过自己放的文件，都不是正在往里写。
+    /// 很久没有放进去过东西的不看里面，每次启动都把每一首看一遍的话，放在网络盘上时要等很久。
+    /// </summary>
+    [Theory]
+    [InlineData("01.mp3", 60)]
+    [InlineData(".DS_Store", -1)]
+    [InlineData("01.mp3", -1, 60)]
+    public async Task WorkThatOnlyLooksRecent_IsNotAskedAgainAtStartup(string name, int minutes, int days = 7)
+    {
+        var path = At("专辑");
+        void Age(string place) => Directory.SetLastWriteTimeUtc(place, DateTime.UtcNow.AddDays(-days));
+        foreach (var file in new[] { "01.mp3", ".DS_Store" }) Age(Write(At("专辑", file), "内容 " + file));
+        Age(path);
+        await ScanAsync();
+        await ExecuteAsync(path);
+        Assert.Equal(1, Website.Calls);
+        Directory.SetLastWriteTimeUtc(At("专辑", name), DateTime.UtcNow.AddMinutes(minutes));
+        Age(path);
+        _storage.WritingLimit = TimeSpan.FromMinutes(10);
+        await StartUpAsync();
+        var tasks = Root.GetRequiredService<TaskMetadataStore>();
+        await Root.GetRequiredService<UnifiedTaskService>().ExecuteParentTaskAsync(tasks.GetActiveTaskIds().Single(id => tasks.Find(id)?.Task is BatchSourceIdentificationTask), null);
+        await ExecuteAsync(path);
+        await Task.Delay(Settled * 2);
+        Assert.Empty(QueuedAt(path));
+        Assert.Equal(1, Website.Calls);
         await Monitor.StopAsync(Folder);
     }
 

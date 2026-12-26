@@ -187,7 +187,7 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
             ct.ThrowIfCancellationRequested();
             contents = contents with
             {
-                Size = contents.Size + file.Length, Count = contents.Count + 1, Modified = unchecked(contents.Modified + file.LastWriteTimeUtc.Ticks), IsEmpty = contents.IsEmpty && isIgnored(file)
+                Size = contents.Size + file.Length, Count = contents.Count + 1, Modified = unchecked(contents.Modified + FileStamp.ReadTime(file).Ticks), IsEmpty = contents.IsEmpty && isIgnored(file)
             };
         }
         return contents;
@@ -203,7 +203,7 @@ internal sealed class FileStabilityChecker(StorageProbe storage)
     /// <exception cref="IOException">还有程序开着写。</exception>
     private static bool IsReleased(string path, bool isFolder)
     {
-        foreach (var file in StorageProbe.Reporting(List(path, isFolder).OrderByDescending(file => file.LastWriteTimeUtc).Take(1000)))
+        foreach (var file in StorageProbe.Reporting(List(path, isFolder).OrderByDescending(FileStamp.ReadTime).Take(1000)))
             try
             {
                 using var stream = File.Open(file.FullName, FileMode.Open, FileAccess.Read, FileShare.Read);

@@ -56,10 +56,11 @@ internal static class FileIdentity
         return default;
     }
 
-    // 和 .NET 换算得一样，不然同一个文件前后两次读到的对不上。日期超出范围的当作没有读到
-    private static FileStamp? ToStamp(long size, long seconds, long nanos) => seconds is > -62135596800 and < 253402300800 ? new(size, DateTime.UnixEpoch.AddTicks(seconds * TimeSpan.TicksPerSecond + nanos / 100)) : null;
+    // 和 FileStamp.Read 换算得一样，不然同一个文件前后两次读到的对不上
+    private static FileStamp ToStamp(long size, long seconds, long nanos) =>
+        new(size, seconds is > -62135596800 and < 253402300800 ? DateTime.UnixEpoch.AddTicks(seconds * TimeSpan.TicksPerSecond + nanos / 100) : DateTime.MinValue);
 
-    private static FileStamp? ToStamp(long size, long fileTime) => fileTime >= 0 && fileTime <= DateTime.MaxValue.ToFileTimeUtc() ? new(size, DateTime.FromFileTimeUtc(fileTime)) : null;
+    private static FileStamp ToStamp(long size, long fileTime) => new(size, fileTime >= 0 && fileTime <= DateTime.MaxValue.ToFileTimeUtc() ? DateTime.FromFileTimeUtc(fileTime) : DateTime.MinValue);
 
     /// <summary>
     /// 能证明是同一个文件：文件编号和创建时间都一样。设备号在网络盘重新挂载后会变，不比较。
