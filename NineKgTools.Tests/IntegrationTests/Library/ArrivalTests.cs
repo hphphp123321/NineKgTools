@@ -35,13 +35,6 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
 
     private Task<MediaSource> RegisterAsync(string path) => Use<SourceService>().RunAsync(s => s.AddMediaSourceAsync(new MediaSource(path)));
 
-    /// <summary>执行排着队的识别。</summary>
-    private async Task ExecuteQueuedAsync()
-    {
-        var tasks = Root.GetRequiredService<TaskMetadataStore>();
-        foreach (var id in tasks.GetActiveTaskIds().Where(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask).ToArray()) await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(id, null);
-    }
-
     private async Task AssertQueuedAsync(params string[] names)
     {
         await UntilAsync(() => names.All(QueuedNames().Contains));

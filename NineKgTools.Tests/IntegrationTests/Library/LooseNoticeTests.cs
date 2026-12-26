@@ -109,13 +109,6 @@ public sealed class LooseNoticeTests : RenameFixture
     private async Task ScanAsync(bool autoAdd = false) => await Root.GetRequiredService<UnifiedTaskService>().ExecuteParentTaskAsync(
         await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Folder, new IdentificationOptions { AutoAddToDatabase = autoAdd }, startMonitoring: false)), null);
 
-    /// <summary>执行排着队的识别。</summary>
-    private async Task ExecuteQueuedAsync()
-    {
-        var tasks = Root.GetRequiredService<TaskMetadataStore>();
-        foreach (var id in tasks.GetActiveTaskIds().Where(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask).ToArray()) await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(id, null);
-    }
-
     /// <summary>
     /// 改标签的软件把原文件改名留作备份，再把写好的改成原来的名字，备份一直留着。这是监视看着换的，之后核对时发现原来的那个文件还在，也不能当成别的作品用了它的名字，给它改名照样跟过去。
     /// </summary>

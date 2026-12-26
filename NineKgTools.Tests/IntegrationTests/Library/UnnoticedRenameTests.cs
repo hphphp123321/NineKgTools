@@ -16,10 +16,12 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 /// <summary>没有在监听的时候改的名，系统不会再通知。之后要自己把记录对到现在的位置上，对不准的留在原处。</summary>
 public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixture(patience: IsMac ? 3 : 1)
 {
-    /// <summary>登记时记下的和现在磁盘上的都写到日志里。FAT32 和 exFAT 上靠它看出判断的依据。</summary>
+    /// <summary>登记时记下的和现在磁盘上的都写到日志里。FAT32 和 exFAT 上靠它看出判断的依据，列出来的是哪种写法也在里面。</summary>
     private async Task ReportAsync(string when)
     {
         output.WriteLine($"{when}（{new DriveInfo(Folder).DriveFormat}）");
+        foreach (var file in new DirectoryInfo(Folder).EnumerateFileSystemInfos("*", SearchOption.AllDirectories).OrderBy(file => file.FullName, StringComparer.Ordinal))
+            output.WriteLine($"  磁盘上 {Path.GetRelativePath(Folder, file.FullName)}：{FileMark.Read(file.FullName, _storage.Inspect)}");
         foreach (var source in await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).OrderBy(s => s.FullPath).ToListAsync()))
         {
             output.WriteLine($"  #{source.Id} {source.MediaBase?.Title ?? "待确认"}，{Path.GetRelativePath(Folder, source.FullPath)}：登记 {source.FileKey}，现在 {FileMark.Read(source.FullPath, _storage.Inspect)}");
@@ -312,77 +314,145 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         Assert.Equal(["作品.mp3 = 作品"], await RowsAsync());
     }
 
-    /// <summary>
-    /// 升级之前登记的换过内容，要靠升级之后在同一块存储上登记过的来证明还是它。里面另外挂载着的一块盘接得好好的，说明不了外面这一层还是不是原来的存储。
-    /// 反过来，那块盘断开之后露出来的挂载点就在外面这一层上，外面的也说明不了它，要看和它放在一起的。
-    /// </summary>
-    /// <param name="old">旧作品放在哪里。</param>
-    /// <param name="added">升级之后登记的放在哪里。</param>
+    /// <summary>升级之前登记的，没有记过是哪个文件。之后在同一个文件夹里又登记过几部，只能说明那几部自己在这里，说明不了它。</summary>
     [Theory]
-    [InlineData("", "书架", true)]
-    [InlineData("", "外接盘", false)]
-    [InlineData("书架", "书架", true)]
-    [InlineData("外接盘", "", false)]
-    public async Task OldWorkThatChanged_IsOnlyProvenByWorksOnTheSameStorage(string old, string added, bool isProven)
+    [InlineData("")]
+    [InlineData("书架")]
+    public async Task OldWork_IsNotProvenByWorksAddedLater(string shelf)
     {
-        var isAttached = true;
-        _storage.Alter = (path, found) => isAttached && found.Identity?.Split(':', 3) is [var system, _, var rest] && SourcePresence.IsInside(At("外接盘"), path)
-            ? found with { Identity = $"{system}:f00d:{rest}" } : found;
-        var work = Write(At(old, "旧作品.mp3"), "旧作品");
+        var work = Write(At(shelf, "旧作品.mp3"), "旧作品");
         await ImportAsync(work, "旧作品");
         await ForgetRecordAsync(1);
-        for (var i = 1; i <= 3; i++) await ImportAsync(Write(At(added, $"新作品 {i}.mp3"), $"新作品 {i}"), $"新作品 {i}");
-        if (old == "外接盘")
-        {
-            MoveFolder(At("外接盘"), Folder + "-disk");
-            isAttached = false;
-        }
-        Write(work, "换过内容，长度也不一样了");
-        var found = await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default, isDoubtful: _ => true));
-        Assert.Equal(isProven ? [] : [work], found.Strangers);
+        for (var i = 1; i <= 3; i++) await ImportAsync(Write(At(shelf, $"新作品 {i}.mp3"), $"新作品 {i}"), $"新作品 {i}");
+        Assert.Equal([work], (await FollowAsync()).Strangers);
     }
 
+    private Task<UnnoticedRenames.Result> FollowAsync() => Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default, isDoubtful: _ => true));
+
     /// <summary>
-    /// 只改了大小写。不区分大小写的系统上，按登记的写法也找得到，标识也对，看不出来改过。记录不跟过去，扫描时就会登记成第二条。
+    /// 只改了大小写。不区分大小写的系统上，按登记的写法也找得到，标识也对，看不出来改过。记录不跟过去，扫描时就会登记成第二条。编号、入口、收藏和候选都不变。
     /// </summary>
-    /// <param name="identity">升级之前登记的没有记过是哪个文件，有的存储不提供标识。不区分大小写时用不着它们，还在原来的位置上。</param>
+    /// <param name="identity">升级之前登记的没有记过是哪个文件，看还是不是那么大。有的存储不提供标识，Windows 上的 FAT 和 exFAT 有标识也证明不了，看内容变没变。</param>
     [Theory]
     [InlineData("")]
     [InlineData("old record")]
     [InlineData("none")]
+    [InlineData("reused place")]
     public async Task NamesChangedInCaseOnlyWhileNotRunning_AreFollowed(string identity)
     {
-        if (identity == "none") Mount("none");
-        await ImportAsync(Write(At("Song.mp3"), "一首歌"), "单曲");
-        await ImportAsync(Path.GetDirectoryName(Write(At("Album", "01.mp3"), "专辑里的"))!, "专辑");
-        await ImportAsync(Path.GetDirectoryName(Write(At("Shelf", "Album", "01.mp3"), "架子上的"))!, "架子上的");
-        foreach (var id in new[] { 1, 2, 3 }) if (identity == "old record") await ForgetRecordAsync(id);
-        var isCaseBlind = File.Exists(At("SONG.MP3"));
+        var isCaseBlind = await ImportNamesAsync(identity);
         if (identity.Length > 0 && !isCaseBlind) return; // 区分大小写的，和别的改名一样，没有凭据就不跟
-        Move((At("Song.mp3"), At("SONG.mp3")), (At("Album"), At("ALBUM")));
-        if (isCaseBlind) Move((At("Shelf"), At("SHELF")), (At("SHELF", "Album"), At("SHELF", "ALBUM"))); // 没有登记过的架子和里面的一起改了
+        var before = await ReadSourcesAsync(3);
+        // 先改成别的名字再改回来。FAT32 和 exFAT 上直接只改大小写，磁盘上的写法可能不变
+        void Respell(string from, string to) => Move((At(from.Split('/')), At("临时")), (At("临时"), At(to.Split('/'))));
+        Respell("Some song.mp3", "SOME SONG.mp3");
+        Respell("Some album", "SOME ALBUM");
+        if (isCaseBlind) Respell("Some shelf", "SOME SHELF"); // 没有登记过的架子和里面的一起改了
+        if (isCaseBlind) Respell("SOME SHELF/Some album", "SOME SHELF/SOME ALBUM");
+        await ReportAsync("只改了大小写之后");
+        if (FileIdentity.IsProof(FileIdentity.Read(At("SOME SONG.mp3")))) Assert.Equal("SOME SONG.mp3", Listed("SOME SONG.mp3"));
         await StartUpAsync();
         var (tasks, metadata) = (Root.GetRequiredService<UnifiedTaskService>(), Root.GetRequiredService<TaskMetadataStore>());
         await tasks.ExecuteParentTaskAsync(Assert.Single(metadata.GetActiveTaskIds()), null);
         foreach (var id in metadata.GetActiveTaskIds().Where(id => metadata.Find(id)?.Task is SingleSourceIdentificationTask).ToArray()) await tasks.ExecuteTaskAsync(id, null);
-        Assert.Equal(["ALBUM = 专辑", $"{(isCaseBlind ? "SHELF/ALBUM" : "Shelf/Album")} = 架子上的", "SONG.mp3 = 单曲"], await RowsAsync());
+        var (song, album) = (Listed("SOME SONG.mp3"), Listed("SOME ALBUM"));
+        Registered[] expected = [before[0] with { Path = song, Entry = song }, before[1] with { Path = album, Entry = album + "/01.mp3" }, before[2] with { Path = Listed(isCaseBlind ? "SOME SHELF/SOME ALBUM" : "Some shelf/Some album") }];
+        await UntilRowsAsync($"{song} = 单曲", $"{album} = 专辑", $"{expected[2].Path} = 架子上的");
+        Assert.Equal(expected, await ReadSourcesAsync(4));
         await Monitor.StopAsync(Folder);
     }
 
     /// <summary>
+    /// 存储断开了，露出来的挂载点里有一个只有大小写不一样的。或者删掉之后又放进来一个。不区分大小写时按原来的写法也找得到，可是内容是别的：原来的位置、入口、收藏和候选都不动，新的自己登记。
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("old record")]
+    [InlineData("none")]
+    [InlineData("reused place")]
+    public async Task AnotherWithTheCaseChanged_DoesNotTakeTheRecord(string identity)
+    {
+        if (!await ImportNamesAsync(identity)) return;
+        var before = await ReadSourcesAsync(3);
+        void Put()
+        {
+            Write(At("SOME SONG.mp3"), "完全不一样的另一首，比原来的长得多");
+            Write(At("SOME ALBUM", "01.mp3"), "另一张专辑里的，也长得多");
+            Write(At("SOME SHELF", "SOME ALBUM", "01.mp3"), "另一个架子上的，也长得多");
+        }
+        MoveFolder(Folder, Folder + "-detached");
+        Put();
+        await FollowAsync();
+        Assert.Equal(before, await ReadSourcesAsync(3));
+        MoveFolder(Folder, Folder + "-mount");
+        MoveFolder(Folder + "-detached", Folder);
+        await FollowAsync();
+        Assert.Equal(before, await ReadSourcesAsync(3));
+
+        Write(At("占着编号的.txt"), "有的系统马上又会用到删掉的那一个的编号"); // 先建好，编号就不会用到删掉的那一个的
+        DeleteFolder(At("Some album"));
+        DeleteFolder(At("Some shelf"));
+        File.Delete(At("Some song.mp3"));
+        Put();
+        await ReportAsync("换成只有大小写不一样的另一个之后");
+        await FollowAsync();
+        Assert.Equal(before, await ReadSourcesAsync(3));
+        await Use<FilesService>().RunAsync(s => s.IdentifyDiscoveredAsync(At("SOME SONG.mp3"), new IdentificationOptions(), 0));
+        await ExecuteQueuedAsync();
+        Assert.Equal(before, await ReadSourcesAsync(3));
+        Assert.Equal(["SOME SONG.mp3 = ", "Some album = 专辑", "Some shelf/Some album = 架子上的", "Some song.mp3 = 单曲"], (await RowsAsync()).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>登记一首歌、一张专辑和架子上的一张。前两个入了库、收藏了，专辑选过入口，最后一个等着确认。</summary>
+    /// <returns>不区分大小写。</returns>
+    private async Task<bool> ImportNamesAsync(string identity)
+    {
+        if (identity is "none" or "reused place") Mount(identity);
+        await ImportAsync(Write(At("Some song.mp3"), "一首歌"), "单曲");
+        await ImportAsync(Path.GetDirectoryName(Write(At("Some album", "01.mp3"), "专辑里的"))!, "专辑");
+        await StageAsync(Path.GetDirectoryName(Write(At("Some shelf", "Some album", "01.mp3"), "架子上的"))!, "架子上的");
+        await ChooseAsync(2, At("Some album", "01.mp3"));
+        await FavoriteAllAsync();
+        for (var id = 1; identity == "old record" && id <= 3; id++) await ForgetRecordAsync(id);
+        return File.Exists(At("SOME SONG.MP3"));
+    }
+
+    /// <summary>按这个写法找得到的，磁盘上现在是什么写法。</summary>
+    private string Listed(string path)
+    {
+        var at = Folder;
+        foreach (var name in path.Split('/'))
+            at = Directory.EnumerateFileSystemEntries(at).Where(entry => string.Equals(Path.GetFileName(entry), name, StringComparison.OrdinalIgnoreCase)).MaxBy(entry => Path.GetFileName(entry) == name)!;
+        return Path.GetRelativePath(Folder, at).Replace('\\', '/');
+    }
+
+    /// <summary>
     /// 程序没有运行的时候换过名字，换成的名字只有大小写和别的登记过的不一样。认准了是哪一个的，照它现在的写法跟过去。看得出是另一个的，不当作原来那一个改了写法。
+    /// FAT32 上换过名字的认不准，记录留在原处，打开的时候要说得出是谁的。
     /// </summary>
     [Fact]
     public async Task NamesSwappedWithTheCaseChanged_AreFollowed()
     {
-        foreach (var name in new[] { "Song.mp3", "Tune.mp3", "Other.mp3", "Gone.mp3" }) await ImportAsync(Write(At(name), $"{name} 里的"), name[..^4]);
-        Move((At("Song.mp3"), At("临时")), (At("Tune.mp3"), At("SONG.mp3")), (At("临时"), At("TUNE.mp3")), (At("Other.mp3"), At("换了名字.mp3")));
-        Write(At("后来的"), "后来放进来的另一个，长一些"); // 先建好，编号就不会用到删掉的那一个的
-        File.Delete(At("Gone.mp3"));
-        MoveFolder(At("后来的"), At("GONE.mp3"));
+        string[] names = ["Some song.mp3", "Some tune.mp3", "Some other.mp3", "Some gone.mp3"];
+        string Content(string name) => $"{name} 里的" + new string('。', Array.IndexOf(names, name) * 100);
+        foreach (var name in names) await ImportAsync(Write(At(name), Content(name)), name);
+        Move((At("Some song.mp3"), At("临时")), (At("Some tune.mp3"), At("SOME SONG.mp3")), (At("临时"), At("SOME TUNE.mp3")), (At("Some other.mp3"), At("换了名字.mp3")));
+        Write(At("后来的"), "后来放进来的另一个"); // 先建好，编号就不会用到删掉的那一个的
+        File.Delete(At("Some gone.mp3"));
+        MoveFolder(At("后来的"), At("SOME GONE.mp3"));
+        await ReportAsync("换过名字之后");
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
-        Assert.Equal(["Gone.mp3 = Gone", "SONG.mp3 = Tune", "TUNE.mp3 = Song", "换了名字.mp3 = Other"], await RowsAsync());
+        var sources = await ReadSourcesAsync(4);
+        if (FileIdentity.IsProof(FileIdentity.Read(At("SOME SONG.mp3")))) Assert.Equal(["SOME TUNE.mp3", "SOME SONG.mp3", "换了名字.mp3", "Some gone.mp3"], sources.Select(source => source.Path));
+        else Assert.Equal("Some gone.mp3", sources[3].Path);
+        foreach (var source in sources.Take(3))
+        {
+            var path = At(source.Path);
+            if (!File.Exists(path) || File.ReadAllText(path) == Content(names[source.Id - 1])) continue;
+            output.WriteLine($"第 {source.Id} 条留在 {source.Path}，那里是另一个");
+            Assert.NotNull(await FindOccupantAsync(source.Id));
+        }
         await Monitor.StopAsync(Folder);
     }
 
@@ -399,26 +469,6 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
         Assert.Equal(["Gone.mp3 = 删掉的", "Song.mp3 = 还在的"], await RowsAsync());
-        await Monitor.StopAsync(Folder);
-    }
-
-    /// <summary>升级之前登记的，换成了大小写不一样的另一个。写法照现在的，但是不能当作认得出来：再给它改名时大小对不上，记录不跟。</summary>
-    [Fact]
-    public async Task OldRecordWhoseCaseChanged_IsStillCheckedWhenItIsRenamed()
-    {
-        var path = Write(At("Song.mp3"), "一首歌");
-        await ImportAsync(path, "单曲");
-        await ForgetRecordAsync(1);
-        Write(At("别的.mp3"), "监视文件夹里还有别的");
-        if (!File.Exists(At("SONG.MP3"))) return; // 区分大小写的，那是两个文件
-        File.Delete(path);
-        Write(At("SONG.mp3"), "完全不一样的另一首，比原来的长得多，大小对不上");
-        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
-        await Monitor.AlignAsync(Folder, again: false, default);
-        Assert.Contains("SONG.mp3 = 单曲", await RowsAsync());
-        MoveFolder(At("SONG.mp3"), At("改过的名字.mp3"));
-        await Task.Delay(Settled);
-        Assert.Contains("SONG.mp3 = 单曲", await RowsAsync());
         await Monitor.StopAsync(Folder);
     }
 

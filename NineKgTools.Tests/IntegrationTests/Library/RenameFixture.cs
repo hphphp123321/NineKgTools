@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
@@ -79,6 +80,13 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
     {
         var tasks = Root.GetRequiredService<TaskMetadataStore>();
         return tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Where(task => task.ParentTaskId == null).Select(task => task.TaskName["识别: ".Length..]).Order().ToArray();
+    }
+
+    /// <summary>执行排着队的识别。</summary>
+    private protected async Task ExecuteQueuedAsync()
+    {
+        var tasks = Root.GetRequiredService<TaskMetadataStore>();
+        foreach (var id in tasks.GetActiveTaskIds().Where(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask).ToArray()) await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(id, null);
     }
 
     private protected static async Task UntilAsync(Func<Task<bool>> condition, int seconds = 30)
@@ -243,6 +251,27 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
     {
         foreach (var (from, to) in names) MoveFolder(from, to);
     }
+
+    /// <summary>登记的一条，位置和入口都从监视文件夹算起。</summary>
+    /// <param name="Rest">凭据、标题、收藏和候选。</param>
+    private protected sealed record Registered(int Id, string Path, string? Entry, string Rest);
+
+    /// <summary>最先登记的几条，记录没有动过的话全部都一样。</summary>
+    private protected Task<Registered[]> ReadSourcesAsync(int count) => Use<MediaDbContext>().RunAsync(async db =>
+    {
+        var pending = (await db.PendingIdentifications.AsNoTracking().ToListAsync()).ToDictionary(p => p.MediaSourceId, p => p.MediaBaseJson);
+        string Name(string path) => Path.GetRelativePath(Folder, path).Replace('\\', '/');
+        return (await db.MediaSources.AsNoTracking().Include(s => s.MediaBase!.Favorites).Where(s => s.Id <= count).OrderBy(s => s.Id).ToListAsync())
+            .Select(s => new Registered(s.Id, Name(s.FullPath), s.EntryFilePath == null ? null : Name(s.EntryFilePath),
+                string.Join(' ', [s.FileKey, s.EntryFileKey, s.MediaBase?.Title, .. s.MediaBase?.Favorites.Select(favorite => favorite.Name) ?? [], pending.GetValueOrDefault(s.Id)]))).ToArray();
+    });
+
+    /// <summary>入了库的都收藏。</summary>
+    private protected Task FavoriteAllAsync() => Use<MediaDbContext>().RunAsync(async db =>
+    {
+        foreach (var media in await db.Medias.ToListAsync()) media.Favorites = [new Favorite { Name = "收藏 " + media.Title }];
+        return await db.SaveChangesAsync();
+    });
 
     /// <summary>作品、它的来源编号和入口文件。编号不变，收藏、评分和相关作品就都还在。</summary>
     private protected Task<string[]> LinksAsync() => Use<MediaDbContext>().RunAsync(async db =>

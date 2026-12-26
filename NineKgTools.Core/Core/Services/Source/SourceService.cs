@@ -120,7 +120,7 @@ public class SourceService
         // 只改大小写时，不区分大小写的磁盘上新旧路径指向同一个对象：旧路径“仍存在”是正常的，两个路径也谈不上谁包含谁。
         var onlyCase = string.Equals(oldPath, place, StringComparison.OrdinalIgnoreCase);
         if (oldPath == place || !onlyCase && (SourcePresence.IsInside(place, oldPath) || SourcePresence.IsInside(oldPath, place))) return null;
-        var seen = look.IsConcluded ? null : await ReadSeen(_dbContext.MediaSources.Where(s => s.FullPath == oldPath)).SingleOrDefaultAsync(ct);
+        var seen = look.IsConcluded ? null : await ReadSeen(_dbContext, _dbContext.MediaSources.Where(s => s.FullPath == oldPath)).SingleOrDefaultAsync(ct);
         // 文件系统的探测都在写事务开始之前完成，存储没有答复时不当成改名。
         // 旧路径读不到（没有权限、I/O 出错）时无法判断它是否真的被改走了，同样不能当成改名。
         var state = PathState.Unknown;
@@ -220,10 +220,23 @@ public class SourceService
 
     /// <summary>核对磁盘之前读到的来源。之后写入时要再比较一次，中间可能又被移动、入库或者重新识别过。</summary>
     /// <param name="Draft">升级之前登记的、等着确认的候选，见 <see cref="PendingIdentification.MediaBaseJson"/>。别的都为空。</param>
-    private sealed record SeenSource(int Id, string FullPath, string? EntryFilePath, bool IsFolder, string? FileKey, bool IsImported, long Size, List<Uri>? Links, string? Draft)
+    internal sealed record SeenSource(int Id, string FullPath, string? EntryFilePath, string? EntryFileKey, bool IsFolder, string? FileKey, bool IsImported, long Size, List<Uri>? Links, string? Draft)
     {
+        /// <summary>
+        /// 升级之前登记的没有记过是哪个文件，一个位置上的是不是它，只看它自己的凭据：升级之后选过入口的，入口还是那一个（放在外面的不算，它不跟着走，说明不了这里）；知道入库、识别时有多大的，还是那么大。
+        /// 别的作品有多少还在、之后又登记过几部，都说明不了它，挂载点里也可能是那样。没有匹配上的例外：记录上只有一个名字，跟错了也没有可丢的，照旧跟过去，按新的名字再识别一次。
+        /// </summary>
+        /// <exception cref="IOException">没能读全里面的内容。</exception>
+        public bool IsAt(string place, Func<string, FoundFile> inspect)
+        {
+            if (!IsImported && Draft == null) return true;
+            if (FileMark.Parse(EntryFileKey) is { } chosen && EntryFilePath != null && SourcePresence.IsInside(FullPath, EntryFilePath) &&
+                FileIdentity.IsSurelySame(chosen.Identity, inspect(SourcePresence.Rebase(EntryFilePath, FullPath, place)!).Identity)) return true;
+            return ReadSize() is > 0 and var size && UnnoticedRenames.HasSize(place, IsFolder, size);
+        }
+
         /// <summary>入库、识别的时候有多大，不知道时为 0，见 <see cref="UnnoticedRenames.ReadSize"/>。</summary>
-        public long ReadSize()
+        private long ReadSize()
         {
             if (Draft == null) return UnnoticedRenames.ReadSize(Size, Links);
             try { return MediaBaseJsonSerializer.Deserialize(Draft) is { } media ? UnnoticedRenames.ReadSize(media.Size, media.Links) : 0; }
@@ -237,9 +250,9 @@ public class SourceService
             (now.FileKey == FileKey || FileIdentity.IsSame(SeenFile.ReadIdentity(FileKey), SeenFile.ReadIdentity(now.FileKey)));
     }
 
-    private IQueryable<SeenSource> ReadSeen(IQueryable<MediaSource> sources) => sources.AsNoTracking()
-        .Select(s => new SeenSource(s.Id, s.FullPath, s.EntryFilePath, s.IsFolder, s.FileKey, s.MediaBase != null, (long?)s.MediaBase!.Size ?? 0, s.MediaBase!.Links,
-            s.FileKey == null && s.MediaBase == null ? _dbContext.PendingIdentifications.Where(p => p.MediaSourceId == s.Id).Select(p => p.MediaBaseJson).FirstOrDefault() : null));
+    internal static IQueryable<SeenSource> ReadSeen(MediaDbContext db, IQueryable<MediaSource> sources) => sources.AsNoTracking()
+        .Select(s => new SeenSource(s.Id, s.FullPath, s.EntryFilePath, s.EntryFileKey, s.IsFolder, s.FileKey, s.MediaBase != null, (long?)s.MediaBase!.Size ?? 0, s.MediaBase!.Links,
+            s.FileKey == null && s.MediaBase == null ? db.PendingIdentifications.Where(p => p.MediaSourceId == s.Id).Select(p => p.MediaBaseJson).FirstOrDefault() : null));
 
     // 改名的时候已经是这样了，不是之后才放进去的。留三秒，有的文件系统只精确到两秒，通知也可能晚到。读不到时间的不算。
     private static bool IsBefore(DateTime? time, DateTime renamedAt) => time is { Year: > 1601 } at && at.AddSeconds(3) < renamedAt;
@@ -277,19 +290,16 @@ public class SourceService
 
     /// <summary>
     /// 升级之前登记的没有记过是哪个文件，通知说改了名，也不知道说的是不是它：存储断开时露出来的挂载点里可能有同名的，见 <see cref="WatchedFolder.Recognises"/>。
-    /// 还没有认出来的，看改了名的那一个是不是还和入库、识别时一样大，不知道有多大的不算。开始监视时不逐个看，作品多、放在网络盘上时要列好几分钟。
-    /// 没有匹配上的例外：记录上只有一个名字，跟错了也没有可丢的，照旧跟过去，按新的名字再识别一次。
+    /// 看改了名的那一个是不是它，见 <see cref="SeenSource.IsAt"/>。开始监视时不逐个看，作品多、放在网络盘上时要列好几分钟。
     /// </summary>
     /// <param name="place">它现在的位置。</param>
     /// <returns>记过是哪个文件的、已经认出来的不用看，为 true。存储没有答复时为空。</returns>
     private async Task<bool?> IsStillSameAsync(SeenSource source, string place, Renaming.Look look, CancellationToken ct)
     {
         if (source.FileKey != null || look.Recognises?.Invoke(source.FullPath) != false) return true;
-        if (!source.IsImported && source.Draft == null) return true;
-        if (source.ReadSize() is var size && size <= 0) return false;
         try
         {
-            var (answered, isIt) = await _storage.ListAsync(place, () => UnnoticedRenames.HasSize(place, source.IsFolder, size), ct);
+            var (answered, isIt) = await _storage.ListAsync(place, () => source.IsAt(place, _storage.Inspect), ct);
             return answered ? isIt : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -323,7 +333,7 @@ public class SourceService
     private async Task<(List<(SeenSource Source, string? Key)> Moved, List<int> Left)> FindInsideAsync(string oldPath, string folder, string? folderKey,
         DateTime renamedAt, bool isSameFolder, Renaming.Look look, CancellationToken ct)
     {
-        var sources = (await ReadSeen(Inside(_dbContext, oldPath)).ToListAsync(ct)).Where(source => look.IsLeft(source.Id))
+        var sources = (await ReadSeen(_dbContext, Inside(_dbContext, oldPath)).ToListAsync(ct)).Where(source => look.IsLeft(source.Id))
             .Select(source => (Source: source, Place: SourcePresence.Rebase(source.FullPath, oldPath, folder)!)).ToArray();
 
         // 往文件夹里放、从里面拿走东西，它的修改时间一定会变。改名之后没有动过的，里面还是改名时的那些

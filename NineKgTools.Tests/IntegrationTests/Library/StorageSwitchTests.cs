@@ -117,15 +117,9 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         await StageAsync(At("D"), "专辑的候选");
         await ImportAsync(At("G", "01.mp3"), "只登记了这一首");
         await ChooseAsync(1, At("A", "01.mp3"));
-        await Use<MediaDbContext>().RunAsync(async db =>
-        {
-            if (kind == "old record") await db.MediaSources.ForEachAsync(source => source.FileKey = source.EntryFileKey = null);
-            foreach (var media in await db.Medias.ToListAsync()) media.Favorites = [new Favorite { Name = "收藏 " + media.Title }];
-            return await db.SaveChangesAsync();
-        });
-        Task<string[]> ReadAsync() => Use<MediaDbContext>().RunAsync(async db => (await db.MediaSources.AsNoTracking().Include(s => s.MediaBase!.Favorites).Where(s => s.Id <= 5).ToListAsync())
-            .Select(s => $"{s.Id} {s.FullPath} {s.EntryFilePath} {s.FileKey} {s.MediaBase?.Favorites.Single().Name}").ToArray());
-        var (before, rows) = (await ReadAsync(), await RowsAsync());
+        await FavoriteAllAsync();
+        for (var id = 1; kind == "old record" && id <= 5; id++) await ForgetRecordAsync(id);
+        var (before, rows) = (await ReadSourcesAsync(5), await RowsAsync());
 
         async Task StartAsync()
         {
@@ -148,12 +142,12 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         MoveFolder(At("G"), At("H"));
         File.Move(At("歌.mp3"), At("另一首歌.mp3"));
         await UntilAsync(() => new[] { "B", "E", "H", "另一首歌.mp3" }.All(QueuedNames().Contains)); // 当作新放进来的
-        Assert.Equal(before, await ReadAsync());
+        Assert.Equal(before, await ReadSourcesAsync(5));
 
         Attach();
         await WatchedAgainAsync();
         await Task.Delay(1000);
-        Assert.Equal(before, await ReadAsync());
+        Assert.Equal(before, await ReadSourcesAsync(5));
         Assert.Equal(rows, await RowsAsync());
         Assert.Equal((At("A", "01.mp3"), null), await CheckEntryAsync(1));
         MoveFolder(At("A"), At("C"));
@@ -191,12 +185,8 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
             Put(At(name, "01.mp3"), content);
             await ImportAsync(At(name), "作品 " + name);
         }
-        await Use<MediaDbContext>().RunAsync(async db =>
-        {
-            if (state == "old record") await db.MediaSources.ForEachAsync(source => source.FileKey = source.EntryFileKey = null);
-            foreach (var media in await db.Medias.ToListAsync()) media.Favorites = [new Favorite { Name = "收藏 " + media.Title }];
-            return await db.SaveChangesAsync();
-        });
+        await FavoriteAllAsync();
+        for (var id = 1; state == "old record" && id <= others + 1; id++) await ForgetRecordAsync(id);
         var (before, rows) = (await ReadSourcesAsync(others + 1), await RowsAsync());
 
         MoveFolder(Folder, Detached);
@@ -219,12 +209,6 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         if (state != "pending") Assert.Equal((At("C", "01.mp3"), null), await CheckEntryAsync(1));
         await Monitor.StopAsync(Folder);
     }
-
-    /// <summary>编号、位置、入口、凭据和收藏。</summary>
-    /// <param name="count">最先登记的几条。</param>
-    private Task<string[]> ReadSourcesAsync(int count) => Use<MediaDbContext>().RunAsync(async db =>
-        (await db.MediaSources.AsNoTracking().Include(s => s.MediaBase!.Favorites).Where(s => s.Id <= count).ToListAsync())
-            .Select(s => $"{s.Id} {s.FullPath} {s.EntryFilePath} {s.FileKey} {s.MediaBase?.Favorites.Single().Name}").ToArray());
 
     /// <summary>改成升级之前入库的，没有记过是哪些文件。都收藏了。</summary>
     /// <param name="hasSize">知道入库时有多大。0.3.0 之前从 DLsite 入库的不知道，记的是作品页上写的容量。</param>
@@ -286,26 +270,55 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         await Monitor.StopAsync(Folder);
     }
 
-    /// <summary>不知道大小的，升级之后又在同一个文件夹里登记过三部，能证明这里就是原来的存储，改名照样跟过去，入口和收藏都在。只有两部的不够，记录留在原处。</summary>
+    /// <summary>
+    /// 不知道大小的，要有它自己的凭据才跟着改名：升级之后在原来的存储上重新选过入口，入口还是那一个。之后又登记过几部，只能说明那几部自己在这里，说明不了它：
+    /// 存储断开的时候登记的，就在露出来的挂载点里，那里同名的是另一部。
+    /// </summary>
+    /// <param name="isChosen">升级之后重新选过入口。</param>
+    /// <param name="isAway">存储断开着，新的登记在挂载点里，改名的也是那里同名的。</param>
     [Theory]
-    [InlineData(2)]
-    [InlineData(3)]
-    public async Task OldRecordWithoutASize_FollowsWhenTheStorageIsKnown(int added)
+    [InlineData(false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task OldRecordWithoutASize_IsNotProvenByWorksAddedLater(bool isChosen, bool isAway, bool isPending = false)
     {
         Write(At("A", "01.mp3"), "存储上的 A");
-        await ImportAsync(At("A"), "作品 A");
-        await ChooseAsync(1, At("A", "01.mp3"));
+        await (isPending ? StageAsync(At("A"), "作品 A") : ImportAsync(At("A"), "作品 A"));
+        if (!isPending) await ChooseAsync(1, At("A", "01.mp3"));
         await MakeOldRecordsAsync(_ => false);
-        for (var i = 1; i <= added; i++) await ImportAsync(Write(At($"新的 {i}.mp3"), "新的"), $"新的 {i}");
+        if (isChosen) await ChooseAsync(1, At("A", "01.mp3"));
         var before = await ReadSourcesAsync(1);
+        if (isAway)
+        {
+            MoveFolder(Folder, Detached);
+            Write(At("A", "01.mp3"), "挂载点里的，不是同一部");
+        }
+        for (var i = 1; i <= 3; i++) await ImportAsync(Write(At($"新的 {i}.mp3"), "新的"), $"新的 {i}");
         await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
         MoveFolder(At("A"), At("B"));
-        if (added < 3) await UntilAsync(() => QueuedNames().Contains("B")); // 当作新放进来的
-        else await UntilAsync(async () => (await RowsAsync()).Contains("B = 作品 A"));
-        var links = (await ReadSourcesAsync(1)).Select(row => row.Split(' ', 5) is [var id, var path, var entry, _, var favorite] ? $"{id} {path} {entry} {favorite}" : row);
-        Assert.Equal([$"1 {At(added < 3 ? "A" : "B")} {At(added < 3 ? "A" : "B", "01.mp3")} 收藏 作品 A"], links);
+        if (isChosen && !isAway)
+        {
+            await UntilAsync(async () => (await RowsAsync()).Contains("B = 作品 A"));
+            var after = Assert.Single(await ReadSourcesAsync(1));
+            Assert.Equal((1, "B", "B/01.mp3"), (after.Id, after.Path, after.Entry));
+            Assert.Contains("作品 A 收藏 作品 A", after.Rest);
+        }
+        else
+        {
+            await UntilAsync(() => QueuedNames().Contains("B")); // 当作新放进来的
+            Assert.Equal(before, await ReadSourcesAsync(1));
+        }
+        if (isAway)
+        {
+            Attach();
+            await WatchedAgainAsync();
+            await Task.Delay(1000);
+            Assert.Equal(before, await ReadSourcesAsync(1));
+        }
         await Monitor.StopAsync(Folder);
     }
 
@@ -369,21 +382,44 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
     }
 
     /// <summary>
-    /// 升级之前入库的番剧，没有记过是哪些文件，之后又放进去过几集，大小也对不上了。最早的那几集加起来还是入库时那么大的，改名要跟过去。
-    /// 以前的那几集也换过的，要升级之后新加的能证明还是那时的文件夹，新加的已经从磁盘上删掉了也一样。
-    /// 证明不了的，别的还在的再多也说明不了它，挂载点里可能就有这么多拷贝：记录留在原处，新的名字当作新放进来的。
+    /// 入口放在作品外面的：别处的启动器，视频旁边的字幕。它不跟着作品走，还在原处只能说明它自己，不能证明挂载点里同名的就是原来的作品。
     /// </summary>
-    /// <param name="newer">升级之后又加了几部，现在怎么样了。</param>
+    [Theory]
+    [InlineData("A", "B")]
+    [InlineData("A.mp3", "B.mp3")]
+    public async Task OldRecordWithAnEntryElsewhere_IsNotProvenByIt(string from, string to)
+    {
+        string Main(string name) => name.EndsWith(".mp3") ? At(name) : At(name, "01.mp3");
+        Write(Main(from), "存储上的 A");
+        await ImportAsync(At(from), "作品 A");
+        await MakeOldRecordsAsync(_ => false);
+        await ChooseAsync(1, Write(Path.Combine(Folder + "-tools", "启动.exe"), "放在别处的启动器"));
+        var before = await ReadSourcesAsync(1);
+        MoveFolder(Folder, Detached);
+        Write(Main(from), "挂载点里的，不是同一部");
+        Write(At("别的.txt"), "x");
+        await Task.Delay(IsMac ? 4000 : 1000); // 改名之前早就在那里了
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        MoveFolder(At(from), At(to));
+        await UntilAsync(() => QueuedNames().Contains(to)); // 当作新放进来的
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 升级之前入库的番剧，没有记过是哪些文件，之后又放进去过几集，大小也对不上了。最早的那几集加起来还是入库时那么大的，改名要跟过去。
+    /// 以前的那几集也换过的，别的还在的再多、升级之后又加过几部，都说明不了它，挂载点里可能也是那样：记录留在原处，新的名字当作新放进来的。
+    /// </summary>
+    /// <param name="newer">以前的那几集换没换过，升级之后又加了几部，现在怎么样了。</param>
     [Theory]
     [InlineData(12, "")]
-    [InlineData(12, "none, replaced")]
-    [InlineData(12, "proven")]
-    [InlineData(12, "deleted")]
+    [InlineData(12, "replaced")]
+    [InlineData(12, "replaced, others added")]
     [InlineData(12, "many deleted")]
     [InlineData(2, "")]
-    [InlineData(2, "proven")]
     [InlineData(1, "")]
-    [InlineData(1, "proven")]
+    [InlineData(1, "replaced, others added")]
     public async Task OldSeriesWithMoreEpisodesSince_AreFollowedWhenTheyAreRenamed(int count, string newer)
     {
         PretendTheyAreOld();
@@ -402,14 +438,15 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         for (var i = 1; i <= count; i++) await ForgetRecordAsync(deleted + i);
         for (var i = 1; i <= count; i++)
         {
-            if (newer is "proven" or "deleted" or "none, replaced") Write(At($"番剧 {i:00}", "01.mp3"), new string('改', 50)); // 第一集还换过
+            if (newer.StartsWith("replaced")) Write(At($"番剧 {i:00}", "01.mp3"), new string('改', 50)); // 第一集还换过
             for (var n = 2; n <= 4; n++) Write(At($"番剧 {i:00}", $"0{n}.mp3"), new string('二', 100 + n));
         }
-        for (var i = 1; i <= (newer == "many deleted" ? 15 : newer is "proven" or "deleted" ? 3 : 0); i++)
+        for (var i = 1; i <= (newer == "many deleted" ? 15 : newer.EndsWith("others added") ? 3 : 0); i++)
         {
             await ImportAsync(Write(At($"新番 {i}.mp3"), "新番"), $"新番 {i}");
-            if (newer == "many deleted") await ForgetRecordAsync(count + i);
-            if (newer.EndsWith("deleted")) File.Delete(At($"新番 {i}.mp3"));
+            if (newer != "many deleted") continue;
+            await ForgetRecordAsync(count + i);
+            File.Delete(At($"新番 {i}.mp3"));
         }
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
@@ -420,8 +457,8 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
             return null;
         };
         await Monitor.AlignAsync(Folder, again: true, default);
-        var isFollowed = newer != "none, replaced";
-        if (isFollowed && newer != "deleted") Assert.Empty(looked); // 一直看着、都认得出来的，不用每次核对都再看一遍。知道标识的不见了，会在里面找
+        var isFollowed = !newer.StartsWith("replaced");
+        Assert.Empty(looked); // 改名的时候才看，不用每次核对都看一遍
         MoveFolder(At("番剧 01"), At("番剧 01 改名"));
         if (!isFollowed) await UntilAsync(() => QueuedNames().Contains("番剧 01 改名"));
         await UntilAsync(async () => (await RowsAsync()).Contains((isFollowed ? "番剧 01 改名" : "番剧 01") + " = 番剧 01"));
@@ -763,7 +800,7 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : RenameFixture
         };
         looking.Continue();
         await UntilAsync(() => waiting is { Length: > 0 });
-        Assert.Equal([At("B")], waiting);
+        Assert.Equal([At("B")], waiting!);
         await UntilRowsAsync("B = 专辑", "B/02.mp3 = 单曲", "B/03.mp3 = 候选");
         await Task.Delay(Settled);
         Assert.Equal(new[] { "B = 专辑", "B/02.mp3 = 单曲", "B/03.mp3 = 候选" }.Order(), await RowsAsync());
