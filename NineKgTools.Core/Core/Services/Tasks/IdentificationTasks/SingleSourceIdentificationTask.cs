@@ -13,6 +13,7 @@ using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Images;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Progress;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks.Diagnostics;
 using NineKgTools.Core.Services.Tasks.Interfaces;
 using Serilog;
@@ -87,9 +88,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
         try
         {
             await using var scope = _serviceScopeFactory.CreateAsyncScope();
-            IdentificationOutcome outcome;
-            try { outcome = await ProcessAsync(scope.ServiceProvider, progressReporter, cancellationToken); }
-            catch (MediaConflictException ex) when (ex.IsBeingRenamed) { outcome = new IdentificationOutcome.Skipped(FilesService.BeingRenamed); } // 识别的时候收到了通知
+            var outcome = await ProcessAsync(scope.ServiceProvider, progressReporter, cancellationToken);
             if (!IsDiscovery && outcome is IdentificationOutcome.Skipped { Reason: var why }) outcome = new IdentificationOutcome.Unavailable(why + "。"); // 用户自己点的，结果没有留下，不能算成功
             diagnostics.EndTime = DateTime.UtcNow;
             var data = new Dictionary<string, object>
@@ -211,8 +210,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
         await reporter.StartAsync($"识别媒体: {Path.GetFileName(_filePath)}", 1);
         var files = services.GetRequiredService<FilesService>();
         var discovery = services.GetRequiredService<SourceDiscovery>();
-        // 用户自己点的不用等后台正在识别的
-        var outcome = IsDiscovery ? await discovery.RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct) : await IdentifyAndSaveAsync(files, reporter, ct);
+        var outcome = await IdentifyWhenKnownAsync(isAlone: IsDiscovery); // 用户自己点的不用等后台正在识别的
         if (outcome is not IdentificationOutcome.Renamed(var name, var before)) return outcome;
 
         // 只扫描一次的，没有谁会来识别新的名字。登记过的记录先对过去，再从头识别一次。用户又扫描了一遍的，那边已经有任务了。
@@ -228,8 +226,23 @@ public class SingleSourceIdentificationTask : IExecutableTask
             else if (Baseline!.SourceId > 0 && (await files.ReadBaselineAsync(name, ct)).SourceId != Baseline.SourceId) return await SaveAsync(files, before, reporter, ct); // 登记过的记录跟不过去，结果还记在它上面，不另外登记
             _filePath = name;
         }
-        outcome = await discovery.RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct);
+        outcome = await IdentifyWhenKnownAsync(isAlone: true);
         return outcome is IdentificationOutcome.Renamed ? new IdentificationOutcome.Unavailable("识别期间它又改了名，没有登记。请等它不再变化之后再试一次。") : outcome;
+
+        // 识别的时候才收到改名的通知，要核对完才知道有没有记录跟过来，在那之前结果留不下来。后台的不用等，有了结论之后监视会再来识别。
+        // 用户自己点的只有这里知道，等一等再识别一次。核对要占着这个位置，所以先让出来
+        async Task<IdentificationOutcome> IdentifyWhenKnownAsync(bool isAlone)
+        {
+            for (var canWait = !IsDiscovery; ; canWait = false)
+            {
+                IdentificationOutcome found;
+                try { found = isAlone ? await discovery.RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct) : await IdentifyAndSaveAsync(files, reporter, ct); }
+                catch (MediaConflictException ex) when (ex.IsBeingRenamed) { found = new IdentificationOutcome.Skipped(FilesService.BeingRenamed); } // 正要保存的时候才收到
+                if (!canWait || found is not IdentificationOutcome.Skipped) return found;
+                await reporter.InfoAsync("收到了改名的通知，核对完之后再识别一次", 0, _filePath);
+                if (!await services.GetRequiredService<SourceService>().WaitUntilFollowedAsync(_filePath, ct)) return found;
+            }
+        }
     }
 
     private async Task<IdentificationOutcome> IdentifyAndSaveAsync(FilesService files, IProgressReporter reporter, CancellationToken ct)

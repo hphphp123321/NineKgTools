@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
@@ -117,6 +119,45 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
         }
         Assert.Equal([answer == "matched" ? "B.mp3 = 作品" : "B.mp3 = "], await RowsAsync());
         await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 同上，改名的通知来得晚，按新的名字又问了一遍站点，还没有答复的时候才到。核对改名要等这个任务让出新的名字，这时还没有结论，不能当成要等别的记录跟过来，就把用户的结果丢了。
+    /// </summary>
+    /// <param name="isLate">问完了、正要保存的时候才到。</param>
+    [Theory]
+    [InlineData("matched", false)]
+    [InlineData("unmatched", false)]
+    [InlineData("matched", true)]
+    [InlineData("unmatched", true)]
+    public async Task NoticeThatArrivesWhileTheNewNameIsIdentified_DoesNotLoseTheResult(string answer, bool isLate)
+    {
+        Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
+        Write(At("A.mp3"), "作品");
+        _storage.IsSilent = true;
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        var (runner, asked) = (Root.GetRequiredService<UnifiedTaskService>(), 0);
+        Website.RespondAsync = async (_, _) =>
+        {
+            if (++asked == 1) MoveFolder(At("A.mp3"), At("B.mp3"));
+            else if (asked == 2 && isLate) _beforeWriting = NoticeAsync;
+            else if (asked == 2) await NoticeAsync();
+            return answer == "matched" ? AudioWork("作品", "1") : null;
+        };
+        var task = await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(At("A.mp3")));
+        await runner.ExecuteTaskAsync(task, null);
+        var ended = runner.GetExecutionHistory().Single(item => item.TaskId == task);
+        Assert.True(ended.Success == (answer == "matched"), ended.Message);
+        Assert.Equal(At("B.mp3"), ended.SourcePath);
+        Assert.Equal([answer == "matched" ? "B.mp3 = 作品" : "B.mp3 = "], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+
+        async Task NoticeAsync()
+        {
+            _storage.Silent!.Rename("A.mp3", "B.mp3");
+            await UntilAsync(async () => (await FindBeingRenamedAsync()).Contains(At("B.mp3")));
+        }
     }
 
     /// <summary>
@@ -421,5 +462,22 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
             Assert.Equal(["B = 作品"], await RowsAsync());
         }
         finally { File.SetUnixFileMode(At("lost+found"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+    }
+
+    private Func<Task>? _beforeWriting; // 下一次写进库里之前做什么，只做一次
+
+    protected override void ConfigureServices(IServiceCollection services, Config config)
+    {
+        base.ConfigureServices(services, config);
+        services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(new BeforeWriting(() => Interlocked.Exchange(ref _beforeWriting, null)?.Invoke() ?? Task.CompletedTask)));
+    }
+
+    private sealed class BeforeWriting(Func<Task> act) : DbTransactionInterceptor
+    {
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result, CancellationToken ct = default)
+        {
+            await act();
+            return await base.TransactionStartingAsync(connection, eventData, result, ct);
+        }
     }
 }

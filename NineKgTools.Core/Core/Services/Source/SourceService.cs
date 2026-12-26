@@ -421,6 +421,15 @@ public class SourceService
         }
     }
 
+    /// <summary>等这里的改名有了结论：记录跟过来了，或者看出来没有要跟过来的。</summary>
+    /// <returns>等了很久还没有时为 false：存储没有答复，或者别的位置正在识别，还轮不到。</returns>
+    internal async Task<bool> WaitUntilFollowedAsync(string path, CancellationToken ct)
+    {
+        for (var until = DateTime.UtcNow + TimeSpan.FromSeconds(5) + _storage.PatientLimit; (await FindBeingRenamedAsync([path], ct)).Count > 0; await Task.Delay(200, ct))
+            if (DateTime.UtcNow > until) return false;
+        return true;
+    }
+
     /// <summary>登记一条新的来源之前，在写事务里调用。改名那一边也要在写事务里才能把记录改过来，所以这时要么还没有改，要么已经在这个位置上了。</summary>
     /// <exception cref="MediaConflictException">它多半是登记过的改了名，见 <see cref="FindBeingRenamedAsync(IEnumerable{string}, CancellationToken)"/>。</exception>
     internal static async Task EnsureNotBeingRenamedAsync(MediaDbContext db, SourceDiscovery discovery, StorageProbe storage, string path, CancellationToken ct)

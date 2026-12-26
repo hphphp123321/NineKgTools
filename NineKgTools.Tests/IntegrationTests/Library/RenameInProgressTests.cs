@@ -87,7 +87,7 @@ public sealed class RenameInProgressTests(ITestOutputHelper output) : RenameFixt
         };
         var target = how.StartsWith("draft") ? await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(Song)) : null;
         if (how.StartsWith("queued")) await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(Song));
-        var hold = new TaskCompletionSource();
+        var (hold, trying) = (new TaskCompletionSource(), Task.CompletedTask);
         var holding = Root.GetRequiredService<SourceDiscovery>().RunAsync(At("B"), async () => // 别的任务正在处理 B，改名要等它
         {
             await hold.Task;
@@ -97,14 +97,17 @@ public sealed class RenameInProgressTests(ITestOutputHelper output) : RenameFixt
         {
             _storage.Silent!.Rename("专辑", "B");
             await UntilAsync(async () => (await FindBeingRenamedAsync()).Contains(At("B")));
-            await TryAsync(how, target);
+            trying = TryAsync(how, target);
+            if (!how.StartsWith("queued")) await trying;
+            else Assert.NotSame(trying, await Task.WhenAny(trying, Task.Delay(1500))); // 用户自己点的，等核对完
             Assert.Equal(before, await ReadSourcesAsync(2));
-            if (how.StartsWith("queued")) Assert.False(Root.GetRequiredService<UnifiedTaskService>().GetExecutionHistory().First().Success); // 用户自己点的，结果没有留下，不能说成功了
             if (how.StartsWith("scan")) Assert.Equal(["01", "03"], asked.Select(name => Path.GetFileNameWithoutExtension(name)).Distinct().Order()); // 不用白问一次站点
             await StageAsync(At("B", "03.mp3"), "新的");
         }
         finally { hold.SetResult(); }
         await holding;
+        await trying;
+        if (how.StartsWith("queued")) Assert.Equal(isImported, Root.GetRequiredService<UnifiedTaskService>().GetExecutionHistory().First().Success); // 就是原来的那一条。已经有了候选的留给用户核对，不替换
         await AssertFollowedAsync(before, how.StartsWith("scan") ? ["B/01.mp3 = " + (how.EndsWith("matched") ? "站点上的作品" : ""), "B/03.mp3 = 新的"] : ["B/03.mp3 = 新的"]);
     }
 
