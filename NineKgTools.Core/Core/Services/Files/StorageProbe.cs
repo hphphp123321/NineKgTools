@@ -32,7 +32,7 @@ public class StorageProbe
     /// 列出文件夹里的内容时，多久没有进展就当作没有答复。文件很多时本来就慢，只要还在一个个往下列就接着等，见 <see cref="Reporting"/>。
     /// </summary>
     internal TimeSpan ListLimit { get; init; } = TimeSpan.FromMinutes(2);
-    internal TimeSpan RetryAfter { get; init; } = TimeSpan.FromSeconds(30);
+    internal TimeSpan RetryAfter { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>强制重新挂载之后，原来卡住的调用可能永远不返回，只能靠再试一次发现已经恢复，所以间隔不能无限加倍。</summary>
     internal TimeSpan MaxRetryAfter { get; init; } = TimeSpan.FromMinutes(5);

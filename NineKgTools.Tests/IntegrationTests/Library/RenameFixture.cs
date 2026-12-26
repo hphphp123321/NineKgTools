@@ -102,6 +102,15 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
         return tasks.GetActiveTaskIds().Except(before).Single(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask task && (path == null || task.SourcePath == path));
     }
 
+    /// <summary>扫描一遍，不监视，再执行排着队的识别。</summary>
+    /// <param name="folder">扫描哪个文件夹，默认是监视文件夹。</param>
+    private protected async Task ScanAllAsync(string? folder = null)
+    {
+        await Root.GetRequiredService<UnifiedTaskService>().ExecuteParentTaskAsync(
+            await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(folder ?? Folder, new IdentificationOptions { AutoAddToDatabase = false }, startMonitoring: false)), null);
+        await ExecuteQueuedAsync();
+    }
+
     private protected static async Task UntilAsync(Func<Task<bool>> condition, int seconds = 30)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds));
@@ -220,9 +229,12 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
         File.Move(path + ".tmp", path, overwrite: true);
     }
 
-    /// <summary>0.3.0 之前入库的，升级之后没有记过是哪个文件。</summary>
-    private protected Task ForgetRecordAsync(int source) => Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(s => s.Id == source)
-        .ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, (string?)null).SetProperty(s => s.EntryFileKey, (string?)null)));
+    /// <summary>0.3.0 之前入库的，升级之后没有记过是哪个文件。从站点识别的都有入库日期。</summary>
+    private protected Task ForgetRecordAsync(int source) => Use<MediaDbContext>().RunAsync(async db =>
+    {
+        await db.Medias.Where(m => m.Source!.Id == source).ExecuteUpdateAsync(set => set.SetProperty(m => m.StoreDate, DateTime.Now));
+        return await db.MediaSources.Where(s => s.Id == source).ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, (string?)null).SetProperty(s => s.EntryFileKey, (string?)null));
+    });
 
     /// <summary>给文件夹改名。Windows 上里面有文件正开着时改不了，监视可能刚好在看，和用户一样再试一次。</summary>
     private protected static void MoveFolder(string from, string to)

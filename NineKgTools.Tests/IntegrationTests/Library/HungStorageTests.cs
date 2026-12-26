@@ -881,6 +881,37 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         Assert.Equal([moved], await PathsAsync());
     }
 
+    /// <summary>
+    /// 入库的专辑选过入口，现在只剩那一个文件，拿了出来。标识证明不了是同一个（FAT 和 exFAT 就是这样），要看内容，内容这时却读不了：看不出是不是它，不能让原来的记录跟过去，也不能另存一份。读得了之后，内容一样的才跟。
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EntryTakenOutOfAnAlbum_OnlyFollowsOnceItsContentCanBeCompared(bool isSame)
+    {
+        var (album, single) = (Path.Combine(Nas, "专辑"), Path.Combine(Folder, "单曲.mp3"));
+        var inner = Path.Combine(album, "01.mp3");
+        _storage.Alter = (at, found) => at == inner || at == single ? found with { Identity = "win:1:2:1dd94ecc3336160" } : found;
+        Directory.CreateDirectory(album);
+        await File.WriteAllTextAsync(inner, "很长的一段音频");
+        var draft = await StageAsync(album, "作品", Page);
+        await Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
+        var source = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        await Use<SourceService>().RunAsync(async s => { await s.SetEntryFileAsync(source, inner); return true; });
+        var time = File.GetLastWriteTimeUtc(inner);
+        File.Move(inner, single);
+        Directory.Delete(album);
+        if (!isSame) await File.WriteAllTextAsync(single, "一样长的另一段");
+        File.SetLastWriteTimeUtc(single, time);
+        draft = await StageAsync(single, "作品", Page);
+        using (new FileStream(single, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.Equal((false, "暂时读不到要入库的文件，没有入库。请检查它所在的存储有没有接上、有没有访问权限，再重试。"), Assert.Single((await Batch.ApproveAsync([draft])).Items) is var item ? (item.Success, item.Message) : default);
+        Assert.Equal([album], await PathsAsync());
+        Assert.Equal(isSame ? 1 : 0, (await Batch.ApproveAsync((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts)).Succeeded);
+        Assert.Equal([isSame ? single : album], await PathsAsync()); // 不是它的是同名的另一部，请用户核对
+        Assert.Equal(isSame ? 0 : 1, (await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts.Count);
+    }
+
     [Theory]
     [InlineData("replaced")] // 音轨都换成了完全不同的另一张
     [InlineData("accepted")] // 同上，用户核对之后说还是这部作品

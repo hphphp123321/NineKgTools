@@ -17,9 +17,10 @@ internal sealed class Renaming(string oldPath, string newPath)
     private string _path = newPath;
     private bool _isCertain = true;
     private bool _isGone; // 上一条通知刚说它没有了，那之前是确定的
+    private volatile bool _isAnother; // 见 Look.IsAnother
     private int _version;
     private DateTime? _renamedAt;
-    private HashSet<int>? _left; // 第一次看之前为空，里面的全部都要看
+    private Dictionary<int, string>? _left; // 里面还没有结论的来源，和登记的位置。第一次看之前为空，里面的全部都要看
 
     public string OldPath { get; } = oldPath;
     public string NewPath { get; } = newPath;
@@ -106,17 +107,21 @@ internal sealed class Renaming(string oldPath, string newPath)
         /// <summary>改名的那一个以前已经有了结论，这次只看里面剩下的。</summary>
         public bool IsConcluded { get; } = !Renaming.IsOpen;
 
+        /// <summary>改名的那一个登记过，看过之后不是它。里面剩下的下次再看的时候，也只有认得出来的才算。</summary>
+        public bool IsAnother { get => Renaming._isAnother; set => Renaming._isAnother = value; }
+
         /// <summary>里面的这条来源还没有结论。已经有了的不再看：换成了别的文件的，时间久了反而分不清，跟过去了的，原来的位置上可能又有了别的。</summary>
-        public bool IsLeft(int sourceId) { lock (Renaming._gate) return Renaming._left?.Contains(sourceId) != false; }
+        public bool IsLeft(int sourceId) { lock (Renaming._gate) return Renaming._left?.ContainsKey(sourceId) != false; }
 
         /// <summary>看完了，里面还剩下这些没有结论。</summary>
+        /// <param name="left">来源的编号，和登记的位置。</param>
         /// <returns>看的时候又收到了别的通知，看到的不算数。</returns>
-        public bool TryFinish(IEnumerable<int> left)
+        public bool TryFinish(IReadOnlyDictionary<int, string> left)
         {
             lock (Renaming._gate)
             {
                 if (Renaming._version != Version) return false;
-                Renaming._left = left.ToHashSet();
+                Renaming._left = new(left);
                 return true;
             }
         }

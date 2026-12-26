@@ -239,12 +239,13 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
     }
 
     /// <summary>还和入库时一样大。之后又放进去过别的，最早的那些加起来还是正好那么大的也算。要列出里面的全部文件，在限时的读取里调用。</summary>
-    public static bool HasSize(string path, bool isFolder, long expected)
+    /// <returns>只差一点的说不清，为空。</returns>
+    public static bool? HasSize(string path, bool isFolder, long expected)
     {
         var size = 0L;
         foreach (var file in (isFolder ? SourceContent.List(path) : [new FileInfo(path)]).Select(SourceContent.Follow).OrderBy(file => file.LastWriteTimeUtc))
             if ((size += file.Length) == expected) return true;
-        return SeenFile.IsClose(size, expected);
+        return SeenFile.IsClose(size, expected) ? null : false;
     }
 
     /// <summary>

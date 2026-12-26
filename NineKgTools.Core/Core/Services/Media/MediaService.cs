@@ -420,9 +420,16 @@ public partial class MediaService
                 return (found, ReadEntry(source, found), (old.IsFolder, source.IsFolder) switch
                 {
                     (false, true) => before != null && found != null && before == _storage.Inspect(found).Identity && (FileIdentity.IsProof(before) || SeenFile.HasSameContent(old.FileKey, found)),
-                    (true, false) => FileMark.Parse(old.EntryFileKey) is { } launcher && launcher.Identity == identity && (isProof || launcher.HasSameContent(FileMark.Read(source.FullPath, _storage.Inspect, launcher))),
+                    (true, false) => FileMark.Parse(old.EntryFileKey) is { } launcher && launcher.Identity == identity && (isProof || IsStill(launcher)),
                     _ => isProof && before == identity || FileIdentity.IsSame(before, identity) && SeenFile.HasSameContent(old.FileKey, source.FullPath)
                 });
+
+                bool IsStill(FileMark launcher)
+                {
+                    var now = FileMark.Read(source.FullPath, _storage.Inspect, launcher);
+                    if (now?.IsUnclearFrom(launcher) == true) EnsureFound(source, new(PathState.Unknown, IsFolder: false, identity));
+                    return launcher.HasSameContent(now);
+                }
             }, ct);
             if (!sameObject) continue;
 

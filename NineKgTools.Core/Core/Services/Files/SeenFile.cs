@@ -395,7 +395,7 @@ internal sealed class PresentFiles(string path, bool isFolder)
 }
 
 /// <summary>是哪一个文件。文件系统不提供标识，或者重新挂载之后标识变了的，靠大小和修改时间认。这两样也碰巧一样的，再看内容的样本。</summary>
-/// <param name="Print">见 <see cref="ContentPrint"/>。没有取过时为空，这时只看大小和修改时间。</param>
+/// <param name="Print">见 <see cref="ContentPrint"/>。没有取过，或者读不了时为空，这时只看大小和修改时间，要不要紧见 <see cref="IsUnclearFrom"/>。</param>
 internal sealed record FileMark(string? Identity, FileStamp? Stamp, string? Print = null)
 {
     /// <returns>不在了，或者读不到时为空。</returns>
@@ -421,6 +421,11 @@ internal sealed record FileMark(string? Identity, FileStamp? Stamp, string? Prin
 
     /// <summary>大小和修改时间都一样，两边都取过样本的，样本也一样。</summary>
     public bool HasSameContent(FileMark? other) => HasSameStamp(other) && (Print == null || other!.Print == null || Print == other.Print);
+
+    /// <summary>
+    /// 要比内容的样本才分得清是不是记着的那一个，现在却读不了内容：没有权限，或者别的程序占着。大小和修改时间碰巧一样的另一个也是这样，不能当成就是它，等读得了再看。
+    /// </summary>
+    public bool IsUnclearFrom(FileMark recorded) => recorded.Print != null && Print == null && HasSameStamp(recorded) && !FileIdentity.IsSurelySame(recorded.Identity, Identity);
 
     /// <summary>就是它，或者和它一模一样。</summary>
     public bool IsSame(FileMark? other) => other != null && (FileIdentity.IsSurelySame(other.Identity, Identity) || HasSameContent(other));

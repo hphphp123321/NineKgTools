@@ -134,8 +134,9 @@ internal static class FileIdentity
     /// <summary>创建时间，不知道时为空。.NET 在 Linux 上给出的其实是修改时间，拷贝时保留下来的话会很早，看不出文件是刚出现的。</summary>
     public static DateTime? ReadCreated(string? key)
     {
-        if (Split(key) is not { } file || !long.TryParse(file.Created.Split(':')[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var time) || time <= 0) return null;
-        try { return file.System == "win" ? DateTime.FromFileTimeUtc(time) : DateTime.UnixEpoch.AddSeconds(time); }
+        if (Split(key) is not { } file || file.Created.Split(':') is not [var whole, .. var rest] || !long.TryParse(whole, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var time) || time <= 0) return null;
+        var nanos = rest is [var fraction] && long.TryParse(fraction, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
+        try { return file.System == "win" ? DateTime.FromFileTimeUtc(time) : DateTime.UnixEpoch.AddSeconds(time).AddTicks(nanos / 100); }
         catch (ArgumentOutOfRangeException) { return null; }
     }
 
