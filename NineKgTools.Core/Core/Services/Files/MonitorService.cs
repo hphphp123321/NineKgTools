@@ -401,7 +401,8 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             if (await FindSpellingAsync(path, context.Token) is var spelling && spelling != path)
             {
                 if (spelling == null && !await context.IsAtAsync(place, context.Token)) continue; // 又断开了，露出来的是挂载点，等它接回来再看一轮
-                break; // 断开的时候换了写法，没有通知。补扫按现在的写法去看
+                if (spelling == null) break;
+                return; // 断开的时候换了写法，没有通知。还算在接着看，记录对过来之后按现在的写法去看
             }
             Log.Information("收下之后又变过，再识别一次: {FilePath}", path);
             Log.Debug("看到的内容: {FilePath}，{Contents}，标识 {Identity}，原来是 {Before}，标识 {IdentityBefore}", path, now.Contents, now.Identity, last.Contents, last.Identity);

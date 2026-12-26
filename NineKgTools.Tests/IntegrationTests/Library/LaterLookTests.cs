@@ -112,6 +112,26 @@ public sealed class LaterLookTests(ITestOutputHelper output) : RenameFixture(pat
         await Monitor.StopAsync(Folder);
     }
 
+    /// <summary>同上，存储断开的时候改了大小写，又接着写完了，都没有通知。接回来之后，看着它的那一边先发现写法变了，不能就当作看完了：记录对过来之后，要按现在的写法接着看。</summary>
+    [Fact]
+    public async Task HalfWrittenWorkRespelledDuringAnOutage_IsUpdatedAfterwards()
+    {
+        var (path, respelled) = (await ImportHalfAsync("Song.mp3"), At("SONG.mp3"));
+        _storage.Failing = at => at == Folder || SourcePresence.IsInside(Folder, at) ? new IOException("网络断了一下") : null;
+        await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        MoveFolder(path, respelled);
+        File.AppendAllText(respelled, "，又接着写完了");
+        await Task.Delay(1500); // 隔一秒再试过一次，下一次要再等两秒
+        _storage.Failing = null;
+        await UntilRowsAsync("SONG.mp3 = 作品");
+        await UntilAsync(async () =>
+        {
+            await RunQueuedAsync(respelled);
+            return await IsRememberedAsync(respelled);
+        });
+        await Monitor.StopAsync(Folder);
+    }
+
     /// <summary>
     /// 收下之后接着写，又只改了大小写，改名没有通知。按原来的写法也看得到变化，可是已经没有这个名字了，不能再按它提交：Windows 上那样就算收下过了，现在的名字来的时候不会再识别。
     /// </summary>
