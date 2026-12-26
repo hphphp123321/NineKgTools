@@ -564,6 +564,122 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
             (saved.Id, saved.MediaBase?.Title, SeenFile.ReadIdentity(saved.FileKey), SeenFile.ReadSize(saved.FileKey)));
     }
 
+    /// <summary>
+    /// 看的时候换成了另一个，有的一样大、修改时间也一样，看不出换过，编号还可能重用。不管在哪一步换、换几次，记下来的标识、大小和时间都要是同一个的：
+    /// 配错了的话，以后核对时标识一样，会当成没有换过，直接入库。
+    /// </summary>
+    /// <param name="isNumberReused">编号都一样，只有创建时间不同。</param>
+    /// <param name="what">换的是什么：单个的文件，一整张专辑，专辑里面的一首。</param>
+    [Theory]
+    [InlineData(false, "file")]
+    [InlineData(true, "file")]
+    [InlineData(false, "album")]
+    [InlineData(true, "album")]
+    [InlineData(false, "song")]
+    [InlineData(true, "song")]
+    public async Task FilesThatLookTheSame_AreNeverMixedUp(bool isNumberReused, string what)
+    {
+        var (path, time, random, recorded) = (Path.Combine(Folder, what == "file" ? "作品.mp3" : "专辑"), DateTime.UtcNow.AddDays(-1), new Random(18), 0);
+        string FileAt(string place) => what == "file" ? place : Path.Combine(place, "01.mp3");
+        for (var round = 0; round < 600; round++)
+        {
+            var files = Enumerable.Range(0, 5).Select(Put).ToArray(); // 依次放进来的，有的一样，有的大一些，有的只有时间不一样
+            var (now, step, changes) = (-1, 0, random.Next(1 << 12)); // 在哪几步换
+            Replace();
+            _storage.Alter = (place, found) =>
+            {
+                if (place != path && place != FileAt(path)) return found;
+                ChangeNow();
+                var read = found with { Identity = Identify(now, isInside: place != path), Stamp = place == FileAt(path) ? FileStamp.Read(place) : null };
+                ChangeNow(); // 刚刚读完就换
+                return read;
+            };
+            _storage.AlterListing = _ =>
+            {
+                ChangeNow();
+                return new MediaSource(path);
+            };
+            var seen = await _storage.SeeAsync(path, default);
+            while (now + 1 < files.Length) Replace();
+            if (what == "song") foreach (var left in Directory.GetDirectories(Folder)) Directory.Delete(left, recursive: true);
+            if (SeenFile.ReadLargest(seen) is not { File: { Stamp: { } stamp } largest }) continue;
+            var which = new[] { (Identity: SeenFile.ReadIdentity(seen), IsInside: false), (largest.Identity, IsInside: what != "file") }.Where(one => one.Identity is { Length: > 0 } && (one.IsInside || what != "song"))
+                .Select(one => Enumerable.Range(0, files.Length).Single(i => Identify(i, one.IsInside) == one.Identity)).Distinct().ToArray();
+            Assert.True(which.Length < 2 && which.All(i => files[i] == stamp), $"第 {round} 组，标识是第 {string.Join('、', which)} 个的，大小和时间是 {stamp}，放进来的是 {string.Join('，', files)}");
+            recorded += which.Length;
+
+            void ChangeNow()
+            {
+                if ((changes >> step++ & 1) != 0 && random.Next(2) == 0 && now + 1 < files.Length) Replace();
+            }
+            void Replace()
+            {
+                if (what == "album" && Directory.Exists(path)) Directory.Delete(path, recursive: true);
+                if (what == "album" || !Path.Exists(path)) Directory.Move(path + ++now, path);
+                else File.Move(FileAt(path + ++now), FileAt(path), overwrite: true);
+            }
+        }
+        Assert.InRange(recorded, 100, 600);
+
+        string Identify(int file, bool isInside) => what == "song" && !isInside ? "linux:1:1:1:0" : $"linux:{(isInside ? 2 : 1)}:{(isNumberReused ? 7 : 100 + file):x}:{100 + file:x}:0";
+        FileStamp Put(int i)
+        {
+            var kind = random.Next(4);
+            File.SetLastWriteTimeUtc(Write(FileAt(path + i), kind == 1 ? 40 : 10), time.AddHours(kind == 2 ? 1 : 0));
+            return FileStamp.Read(FileAt(path + i))!.Value;
+        }
+    }
+
+    /// <summary>
+    /// 同上，一样大、时间也一样的刚换上来就识别了，问站点的时候又换成了大一些的第三个。它从来没有核对过，不能自动入库。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FileReplacedAgainWhileTheSiteIsAsked_IsNotImported(bool isNumberReused)
+    {
+        var (path, time, times) = (Path.Combine(Folder, "作品.mp3"), DateTime.UtcNow.AddDays(-1), 0);
+        foreach (var name in new[] { path, path + 1, path + 2 }) File.SetLastWriteTimeUtc(Write(name, name == path + 2 ? 40 : 10), time);
+        var size = new FileInfo(path).Length;
+        if (isNumberReused) _storage.Alter = (place, found) => place == path ? found with { Identity = $"linux:1:2:{100 + times:x}:0" } : found;
+        void Replace()
+        {
+            if (times < 2) File.Move(path + ++times, path, overwrite: true);
+        }
+        _storage.AlterListing = source =>
+        {
+            if (times == 0) Replace();
+            return source;
+        };
+        Website.RespondAsync = (_, _) =>
+        {
+            Replace();
+            return Task.FromResult<WorkMetadata?>(AudioWork("作品", "1"));
+        };
+        await Tasks.ExecuteTaskImmediatelyAsync(new SingleSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), path, new IdentificationOptions { AutoAddToDatabase = true }));
+        Assert.Equal((2, size * 4), (times, new FileInfo(path).Length));
+        var source = await Database.RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync());
+        Assert.Null(source.MediaBase);
+        Assert.Equal((size, false), (SeenFile.ReadSize(source.FileKey), SeenFile.ReadIdentity(source.FileKey) == _storage.Inspect(path).Identity));
+    }
+
+    /// <summary>入库的时候还在往里写，每次核对都比上一次大。还是那一个文件，照常入库。</summary>
+    [Fact]
+    public async Task FileThatGrowsWhileItIsImported_IsImported()
+    {
+        var path = Write(Path.Combine(Folder, "作品.mp3"), 10);
+        var draft = await Use<FilesService>().RunAsync(async s => (await s.BeginManualAddAsync(path)).CreateDraft("作品", TopCategory.Audio));
+        _storage.Alter = (place, found) =>
+        {
+            if (place == path) File.AppendAllText(path, "又写了一些");
+            return found;
+        };
+        await Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
+        _storage.Alter = null;
+        var source = await Database.RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync());
+        Assert.Equal(("作品", FileIdentity.Read(path)), (source.MediaBase?.Title, SeenFile.ReadIdentity(source.FileKey)));
+    }
+
     /// <summary>列出文件夹之后、读里面每个文件的标识之前，最大的那个换成了另一个，或者又写了一些。大小和标识要是同一个文件的。</summary>
     [Theory]
     [InlineData(false)]
@@ -616,13 +732,16 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task IdentityThatKeepsChanging_DoesNotHoldUpTheLook(bool isNumberChanging)
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task IdentityThatKeepsChanging_DoesNotHoldUpTheLook(bool isNumberChanging, bool isFolder = false)
     {
-        var (path, count) = (Path.Combine(Folder, "作品.mp3"), 0);
-        Write(path, 10);
-        _storage.Alter = (_, found) => Interlocked.Increment(ref count) is var i && isNumberChanging ? found with { Identity = $"linux:1:{i:x}:1:0" } : found with { Identity = $"linux:1:2:{i:x}:0" };
+        var (path, count) = (Path.Combine(Folder, isFolder ? "专辑" : "作品.mp3"), 0);
+        var file = Write(isFolder ? Path.Combine(path, "01.mp3") : path, 10);
+        // 里面的文件的标识不会跟着变
+        _storage.Alter = (place, found) => isFolder && place == file ? found : Interlocked.Increment(ref count) is var i && isNumberChanging ? found with { Identity = $"linux:1:{i:x}:1:0" } : found with { Identity = $"linux:1:2:{i:x}:0" };
         var seen = await _storage.SeeAsync(path, default).WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal((new FileInfo(path).Length, isNumberChanging), (SeenFile.ReadSize(seen), SeenFile.ReadIdentity(seen) == null));
+        Assert.Equal((new FileInfo(file).Length, isNumberChanging), (SeenFile.ReadSize(seen), SeenFile.ReadIdentity(seen) == null));
     }
 
     /// <summary>核对改名的时候，存储正好报了读写错误。和没有答复一样，过一会儿再核对，不能当作新放进来的另一个。</summary>

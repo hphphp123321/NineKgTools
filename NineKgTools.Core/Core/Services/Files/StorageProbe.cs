@@ -6,7 +6,11 @@ using Serilog;
 namespace NineKgTools.Core.Services.Files;
 
 /// <param name="Identity">见 <see cref="FileIdentity"/>。文件读得到，但文件系统不提供标识时为空。</param>
-internal sealed record FoundFile(PathState State, bool IsFolder, string? Identity);
+internal sealed record FoundFile(PathState State, bool IsFolder, string? Identity)
+{
+    /// <summary>大小和修改时间，和标识是同一次读到的，说的一定是同一个文件。文件夹没有，读不到的也为空。</summary>
+    public FileStamp? Stamp { get; init; }
+}
 
 /// <summary>
 /// 限时访问文件系统。断开的网络盘可能让系统调用一直不返回，也没有办法中止，等一会儿没有结果就当作没有答复。
@@ -102,27 +106,34 @@ public class StorageProbe
 
     /// <summary>
     /// 标识和内容是分开读的，中间可能换成了另一个，不能把两个文件的拼在一起记下来。前后两次的标识一样才算，不一样的重新看，最多看三遍。
-    /// 标识在变、内容却没有变的也算：往 Samba 的文件夹里放东西，它给的创建时间就会变。编号也每次都不一样的存储，当作不提供标识。
+    /// 标识在变、内容却没有变的也算：往 Samba 的文件夹里放东西，它给的创建时间就会变。这时编号要没有变，记下的标识也要确实是这一份内容的：
+    /// 单个文件的和大小、时间一次读到，文件夹的在两遍一样的内容中间读到，里面的文件也都还是那几个。编号也每次都不一样的存储，当作不提供标识。
     /// 在限时的读取里调用。
     /// </summary>
     /// <returns>三遍都在换的说不清是哪一个，为空。后来读不到标识的也是，多半是刚刚断开了，再看也没有用。</returns>
     private MediaSource? See(string path)
     {
-        var (before, last) = (Identify(path), default(SourceContent));
+        var isFolder = Directory.Exists(path);
+        var (before, last) = (Look(), default(SourceContent));
         for (var tries = 1; tries <= 3; tries++)
         {
             var source = DescribeWithIdentity(path);
-            var now = Identify(path);
-            if (now == before || now != null && last != null && source.Content?.HasSameFiles(last) == true)
+            var now = Look();
+            var isUnchanged = now.Identity == before.Identity;
+            var hasSameContent = isFolder ? last != null && source.Content?.HasSameFiles(last) == true : source.Content?.MainFiles is [var file] && file.Stamp == now.Stamp;
+            var isIts = hasSameContent && FileIdentity.GetObject(now.Identity) == FileIdentity.GetObject(before.Identity) && (!isFolder || source.Content!.HasSameFiles(last!, byIdentity: true));
+            if (isUnchanged || now.Identity != null && (isIts || hasSameContent && tries == 3))
             {
-                source.FileKey = SeenFile.Describe(FileIdentity.GetObject(now) == FileIdentity.GetObject(before) ? now : null, source.Content);
+                source.FileKey = SeenFile.Describe(isUnchanged || isIts && !isFolder ? now.Identity : isIts ? before.Identity : null, source.Content);
                 return source;
             }
-            if (now == null) break;
+            if (now.Identity == null) break;
             (before, last) = (now, source.Content);
         }
         Log.Information("看的时候一直在换，说不清是哪一个，过一会儿再试: {Path}", path);
         return null;
+
+        FoundFile Look() => isFolder ? new(PathState.Present, IsFolder: true, Identify(path)) : Inspect(path);
     }
 
     /// <summary>按磁盘上现在的样子描述这个来源，里面的文件带着各自的标识。在限时的读取里调用。</summary>
@@ -138,7 +149,7 @@ public class StorageProbe
     }
 
     /// <summary>
-    /// 文件夹里的一个文件，列出来之后可能换掉了，也可能又写了一些。大小和时间在读标识的前后一样，或者标识在读大小和时间的前后一样，两样才是同一个文件的。
+    /// 文件夹里的一个文件，列出来之后可能换掉了，也可能又写了一些。大小和时间要和标识一次读到的一样，或者读它们的前后标识一样，才是同一个文件的。
     /// 只看前一种不行：一直在往里写的，每次看都不一样，没有标识的话，写完之后就证明不了还是它。
     /// </summary>
     private MainFile IdentifyInside(string folder, MainFile file)
@@ -146,11 +157,10 @@ public class StorageProbe
         var (path, before) = (Path.Combine(folder, file.Path), default(string));
         for (var tries = 1; tries <= 3; tries++)
         {
-            var identity = Inspect(path).Identity;
-            if (tries > 1 && identity == before) return file with { Identity = identity };
-            if (FileStamp.Read(path) is not { } now) break; // 刚刚删掉或者改了名
-            if (now == file.Stamp) return file with { Identity = identity };
-            (before, file) = (identity, file with { Stamp = now });
+            var now = Inspect(path);
+            if (now.Stamp == file.Stamp || tries > 1 && now.Identity == before) return file with { Identity = now.Identity };
+            if (FileStamp.Read(path) is not { } stamp) break; // 刚刚删掉或者改了名
+            (before, file) = (now.Identity, file with { Stamp = stamp });
         }
         return file;
     }
@@ -196,7 +206,8 @@ public class StorageProbe
     internal virtual FoundFile Inspect(string path)
     {
         var (state, isFolder) = SourcePresence.Inspect(path);
-        return new FoundFile(state, isFolder, state == PathState.Present ? FileIdentity.Read(path) : null);
+        var (identity, stamp) = state == PathState.Present ? FileIdentity.ReadWithStamp(path) : default;
+        return new FoundFile(state, isFolder, identity) { Stamp = isFolder ? null : stamp };
     }
 
     /// <summary>文件夹自己的标识，里面空着也给。测试用它模拟换了一块存储、文件系统不提供标识。</summary>

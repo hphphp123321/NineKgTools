@@ -694,7 +694,7 @@ public class SourceService
         }
         return false;
 
-        // 标识、大小和时间是分几次读的，读到一半可能就换成了另一个。核对前后各读一遍，不一样的不算数，不能把两个文件的拼在一起记下来
+        // 标识和里面的内容是分几次读的，读到一半可能就换成了另一个。核对前后各读一遍，不一样的不算数，不能把两个文件的拼在一起记下来
         (MediaSource File, string? Entry)? See(MediaSource source) => Read(source) is { } now && SeenFile.HasOnlyGrown(source.FileKey, _storage.Inspect(path).Identity, path, _storage.Inspect) &&
             Read(source) is { } again && (again.File.FileKey, again.Entry) == (now.File.FileKey, now.Entry) ? now : null;
 

@@ -11,17 +11,22 @@ namespace NineKgTools.Core.Services.Files;
 /// </summary>
 internal static class FileIdentity
 {
-    public static string? Read(string? path)
+    public static string? Read(string? path) => ReadWithStamp(path).Identity;
+
+    /// <summary>
+    /// 标识，和同一次系统调用给出的大小、修改时间。分开读的话，中间可能换成了另一个，两个文件的就拼在了一起。
+    /// </summary>
+    /// <returns>各自读不到时为空。文件夹的大小没有意义。</returns>
+    public static (string? Identity, FileStamp? Stamp) ReadWithStamp(string? path)
     {
-        if (string.IsNullOrWhiteSpace(path) || path.Contains('\0')) return null;
+        if (string.IsNullOrWhiteSpace(path) || path.Contains('\0')) return default;
         try
         {
             if (OperatingSystem.IsLinux())
             {
-                var stat = LinuxStat.Read(path);
-                return stat is { HasBirthTime: true, Inode: not 0 } s
-                    ? $"linux:{s.Device:x}:{s.Inode:x}:{s.BirthSeconds:x}:{s.BirthNanos:x}"
-                    : null;
+                if (LinuxStat.Read(path) is not { } s) return default;
+                return (s is { HasBirthTime: true, Inode: not 0 } ? $"linux:{s.Device:x}:{s.Inode:x}:{s.BirthSeconds:x}:{s.BirthNanos:x}" : null,
+                    s.HasStamp ? ToStamp(s.Size, s.ModifiedSeconds, s.ModifiedNanos) : null);
             }
 
             if (OperatingSystem.IsWindows())
@@ -29,26 +34,32 @@ internal static class FileIdentity
                 // FILE_READ_ATTRIBUTES，允许其他进程读、写、删除。BACKUP_SEMANTICS 允许读取目录。
                 using var handle = CreateFileW(path, 0x80, FileShare.ReadWrite | FileShare.Delete,
                     IntPtr.Zero, FileMode.Open, 0x02000000, IntPtr.Zero);
-                if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info) ||
-                    info.Created == 0 || info.Volume == 0 || info.Index == 0) return null;
-                return $"win:{info.Volume:x}:{info.Index:x}:{info.Created:x}";
+                if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info)) return default;
+                return (info.Created == 0 || info.Volume == 0 || info.Index == 0 ? null : $"win:{info.Volume:x}:{info.Index:x}:{info.Created:x}",
+                    ToStamp((long)info.SizeHigh << 32 | info.SizeLow, info.Modified));
             }
 
             if (OperatingSystem.IsMacOS())
             {
                 var error = RuntimeInformation.ProcessArchitecture == Architecture.X64
                     ? StatIntel(path, out var stat) : StatArm(path, out stat);
-                if (error != 0 || stat.Inode == 0 || stat.BirthSeconds <= 0) return null;
-                return $"mac:{stat.Device:x}:{stat.Inode:x}:{stat.BirthSeconds:x}:{stat.BirthNanos:x}";
+                if (error != 0) return default;
+                return (stat.Inode == 0 || stat.BirthSeconds <= 0 ? null : $"mac:{stat.Device:x}:{stat.Inode:x}:{stat.BirthSeconds:x}:{stat.BirthNanos:x}",
+                    ToStamp(stat.Size, stat.ModifiedSeconds, stat.ModifiedNanos));
             }
         }
         catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException or IOException
                                        or UnauthorizedAccessException or ArgumentException)
         {
-            return null;
+            return default;
         }
-        return null;
+        return default;
     }
+
+    // 和 .NET 换算得一样，不然同一个文件前后两次读到的对不上。日期超出范围的当作没有读到
+    private static FileStamp? ToStamp(long size, long seconds, long nanos) => seconds is > -62135596800 and < 253402300800 ? new(size, DateTime.UnixEpoch.AddTicks(seconds * TimeSpan.TicksPerSecond + nanos / 100)) : null;
+
+    private static FileStamp? ToStamp(long size, long fileTime) => fileTime >= 0 && fileTime <= DateTime.MaxValue.ToFileTimeUtc() ? new(size, DateTime.FromFileTimeUtc(fileTime)) : null;
 
     /// <summary>
     /// 能证明是同一个文件：文件编号和创建时间都一样。设备号在网络盘重新挂载后会变，不比较。
@@ -145,7 +156,10 @@ internal static class FileIdentity
     private struct WinFileInfo
     {
         [FieldOffset(4)] public ulong Created;
+        [FieldOffset(20)] public long Modified;
         [FieldOffset(28)] public uint Volume;
+        [FieldOffset(32)] public uint SizeHigh;
+        [FieldOffset(36)] public uint SizeLow;
         [FieldOffset(44)] public ulong Index;
     }
 
@@ -162,8 +176,11 @@ internal static class FileIdentity
     {
         [FieldOffset(0)] public uint Device;
         [FieldOffset(8)] public ulong Inode;
+        [FieldOffset(48)] public long ModifiedSeconds;
+        [FieldOffset(56)] public long ModifiedNanos;
         [FieldOffset(80)] public long BirthSeconds;
         [FieldOffset(88)] public long BirthNanos;
+        [FieldOffset(96)] public long Size;
     }
 
     [DllImport("libSystem.B.dylib", EntryPoint = "stat$INODE64")]
@@ -178,22 +195,26 @@ internal static class FileIdentity
 internal struct LinuxStat
 {
     // 内核 6.8 起可以要一个不会重复使用的挂载 ID。普通的那个，卸载之后马上再挂载常常还是同一个
-    private const uint InodeMask = 0x100, BirthMask = 0x800, MountMask = 0x1000 | 0x4000;
+    private const uint InodeMask = 0x100, BirthMask = 0x800, MountMask = 0x1000 | 0x4000, StampMask = 0x40 | 0x200;
     [FieldOffset(0)] private uint _mask;
     [FieldOffset(0x20)] public ulong Inode;
+    [FieldOffset(0x28)] public long Size;
     [FieldOffset(0x50)] public long BirthSeconds;
     [FieldOffset(0x58)] public uint BirthNanos;
+    [FieldOffset(0x70)] public long ModifiedSeconds;
+    [FieldOffset(0x78)] public uint ModifiedNanos;
     [FieldOffset(0x88)] public ulong Device;
     [FieldOffset(0x90)] public ulong Mount;
 
     public readonly bool HasBirthTime => (_mask & BirthMask) != 0 && BirthSeconds > 0;
+    public readonly bool HasStamp => (_mask & StampMask) == StampMask;
 
     public static LinuxStat? Read(string path)
     {
         try
         {
             const int atFdcwd = -100;
-            if (Statx(atFdcwd, path, 0, InodeMask | BirthMask | MountMask, out var info) == 0 &&
+            if (Statx(atFdcwd, path, 0, InodeMask | BirthMask | MountMask | StampMask, out var info) == 0 &&
                 (info._mask & InodeMask) != 0)
                 return info;
         }

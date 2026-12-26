@@ -88,7 +88,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     };
 
     /// <summary>代表作品的文件还是那几个，大小和时间都一样。</summary>
-    internal bool HasSameFiles(SourceContent other) => !IsPartial && !other.IsPartial && MainFiles.Select(f => (f.Path, f.Stamp)).SequenceEqual(other.MainFiles.Select(f => (f.Path, f.Stamp)));
+    /// <param name="byIdentity">标识也都没有变。</param>
+    internal bool HasSameFiles(SourceContent other, bool byIdentity = false) => !IsPartial && !other.IsPartial &&
+        MainFiles.Select(f => (f.Path, f.Stamp, byIdentity ? f.Identity : null)).SequenceEqual(other.MainFiles.Select(f => (f.Path, f.Stamp, byIdentity ? f.Identity : null)));
 
     // 一样大的按名字排，每次选出来的才是同样的几个
     private static IEnumerable<MainFile> LargestFirst(IEnumerable<MainFile> files) => files.OrderByDescending(f => f.Stamp.Size).ThenBy(f => f.Path, StringComparer.Ordinal);

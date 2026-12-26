@@ -60,6 +60,39 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         Assert.Equal((false, false), (FileIdentity.IsCopy(mine, second), FileIdentity.IsCopy(its, first)));
     }
 
+    /// <summary>和标识一次读到的大小、修改时间要和 .NET 给出的一样，不然同一个文件前后两次对不上。经过链接读到的是它指向的那一个。</summary>
+    [Theory]
+    [InlineData("new")]
+    [InlineData("old")]
+    [InlineData("future")]
+    [InlineData("empty")]
+    [InlineData("large")] // 超过 4 GB
+    [InlineData("link")]
+    public void Stamp_IsTheSameAsElsewhere(string kind)
+    {
+        var (path, target) = (At("甲"), At("乙"));
+        if (kind == "large")
+        {
+            var drive = new DriveInfo(_folder.FullName);
+            if (drive.DriveFormat.StartsWith("FAT") || OperatingSystem.IsWindows() && drive.AvailableFreeSpace < 6L << 30) return; // FAT32 上放不下，Windows 上要占那么多空间
+            using var file = File.Create(path);
+            file.SetLength((5L << 30) + 7);
+        }
+        else if (kind == "link")
+        {
+            if (OperatingSystem.IsWindows()) return; // 要有权限才能建
+            File.WriteAllText(target, "指向的文件");
+            File.SetLastWriteTimeUtc(target, new DateTime(2020, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+            File.CreateSymbolicLink(path, target);
+        }
+        else File.WriteAllText(path, kind == "empty" ? "" : "内容");
+        if (kind is "old" or "future") File.SetLastWriteTimeUtc(path, new DateTime(kind == "old" ? 1985 : 2050, 1, 2, 3, 4, 6, DateTimeKind.Utc).AddTicks(1234567));
+        var (identity, stamp) = FileIdentity.ReadWithStamp(path);
+        output.WriteLine($"{new DriveInfo(_folder.FullName).DriveFormat} {kind}: {stamp}");
+        Assert.NotNull(stamp);
+        Assert.Equal((FileIdentity.Read(path), FileStamp.Read(path)), (identity, stamp));
+    }
+
     /// <summary>Samba 没有真正的创建时间，往里放一个文件它就变了，监视不能因此重新来过。macOS 上卷的编号会给别的卷用，每个卷的根目录又都是同一个编号，还是要看创建时间。</summary>
     [Fact]
     public void WatchedFolder_IsStillTheSameWhenItsCreationTimeChanges()

@@ -400,7 +400,7 @@ internal sealed record FileMark(string? Identity, FileStamp? Stamp, string? Prin
 {
     /// <returns>不在了，或者读不到时为空。</returns>
     public static FileMark? Read(string path, Func<string, FoundFile> inspect) =>
-        inspect(path) is { State: PathState.Present } found ? new(found.Identity, found.IsFolder ? null : FileStamp.Read(path)) : null;
+        inspect(path) is { State: PathState.Present } found ? new(found.Identity, found.IsFolder ? null : found.Stamp ?? FileStamp.Read(path)) : null;
 
     /// <summary>连同内容的样本一起读。</summary>
     /// <param name="recorded">要和它比的。标识能证明就是它的，或者它没有取过样本的，不用读内容。</param>
