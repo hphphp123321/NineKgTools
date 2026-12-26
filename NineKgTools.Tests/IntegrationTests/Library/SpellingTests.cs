@@ -510,6 +510,82 @@ public sealed class SpellingTests(ITestOutputHelper output) : RenameFixture(pati
         Assert.Equal(isSame ? shelf : other, await WatchFolders.AddAsync(other));
     }
 
+    /// <summary>
+    /// 直接改过配置文件里的大小写，一层套一层的也一起改了。监视的写法以配置文件为准，里面登记过的跟着改，之后改名照样跟过去，不会又登记一遍。区分大小写的系统上那是另一个文件夹。
+    /// </summary>
+    /// <param name="isReadable">重新启动时读得到。那时正好看不出来的，这期间新放进来的已经按配置文件里的写法登记了，下次启动再把原来的改过来。</param>
+    /// <param name="isInnerKept">只改了外面的，里面那一个还是原来的写法，登记在里面的也不改。</param>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task FolderRespelledInTheConfigFile_TakesItsSourcesAlong(bool isReadable, bool isInnerKept)
+    {
+        ClearWatchFolders();
+        await ImportAsync(Path.GetDirectoryName(Write(At("Show", "01.mp3"), "一"))!, "专辑");
+        await ImportAsync(Write(At("Song.mp3"), "二"), "单曲");
+        await ImportAsync(Path.GetDirectoryName(Write(At("里层", "Album", "01.mp3"), "三"))!, "里面的");
+        var (other, launcher) = (Flip(Folder), Write(Path.Combine(Folder + "2", "game.exe"), "放在外面的入口，文件夹的名字只是多了一个字"));
+        await ChooseAsync(1, launcher);
+        var isSame = Directory.Exists(other);
+        Directory.CreateDirectory(other);
+        List<string> watched = [other, Path.Combine(isInnerKept ? Folder : other, "里层")];
+        Settings.Source.WatchFolders = watched;
+        async Task CheckAsync(string folder, string inner, params string[] added) =>
+            Assert.Equal(added.Concat([$"{Path.Combine(folder, "Show")} = 专辑", $"{Path.Combine(folder, "Song.mp3")} = 单曲", $"{Path.Combine(inner, "Album")} = 里面的"]).Order(),
+                (await Use<MediaDbContext>().RunAsync(db => db.MediaSources.Include(s => s.MediaBase).ToListAsync())).Select(s => $"{s.FullPath} = {s.MediaBase?.Title}").Order());
+        if (!isSame)
+        {
+            await StartUpAndScanAsync();
+            await CheckAsync(Folder, At("里层"));
+            foreach (var folder in watched) await Monitor.StopAsync(folder);
+            return;
+        }
+        if (!isReadable)
+        {
+            _storage.Failing = path => path == Folder ? new IOException("网络断了一下") : null; // 比较的时候才会照登记的写法去看
+            await StartUpAndScanAsync();
+            Write(At("New.mp3"), "新放进来的");
+            await UntilAsync(() => QueuedNames().Contains("New.mp3"));
+            await ExecuteQueuedAsync();
+            foreach (var folder in watched) await Monitor.StopAsync(folder);
+            _storage.Failing = null;
+        }
+        await StartUpAndScanAsync();
+        Assert.Equal(watched, Settings.Source.WatchFolders);
+        await Monitor.AlignAsync(other, again: true, default);
+        await CheckAsync(other, watched[1], isReadable ? [] : [$"{Path.Combine(other, "New.mp3")} = "]);
+        Assert.All(await Use<MediaDbContext>().RunAsync(db => db.MediaSources.ToListAsync()), source => Assert.StartsWith(source.Id == 1 ? launcher : other, source.EntryFilePath ?? other));
+        File.Move(Path.Combine(other, "Song.mp3"), Path.Combine(other, "改了名.mp3"));
+        await UntilAsync(async () => await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AnyAsync(s => s.Id == 2 && s.FullPath == Path.Combine(other, "改了名.mp3"))));
+        foreach (var folder in watched) await WatchFolders.RemoveAsync(folder);
+        Assert.Empty(Settings.Source.WatchFolders);
+        Assert.Empty(Monitor.GetStatuses());
+    }
+
+    /// <summary>以前的版本可能把同一个文件夹照两种写法都加进了列表。登记的是哪一种就是哪一种，不会每次核对都来回换；新放进来的两边都收到通知，也只登记一条。</summary>
+    [Fact]
+    public async Task FolderListedInTwoSpellings_KeepsItsRecords()
+    {
+        ClearWatchFolders();
+        await ImportAsync(Write(At("Song.mp3"), "一"), "单曲");
+        var other = Flip(Folder);
+        if (!Directory.Exists(other)) return;
+        foreach (var listed in new List<string>[] { [Folder, other], [other, Folder] })
+        {
+            Settings.Source.WatchFolders = listed;
+            await StartUpAndScanAsync();
+            Assert.Equal(At("Song.mp3"), (await Use<MediaDbContext>().RunAsync(db => db.MediaSources.SingleAsync(s => s.Id == 1))).FullPath);
+            var name = $"New {listed[0] == other}.mp3";
+            Write(At(name), name);
+            await UntilAsync(() => QueuedNames().Contains(name));
+            await Task.Delay(Settled);
+            await ExecuteQueuedAsync();
+            Assert.Single(await Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(s => s.FullPath.EndsWith(name)).ToListAsync()));
+            foreach (var folder in listed) await Monitor.StopAsync(folder);
+        }
+    }
+
     /// <summary>两个窗口同时把同一个文件夹加入监视，写法不一样，那时列表里都还没有它。只留一个。区分大小写的系统上是两个文件夹，都要。</summary>
     [Fact]
     public async Task FolderAddedTwiceAtOnceInTwoSpellings_IsWatchedOnce()

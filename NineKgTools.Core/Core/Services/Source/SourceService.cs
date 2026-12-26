@@ -659,6 +659,38 @@ public class SourceService
         return db.MediaSources.Where(s => s.FullPath == folder || s.FullPath.Substring(0, length) == prefix);
     }
 
+    /// <summary>
+    /// 监视文件夹叫什么以配置文件里的为准。直接改过它的大小写（盘符也是），登记在里面的还是以前的写法，扫描列出来的对不上，每次都要重新查询，收到改名的通知也找不到是哪一条。
+    /// 还是那个文件夹的，登记的上面这一段改成现在的。原来的拿走之后又放进来的另一个不动，不然旧的记录就指到新的文件上了，见 <see cref="IsAnyStillInAsync"/>。
+    /// 看不出来的下次核对时再说，登记之前会再看，不会多出来，见 <see cref="EnsureNotKnownAsync(string, CancellationToken, IReadOnlyCollection{string})"/>。
+    /// </summary>
+    internal async Task RespellAsync(string folder, CancellationToken ct)
+    {
+        var watched = _config.Source.WatchFolders.Where(other => !string.IsNullOrWhiteSpace(other)).Select(SourceDiscovery.Normalize).ToArray();
+        foreach (var spelling in (await FindFolderSpellingsAsync(folder, ct)).Except(watched.Append(folder))) // 两种写法都在列表里的（以前的版本能加进来），登记的是哪种就是哪种，不来回换
+        {
+            try { if (!await IsSameFolderAsync(folder, spelling, isWatched: false, ct)) continue; }
+            catch (IOException ex)
+            {
+                Log.Information("登记的写法先不改：{Reason}", ex.Message);
+                continue;
+            }
+            var (mine, inside) = (Registered(_dbContext, spelling), Path.EndsInDirectorySeparator(folder) ? folder : folder + Path.DirectorySeparatorChar);
+            // 里面还有别的监视文件夹时，由那一个来改
+            foreach (var other in watched.Where(other => other.Length > inside.Length && other.StartsWith(inside, StringComparison.OrdinalIgnoreCase)).Select(other => spelling + other[folder.Length..]))
+            {
+                var ids = Registered(_dbContext, other).Select(s => s.Id);
+                mine = mine.Where(s => !ids.Contains(s.Id));
+            }
+            var (length, prefix) = (spelling.EnumerateRunes().Count(), Path.EndsInDirectorySeparator(spelling) ? spelling : spelling + Path.DirectorySeparatorChar);
+            var start = prefix.EnumerateRunes().Count(); // 入口可能在旁边名字更长的另一个文件夹里，要比到分隔符
+            var count = await mine.Where(s => !_dbContext.MediaSources.Any(other => other.FullPath == folder + s.FullPath.Substring(length))).ExecuteUpdateAsync(set => set
+                .SetProperty(s => s.EntryFilePath, s => s.EntryFilePath != null && s.EntryFilePath.Substring(0, start) == prefix ? folder + s.EntryFilePath.Substring(length) : s.EntryFilePath)
+                .SetProperty(s => s.FullPath, s => folder + s.FullPath.Substring(length)), ct);
+            if (count > 0) Log.Information("监视文件夹的大小写改过，里面登记过的 {Count} 条跟着改: {Registered} -> {Folder}", count, spelling, folder);
+        }
+    }
+
     /// <summary>登记过的里面，这个文件夹是哪几种写法，不分大小写。它自己登记过的也算。</summary>
     private async Task<string[]> FindFolderSpellingsAsync(string folder, CancellationToken ct)
     {

@@ -587,6 +587,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
             try
             {
                 using var scope = scopes.CreateScope();
+                if (context != null) await scope.ServiceProvider.GetRequiredService<SourceService>().RespellAsync(folder, ct);
                 return await scope.ServiceProvider.GetRequiredService<UnnoticedRenames>().FollowAsync(folder, path => elsewhere.Any(other => SourcePresence.IsInside(other, path)), ct,
                     context?.Place.GetDoubts(context.Current));
             }
