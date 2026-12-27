@@ -139,8 +139,16 @@ public class FilesService
     {
         path = Path.GetFullPath(path);
         if ((await ReadBaselineAsync(path, ct)).SourceId > 0) return (path, null);
+        var given = path;
         try { path = await _sourceService.UseKnownSpellingAsync(path, isFolder: false, ct, onlyWatched: true); }
         catch (IOException ex) { return (path, ex.Message); }
+        if (path != given && (await ReadBaselineAsync(path, ct)).SourceId > 0)
+        {
+            // 换成监视的写法，正好是登记过的。同一个文件夹里的这一个可能已经换过，不是它的话照给的写法另外登记
+            try { if (await _sourceService.FindSamePlaceAsync(given, ct, watched: path) is { } registered) return (registered, null); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (given, ReportUnclear(ex, path)); }
+            path = given;
+        }
         // 通知不太准的系统上，记录可能正要跟过来，和监视、扫描一样等它核对完
         var isChecked = await _monitorService.WaitUntilCheckedAsync(path, _sourceService, ct);
         if ((await ReadBaselineAsync(path, ct)).SourceId > 0) return (path, null);
@@ -161,11 +169,7 @@ public class FilesService
                     path = registered;
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                Log.Information(ex, "和登记的只有大小写不一样，现在看不出是不是同一个: {Path}", path);
-                return (path, $"登记过的“{others[0]}”和它只有大小写不一样，现在读不到，看不出是不是同一个。请检查存储有没有接上、有没有访问权限，再试一次");
-            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (path, ReportUnclear(ex, others[0])); }
         }
         try
         {
@@ -175,6 +179,12 @@ public class FilesService
         }
         catch (IOException ex) { return (path, ex.Message); }
         return (path, (await _sourceService.FindBeingRenamedAsync([path], ct)).Count > 0 ? SourceService.BeingRenamed : null);
+
+        string ReportUnclear(Exception ex, string registered)
+        {
+            Log.Information(ex, "和登记的只有大小写不一样，现在看不出是不是同一个: {Path}", path);
+            return $"登记过的“{registered}”和它只有大小写不一样，现在读不到，看不出是不是同一个。请检查存储有没有接上、有没有访问权限，再试一次";
+        }
     }
 
     /// <param name="discoveredAt">监控发现的才有，见 <see cref="IdentifyDiscoveredAsync"/>。</param>

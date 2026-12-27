@@ -159,20 +159,18 @@ public class SourceService
             var (canTell, isStill) = await IsStillSameAsync(seen, place, isRenamed, look, ct);
             // 只改了大小写的还是那个位置，按原来的写法也找得到。看不出来、说不清的也照新的写法改，但是不能记成那里现在的那一个
             if (isStill == null && moved.IsSamePlace) (canTell, isStill, isKnown) = (true, true, false);
-            if (!canTell)
-            {
-                // 改到了别的名字上的，等看得出来再说，里面单独登记过的和它一起等。等的时候在原来的名字上新登记的不算
-                look.Unread.Add(look.Path);
-                var waiting = await Inside(_dbContext, oldPath).Select(s => s.Id).ToListAsync(ct);
-                if (!look.IsOutdated) look.Finish(waiting.Where(look.Renaming.IsLeft));
-                return null;
-            }
+            if (!canTell) return await LookLaterAsync();
             isSame = isStill == true;
         }
+        // 登记在通知说的这种写法上的可能已经不是它了，它自己照另一种写法登记着
+        var (isClear, beside, isReplaced) = look.IsConcluded ? (true, null, false) : await FindBesideAsync(oldPath, place, newKey, isSame ? seen : null, ct);
+        if (!isClear) return await LookLaterAsync();
         // 以前互换过名字、没能对过来的，用户照说明把名字改了回来。改了名的是另一部作品的文件，记录跟着走的话又错开了，留在原处正好对上
-        if (isSame && seen != null && await _owners.FindOwnerPathAsync(seen.ToKnown(), place, ct) != null) isSame = false;
+        if (isSame && seen != null && (beside != null ? isReplaced : await _owners.FindOwnerPathAsync(seen.ToKnown(), place, ct) != null)) isSame = false;
         if (seen != null) look.IsAnother = !isSame;
-        var (inside, left) = moved.IsFolder ? await FindInsideAsync(oldPath, place, newKey, moved.RenamedAt, look.IsAnother ? false : isSame ? true : null, moved.IsSamePlace, moved.IsNameTaken, look, ct) : ([], []);
+        var record = seen != null && isSame ? seen : beside;
+        if (record != null && record == beside) isKnown = true;
+        var (inside, left) = moved.IsFolder ? await FindInsideAsync(oldPath, place, newKey, moved.RenamedAt, look.IsAnother ? false : isSame ? true : null, moved.IsSamePlace, moved.IsNameTaken, record?.FullPath, look, ct) : ([], []);
         if (look.IsHere != null && !await look.IsHere())
         {
             look.Unread.Add(look.Path);
@@ -185,12 +183,22 @@ public class SourceService
             look.IsMissing = true;
             return null;
         }
-        var (result, nested) = isSame && seen != null || inside.Count > 0 ? await WriteAsync() : default; // 没有登记过的不用占着库
+        var entries = await AlignEntriesAsync(_storage, inside.Select(moved => (moved.Source, place + moved.Source.FullPath[oldPath.Length..])).Concat(record == null ? [] : [(record, place)]), ct);
+        var (result, nested) = record != null || inside.Count > 0 ? await WriteAsync() : default; // 没有登记过的不用占着库
         look.Finish(left);
         if (nested > 0)
             Log.Information("文件夹改名，其中 {Count} 条来源记录跟随到新路径: {OldPath} -> {NewPath}",
                 nested, oldPath, place);
         return result;
+
+        // 改到了别的名字上的，等看得出来再说，里面单独登记过的和它一起等。等的时候在原来的名字上新登记的不算
+        async Task<SourceState?> LookLaterAsync()
+        {
+            look.Unread.Add(look.Path);
+            var waiting = await Inside(_dbContext, oldPath).Select(s => s.Id).ToListAsync(ct);
+            if (!look.IsOutdated) look.Finish(waiting.Where(look.Renaming.IsLeft));
+            return null;
+        }
 
         async Task<(SourceState? Result, int Nested)> WriteAsync()
         {
@@ -200,12 +208,12 @@ public class SourceService
             var isBusy = !look.IsConcluded && newPath != place && (await _dbContext.MediaSources.AnyAsync(s => s.FullPath == place, ct) || await Inside(_dbContext, place).AnyAsync(ct));
             var target = isBusy ? newPath : place;
             SourceState? result = null;
-            var source = await _dbContext.MediaSources.Include(s => s.MediaBase)
-                .SingleOrDefaultAsync(s => s.FullPath == oldPath, ct);
-            // 拒绝迟到的改名事件：新位置上已经是另一个文件。核对之后记录又变过的、刚登记的，看到的也不算数。
-            if (source != null && isSame && seen?.Matches(source) == true && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == target, ct))
+            var source = record == null ? null : await _dbContext.MediaSources.Include(s => s.MediaBase).SingleOrDefaultAsync(s => s.Id == record.Id, ct);
+            // 拒绝迟到的改名事件：新位置上已经是另一个文件。核对之后记录又变过的，看到的也不算数。
+            if (source != null && record!.Matches(source, isEntryFree: true) && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == target, ct))
             {
                 var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
+                Align(source, record);
                 Relocate(source, target, isKnown ? newKey : null, hasPending);
                 result = source.Classify(source.MediaBase != null, hasPending);
             }
@@ -221,7 +229,8 @@ public class SourceService
                 foreach (var (before, key) in inside)
                 {
                     var path = target + before.FullPath[oldPath.Length..];
-                    if (!children.TryGetValue(before.Id, out var child) || !before.Matches(child) || !taken.Add(path)) continue;
+                    if (!children.TryGetValue(before.Id, out var child) || !before.Matches(child, isEntryFree: true) || !taken.Add(path)) continue;
+                    Align(child, before);
                     Relocate(child, path, key, hasPending: true); // 自己的名字没有变，不用重新猜分类
                     nested++;
                 }
@@ -232,6 +241,50 @@ public class SourceService
             await transaction.CommitAsync(ct);
             return (result, nested);
         }
+
+        // 看的时候用户又改选过的，留着刚选的
+        void Align(MediaSource source, SeenSource before)
+        {
+            if (entries.GetValueOrDefault(source.Id) is { } entry && source.EntryFilePath == before.EntryFilePath) source.EntryFilePath = entry;
+        }
+    }
+
+    /// <summary>
+    /// 改名的那一个照另一种大小写登记着的记录：监视的写法和磁盘上的不一样，那种写法又被登记过的另一个占着的时候，用户给的是哪种写法就登记成哪种。通知说的不是这种写法，要能证明是它。
+    /// </summary>
+    /// <param name="seen">登记在通知说的这种写法上、相信通知的话就是它的那一条。没有时为空。</param>
+    /// <returns>
+    /// 没有，或者不止一条的，Found 为空。IsReplaced 是有的时候，跟着走的该是它，不是 <paramref name="seen"/>，见 <see cref="SeenSource.IsSupersededBy"/>。
+    /// 现在读不到的 CanTell 为 false，过一会儿再看：通知只有一次，当作不是它的话就再也跟不过来了。相信通知的已经知道是哪一条，不用等。
+    /// </returns>
+    private async Task<(bool CanTell, SeenSource? Found, bool IsReplaced)> FindBesideAsync(string oldPath, string place, string? identity, SeenSource? seen, CancellationToken ct)
+    {
+        var others = (await FindSpellingsAsync(_dbContext, oldPath, ct)).Select(other => other.FullPath).Where(other => other != oldPath && other != place).ToArray();
+        if (others.Length == 0) return (true, null, false);
+        var found = new List<SeenSource>();
+        foreach (var source in await ReadSeen(_dbContext, _dbContext.MediaSources.Where(s => others.Contains(s.FullPath))).ToListAsync(ct))
+        {
+            // 先看是不是它，不是的不用去看它那里：旁边那一个可能是断开了的网络盘，一看就没有答复
+            var isSurely = FileIdentity.IsSurelySame(SeenFile.ReadIdentity(source.FileKey), identity);
+            var isIt = isSurely ? true : await LookAsync(() => source.IsProvenAt(place, identity, _storage));
+            if (isIt == null && seen == null) return default;
+            // 两种写法说的是同一个位置，就是它改了名。旁边真有另一个的不是，可能是硬链接、拷出来的一份。现在两种都没有了的，标识一样的算，只有内容一样的，它原来的位置要确实空了，不是存储没有接上
+            if (isIt == true && (await _storage.AreSamePlaceAsync(oldPath, source.FullPath, ct) ?? (isSurely || await IsGoneAsync(source.FullPath)))) found.Add(source);
+        }
+        return found is [var only] ? (true, only, seen != null && await LookAsync(() => seen.IsSupersededBy(only, place, identity, _storage)) == true) : (true, null, false);
+
+        // 现在读不到的为空
+        async Task<bool?> LookAsync(Func<bool> look)
+        {
+            try { return await _storage.ListAsync(place, look, ct) is (true, var isSo) ? isSo : null; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Debug(ex, "没能核对改名之后的来源: {Path}", place);
+                return null;
+            }
+        }
+
+        async Task<bool> IsGoneAsync(string path) => (await _storage.ReadAsync(path, () => SourcePresence.Probe(path) == PathState.Missing && SourcePresence.CanInspectParent(path), ct, patient: true)).Value;
     }
 
     /// <summary>还是那一个，只是位置变了。入口文件跟着换到新的位置下面。</summary>
@@ -286,13 +339,16 @@ public class SourceService
         /// 自己的名字没有变，变的是上面架子的写法，放着它的又还是登记时的那个文件夹的，换过内容也还是它。整个拷回来的一份，标识不一样，里面的一个不少，也还是它。
         /// </summary>
         /// <param name="identity">那里现在的标识。</param>
+        /// <param name="isInKnownShelf">变的只是监视文件夹自己的写法，它已经认出来是同一个。里面叫这个名字、大小只差一点的，多半是改过标签、更新过一版，也还是它。</param>
         /// <exception cref="IOException">里面的内容现在读不了。</exception>
-        public bool IsStillAt(string place, string? identity, StorageProbe storage)
+        public bool IsStillAt(string place, string? identity, StorageProbe storage, bool isInKnownShelf = false)
         {
             if (FileKey == null) return IsAt(place, storage.Inspect) != false;
             var before = SeenFile.ReadIdentity(FileKey);
             if (FileIdentity.IsSurelySame(before, identity)) return true;
+            if (SourcePresence.Inspect(place) is { State: PathState.Present } now && now.IsFolder != IsFolder) return false; // 文件夹换成了同名的文件，或者反过来
             if (Path.GetFileName(place) == Path.GetFileName(FullPath) && SeenFile.IsInSameFolder(FileKey, identity, storage.Identify(Path.GetDirectoryName(place)!)) == true) return true;
+            if (isInKnownShelf && SeenFile.Compare(FileKey, new(place, IsFolder)) != Match.None) return true;
             // 用同一个引擎的游戏，最大的那个文件常常一模一样，标识说了是另一个的，里面的都要在
             return FileIdentity.IsSurelyAnother(before, identity) ? SeenFile.HasWholeContent(FileKey, place, IsFolder) : SeenFile.FindReplacement(FileKey, identity, place, storage.Inspect) == null;
         }
@@ -308,6 +364,25 @@ public class SourceService
             return SeenFile.HasWholeContent(FileKey, place, IsFolder);
         }
 
+        /// <summary>看得出那里已经换成了另一个，见 <see cref="SeenFile.IsReplaced"/>。升级之前入库的看它自己的凭据，之后又放进去过几集的也认得出来，见 <see cref="IsAt"/>。</summary>
+        /// <param name="identity">那里现在的标识。</param>
+        /// <exception cref="IOException">里面的内容现在读不了。</exception>
+        public bool IsReplacedAt(string place, string? identity, StorageProbe storage) => FileKey == null ? IsAt(place, storage.Inspect) == false : SeenFile.IsReplaced(FileKey, place, IsFolder, identity);
+
+        /// <summary>
+        /// 同一个位置照两种写法登记着两条，那里的能证明是 <paramref name="other"/>，系统的通知说的却是这一条，跟着改名走的是不是该换成那一条。
+        /// 以前的版本能把同一个登记两遍，说的都是它，这时跟过去的是入库了的，都没有入库就看有没有候选，另一条丢了也没有什么。一样的要看得出已经不是这一条了，之后改过标签的分不清，不换。
+        /// 这一条入库了、那一条没有的也不换，那是用户换上了更好的版本，扫描又登记了一遍。标识说那一条是另一个文件的，那里的只是它的一份拷贝。
+        /// </summary>
+        /// <exception cref="IOException">里面的内容现在读不了。</exception>
+        public bool IsSupersededBy(SeenSource other, string place, string? identity, StorageProbe storage) =>
+            !FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(other.FileKey), identity) && (other.IsImported, other.HasWork).CompareTo((IsImported, HasWork)) switch
+            {
+                > 0 => true,
+                0 => IsReplacedAt(place, identity, storage),
+                _ => false
+            };
+
         /// <summary>入库、识别的时候有多大，不知道时为 0，见 <see cref="UnnoticedRenames.ReadSize"/>。还有是什么时候，手动添加的不知道。</summary>
         private (long Size, DateTime? At) ReadImport()
         {
@@ -319,7 +394,8 @@ public class SourceService
         public FileOwners.Known ToKnown() => new(Id, FullPath, EntryFilePath, IsFolder, FileKey, EntryFileKey: null, Title: null, Size);
 
         /// <summary>还是那时读到的样子。监控看到它写完了，记下的内容会换，标识不会变。</summary>
-        public bool Matches(MediaSource now) => (now.Id, now.FullPath, now.EntryFilePath, now.MediaBase != null) == (Id, FullPath, EntryFilePath, IsImported) &&
+        /// <param name="isEntryFree">这之间用户可以改选入口。升级之前登记的没有记过是哪个文件，靠入口认，还是不行。</param>
+        public bool Matches(MediaSource now, bool isEntryFree = false) => (now.Id, now.FullPath, now.MediaBase != null) == (Id, FullPath, IsImported) && (now.EntryFilePath == EntryFilePath || isEntryFree && FileKey != null) &&
             (now.FileKey == FileKey || FileIdentity.IsSame(SeenFile.ReadIdentity(FileKey), SeenFile.ReadIdentity(now.FileKey)));
     }
 
@@ -519,10 +595,11 @@ public class SourceService
     /// </summary>
     /// <returns>登记的写法。都不是，或者这种写法自己就登记过时为空。</returns>
     /// <exception cref="IOException">现在读不到，看不出来。没有权限时是 <see cref="UnauthorizedAccessException"/>。</exception>
-    internal Task<string?> FindSamePlaceAsync(string path, CancellationToken ct) => FindSamePlaceAsync(_dbContext, _storage, path, ct);
+    /// <param name="watched">同一个位置照监视的写法是什么，两种写法只有监视文件夹自己那一段不一样。登记的正好是它的，见 <see cref="SeenSource.IsStillAt"/> 的 isInKnownShelf。没有监视的为空。</param>
+    internal Task<string?> FindSamePlaceAsync(string path, CancellationToken ct, string? watched = null) => FindSamePlaceAsync(_dbContext, _storage, path, ct, watched: watched);
 
     /// <param name="judged">已经看过、不是同一个的，不用再看。</param>
-    private static async Task<string?> FindSamePlaceAsync(MediaDbContext db, StorageProbe storage, string path, CancellationToken ct, IReadOnlyCollection<string>? judged = null)
+    private static async Task<string?> FindSamePlaceAsync(MediaDbContext db, StorageProbe storage, string path, CancellationToken ct, IReadOnlyCollection<string>? judged = null, string? watched = null)
     {
         var others = (await FindSpellingsAsync(db, path, ct)).Select(source => source.FullPath).Except(judged ?? []).ToArray();
         if (others.Length == 0 || others.Contains(path)) return null;
@@ -535,7 +612,7 @@ public class SourceService
             if (answered && place == null) continue;
             if (answered && SourcePresence.DifferOnlyInRoot(source.FullPath, place!)) return source.FullPath;
             var isHere = false;
-            if (answered) (answered, isHere) = await storage.ListAsync(path, () => IsStillHere(source, place!, holders, storage), ct);
+            if (answered) (answered, isHere) = await storage.ListAsync(path, () => IsStillHere(source, place!, holders, storage, isInKnownShelf: source.FullPath == watched && SourcePresence.HasSameRest(path, watched, place!)), ct);
             if (!answered) throw new IOException(StorageProbe.NoAnswer);
             if (isHere) return source.FullPath;
         }
@@ -564,9 +641,10 @@ public class SourceService
     /// 磁盘上是另一种写法的，还是不是登记的这一个，见 <see cref="SeenSource.IsStillAt"/>。升级之前登记的没有记过是哪个文件，只能看大小：放着它的已经看出是另一部的，里面碰巧一样大的也不是它。
     /// </summary>
     /// <param name="holders">见 <see cref="ReadHoldersAsync"/>。</param>
-    private static bool IsStillHere(SeenSource source, string place, IReadOnlyDictionary<string, SeenSource> holders, StorageProbe storage)
+    /// <param name="isInKnownShelf">见 <see cref="SeenSource.IsStillAt"/>。</param>
+    private static bool IsStillHere(SeenSource source, string place, IReadOnlyDictionary<string, SeenSource> holders, StorageProbe storage, bool isInKnownShelf = false)
     {
-        if (!source.IsStillAt(place, storage.Identify(place), storage)) return false;
+        if (!source.IsStillAt(place, storage.Identify(place), storage, isInKnownShelf)) return false;
         for (var (from, at) = (Path.GetDirectoryName(source.FullPath), Path.GetDirectoryName(place)); source.FileKey == null && from != at && from != null && at != null; (from, at) = (Path.GetDirectoryName(from), Path.GetDirectoryName(at)))
             if (holders.GetValueOrDefault(from) is { } holder && !holder.IsStillAt(at, storage.Identify(at), storage)) return false;
         return true;
@@ -574,7 +652,8 @@ public class SourceService
 
     /// <summary>
     /// 用户给的位置换成已经在用的写法：盘符、从上一级点进来的文件夹，大小写可能和监视列表里、登记过的不一样，库里却是逐字比较的。照着给的去扫描、监视、添加，里面的会又登记一遍，之后改名也跟不上。
-    /// 从最近的一级文件夹往上，找监视着的，或者里面有监视着的、登记过的。给的就是这种写法的不换。区分大小写的存储上那是另一个文件夹，也不换。里面的写法和磁盘上不一样的，核对时会改过来，见 <see cref="UnnoticedRenames"/>。
+    /// 在监视着的文件夹里的，上面这一段照监视的写法，里面照给的写法登记过、现在还在的除外。其余的从最近的一级往上，照里面登记过的，都没有登记过的，照里面监视着的。给的就是这种写法的不换。
+    /// 区分大小写的存储上那是另一个文件夹，也不换。里面的写法和磁盘上不一样的，核对时会改过来，见 <see cref="UnnoticedRenames"/>。
     /// </summary>
     /// <param name="isFolder">要扫描、监视的文件夹，它自己也算一级。</param>
     /// <param name="onlyWatched">只看监视列表里的，不看登记过的。登记过的可能在磁盘上刚改了写法，要先核对。</param>
@@ -583,31 +662,76 @@ public class SourceService
     {
         path = SourceDiscovery.Normalize(path);
         var watched = _config.Source.WatchFolders.Where(folder => !string.IsNullOrWhiteSpace(folder)).Select(SourceDiscovery.Normalize).ToArray();
-        for (var folder = isFolder ? path : Path.GetDirectoryName(path); folder != null; folder = Path.GetDirectoryName(folder))
+        // 先看是不是在监视着的里面
+        var known = "";
+        foreach (var folder in Levels())
+        {
+            var same = watched.Where(other => string.Equals(other, folder, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (same.Length == 0) continue;
+            // 里面照给的写法登记过、现在还在的不用换，监视着的可能还没有核对过，里面的还没有跟着它改。已经换成了另一个的，是留在以前的写法上的，说的是监视着的那一个
+            var nearest = Levels().First();
+            if (!same.Contains(folder) && folder != nearest && await IsInUseAsync(nearest)) return path;
+            string? spelling;
+            try { spelling = await FindAsync(folder, same, isWatched: true); }
+            catch (IOException)
+            {
+                // 多半是旁边另一块没有接上的存储，登记过的不能因为它就用不了
+                if ((await FindFolderSpellingsAsync(nearest, ct)).Contains(nearest)) return path;
+                throw;
+            }
+            if (spelling == null) continue;
+            (path, known) = (spelling + path[folder.Length..], spelling);
+            break;
+        }
+        if (onlyWatched) return path;
+        // 没有监视的旁边可能就是监视着的，只是上面同一级的写法不一样。登记过的在前，不然里面的就分成了两种写法
+        foreach (var folder in Levels().TakeWhile(folder => folder.Length > known.Length))
         {
             var inside = Path.EndsInDirectorySeparator(folder) ? folder : folder + Path.DirectorySeparatorChar;
-            var listed = watched.Where(other => string.Equals(other, folder, StringComparison.OrdinalIgnoreCase) || other.StartsWith(inside, StringComparison.OrdinalIgnoreCase))
-                .Select(other => other[..folder.Length]).Distinct().ToArray();
-            var registered = onlyWatched ? [] : await FindFolderSpellingsAsync(folder, ct);
-            if (listed.Contains(folder) || registered.Contains(folder)) return path;
-            foreach (var spelling in listed.Union(registered))
-                if (await IsSameFolderAsync(folder, spelling, listed.Contains(spelling), ct)) return spelling + path[folder.Length..];
+            var registered = (await FindFolderSpellingsAsync(folder, ct)).Where(other => other.StartsWith(known, StringComparison.Ordinal)).ToArray();
+            var holding = watched.Where(other => other.StartsWith(inside, StringComparison.OrdinalIgnoreCase) && other.StartsWith(known, StringComparison.Ordinal)).Select(other => other[..folder.Length]).Distinct().ToArray();
+            if ((await FindAsync(folder, registered, isWatched: false) ?? await FindAsync(folder, holding, isWatched: true)) is { } spelling) return spelling + path[folder.Length..];
         }
         return path;
+
+        IEnumerable<string> Levels()
+        {
+            for (var folder = isFolder ? path : Path.GetDirectoryName(path); folder != null; folder = Path.GetDirectoryName(folder)) yield return folder;
+        }
+
+        async Task<bool> IsInUseAsync(string folder)
+        {
+            if (!(await FindFolderSpellingsAsync(folder, ct)).Contains(folder)) return false;
+            try { return await IsAnyStillInAsync(folder, folder, ct); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Debug(ex, "看不出里面登记过的还在不在: {Path}", folder);
+                return false;
+            }
+        }
+
+        async Task<string?> FindAsync(string folder, string[] spellings, bool isWatched)
+        {
+            if (spellings.Contains(folder)) return folder;
+            foreach (var spelling in spellings)
+                if (await FindSameFolderAsync(folder, spelling, isWatched, ct) != null) return spelling;
+            return null;
+        }
     }
 
     /// <summary>给的文件夹和已经在用的只有大小写不一样，是不是同一个，见 <see cref="FindSharedPlace"/>。偶尔出错的再看两次。</summary>
     /// <param name="isWatched">监视的是那个位置（它自己，或者里面的一个），不管里面换成了什么。登记过的，磁盘上现在是另一种写法时，还要看它是不是原来的那个文件夹，见 <see cref="IsAnyStillInAsync"/>。</param>
+    /// <returns>磁盘上的写法，只有盘符不一样的不看磁盘，就是给的这一种。不是同一个时为空。</returns>
     /// <exception cref="IOException">一直看不出来。</exception>
-    private async Task<bool> IsSameFolderAsync(string folder, string spelling, bool isWatched, CancellationToken ct)
+    private async Task<string?> FindSameFolderAsync(string folder, string spelling, bool isWatched, CancellationToken ct)
     {
-        if (SourcePresence.DifferOnlyInRoot(folder, spelling)) return true; // 不用看磁盘
+        if (SourcePresence.DifferOnlyInRoot(folder, spelling)) return folder;
         for (var tries = 1; ; tries++)
         {
             try
             {
                 var (answered, place) = await FindSharedPlaceAsync(_storage, folder, spelling, ct);
-                if (answered) return place != null && (isWatched || SourcePresence.DifferOnlyInRoot(spelling, place) || await IsAnyStillInAsync(spelling, place, ct));
+                if (answered) return place != null && (isWatched || SourcePresence.DifferOnlyInRoot(spelling, place) || await IsAnyStillInAsync(spelling, place, ct)) ? place : null;
                 tries = 3; // 已经等了很久
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Information(ex, "看不出是不是同一个文件夹: {Given}，{Known}", folder, spelling); }
@@ -663,7 +787,8 @@ public class SourceService
 
     /// <summary>
     /// 监视文件夹叫什么以配置文件里的为准。直接改过它的大小写（盘符也是），登记在里面的还是以前的写法，扫描列出来的对不上，每次都要重新查询，收到改名的通知也找不到是哪一条。
-    /// 还是那个文件夹的，登记的上面这一段改成现在的。原来的拿走之后又放进来的另一个不动，不然旧的记录就指到新的文件上了，见 <see cref="IsAnyStillInAsync"/>。
+    /// 还是那个文件夹的，登记的上面这一段改成现在的。原来的拿走之后又放进来的另一个不动，见 <see cref="IsAnyStillInAsync"/>。
+    /// 登记的就是磁盘上的写法时，变的只是配置，和没有改过一样，里面的都跟着改。磁盘上也改过的，里面的可能也换过，所以一条一条地看：叫一样的名字、看得出已经是另一个的不动，不然旧的记录就指到新的文件上了。不在了的照改，以后放回来还是它。
     /// 看不出来的下次核对时再说，登记之前会再看，不会多出来，见 <see cref="EnsureNotKnownAsync(string, CancellationToken, IReadOnlyCollection{string})"/>。
     /// </summary>
     internal async Task RespellAsync(string folder, CancellationToken ct)
@@ -671,7 +796,8 @@ public class SourceService
         var watched = _config.Source.WatchFolders.Where(other => !string.IsNullOrWhiteSpace(other)).Select(SourceDiscovery.Normalize).ToArray();
         foreach (var spelling in (await FindFolderSpellingsAsync(folder, ct)).Except(watched.Append(folder))) // 两种写法都在列表里的（以前的版本能加进来），登记的是哪种就是哪种，不来回换
         {
-            try { if (!await IsSameFolderAsync(folder, spelling, isWatched: false, ct)) continue; }
+            string? name; // 磁盘上叫什么
+            try { if ((name = await FindSameFolderAsync(folder, spelling, isWatched: false, ct)) == null) continue; }
             catch (IOException ex)
             {
                 Log.Information("登记的写法先不改：{Reason}", ex.Message);
@@ -684,13 +810,69 @@ public class SourceService
                 var ids = Registered(_dbContext, other).Select(s => s.Id);
                 mine = mine.Where(s => !ids.Contains(s.Id));
             }
-            var (length, prefix) = (spelling.EnumerateRunes().Count(), Path.EndsInDirectorySeparator(spelling) ? spelling : spelling + Path.DirectorySeparatorChar);
-            var start = prefix.EnumerateRunes().Count(); // 入口可能在旁边名字更长的另一个文件夹里，要比到分隔符
-            var count = await mine.Where(s => !_dbContext.MediaSources.Any(other => other.FullPath == folder + s.FullPath.Substring(length))).ExecuteUpdateAsync(set => set
-                .SetProperty(s => s.EntryFilePath, s => s.EntryFilePath != null && s.EntryFilePath.Substring(0, start) == prefix ? folder + s.EntryFilePath.Substring(length) : s.EntryFilePath)
-                .SetProperty(s => s.FullPath, s => folder + s.FullPath.Substring(length)), ct);
+            var sources = await ReadSeen(_dbContext, mine).ToListAsync(ct);
+            var (holders, still) = (await ReadHoldersAsync(_dbContext, sources, ct), new ConcurrentDictionary<int, SeenSource>());
+            var isOnDisk = SourcePresence.DifferOnlyInRoot(spelling, name);
+            var spell = isOnDisk ? path => path : await UnnoticedRenames.ReadSpellingsAsync(_storage, folder, sources.Select(source => folder + source.FullPath[spelling.Length..]), ct);
+            // 偶尔出错的过一会儿再看，留在以前的写法上的话，扫描可能又登记一条。每个文件夹先看几个，还是都读不到的多半是那块存储没有接上，不用全部再等一遍
+            var left = await LookAsync(sources);
+            for (var tries = 1; tries <= 3 && left.Length > 0; tries++)
+            {
+                await Task.Delay(300 * tries, ct);
+                var few = left.GroupBy(source => Path.GetDirectoryName(source.FullPath)).SelectMany(inside => inside.Take(4)).Take(64).ToArray();
+                var unread = await LookAsync(few);
+                var readable = few.Except(unread).Select(source => Path.GetDirectoryName(source.FullPath)).ToHashSet();
+                var rest = left.Except(few).ToLookup(source => readable.Contains(Path.GetDirectoryName(source.FullPath)));
+                left = [.. unread, .. rest[false], .. await LookAsync(rest[true])];
+            }
+            var count = still.IsEmpty ? 0 : await RespellAsync(mine, still, spelling, folder, ct);
             if (count > 0) Log.Information("监视文件夹的大小写改过，里面登记过的 {Count} 条跟着改: {Registered} -> {Folder}", count, spelling, folder);
+
+            // 返回读不到的
+            async Task<SeenSource[]> LookAsync(IEnumerable<SeenSource> which)
+            {
+                var unread = new ConcurrentBag<SeenSource>();
+                await Parallel.ForEachAsync(which, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (source, token) =>
+                {
+                    var place = folder + source.FullPath[spelling.Length..];
+                    // 里面叫什么也变过的，只换上面这一段，还对不上磁盘上现在的那一个。是不是它由后面核对，见 UnnoticedRenames
+                    try { if (isOnDisk || spell(place) != place || (await _storage.ListAsync(place, () => IsStillIn(source, place), token)).Value) still[source.Id] = source; }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Log.Information(ex, "看不出还是不是登记的那一个，写法先不改: {Registered}，{Place}", source.FullPath, place);
+                        unread.Add(source);
+                    }
+                });
+                return [.. unread];
+            }
+
+            bool IsStillIn(SeenSource source, string place) => SourcePresence.Probe(place) switch
+            {
+                PathState.Present => IsStillHere(source, place, holders, _storage, isInKnownShelf: true),
+                PathState.Missing => SourcePresence.CanInspect(folder, out _) && !SourcePresence.IsDisconnected(place, folder, isSeparate: true, _storage.Inspect), // 露出来的是空的挂载点时，说的也是没有
+                _ => throw new IOException($"读不到: {place}")
+            };
         }
+    }
+
+    /// <summary>登记的上面这一段换成另一种写法。看过之后又变过的、新的写法已经登记过的不动。</summary>
+    /// <param name="still">看过还是它的。</param>
+    private async Task<int> RespellAsync(IQueryable<MediaSource> registered, IReadOnlyDictionary<int, SeenSource> still, string spelling, string folder, CancellationToken ct)
+    {
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+        var (taken, count) = (await Registered(_dbContext, folder).Select(s => s.FullPath).ToHashSetAsync(ct), 0);
+        foreach (var record in await registered.Include(s => s.MediaBase).ToListAsync(ct))
+        {
+            var path = folder + record.FullPath[spelling.Length..];
+            if (still.GetValueOrDefault(record.Id)?.Matches(record) != true || !taken.Add(path)) continue;
+            record.EntryFilePath = SourcePresence.Rebase(record.EntryFilePath, spelling, folder); // 选在来源外面、同一个架子里的也跟着改
+            Relocate(record, path, identity: null, hasPending: true); // 凭据和分类都不动
+            count++;
+        }
+        await _dbContext.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        _dbContext.ChangeTracker.Clear(); // 接下来核对改名时要看库里现在的
+        return count;
     }
 
     /// <summary>登记过的里面，这个文件夹是哪几种写法，不分大小写。它自己登记过的也算。</summary>
@@ -717,14 +899,15 @@ public class SourceService
     /// <param name="isSameFolder">那里还是改名的那个文件夹。不是的话，只有能认出来的才算跟着移动过去了。它自己没有登记过、改名之后又放进来过别的，不能确定的为空，这时里面的各看各的凭据。</param>
     /// <param name="isSamePlace">只改了大小写，还是那个位置。</param>
     /// <param name="isNameTaken">原来的名字上又有了另一个文件夹。</param>
+    /// <param name="registered">这个文件夹自己登记的写法，可能只有大小写和 <paramref name="oldPath"/> 不一样。没有登记过时为空。</param>
     private async Task<(List<(SeenSource Source, string? Key)> Moved, IReadOnlyCollection<int> Left)> FindInsideAsync(string oldPath, string folder, string? folderKey,
-        DateTime renamedAt, bool? isSameFolder, bool isSamePlace, bool isNameTaken, Renaming.Look look, CancellationToken ct)
+        DateTime renamedAt, bool? isSameFolder, bool isSamePlace, bool isNameTaken, string? registered, Renaming.Look look, CancellationToken ct)
     {
-        var registered = (await ReadSeen(_dbContext, Inside(_dbContext, oldPath)).ToListAsync(ct)).Where(source => look.Renaming.IsLeft(source.Id)).ToList();
+        var children = (await ReadSeen(_dbContext, Inside(_dbContext, oldPath)).ToListAsync(ct)).Where(source => look.Renaming.IsLeft(source.Id)).ToList();
         // 查库时不分大小写，旁边只有大小写不一样的另一个文件夹里的也在里面，它还在的不跟着走。不在了、看不出来的，也可能是以前用几种写法登记的同一个，见 SeenSource.IsProvenAt
-        foreach (var beside in registered.Select(source => source.FullPath[..oldPath.Length]).Where(name => name != oldPath).ToHashSet())
-            if (await IsAnotherAsync(beside)) registered.RemoveAll(source => source.FullPath.StartsWith(beside, StringComparison.Ordinal));
-        var sources = registered.Select(source => (Source: source, Place: folder + source.FullPath[oldPath.Length..], IsBeside: !source.FullPath.StartsWith(oldPath, StringComparison.Ordinal)))
+        foreach (var beside in children.Select(source => source.FullPath[..oldPath.Length]).Where(name => name != oldPath).ToHashSet())
+            if (await IsAnotherAsync(beside)) children.RemoveAll(source => source.FullPath.StartsWith(beside, StringComparison.Ordinal));
+        var sources = children.Select(source => (Source: source, Place: folder + source.FullPath[oldPath.Length..], IsBeside: !source.FullPath.StartsWith(oldPath, StringComparison.Ordinal)))
             .OrderBy(source => source.IsBeside).ToArray(); // 按改名的这一种写法登记的先占位置
 
         // 磁盘上另有一个就叫这个名字的文件夹。只看列不列得出来，它自己可能在断开的存储上
@@ -793,11 +976,11 @@ public class SourceService
         // 也可能是这个文件夹以前和别的换过名字，改走的其实是那一个。那样的话里面的都一样，看几个就够了。只是换在它里面的，照旧一起跟着走
         if (isSameFolder == true && !unsure.IsEmpty)
         {
-            var (sample, others) = (unsure.Order().Take(10).ToArray(), 0);
+            var (sample, others, scope) = (unsure.Order().Take(10).ToArray(), 0, new FolderScope(oldPath, _storage));
             foreach (var i in sample)
             {
                 var (source, place, _) = sources[i];
-                if (await _owners.FindOwnerPathAsync(source.ToKnown(), place, ct) is { } home && (home == source.FullPath || !SourcePresence.IsInside(oldPath, home))) others++;
+                if (await _owners.FindOwnerPathAsync(source.ToKnown(), place, ct) is { } home && (home == source.FullPath || !(registered != null && SourcePresence.IsInside(registered, home) || await scope.ContainsAsync(home, ct)))) others++;
             }
             if (others * 2 >= sample.Length) foreach (var i in unsure) found[i] = null;
         }

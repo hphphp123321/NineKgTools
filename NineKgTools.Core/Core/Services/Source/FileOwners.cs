@@ -219,25 +219,24 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         var (isPresent, now, isUnchanged, size) = (await storage.ReadAsync(place.Path, () => (place.IsFolder ? Directory.Exists(place.Path) : File.Exists(place.Path),
             storage.Identify(place.Path), SeenFile.HasSameContent(place.FileKey, place.Path), place.IsFolder ? null : FileStamp.Read(place.Path)), ct, patient: true)).Value;
         if (!isPresent) return default; // 没有答复的也一样
-        var (recorded, key) = (FileIdentity.GetKey(before), FileIdentity.GetKey(now));
+        var (recorded, key, here) = (FileIdentity.GetKey(before), FileIdentity.GetKey(now), new PresentFiles(place.Path, place.IsFolder));
         if (key != null && key == recorded && (isUnchanged || FileIdentity.IsProof(now))) return (true, true, null);
         if (key != null)
             foreach (var other in (await FindByIdentityAsync(own, key, ct)).Where(other => other.IsFolder == place.IsFolder && other.Key == key))
                 if (!FileIdentity.IsProof(now) && !(await storage.ReadAsync(place.Path, () => SeenFile.HasSameContent(other.FileKey, place.Path), ct)).Value) continue; // 标识说不准的，内容也要没有变
-                else if (Paths.Equals(other.FullPath, place.Path) || await LookAtHomeAsync(other.FullPath, place.Path, place.IsFolder, () => IsItselfAt(other) ? Home.Kept : IsMineAt(other) ? Home.Swapped : Home.Replaced, ct) is var home &&
+                else if (Paths.Equals(other.FullPath, place.Path) || await HasReplacedAsync(other) || await LookAtHomeAsync(other.FullPath, place.Path, place.IsFolder, () => IsItselfAt(other) ? Home.Kept : IsMineAt(other) ? Home.Swapped : Home.Replaced, ct) is var home &&
                     (home == Home.Swapped || home != Home.Kept && other.Title != null)) return (true, false, other);
 
         // 最大的那个文件没有变，也没有别的作品带着一样的，就是自己的。两个游戏可能带着一模一样的运行库，那时要把里面的都比一遍
         var part = SizeOf(isUnchanged ? SeenFile.ReadLargest(place.FileKey)?.File.Stamp : size) ?? "";
         var others = place is { IsEntry: true, FileKey: null } ? [] : await FindAsync(s => !own.Contains(s.Id) && s.IsFolder == place.IsFolder && s.FileKey != null && s.FileKey.Contains(part), ct);
-        var here = new PresentFiles(place.Path, place.IsFolder);
         var alike = others.Count == 0 ? [] : await CompareAsync(here, place.Path, place.FileKey, others, ct);
         var isExplained = key != null && key == recorded; // 标识没有变，或者是一部作品一个不少地拷过来的一份，这样的要两边换过了才算
         var unclear = new List<(Known Other, bool IsWhole, bool IsOverOwn, Likeness Likeness, Home Home)>();
         foreach (var (other, isWhole, isOverOwn, likeness) in alike)
         {
             // 改回了它自己的名字。没有记过这里应该是什么的，也可能只是用了同一个引擎，要一个不少才算
-            if (Paths.Equals(other.FullPath, place.Path) && (isWhole || place.FileKey != null)) return (true, false, other);
+            if ((isWhole || place.FileKey != null) && (Paths.Equals(other.FullPath, place.Path) || await HasReplacedAsync(other))) return (true, false, other);
             if (isExplained && !isWhole) continue; // 只有一部分一样的，多半是用了同一个引擎
             var home = await JudgeAsync(other, likeness, here);
             if (home == Home.Swapped) return (true, false, other);
@@ -266,6 +265,15 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         if (isUnchanged && place.IsFolder && (place.OldPath != null || FileIdentity.IsCopy(before, now)))
             isUnchanged = (await storage.ListAsync(place.Path, () => SeenFile.HasAll(place.FileKey, here), ct)).Value;
         return (true, isUnchanged, null);
+
+        // 换上来的那一部单独登记了，登记的写法只有大小写不一样，见 SourceService.RespellAsync。以前的版本能把同一个登记两遍，也是这样，所以要看得出这里的不是应该在这里的那一条
+        async Task<bool> HasReplacedAsync(Known other)
+        {
+            if (other.Title == null || !string.Equals(other.FullPath, place.Path, StringComparison.OrdinalIgnoreCase) || await storage.AreSamePlaceAsync(other.FullPath, place.Path, ct) != true) return false;
+            var mine = own[^1]; // 看的是单曲外面的专辑时，后一个才是专辑
+            var old = place is { FileKey: null, Size: > 0 } ? await SourceService.ReadSeen(db, db.MediaSources.Where(s => s.Id == mine)).SingleOrDefaultAsync(ct) : null; // 没有记过是哪些文件，看它自己的凭据
+            return (await storage.ListAsync(place.Path, () => place.FileKey == null ? old?.IsReplacedAt(place.Path, now, storage) == true : SeenFile.IsReplaced(place.FileKey, place.Path, place.IsFolder, now), ct)).Value;
+        }
 
         async Task<Home> JudgeAsync(Known other, Likeness likeness, PresentFiles here)
         {

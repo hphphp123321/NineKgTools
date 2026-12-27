@@ -96,6 +96,9 @@ internal static class SourcePresence
         return (one, other);
     }
 
+    /// <summary>只有大小写不一样的三个路径，前两个里面写法一样的那几级，<paramref name="place"/> 也是这样写的。</summary>
+    public static bool HasSameRest(string one, string other, string place) => TrimCommonRest(one, other).One.Length is var start && place[start..] == one[start..];
+
     /// <summary>
     /// 只有大小写不一样的两个路径，第一处不一样的那一级，两种写法都列得出来。那就是两个，不用再看里面：其中一个可能是断开了的网络盘，一看就没有答复。
     /// </summary>

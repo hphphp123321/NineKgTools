@@ -32,6 +32,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     private bool _isBack; // 以前监听过，不是第一次看到里面有什么
     private readonly HashSet<string> _original = new(SourceDiscovery.PathComparer); // 第一次开始监听时就在里面、一直都在的，不是后来放进来的
     private HashSet<string>? _strangers; // 登记在这里、最近一次核对时却认不出来的来源，见 UnnoticedRenames.Result。还没有核对过时为空。之后只改了大小写的还是认不出来，所以不分大小写
+    private readonly HashSet<string> _recognised = new(SourceDiscovery.PathComparer); // 和它们只有大小写不一样，自己认得出来的，见 UnnoticedRenames.Result
     private object? _checkedIn; // 那一次核对时，从什么时候起一直看着，见 Watch.Span
 
     /// <param name="Number">是第几个收下的。</param>
@@ -275,7 +276,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
     /// 最近一次核对时，这里的就是登记的那一个，或者是之后才登记的。监视的位置上可能是另一个文件夹（存储断开时露出来的挂载点），里面同名的是别的东西：
     /// 给它改名的通知是真的，说的却不是这条记录。升级之前入库的没有记过是哪些文件，核对时多半还说不清，也当作不是。
     /// </summary>
-    public bool Recognises(string source) { lock (_gate) return _strangers?.Contains(source) == false; }
+    public bool Recognises(string source) { lock (_gate) return _strangers != null && (!_strangers.Contains(source) || _recognised.Contains(source)); }
 
     /// <summary>还要看哪些认不认得出来：上次认不出来的。一直看着的这一段里已经认出来了的不用再看，网络盘上的可能要把里面的都列一遍才知道。</summary>
     /// <returns>都不用看时为空。</returns>
@@ -299,12 +300,16 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
             {
                 _strangers = found?.Strangers.Concat(found.Skipped.Where(source => before?.Contains(source) != false)).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 _replaced.Clear();
+                _recognised.Clear();
             }
             else if (found != null)
             {
+                var replaced = found.Replaced.Except(_replaced, SourceDiscovery.PathComparer).ToArray(); // 没有通知的时候换的，不是看着改标签的软件换上来的
                 before.IntersectWith([.. found.Strangers, .. found.Skipped]);
-                before.UnionWith(found.Replaced.Except(_replaced, SourceDiscovery.PathComparer)); // 没有通知的时候换的，不是看着改标签的软件换上来的
+                before.UnionWith(replaced);
+                _recognised.ExceptWith(replaced);
             }
+            _recognised.UnionWith(found?.Recognised ?? []);
             _checkedIn = watch?.Span;
         }
     }

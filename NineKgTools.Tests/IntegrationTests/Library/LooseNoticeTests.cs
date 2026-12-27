@@ -137,13 +137,28 @@ public sealed class LooseNoticeTests : RenameFixture
     public void ReplacedFile_IsRecognisedIfItWasNoticed(string? gone, string? arrived, bool expected)
     {
         var (place, watch) = (new WatchedFolder(Folder, _storage), new Watch(Folder, default, new(), _storage));
-        UnnoticedRenames.Result Find(params string[] replaced) => new(new Dictionary<string, string>(), [], [], replaced, []);
+        UnnoticedRenames.Result Find(params string[] replaced) => new(new Dictionary<string, string>(), [], [], replaced, [], []);
         place.Remember(null, [At("作品.mp3")], [], []);
         watch.Begin(place, last: null);
         place.Recognise(Find(), watch);
         place.Note(gone == null ? null : At(gone), arrived == null ? null : At(arrived));
         place.Recognise(Find(At("作品.mp3")), watch);
         Assert.Equal(expected, place.Recognises(At("作品.mp3")));
+    }
+
+    /// <summary>同一个位置上照两种写法登记着两条，作废的那一条认不出来，不连累另一条。另一条之后也在没有通知的时候换掉了的，就也认不出来了。</summary>
+    [Fact]
+    public void RecordNextToTheDeadOne_IsRecognisedUntilItIsReplaced()
+    {
+        var (place, watch) = (new WatchedFolder(Folder, _storage), new Watch(Folder, default, new(), _storage));
+        UnnoticedRenames.Result Find(params string[] replaced) => new(new Dictionary<string, string>(), [], [At("Song.mp3")], replaced, [], [At("SONG.mp3")]);
+        watch.Begin(place, last: null);
+        place.Recognise(Find(), watch);
+        Assert.Equal((false, true, true), (place.Recognises(At("Song.mp3")), place.Recognises(At("SONG.mp3")), place.Recognises(At("别的.mp3"))));
+        place.Recognise(Find() with { Recognised = [] }, watch); // 之后改过标签，也还是它
+        Assert.Equal((false, true), (place.Recognises(At("Song.mp3")), place.Recognises(At("SONG.mp3"))));
+        place.Recognise(Find(At("SONG.mp3")) with { Recognised = [] }, watch);
+        Assert.False(place.Recognises(At("SONG.mp3")));
     }
 
     /// <summary>

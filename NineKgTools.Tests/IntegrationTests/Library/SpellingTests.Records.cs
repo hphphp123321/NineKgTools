@@ -16,6 +16,194 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 // 两种写法是同一个架子，说明不了里面的每一首都还是原来的，登记过的一条一条地看。是旁边的另一个架子的，那里的入口、没有识别成的和移除过的，都和这一个没有关系。
 public sealed partial class SpellingTests
 {
+    /// <summary>登记两首，把架子改成另一种写法，第一首换成另一首，存储又不提供标识，只能看内容。</summary>
+    /// <returns>第一首登记的样子。区分大小写的系统上不用测，返回空。</returns>
+    private async Task<Registered[]?> ReplaceSongInRespelledShelfAsync(bool isStaged)
+    {
+        ClearWatchFolders();
+        Mount("none");
+        foreach (var name in new[] { "01", "02" })
+        {
+            var song = Write(At("Some shelf", name + ".mp3"), "原来的 " + name);
+            if (isStaged) await StageAsync(song, name);
+            else await ImportAsync(song, name);
+        }
+        if (!Path.Exists(At("SOME SHELF"))) return null;
+        await FavoriteAllAsync();
+        var before = await ReadSourcesAsync(1);
+        Move((At("Some shelf"), At("临时")), (At("临时"), At("SOME SHELF")));
+        File.Delete(At("SOME SHELF", "01.mp3"));
+        Write(At("SOME SHELF", "01.mp3"), "换成了另一首，完全不一样，也长得多");
+        return before;
+    }
+
+    /// <summary>
+    /// 架子正监视着，里面有一首已经换成了另一首。配置文件里也改成了新的写法的，登记过的要跟着改；还是原来的写法的，用户给的会换成监视的写法。两种都只说明是同一个架子，换掉的那一首不能跟着改，也不能当成登记过的那一条。
+    /// </summary>
+    /// <param name="isConfigured">配置文件里也改成了新的写法。</param>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    public async Task SongReplacedInAWatchedShelf_IsRegisteredOnItsOwn(bool isStaged, bool isConfigured)
+    {
+        if (await ReplaceSongInRespelledShelfAsync(isStaged) is not { } before) return;
+        var folder = At(isConfigured ? "SOME SHELF" : "Some shelf");
+        Settings.Source.WatchFolders = [folder];
+        await StartUpAsync();
+        await Monitor.AlignAsync(folder, again: true, default);
+        string[] rows = ["Some shelf/01.mp3 = 01", Path.GetFileName(folder) + "/02.mp3 = 02"];
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        Assert.Equal(rows.Order(), await RowsAsync());
+        await StageAsync(At("SOME SHELF", "01.mp3"), "新的");
+        await Monitor.AlignAsync(folder, again: true, default);
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        Assert.Equal(rows.Append("SOME SHELF/01.mp3 = 新的").Order(), await RowsAsync());
+        await Monitor.StopAsync(folder);
+    }
+
+    /// <summary>
+    /// 同上，换上来的那一首已经单独登记了，监视用的还是原来的写法。它再改名的时候，通知说的是监视的写法，登记在那种写法上的是原来的那一首：跟过去的要是它自己，原来的那一首不动。整张专辑换过的也一样。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SongRegisteredNextToTheOneItReplaced_FollowsItsOwnRename(bool isAlbum)
+    {
+        ClearWatchFolders();
+        Mount("none");
+        string In(string shelf, string name) => isAlbum ? At(shelf, name) : At(shelf, name + ".mp3");
+        string Put(string path, string content) => isAlbum ? Path.GetDirectoryName(Write(Path.Combine(path, "01.mp3"), content))! : Write(path, content);
+        await ImportAsync(Put(In("Some shelf", "一"), "原来的"), "旧的");
+        if (!Path.Exists(At("SOME SHELF"))) return;
+        Write(At("Some shelf", "说明.txt"), "x");
+        var before = await ReadSourcesAsync(1);
+        Move((At("Some shelf"), At("临时")), (At("临时"), At("SOME SHELF")));
+        if (isAlbum) DeleteFolder(In("SOME SHELF", "一")); else File.Delete(In("SOME SHELF", "一"));
+        Put(In("SOME SHELF", "一"), "换成了另一个，完全不一样，也长得多");
+        Settings.Source.WatchFolders = [At("Some shelf")];
+        await StartUpAsync();
+        await Monitor.AlignAsync(At("Some shelf"), again: false, default);
+        await StageAsync(In("SOME SHELF", "一"), "新的");
+        await Task.Delay(IsMac ? 6000 : 4000); // 改名之前早就在那里了
+        MoveFolder(In("Some shelf", "一"), In("Some shelf", "二"));
+        string Name(string shelf, string name) => $"{shelf}/{name}{(isAlbum ? "" : ".mp3")}";
+        await UntilRowsAsync(Name("Some shelf", "一") + " = 旧的", Name("Some shelf", "二") + " = 新的");
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        await Monitor.StopAsync(At("Some shelf"));
+    }
+
+    /// <summary>区分大小写的文件夹里，旁边只有大小写不一样的一首没有登记过，内容一模一样。它改了名，登记过的这一首不跟着走。</summary>
+    /// <param name="isLink">标识也一样：是同一个文件的两个名字（硬链接）。不是的话，存储不提供标识。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CopyNextToTheSong_DoesNotTakeTheRecordAlong(bool isLink)
+    {
+        var root = At("区分");
+        if (!await DistinguishCaseAsync(root)) return;
+        foreach (var name in new[] { "Song.mp3", "SONG.mp3" }) File.SetLastWriteTimeUtc(Write(Path.Combine(root, name), "一样的"), DateTime.UtcNow.Date.AddDays(-3));
+        if (!isLink) Mount("none");
+        else if (FileIdentity.Read(Path.Combine(root, "Song.mp3")) is { } identity) _storage.Alter = (path, found) => found.Identity != null && Path.GetFileName(path) is "SONG.mp3" or "X.mp3" ? found with { Identity = identity } : found;
+        await ImportAsync(Path.Combine(root, "Song.mp3"), "单曲");
+        Assert.True(await Monitor.StartAsync(root, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(root, again: false, default);
+        await Task.Delay(IsMac ? 6000 : 4000); // 改名之前早就在那里了
+        File.Move(Path.Combine(root, "SONG.mp3"), Path.Combine(root, "X.mp3"));
+        await UntilAsync(() => QueuedNames().Contains("X.mp3")); // 当作新放进来的
+        Assert.Equal(["区分/Song.mp3 = 单曲"], await RowsAsync());
+        await Monitor.StopAsync(root);
+    }
+
+    /// <summary>登记几首，再把架子改成另一种写法，磁盘上和配置文件里都改，还没有启动。</summary>
+    /// <returns>区分大小写的系统上不用测，是 false。</returns>
+    private async Task<bool> RespellShelfAsync(params string[] names)
+    {
+        ClearWatchFolders();
+        foreach (var name in names) await ImportAsync(Write(At("Some shelf", name + ".mp3"), name), name);
+        if (!Path.Exists(At("SOME SHELF"))) return false;
+        Move((At("Some shelf"), At("临时")), (At("临时"), At("SOME SHELF")));
+        Settings.Source.WatchFolders = [At("SOME SHELF")];
+        return true;
+    }
+
+    /// <summary>核对的时候有一首正好读不到，不知道换过没有。先留在原来的写法上，下次核对看出来还是它再跟着改。已经删掉的说明不了什么，照改，以后放回来还是它。</summary>
+    [Fact]
+    public async Task SongThatCannotBeRead_IsRespelledNextTime()
+    {
+        if (!await RespellShelfAsync("01", "02", "03")) return;
+        File.Delete(At("SOME SHELF", "03.mp3"));
+        _storage.Failing = path => path == At("SOME SHELF", "01.mp3") ? new IOException("网络断了一下") : null;
+        await StartUpAsync();
+        await Monitor.AlignAsync(At("SOME SHELF"), again: true, default);
+        Assert.Equal(new[] { "SOME SHELF/02.mp3 = 02", "SOME SHELF/03.mp3 = 03", "Some shelf/01.mp3 = 01" }.Order(), await RowsAsync());
+        _storage.Failing = null;
+        await Monitor.AlignAsync(At("SOME SHELF"), again: true, default);
+        Assert.Equal(["SOME SHELF/01.mp3 = 01", "SOME SHELF/02.mp3 = 02", "SOME SHELF/03.mp3 = 03"], await RowsAsync());
+        await Monitor.StopAsync(At("SOME SHELF"));
+    }
+
+    /// <summary>正在看还是不是它的时候，用户改选了入口。看到的不算数，这一次不动它，下次核对再改，入口还是用户选的那一个。</summary>
+    [Fact]
+    public async Task EntryChosenWhileTheShelfIsCompared_IsKept()
+    {
+        if (!await RespellShelfAsync("01")) return;
+        var chosen = Write(At("播放器.exe"), "选在外面的");
+        var pause = _storage.PauseWhen("IsStillIn", At("SOME SHELF", "01.mp3"));
+        var starting = StartUpAsync();
+        await pause.Reached;
+        await ChooseAsync(1, chosen);
+        pause.Continue();
+        await starting;
+        await Monitor.AlignAsync(At("SOME SHELF"), again: false, default);
+        Assert.Equal(("Some shelf/01.mp3", "播放器.exe"), (Assert.Single(await ReadSourcesAsync(1)) is var kept ? (kept.Path, kept.Entry) : default));
+        await Monitor.AlignAsync(At("SOME SHELF"), again: true, default);
+        Assert.Equal(("SOME SHELF/01.mp3", "播放器.exe"), (Assert.Single(await ReadSourcesAsync(1)) is var moved ? (moved.Path, moved.Entry) : default));
+        await Monitor.StopAsync(At("SOME SHELF"));
+    }
+
+    /// <summary>核对的时候存储没有接上，露出来的是空的挂载点，里面的都像是删掉了。先都不改，接回来之后再一条一条地看，换成了另一首的不能跟着改。</summary>
+    [Fact]
+    public async Task ShelfRespelledWhileDisconnected_IsComparedOnceItIsBack()
+    {
+        if (await ReplaceSongInRespelledShelfAsync(isStaged: false) is not { } before) return;
+        var (shelf, outside) = (At("SOME SHELF"), Folder + "-断开的");
+        MoveFolder(shelf, outside);
+        Directory.CreateDirectory(shelf);
+        Settings.Source.WatchFolders = [shelf];
+        await StartUpAsync();
+        await Monitor.AlignAsync(shelf, again: true, default);
+        Assert.Equal(["Some shelf/01.mp3 = 01", "Some shelf/02.mp3 = 02"], await RowsAsync());
+        await Monitor.StopAsync(shelf);
+        Directory.Delete(shelf);
+        MoveFolder(outside, shelf);
+        await StartUpAsync();
+        await Monitor.AlignAsync(shelf, again: true, default);
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        Assert.Equal(new[] { "SOME SHELF/02.mp3 = 02", "Some shelf/01.mp3 = 01" }.Order(), await RowsAsync());
+        await Monitor.StopAsync(shelf);
+    }
+
+    /// <summary>用户给的和登记的只有大小写不一样，监视的写法又正好是登记的那一种，看是不是它的时候读不到。说明原因，不能直接当成登记过的那一条。</summary>
+    [Fact]
+    public async Task SongThatCannotBeCompared_IsNotTakenForTheRegisteredOne()
+    {
+        if (await ReplaceSongInRespelledShelfAsync(isStaged: true) is not { } before) return;
+        Settings.Source.WatchFolders = [At("Some shelf")];
+        await StartUpAsync();
+        await Monitor.AlignAsync(At("Some shelf"), again: false, default);
+        _storage.Failing = path => path == At("SOME SHELF", "01.mp3") ? new IOException("网络断了一下") : null;
+        Assert.Contains("看不出是不是同一个", (await Assert.ThrowsAsync<MediaConflictException>(() => StageAsync(At("SOME SHELF", "01.mp3"), "新的"))).Message);
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        _storage.Failing = null;
+        await StageAsync(At("SOME SHELF", "01.mp3"), "新的");
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        await StageAsync(At("SOME SHELF", "02.mp3"), "第二首"); // 还是它的，就是登记过的那一条
+        Assert.Equal(new[] { "SOME SHELF/01.mp3 = 新的", "Some shelf/01.mp3 = 01", "Some shelf/02.mp3 = 第二首" }.Order(), await RowsAsync());
+        await Monitor.StopAsync(At("Some shelf"));
+    }
+
     /// <summary>从站点识别一张专辑，直接入库。移到了别处的，凭作品页认得出是同一部，记录跟过去。</summary>
     private async Task IdentifyAlbumAsync(string path)
     {
@@ -114,6 +302,57 @@ public sealed partial class SpellingTests
         _storage.Failing = path => path == At("SOME ALBUM") && !hasFailed && (hasFailed = true) ? new IOException("网络断了一下") : null;
         await ChooseAsync(1, At("SOME ALBUM", "01.mp3"));
         Assert.Equal("SOME ALBUM/01.mp3", Assert.Single(await ReadSourcesAsync(1)).Entry);
+    }
+
+    /// <summary>同上，监视着的时候来源接着就改了名。入口就在它里面，也要跟着，不能等下次启动才对好。</summary>
+    /// <param name="isShelf">改名的是放着它的文件夹。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EntryChosenWhileTheStorageFails_FollowsTheNextRename(bool isShelf)
+    {
+        ClearWatchFolders();
+        var (shelf, chosen) = (At("架子"), At("架子", "SOME ALBUM"));
+        Write(At("架子", "Some album", "01.mp3"), "一首歌");
+        if (!Path.Exists(chosen)) return;
+        await ImportAsync(At("架子", "Some album"), "专辑");
+        var watched = isShelf ? Folder : shelf;
+        Settings.Source.WatchFolders = [watched];
+        await StartUpAsync();
+        await Monitor.AlignAsync(watched, again: false, default);
+        var hasFailed = false;
+        _storage.Failing = path => path == chosen && !hasFailed && (hasFailed = true) ? new IOException("网络断了一下") : null;
+        await ChooseAsync(1, Path.Combine(chosen, "01.mp3"));
+        Assert.Equal("架子/SOME ALBUM/01.mp3", Assert.Single(await ReadSourcesAsync(1)).Entry);
+        await Task.Delay(IsMac ? 6000 : 4000); // 改名之前早就在那里了
+        if (isShelf) MoveFolder(shelf, At("X"));
+        else MoveFolder(At("架子", "Some album"), At("架子", "X"));
+        await UntilRowsAsync(isShelf ? "X/Some album = 专辑" : "架子/X = 专辑");
+        await Monitor.StopAsync(watched);
+        Assert.Equal((isShelf ? At("X", "Some album", "01.mp3") : At("架子", "X", "01.mp3"), null), await CheckEntryAsync(1));
+    }
+
+    /// <summary>来源改了名，程序还在看新的名字的时候（休眠的硬盘要十几秒），用户在打开着的页面上改选了入口。记录照样跟过去，入口是刚选的那一个。</summary>
+    [Fact]
+    public async Task EntryChosenWhileTheRenameIsChecked_IsKept()
+    {
+        ClearWatchFolders();
+        foreach (var name in new[] { "01.mp3", "02.mp3" }) Write(At("专辑", name), "一首歌 " + name);
+        var player = Write(At("播放器.txt"), "选在外面的");
+        await ImportAsync(At("专辑"), "专辑");
+        await ChooseAsync(1, At("专辑", "01.mp3"));
+        Settings.Source.WatchFolders = [Folder];
+        await StartUpAsync();
+        await Monitor.AlignAsync(Folder, again: false, default);
+        await Task.Delay(IsMac ? 6000 : 4000); // 改名之前早就在那里了
+        var look = _storage.PauseWhen("MoveAsync", At("X"));
+        MoveFolder(At("专辑"), At("X"));
+        await look.Reached;
+        await ChooseAsync(1, player);
+        look.Continue();
+        await UntilRowsAsync("X = 专辑");
+        await Monitor.StopAsync(Folder);
+        Assert.Equal("播放器.txt", Assert.Single(await ReadSourcesAsync(1)).Entry);
     }
 
     /// <summary>入口选在作品外面。用户把两样整理到同一个文件夹里，重新识别之后入口还是选的那一个。里面同名的不是它的，不能拿来顶替。</summary>
