@@ -149,6 +149,30 @@ public class StorageProbe
         FoundFile Look() => isFolder ? new(PathState.Present, IsFolder: true, Identify(path)) : Inspect(path);
     }
 
+    /// <summary>同 <see cref="SourcePresence.AreListedApart"/>，限时看。没有答复的也是 false。</summary>
+    public async Task<bool> AreListedApartAsync(string one, string other, CancellationToken ct) =>
+        (await ListAsync(SourcePresence.FindFork(one, other), () => SourcePresence.AreListedApart(one, other), ct)).Value;
+
+    /// <summary>限时看只有大小写不一样的两个路径是不是同一个位置，见 <see cref="SourcePresence.AreSamePlace"/>。</summary>
+    /// <returns>没有答复、读不到、看不出来时为空。</returns>
+    public async Task<bool?> AreSamePlaceAsync(string one, string other, CancellationToken ct)
+    {
+        if (SourcePresence.DifferOnlyInRoot(one, other)) return true; // 不用看磁盘
+        try
+        {
+            // 两种写法都列得出来的是两个，不用再看：其中一个可能一看就没有答复。不然先看它们自己有没有答复，卡住的时候才知道是哪一级，不会连累旁边的
+            if (await AreListedApartAsync(one, other, ct)) return false;
+            foreach (var path in new[] { one, other })
+                if (!(await ReadAsync(path, () => true, ct, patient: true)).Answered) return null;
+            return (await ListAsync(SourcePresence.FindFork(one, other), () => SourcePresence.AreSamePlace(one, other), ct)).Value;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Information(ex, "看不出是不是同一个位置: {One}，{Other}", one, other);
+            return null;
+        }
+    }
+
     /// <summary>按磁盘上现在的样子描述这个来源，里面的文件带着各自的标识。在限时的读取里调用。</summary>
     internal MediaSource DescribeWithIdentity(string path)
     {

@@ -591,14 +591,18 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     private async Task<UnnoticedRenames.Result?> FollowUnnoticedAsync(string folder, FolderMonitor? context, CancellationToken ct)
     {
         folder = SourceDiscovery.Normalize(folder);
-        // 改名还没有处理完的由它们自己去跟，里面单独监视着的文件夹由那一个去对
-        var elsewhere = (context?.Renamings ?? []).Where(r => !r.IsFinished).SelectMany(r => new[] { r.OldPath, r.NewPath, r.Path })
-            .Concat(_activeMonitors.Keys.Where(other => SourcePresence.IsNested(folder, other))).ToHashSet(SourceDiscovery.PathComparer);
+        // 改名还没有处理完的由它们自己去跟，里面单独监视着的文件夹由那一个去对。它的写法可能和外面的不一样，里面登记的两种都有
+        var elsewhere = (context?.Renamings ?? []).Where(r => !r.IsFinished).SelectMany(r => new[] { r.OldPath, r.NewPath, r.Path }).ToHashSet(SourceDiscovery.PathComparer);
+        var inside = new FolderScope(folder, storage);
+        foreach (var other in _activeMonitors.Keys.Where(other => !SourcePresence.MayBeInside(other, folder)))
+            if (await inside.ContainsAsync(other, ct)) elsewhere.UnionWith([other, folder + other[folder.Length..]]);
         while (true)
             try
             {
                 using var scope = scopes.CreateScope();
-                if (context != null) await scope.ServiceProvider.GetRequiredService<SourceService>().RespellAsync(folder, ct);
+                var sources = scope.ServiceProvider.GetRequiredService<SourceService>();
+                await sources.AlignEntriesAsync(folder, ct);
+                if (context != null) await sources.RespellAsync(folder, ct);
                 return await scope.ServiceProvider.GetRequiredService<UnnoticedRenames>().FollowAsync(folder, path => elsewhere.Any(other => SourcePresence.IsInside(other, path)), ct,
                     context?.Place.GetDoubts(context.Current));
             }
@@ -818,7 +822,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// <returns>等了很久还没有核对完时为 false：存储没有答复，或者别的位置正在识别，还轮不到。</returns>
     internal async Task<bool> WaitUntilCheckedAsync(string path, SourceService sources, CancellationToken ct)
     {
-        foreach (var context in _activeMonitors.Values.Where(m => SourcePresence.IsInside(m.FolderPath, path)))
+        foreach (var context in _activeMonitors.Values.Where(m => SourcePresence.MayBeInside(m.FolderPath, path))) // 用户给的写法可能不一样，多等一会儿没有关系
         {
             if (storage.HasLooseNotices && !context.IsSeen(path)) await Task.Delay(1000, ct); // 刚刚才出现的，通知可能还在路上，和扫描时一样
             if (context.WhenCheckedAsync() is not { IsCompleted: false } check || context.FindMentionedWith(path) is not { Count: > 0 } names || !await sources.IsAnyRegisteredAsync(context.FolderPath, names, ct)) continue;

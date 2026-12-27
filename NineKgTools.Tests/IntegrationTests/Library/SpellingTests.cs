@@ -18,7 +18,7 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 /// 只有大小写不一样的两种写法，是不是同一个位置，要到磁盘上看：Windows 和 macOS 默认不区分，Linux 区分，Windows 上还能单独给一个文件夹启用区分。
 /// 同一个的用登记过的写法，不是同一个的各有各的记录，现在看不出来的说明原因，不能当作新的登记。
 /// </summary>
-public sealed class SpellingTests(ITestOutputHelper output) : RenameFixture(patience: 2, settle: 0.4, check: 1, output)
+public sealed partial class SpellingTests(ITestOutputHelper output) : RenameFixture(patience: 2, settle: 0.4, check: 1, output)
 {
     private WatchFolderService WatchFolders => Root.GetRequiredService<WatchFolderService>();
     private Config Settings => Root.GetRequiredService<Config>();
@@ -35,10 +35,16 @@ public sealed class SpellingTests(ITestOutputHelper output) : RenameFixture(pati
         Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
     }
 
-    /// <summary>启动，把例行扫描和排着队的识别都做完。</summary>
+    /// <summary>程序启动，等启动时的扫描和识别做完。</summary>
     private async Task StartUpAndScanAsync()
     {
         await StartUpAsync();
+        await ExecuteScansAsync();
+    }
+
+    /// <summary>执行启动时提交的扫描，再执行识别。</summary>
+    private async Task ExecuteScansAsync()
+    {
         var tasks = Root.GetRequiredService<TaskMetadataStore>();
         foreach (var scan in tasks.GetActiveTaskIds().Where(id => tasks.Find(id)!.Task is BatchSourceIdentificationTask).ToArray()) await Root.GetRequiredService<UnifiedTaskService>().ExecuteParentTaskAsync(scan, null);
         await ExecuteQueuedAsync();
@@ -742,20 +748,25 @@ public sealed class SpellingTests(ITestOutputHelper output) : RenameFixture(pati
         Assert.Equal(new[] { "SOME SONG.mp3 = 另一首歌", "Some song.mp3 = 一首歌", "别的.mp3 = 别的" }.Order(), await RowsAsync());
     }
 
-    /// <summary>旁边只有大小写不一样的那一个是断开了的网络盘，一看就没有答复。两个都列得出来，不用看里面就知道不是同一个，这一个照常扫描、添加。</summary>
+    /// <summary>旁边只有大小写不一样的那一个是断开了的网络盘，一看就没有答复。两个都列得出来，不用看里面就知道不是同一个，这一个照常扫描、添加。别处正在等那一个答复的时候也一样。</summary>
     [Fact]
     public async Task ShelfNextToAHungDrive_CanStillBeUsed()
     {
         ClearWatchFolders();
-        await ImportAsync(Write(At("NAS", "01.mp3"), "网络盘上的"), "网络盘上的");
-        if (Path.Exists(At("nas"))) return;
-        Write(At("nas", "01.mp3"), "本机的");
-        Write(At("nas", "02.mp3"), "本机的第二首");
-        _storage.Hang(At("NAS"));
-        await StageAsync(At("nas", "01.mp3"), "本机的");
-        await ScanAllAsync(At("nas"));
-        Assert.Equal(new[] { "NAS/01.mp3 = 网络盘上的", "nas/01.mp3 = 本机的", "nas/02.mp3 = " }.Order(), await RowsAsync());
+        if (!await DistinguishCaseAsync(At("区分"))) return;
+        var (drive, shelf) = (At("区分", "NAS"), At("区分", "nas"));
+        await ImportAsync(Write(Path.Combine(drive, "01.mp3"), "网络盘上的"), "网络盘上的");
+        Write(Path.Combine(shelf, "01.mp3"), "本机的");
+        Write(Path.Combine(shelf, "02.mp3"), "本机的第二首");
+        _storage.Hang(drive);
+        await StageAsync(Path.Combine(shelf, "01.mp3"), "本机的");
+        await ScanAllAsync(shelf);
+        Assert.Equal(new[] { "区分/NAS/01.mp3 = 网络盘上的", "区分/nas/01.mp3 = 本机的", "区分/nas/02.mp3 = " }.Order(), await RowsAsync());
         Assert.Equal(0, _storage.Waiting);
+        Assert.False((await _storage.ReadAsync(drive, () => true)).Answered);
+        Write(Path.Combine(shelf, "03.mp3"), "本机的第三首");
+        await ScanAllAsync(shelf);
+        Assert.Contains("区分/nas/03.mp3 = ", await RowsAsync());
     }
 
     /// <summary>同上，都是后台识别的：一个扫描照一种写法列出来，另一种写法的先登记好了。不算失败，也不会多出来一条。</summary>

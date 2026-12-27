@@ -47,7 +47,7 @@ public class MediaCleanupTask(MediaService mediaService, Config config, StorageP
                 }
 
                 var path = item.Source.FullPath;
-                var root = roots.FirstOrDefault(r => SourcePresence.IsInside(r.Path, path));
+                var root = roots.FirstOrDefault(r => SourcePresence.MayBeInside(r.Path, path)); // 只看那块存储有没有接上，不用分清是不是旁边的另一个
                 if (!root.Available)
                 {
                     skipped++;

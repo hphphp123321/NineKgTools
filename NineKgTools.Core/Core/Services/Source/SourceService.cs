@@ -497,13 +497,9 @@ public class SourceService
     {
         var others = new List<string>();
         foreach (var other in (await FindSpellingsAsync(_dbContext, path, ct)).Select(source => source.FullPath).Where(other => other != path))
-            if (!await AreListedApartAsync(_storage, path, other, ct)) others.Add(other);
+            if (!await _storage.AreListedApartAsync(path, other, ct)) others.Add(other);
         return [.. others];
     }
-
-    /// <summary>同 <see cref="SourcePresence.AreListedApart"/>，限时看。没有答复的也是 false。</summary>
-    internal static async Task<bool> AreListedApartAsync(StorageProbe storage, string path, string other, CancellationToken ct) =>
-        (await storage.ListAsync(SourcePresence.FindFork(path, other), () => SourcePresence.AreListedApart(path, other), ct)).Value;
 
     /// <summary>
     /// 只有大小写不一样的两种写法，现在是不是同一个位置。不区分大小写的存储上，给的写法可以和磁盘上的不一样，所以从写法还一样的那一级往里，看磁盘上实际叫什么，两种写法看出来的一样才是。在限时的读取里调用。
@@ -551,7 +547,7 @@ public class SourceService
     /// </summary>
     private static async Task<(bool Answered, string? Place)> FindSharedPlaceAsync(StorageProbe storage, string path, string other, CancellationToken ct)
     {
-        if (await AreListedApartAsync(storage, path, other, ct)) return (true, null);
+        if (await storage.AreListedApartAsync(path, other, ct)) return (true, null);
         return (await storage.ReadAsync(other, () => true, ct, patient: true)).Answered ? await storage.ListAsync(path, () => FindSharedPlace(path, other), ct) : default;
     }
 
@@ -1056,7 +1052,7 @@ public class SourceService
     /// <returns>存下来的写法，见 <see cref="AlignEntryAsync"/>。</returns>
     public async Task<string> SetEntryFileAsync(MediaSource snapshot, string path)
     {
-        path = await AlignEntryAsync(snapshot.FullPath, path);
+        path = await AlignEntryAsync(_storage, snapshot.FullPath, path);
         // 存储没有答复时照样保存用户的选择，只是以后认不出这个文件换过没有。来源就是这个文件时，来源上已经记着
         var entryKey = SourceDiscovery.PathComparer.Equals(path, snapshot.FullPath) ? null : (await _storage.ReadAsync(path, () => FileMark.Read(path, _storage.Inspect)?.TakePrint(path))).Value?.ToString();
         var changed = await _dbContext.MediaSources
@@ -1068,18 +1064,73 @@ public class SourceService
     }
 
     /// <summary>
-    /// 选择框给出来的是磁盘上的写法，来源登记的可能只有大小写不一样。是同一个位置的，入口也照来源的写法存，不然来源改名之后入口跟不过去。旁边另一个里面的、看不出来的照选的存。
+    /// 选择框给出来的是磁盘上的写法，来源登记的可能只有大小写不一样。是同一个位置的，入口也照来源的写法存，来源改名之后入口才跟得过去，见 <see cref="SourcePresence.Rebase"/>。旁边另一个里面的、看不出来的照选的存。
     /// </summary>
-    private async Task<string> AlignEntryAsync(string source, string entry)
+    /// <param name="place">来源已经去了哪里，还没有时为空。原来的位置上看不出来了的，这里对应的就是选的那一个，当然就是它里面的。</param>
+    /// <param name="entryKey">选的是哪一个，见 <see cref="MediaSource.EntryFileKey"/>。</param>
+    internal static async Task<string> AlignEntryAsync(StorageProbe storage, string source, string entry, CancellationToken ct = default, string? place = null, string? entryKey = null)
     {
-        if (!entry.StartsWith(source, StringComparison.OrdinalIgnoreCase) || entry.Length > source.Length && entry[source.Length] != Path.DirectorySeparatorChar) return entry;
-        var folder = entry[..source.Length];
-        try
+        if (SourcePresence.IsInside(source, entry) || !SourcePresence.MayBeInside(source, entry)) return entry;
+        var rest = entry[source.Length..];
+        var isInside = await storage.AreSamePlaceAsync(source, entry[..source.Length], ct);
+        if (isInside == null && place != null && FileMark.Parse(entryKey) is { } chosen) isInside = await IsChosenAsync(storage, place + rest, chosen, ct);
+        return isInside == true ? source + rest : entry;
+    }
+
+    /// <summary>这里的就是选的那一个，见 <see cref="FileMark.IsAt"/>。读不到的不算。</summary>
+    private static async Task<bool> IsChosenAsync(StorageProbe storage, string path, FileMark chosen, CancellationToken ct)
+    {
+        try { return (await storage.ReadAsync(path, () => chosen.IsAt(path, storage.Inspect), ct, patient: true)).Value; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (folder != source && (SourcePresence.DifferOnlyInRoot(folder, source) || (await FindSharedPlaceAsync(_storage, folder, source, CancellationToken.None)).Place != null)) return source + entry[source.Length..];
+            Log.Debug(ex, "没能核对入口: {Path}", path);
+            return false;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "看不出入口在不在来源里面: {Entry}，{Source}", entry, source); }
-        return entry;
+    }
+
+    /// <summary>来源要改到新的位置上了，入口还没有照来源的写法对好的先对好，见 <see cref="AlignEntryAsync"/>。不用改的不在里面。</summary>
+    /// <param name="moves">来源，和它要去的位置。</param>
+    internal static async Task<Dictionary<int, string>> AlignEntriesAsync(StorageProbe storage, IEnumerable<(SeenSource Source, string Place)> moves, CancellationToken ct)
+    {
+        var aligned = new Dictionary<int, string>();
+        foreach (var (source, place) in moves)
+            if (source.EntryFilePath is { Length: > 0 } entry && await AlignEntryAsync(storage, source.FullPath, entry, ct, place, source.EntryFileKey) is var path && path != entry) aligned[source.Id] = path;
+        return aligned;
+    }
+
+    /// <summary>以前选入口时照选择框给的写法存，和来源只有大小写不一样。跟着来源改名之前先对好，见 <see cref="AlignEntryAsync"/>。看不出来的下次核对时再说。</summary>
+    /// <param name="folder">只看登记在它里面的。</param>
+    internal async Task AlignEntriesAsync(string folder, CancellationToken ct)
+    {
+        var sources = await ReadSeen(_dbContext, _dbContext.MediaSources.Where(s => s.EntryFilePath != null && s.EntryFilePath.Substring(0, s.FullPath.Length) != s.FullPath)).ToListAsync(ct);
+        var judged = new Dictionary<(string, string), bool>();
+        foreach (var source in sources.Where(source => SourcePresence.MayBeInside(folder, source.FullPath) && SourcePresence.MayBeInside(source.FullPath, source.EntryFilePath!))) // 选在外面的也在这里
+        {
+            // 不一样的常常是上面同一级，几百个游戏只用看一次
+            var (before, entry) = (source.EntryFilePath!, source.FullPath + source.EntryFilePath![source.FullPath.Length..]);
+            var levels = SourcePresence.TrimCommonRest(source.FullPath, before[..source.FullPath.Length]);
+            if (!judged.TryGetValue(levels, out var isSame)) judged[levels] = isSame = await _storage.AreSamePlaceAsync(levels.One, levels.Other, ct) == true;
+            if (!isSame || !await IsItsOwnAsync(source, entry)) continue;
+            await _dbContext.MediaSources.Where(s => s.Id == source.Id && s.FullPath == source.FullPath && s.EntryFilePath == before).ExecuteUpdateAsync(set => set.SetProperty(s => s.EntryFilePath, entry), ct);
+            Log.Debug("入口照来源的写法改过来: {Before} -> {Entry}", before, entry);
+        }
+
+        // 存储断开时露出来的挂载点里也可能有同名的，那里分不分大小写说明不了原来的。能证明来源还是它的就算，选的文件更新过也没有关系，Samba 上编号没有变的也是。
+        // 证明不了的，对过来的那里要是选的那一个。以前没有记下选的是哪一个的，来源不是另一个就算
+        async Task<bool> IsItsOwnAsync(SeenSource source, string entry)
+        {
+            var (isProven, isAnother) = (false, false);
+            try
+            {
+                (isProven, isAnother) = (await _storage.ListAsync(source.FullPath, () =>
+                {
+                    var (before, now) = (SeenFile.ReadIdentity(source.FileKey), _storage.Identify(source.FullPath));
+                    return (before != null && FileIdentity.GetObject(before) == FileIdentity.GetObject(now) || source.IsProvenAt(source.FullPath, now, _storage), FileIdentity.IsSurelyAnother(before, now));
+                }, ct)).Value;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对来源: {Path}", source.FullPath); }
+            return isProven || (FileMark.Parse(source.EntryFileKey) is { } chosen ? await IsChosenAsync(_storage, entry, chosen, ct) : !isAnother);
+        }
     }
 
     /// <summary>

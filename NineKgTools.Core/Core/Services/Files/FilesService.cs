@@ -852,10 +852,10 @@ public class FilesService
     {
         try
         {
-            var folders = WatchedPaths();
+            var folders = WatchedPaths().Select(folder => new FolderScope(folder, _storage)).ToArray();
             foreach (var source in await _sourceService.GetFailedAsync(CancellationToken.None))
             {
-                if (folders.Any(folder => SourcePresence.IsInside(folder, source.FullPath)) || !await IsThereAsync(source.FullPath, CancellationToken.None)) continue;
+                if (await IsInAnyAsync(folders, source.FullPath, CancellationToken.None) || !await IsThereAsync(source.FullPath, CancellationToken.None)) continue;
                 try
                 {
                     await QueueUnidentifiedAsync(source, CancellationToken.None);
@@ -874,6 +874,13 @@ public class FilesService
 
     private string[] WatchedPaths() => _watchFolders.Paths.Select(SourceDiscovery.Normalize).ToArray();
 
+    private static async Task<bool> IsInAnyAsync(IEnumerable<FolderScope> folders, string path, CancellationToken ct)
+    {
+        foreach (var folder in folders)
+            if (await folder.ContainsAsync(path, ct)) return true;
+        return false;
+    }
+
     private async Task<bool> IsThereAsync(string path, CancellationToken ct) =>
         (await _storage.ReadAsync(path, () => SourcePresence.Exists(path), ct, patient: true)).Value;
 
@@ -883,11 +890,12 @@ public class FilesService
     internal async Task<(IReadOnlyList<MediaSource> Seen, IReadOnlyList<MediaSource> Unseen)> FindFailedAsync(string folder, Func<MediaSource, bool> filter, CancellationToken ct)
     {
         folder = SourceDiscovery.Normalize(folder);
-        // 里面还有别的监视文件夹时，由那一个的扫描去管
-        var nested = WatchedPaths().Where(other => SourcePresence.IsNested(folder, other)).ToArray();
+        var (scope, nested) = (new FolderScope(folder, _storage), new List<FolderScope>()); // 里面还有别的监视文件夹时，由那一个的扫描去管
+        foreach (var other in WatchedPaths().Where(other => !SourcePresence.MayBeInside(other, folder)))
+            if (await scope.ContainsAsync(other, ct)) nested.Add(new FolderScope(other, _storage));
         var (seen, unseen) = (new List<MediaSource>(), new List<MediaSource>());
         foreach (var source in await _sourceService.GetFailedAsync(ct))
-            if (SourcePresence.IsInside(folder, source.FullPath) && filter(source) && !nested.Any(other => SourcePresence.IsInside(other, source.FullPath)))
+            if (await scope.ContainsAsync(source.FullPath, ct) && filter(source) && !await IsInAnyAsync(nested, source.FullPath, ct))
                 (await IsThereAsync(source.FullPath, ct) ? seen : unseen).Add(source);
         return (seen, unseen);
     }

@@ -251,7 +251,7 @@ public partial class MediaService
                 {
                     movedFrom = old.FullPath;
                     old.FileKey = fileKey;
-                    old.EntryFileKey = entryKey;
+                    old.EntryFileKey = candidate.Entry == old.EntryFilePath ? old.EntryFileKey ?? entryKey : entryKey; // 选在外面的没有跟着走，还是选的那一个
                     moved.Size = size ?? moved.Size;
                     await _sourceService.RelinkAsync(old, current, source, candidate.Entry, cancellationToken);
                     saved = moved;
@@ -413,11 +413,12 @@ public partial class MediaService
         foreach (var candidate in candidates.Where(m => m.Source?.FileKey != null && IsSameWorkElsewhere(m, media)))
         {
             var old = candidate.Source!;
+            var aligned = old.EntryFilePath is { Length: > 0 } chosen ? await SourceService.AlignEntryAsync(_storage, old.FullPath, chosen, ct, source.FullPath, old.EntryFileKey) : null;
             // 先比较文件，这一步不碰原位置。挂载点即使只剩占位文件也能列举，但同作品的另一份拷贝不具备原文件的身份。
             // 文件和文件夹相互转换时，必须核对实际的入口文件，不能只看同名。
             var (entry, entryFile, sameObject) = await ReadFileAsync(source, () =>
             {
-                var found = SourcePresence.ResolveEntry(old, source);
+                var found = SourcePresence.ResolveEntry(old, aligned, source, _storage.Inspect);
                 // 标识证明不了的，内容也要没有变。FAT 和 exFAT 上，别的文件可能用上原来那个的编号和创建时间
                 var (before, isProof) = (SeenFile.ReadIdentity(old.FileKey), FileIdentity.IsProof(identity));
                 return (found, ReadEntry(source, found), (old.IsFolder, source.IsFolder) switch

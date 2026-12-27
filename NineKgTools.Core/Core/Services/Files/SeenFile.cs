@@ -245,6 +245,19 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     public static bool IsMostlyIn(string? seen, PresentFiles here, PresentFiles than) =>
         Parse(seen) is { } before && IsMostlyIn(before.Files, here.Of(before.Category), GetKept(before.Files, than.Of(before.Category)));
 
+    /// <summary>
+    /// 看得出已经换成了另一个。叫原来的名字、大小只差一点的说不清，多半是改过标签，不算。
+    /// 改标签的软件会换掉文件，不会换掉文件夹。所以标识说了是同一块存储上的另一个文件夹的，看到的每一个都要在，或者只差一点，才算它：用同一个引擎的游戏大部分都一样。
+    /// </summary>
+    /// <param name="identity">那里现在的标识。</param>
+    /// <exception cref="IOException">里面的内容现在读不了。</exception>
+    public static bool IsReplaced(string fileKey, string path, bool isFolder, string? identity)
+    {
+        var (before, now) = (ReadIdentity(fileKey), new PresentFiles(path, isFolder));
+        return Compare(fileKey, now) == Match.None || isFolder && FileIdentity.IsSurelyAnother(before, identity) && !FileIdentity.IsOnAnotherDevice(before, identity) &&
+            Parse(fileKey) is { } seen && MatchSizes(seen.Files, now.Of(seen.Category)).Matched < SizeOf(seen.Files);
+    }
+
     /// <summary>一个位置上现在的，和看到的是不是同一份。只看大小和修改时间。</summary>
     public static Match Compare(string? seen, PresentFiles now) => Parse(seen) is not { } before ? Match.None
         : before.IsSameAs(now.Of(before.Category)) ? HasAll(seen, now) ? Match.Exact : Match.Mostly
@@ -265,7 +278,12 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     private static bool IsMostlyIn(FileStamp[] files, IReadOnlyList<MainFile> now, long than) => GetKept(files, now) is var kept && kept > than && kept * 2 >= SizeOf(files);
 
     // 改过标签、更新过一版的，文件差不多还是那些，每个都只差一点。只比总的大小的话，不同的两部碰巧也会差不多
-    private static bool IsLike(FileStamp[] files, IReadOnlyList<MainFile> now)
+    private static bool IsLike(FileStamp[] files, IReadOnlyList<MainFile> now) =>
+        MatchSizes(files, now) is var (matched, extra) && matched > 0 && matched * 5 >= SizeOf(files) * 4 && extra * 5 <= SizeOf(now);
+
+    /// <summary>大小只差一点的一对一配起来。</summary>
+    /// <returns>看到的里面配上了的一共多大，现在的里面没有配上的一共多大。</returns>
+    private static (long Matched, long Extra) MatchSizes(FileStamp[] files, IReadOnlyList<MainFile> now)
     {
         var (rest, matched) = (now.Select(file => file.Stamp.Size).OrderDescending().ToList(), 0L);
         foreach (var size in files.Select(file => file.Size).OrderDescending())
@@ -274,7 +292,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
                 matched += size;
                 rest.RemoveAt(i);
             }
-        return matched > 0 && matched * 5 >= SizeOf(files) * 4 && rest.Sum() * 5 <= SizeOf(now);
+        return (matched, rest.Sum());
     }
 
     /// <summary>大小只差一点。</summary>
@@ -413,6 +431,9 @@ internal sealed record FileMark(string? Identity, FileStamp? Stamp, string? Prin
         var file = Read(path, inspect);
         return file == null || recorded?.Print == null || FileIdentity.IsSurelySame(recorded.Identity, file.Identity) ? file : file.TakePrint(path);
     }
+
+    /// <summary>这里的就是它。大小、时间都一样，标识却说是拷出来的另一份的不算。在限时的读取里调用。</summary>
+    public bool IsAt(string path, Func<string, FoundFile> inspect) => Read(path, inspect, this) is { } now && now.IsSame(this) && !FileIdentity.IsCopy(Identity, now.Identity);
 
     public FileMark TakePrint(string path) => Stamp == null ? this : this with { Print = ContentPrint.Read(path) };
 

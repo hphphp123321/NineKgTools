@@ -401,7 +401,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         lock (_gate)
         {
             var names = _changes.SelectMany(changes => changes.Names).ToHashSet(SourceDiscovery.PathComparer);
-            if (names.RemoveWhere(name => SourcePresence.IsInside(name, path)) == 0) names.Clear();
+            if (names.RemoveWhere(name => SourcePresence.MayBeInside(name, path)) == 0) names.Clear(); // 用户给的写法可能和通知里的不一样
             names.ExceptWith(Renamings.Select(renaming => renaming.OldPath));
             return names;
         }

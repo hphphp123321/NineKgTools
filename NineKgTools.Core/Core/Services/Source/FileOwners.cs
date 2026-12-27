@@ -618,7 +618,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
 
     /// <summary>就是监视的文件夹（或者监视的在它里面），或者里面的文件太多，放着的不止一部作品。</summary>
     private async Task<bool> IsShelfAsync(string folder, CancellationToken ct) =>
-        config.Source.WatchFolders.Any(watched => !string.IsNullOrWhiteSpace(watched) && SourcePresence.IsInside(folder, watched)) ||
+        config.Source.WatchFolders.Any(watched => !string.IsNullOrWhiteSpace(watched) && SourcePresence.IsInside(folder, SourceDiscovery.Normalize(watched))) ||
         (await storage.ListAsync(folder, () => !SourceContent.List(folder).Skip(MostFiles).Any(), ct)).Value != true;
 
     private Task<List<Known>> FindByIdentityAsync(int[] own, string key, CancellationToken ct)

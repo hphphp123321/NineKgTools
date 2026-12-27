@@ -50,7 +50,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         var all = await SourceService.Inside(db, folder).AsNoTracking().Select(s => new Row(s.Id, s.FullPath, s.IsFolder, s.FileKey)).ToListAsync(ct);
         // 查库时不分大小写，旁边只有大小写不一样的另一个文件夹里的也取了出来，由它自己去对。它可能是断开了的网络盘，一看就没有答复
         foreach (var beside in all.Select(row => row.Path[..folder.Length]).Where(name => name != folder).ToHashSet())
-            if (await SourceService.AreListedApartAsync(storage, folder, beside, ct)) all.RemoveAll(row => row.Path.StartsWith(beside, StringComparison.Ordinal));
+            if (await storage.AreListedApartAsync(folder, beside, ct)) all.RemoveAll(row => row.Path.StartsWith(beside, StringComparison.Ordinal));
         var rows = all.ToLookup(row => isElsewhere(row.Path));
         var sources = rows[false].Select(row => FileIdentity.GetKey(SeenFile.ReadIdentity(row.FileKey)) is { } key
             ? new Registered(row.Id, row.Path, row.IsFolder, row.FileKey, key) : null).OfType<Registered>().ToArray();
@@ -131,9 +131,9 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         async Task FollowFoldersAsync()
         {
             foreach (var source in displaced.Where(source => !moves.ContainsKey(source) && owners[source.Key] == 1))
-                foreach (var (from, to) in folders.Where(renamed => SourcePresence.IsInside(renamed.From, source.Path)).OrderByDescending(renamed => renamed.From.Length))
+                foreach (var (from, to) in folders.Where(renamed => SourcePresence.MayBeInside(renamed.From, source.Path)).OrderByDescending(renamed => renamed.From.Length)) // 登记的写法可能不一样，下面看得出是不是它
                 {
-                    var place = SourcePresence.Rebase(source.Path, from, to)!;
+                    var place = to + source.Path[from.Length..];
                     if (!places.ContainsKey(place)) await LookAsync([place]);
                     if (places.GetValueOrDefault(place) != source.Key && !(IsHalfKnown(source, identities.GetValueOrDefault(place)) &&
                         await IsAsync(place, () => SeenFile.HasWholeContent(source.FileKey, place, source.IsFolder), ct))) continue;
@@ -343,8 +343,11 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         }
 
         var inPlace = respelled.ToHashSet(); // 只是写法变了，凭据不动
-        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var ids = files.Keys.ToArray();
+        var placeOf = moves.ToDictionary(move => move.Key.Id, move => move.Value);
+        var sources = await SourceService.ReadSeen(db, db.MediaSources.Where(s => ids.Contains(s.Id))).ToDictionaryAsync(source => source.Id, ct);
+        var entries = await SourceService.AlignEntriesAsync(storage, sources.Values.Select(source => (source, placeOf[source.Id])), ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var records = await db.MediaSources.Include(s => s.MediaBase).Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, ct);
         var pending = (await db.PendingIdentifications.Where(p => ids.Contains(p.MediaSourceId)).Select(p => p.MediaSourceId).ToListAsync(ct)).ToHashSet();
         var ready = moves.Where(move => records.TryGetValue(move.Key.Id, out var record) && (record.FullPath, record.FileKey) == (move.Key.Path, move.Key.FileKey))
@@ -370,6 +373,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         {
             var (record, from) = (records[id], old[id]);
             record.FullPath = from;
+            if (entries.GetValueOrDefault(id) is { } entry && record.EntryFilePath == sources[id].EntryFilePath) record.EntryFilePath = entry;
             SourceService.Relocate(record, place, inPlace.Contains(id) ? SeenFile.ReadIdentity(record.FileKey) : files[id].Identity, pending.Contains(id));
             if (record.Classify(record.MediaBase != null, pending.Contains(id)) == SourceState.Unidentified && Path.GetFileName(from) != Path.GetFileName(place)) renamed.Add(place);
             Log.Information("没有在监听的时候改过名，库记录跟随到新路径: {OldPath} -> {NewPath}", from, place);
