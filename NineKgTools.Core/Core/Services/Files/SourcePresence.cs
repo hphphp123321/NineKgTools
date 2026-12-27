@@ -285,10 +285,13 @@ internal static class SourcePresence
         {
             if (!IsInside(old.FullPath, entry))
             {
-                // 标识一样的就是它。只有内容一样的可能是拷出来的一份，原来的要确实没有了，不是存储没有接上
+                // 标识一样的就是它。只有内容一样的可能是拷出来的一份，原来的要确实没有了：放着它的还在那个卷上。存储断开时露出来的挂载点里也可能有同名的文件夹、别的东西，列得出来说明不了
+                // Windows 上 FAT 和 exFAT 的根目录没有标识，直接放在那里的看专辑：专辑就在它里面，也在那个卷上，那里接着的就还是那一个
                 var together = Path.Combine(target.FullPath, Path.GetFileName(entry));
-                return FileMark.Parse(old.EntryFileKey) is { } chosen && chosen.IsAt(together, inspect) &&
-                    (FileIdentity.IsSurelySame(chosen.Identity, inspect(together).Identity) || Probe(entry) == PathState.Missing && CanInspectParent(entry)) ? together : entry;
+                if (FileMark.Parse(old.EntryFileKey) is not { } chosen || !chosen.IsAt(together, inspect)) return entry;
+                var (now, folder) = (inspect(together).Identity, Path.GetDirectoryName(entry)!);
+                var holder = inspect(folder).Identity ?? (IsInside(folder, together) ? now : null);
+                return FileIdentity.IsSurelySame(chosen.Identity, now) || Probe(entry) == PathState.Missing && FileIdentity.IsOnSameVolume(chosen.Identity, holder) ? together : entry;
             }
             candidates.Add(Rebase(entry, old.FullPath, target.FullPath));
             if (target.IsFolder) candidates.Add(Path.Combine(target.FullPath, Path.GetFileName(entry)));

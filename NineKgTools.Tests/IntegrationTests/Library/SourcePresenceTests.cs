@@ -1,3 +1,4 @@
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
@@ -83,5 +84,48 @@ public sealed class SourcePresenceTests : IDisposable
         Assert.False(SourcePresence.AreSamePlace(At("Shelf"), At("SHELF")));
         Assert.False(SourcePresence.AreSamePlace(At("Shelf", "Album", "01.mp3"), At("SHELF", "Album", "01.mp3")));
         Assert.False(SourcePresence.AreSamePlace(At("Shelf", "Album"), At("Shelf", "ALBUM"))); // 外面是同一个，里面的不在
+    }
+
+    /// <summary>
+    /// 选在外面的播放器和作品放到了同一个文件夹里。标识证明不了的（FAT32、exFAT），内容一样，原来放着它的文件夹又还在那个卷上，才是它搬了进来。
+    /// 那里换成了别的卷的，是存储断开之后露出来的挂载点，列得出别的东西也说明不了它没有了。
+    /// </summary>
+    /// <param name="chosen">选的时候记下的标识。</param>
+    /// <param name="home">原来放着它的文件夹现在的标识。</param>
+    [Theory]
+    [InlineData("win:1:2:3", "win:1:9:9", true)]
+    [InlineData("win:1:2:3", "win:2:9:9", false)]
+    [InlineData("win:1:2:3", null, false)]
+    [InlineData(null, "win:1:9:9", false)]
+    [InlineData(null, null, false)]
+    public void EntryFoundInTheAlbum_IsTheChosenOneOnlyWhileItsVolumeIsThere(string? chosen, string? home, bool isMoved)
+    {
+        var (album, player) = (Directory.CreateDirectory(Path.Combine(_root, "X")).FullName, Directory.CreateDirectory(Path.Combine(_root, "播放器")).FullName);
+        var (entry, together) = (Path.Combine(player, "run.exe"), Path.Combine(album, "run.exe"));
+        File.WriteAllText(Path.Combine(player, "说明.txt"), "这里还有别的");
+        File.WriteAllText(together, "播放器");
+        var old = new MediaSource { FullPath = Path.Combine(_root, "专辑"), IsFolder = true, EntryFilePath = entry, EntryFileKey = new FileMark(chosen, FileStamp.Read(together)).TakePrint(together).ToString() };
+        var target = new MediaSource { FullPath = album, IsFolder = true };
+        // 搬过来的在 FAT 上换了编号，拷过来的也是
+        FoundFile Inspect(string path) => new(path == entry ? PathState.Missing : PathState.Present, IsFolder: path == player || path == album, Identity: path == player ? home : path == together && chosen != null ? "win:1:7:7" : null);
+        Assert.Equal(isMoved ? together : entry, SourcePresence.ResolveEntry(old, entry, target, Inspect));
+        File.WriteAllText(entry, "播放器"); // 原来的还在，那一份是拷过去的
+        Assert.Equal(entry, SourcePresence.ResolveEntry(old, entry, target, Inspect));
+    }
+
+    /// <summary>同上，播放器直接放在盘的根目录里。Windows 上 FAT 和 exFAT 的根目录没有标识，专辑就在它里面、也在原来那个卷上的，那里接着的还是那一个。</summary>
+    /// <param name="now">专辑里的那一份现在的标识。</param>
+    [Theory]
+    [InlineData("win:1:7:7", true)]
+    [InlineData("win:2:7:7", false)] // 换上了另一个盘，用的是同一个盘符
+    [InlineData(null, false)]
+    public void EntryInTheRootOfADrive_FollowsIntoTheAlbumOnTheSameVolume(string? now, bool isMoved)
+    {
+        var (album, entry) = (Directory.CreateDirectory(Path.Combine(_root, "X")).FullName, Path.Combine(_root, "run.exe"));
+        var together = Path.Combine(album, "run.exe");
+        File.WriteAllText(together, "播放器");
+        var old = new MediaSource { FullPath = Path.Combine(_root, "专辑"), IsFolder = true, EntryFilePath = entry, EntryFileKey = new FileMark("win:1:2:3", FileStamp.Read(together)).TakePrint(together).ToString() };
+        FoundFile Inspect(string path) => new(path == entry ? PathState.Missing : PathState.Present, IsFolder: path == _root || path == album, Identity: path == together ? now : null);
+        Assert.Equal(isMoved ? together : entry, SourcePresence.ResolveEntry(old, entry, new MediaSource { FullPath = album, IsFolder = true }, Inspect));
     }
 }

@@ -356,17 +356,20 @@ public sealed partial class SpellingTests
     }
 
     /// <summary>入口选在作品外面。用户把两样整理到同一个文件夹里，重新识别之后入口还是选的那一个。里面同名的不是它的，不能拿来顶替。</summary>
-    /// <param name="how">alone 是播放器原来的文件夹里只有它，搬走之后空了。another 是专辑里自己的，选的那一个删掉了。copied 是拷了一份进去，选的那一个还在，也没有标识说得出那是另一份。away 同 copied，这时放着选的那一个的盘没有接上，露出来的是空的挂载点。</param>
+    /// <param name="how">alone 是播放器原来的文件夹里只有它，搬走之后空了。another 是专辑里自己的，选的那一个删掉了。locked 同上，换上来的一样大，修改时间也一样，内容这时读不了。copied 是拷了一份进去，选的那一个还在，也没有标识说得出那是另一份。away 同 copied，这时放着选的那一个的盘没有接上，露出来的是空的挂载点。</param>
     [Theory]
     [InlineData("moved")]
     [InlineData("alone")]
     [InlineData("another")]
     [InlineData("copied")]
     [InlineData("away")]
+    [InlineData("away, not empty")]
+    [InlineData("locked")]
+    [InlineData("moved, no identity")]
     public async Task EntryMovedIntoTheAlbum_IsStillTheOneThatWasChosen(string how)
     {
         ClearWatchFolders();
-        if (how is "copied" or "away") _storage.Alter = (path, found) => Path.GetFileName(path) == "run.txt" ? found with { Identity = null } : found;
+        if (how is not ("moved" or "alone" or "another")) _storage.Alter = (path, found) => Path.GetFileName(path) == "run.txt" ? found with { Identity = null } : found;
         var chosen = Write(At("移动硬盘", "播放器", "run.txt"), "选在外面的");
         if (!FileIdentity.IsProof(FileIdentity.Read(chosen))) return; // 换了位置之后重新识别，要标识证明还是那张专辑
         Write(At("专辑", "01.mp3"), "一首歌");
@@ -375,34 +378,42 @@ public sealed partial class SpellingTests
         await ChooseAsync(1, chosen);
         var place = Path.Combine(Directory.CreateDirectory(At("整理过的")).FullName, "X");
         MoveFolder(At("专辑"), place);
-        var together = Path.Combine(place, "run.txt");
-        if (how is "moved" or "alone") File.Move(chosen, together);
+        var (together, isAway) = (Path.Combine(place, "run.txt"), how.StartsWith("away"));
+        if (how is "moved" or "alone" or "moved, no identity") File.Move(chosen, together);
         if (how == "another")
         {
             File.Delete(chosen);
             Write(together, "专辑里自己的，不是选的那一个");
         }
-        if (how is "copied" or "away")
+        if (how == "copied" || isAway)
         {
             File.Copy(chosen, together);
             File.SetLastWriteTimeUtc(together, File.GetLastWriteTimeUtc(chosen));
         }
-        if (how == "away")
+        if (how == "locked")
+        {
+            File.WriteAllText(together, "另一个文件"); // 和选的那一个一样大
+            File.SetLastWriteTimeUtc(together, File.GetLastWriteTimeUtc(chosen));
+            Assert.Equal(new FileInfo(chosen).Length, new FileInfo(together).Length);
+            File.Delete(chosen);
+        }
+        if (isAway)
         {
             MoveFolder(At("移动硬盘"), Folder + "-断开的");
             Directory.CreateDirectory(At("移动硬盘"));
+            if (how == "away, not empty") Write(At("移动硬盘", "播放器", "占位.txt"), "x");
         }
-        await IdentifyAlbumAsync(place);
-        if (how == "away")
+        using (how == "locked" ? new FileStream(together, FileMode.Open, FileAccess.Read, FileShare.None) : null) await IdentifyAlbumAsync(place);
+        if (isAway)
         {
-            Directory.Delete(At("移动硬盘"));
+            DeleteFolder(At("移动硬盘"));
             MoveFolder(Folder + "-断开的", At("移动硬盘"));
         }
         Assert.Equal(["整理过的/X = 专辑"], await RowsAsync());
         var isMoved = how is "moved" or "alone";
         Assert.Equal(isMoved ? "整理过的/X/run.txt" : "移动硬盘/播放器/run.txt", Assert.Single(await ReadSourcesAsync(1)).Entry);
         var (path, problem) = await CheckEntryAsync(1);
-        if (how == "another") Assert.Contains("请重新选择", problem);
+        if (how is "another" or "locked" or "moved, no identity") Assert.Contains("请重新选择", problem);
         else Assert.Equal((isMoved ? together : chosen, null), (path, problem));
     }
 

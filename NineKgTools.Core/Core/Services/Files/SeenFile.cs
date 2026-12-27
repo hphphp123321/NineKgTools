@@ -432,8 +432,8 @@ internal sealed record FileMark(string? Identity, FileStamp? Stamp, string? Prin
         return file == null || recorded?.Print == null || FileIdentity.IsSurelySame(recorded.Identity, file.Identity) ? file : file.TakePrint(path);
     }
 
-    /// <summary>这里的就是它。大小、时间都一样，标识却说是拷出来的另一份的不算。在限时的读取里调用。</summary>
-    public bool IsAt(string path, Func<string, FoundFile> inspect) => Read(path, inspect, this) is { } now && now.IsSame(this) && !FileIdentity.IsCopy(Identity, now.Identity);
+    /// <summary>看得出这里的就是它。大小、时间都一样，标识却说是拷出来的另一份的不算，现在读不了内容、说不清的也不算，见 <see cref="IsUnclearFrom"/>。在限时的读取里调用。</summary>
+    public bool IsAt(string path, Func<string, FoundFile> inspect) => Read(path, inspect, this) is { } now && now.IsSame(this) && !now.IsUnclearFrom(this) && !FileIdentity.IsCopy(Identity, now.Identity);
 
     public FileMark TakePrint(string path) => Stamp == null ? this : this with { Print = ContentPrint.Read(path) };
 
