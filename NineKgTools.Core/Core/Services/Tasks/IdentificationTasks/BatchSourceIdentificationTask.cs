@@ -85,7 +85,8 @@ public class BatchSourceIdentificationTask : IParentTask
         var found = await FindSourcesAsync(filesService, monitor, scope.ServiceProvider.GetRequiredService<StorageProbe>(), watched, others, cancellationToken);
         await monitor.CheckScannedAsync(_folderPath, watched, found.Where(f => !f.IsUnchecked).Select(f => f.Path), others, requestedAt, cancellationToken,
             found.Where(f => f.IsBeingWritten).Select(f => f.Path));
-        var renamed = await scope.ServiceProvider.GetRequiredService<SourceService>().FindBeingRenamedAsync(found.Select(f => f.Path), cancellationToken);
+        var sources = scope.ServiceProvider.GetRequiredService<SourceService>();
+        var renamed = await sources.FindBeingRenamedAsync(found.Select(f => f.Path), cancellationToken);
         found.RemoveAll(f => renamed.Contains(f.Path)); // 改名的那一个有了结论之后，自己会接着识别，里面的等下次扫描
 
         if (found.Count == 0)
@@ -98,9 +99,10 @@ public class BatchSourceIdentificationTask : IParentTask
 
         // 为每个文件创建独立的子任务
         var childTasks = new List<IExecutableTask>();
-        foreach (var (path, isUnchecked, _) in found.Where(f => !discovery.IsDismissedSince(f.Path, requestedAt)))
+        foreach (var (path, isUnchecked, _) in found)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (await sources.IsDismissedSinceAsync(path, requestedAt, cancellationToken)) continue;
             var childTask = new SingleSourceIdentificationTask(
                 _serviceScopeFactory,
                 path,

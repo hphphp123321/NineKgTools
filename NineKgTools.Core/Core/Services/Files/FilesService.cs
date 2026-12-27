@@ -127,7 +127,8 @@ public class FilesService
     /// <returns>任务编号，不用处理时为空。</returns>
     internal async Task<string?> IdentifyDiscoveredAsync(string path, IdentificationOptions? options, long since, MediaSource? failed = null, long? foundAt = null)
     {
-        if (_discovery.IsDismissedSince(path, since) || failed != null && !await _sourceService.IsUnidentifiedAsync(failed, CancellationToken.None)) return null;
+        if (failed == null ? await _sourceService.IsDismissedSinceAsync(path, since, CancellationToken.None)
+            : _discovery.IsDismissedSince(path, since) || !await _sourceService.IsUnidentifiedAsync(failed, CancellationToken.None)) return null;
         return await SubmitSingleAsync(path, options, failed?.Id, since, foundAt);
     }
 
@@ -383,7 +384,7 @@ public class FilesService
             expectedSource.Revision != null && source.Revision != expectedSource.Revision))
             return new IdentificationOutcome.Unavailable("来源或待入库结果已变更，请刷新后重试。");
 
-        if (baseline != null && _sourceService.IsGone(baseline, source)) return new IdentificationOutcome.Unavailable(SourceGone);
+        if (baseline != null && await _sourceService.IsGoneAsync(baseline, source, cancellationToken)) return new IdentificationOutcome.Unavailable(SourceGone);
 
         // 只识别待识别列表里那一条的任务有这个前置条件。读取后到写入前的变化由同一快照保护。后台自己重试的，已经有了结果就照常保留，不算失败。
         if (expectedUnidentifiedId is int id && (source.Id != id || source.Identified && !preservePending))
@@ -398,7 +399,7 @@ public class FilesService
         if ((keepImported || !refresh) && source.MediaBase is { } media)
             return new IdentificationOutcome.Existing(media.Id, media.Title, media.GetType().Name);
         // 排队或等待重试期间用户改选、丢弃或另外得到了结果，以现在的为准。读取后到写入前的变化由同一快照保护。
-        if (baseline != null && (source.Revision!.Pending != baseline.Pending || _sourceService.IsDismissed(baseline, path))) return new IdentificationOutcome.Unavailable(ResultChanged);
+        if (baseline != null && (source.Revision!.Pending != baseline.Pending || await _sourceService.IsDismissedAsync(baseline, path, cancellationToken))) return new IdentificationOutcome.Unavailable(ResultChanged);
         // 到这里状态已核对一致：有记录、没有正式媒体也没有待确认结果，就是此前未匹配的来源。
         // 上次是站点没能答复的不算，还不知道有没有匹配，每次扫描都再试。
         var isKnownUnmatched = source is { Id: > 0, MediaBase: null, SiteFailures: null } && pending == null;
@@ -521,7 +522,7 @@ public class FilesService
     internal Task<SourceBaseline> ReadBaselineAsync(string path, CancellationToken ct) =>
         _sourceService.ReadBaselineAsync(Path.GetFullPath(path), ct);
 
-    internal bool IsDismissed(SourceBaseline baseline, string path) => _sourceService.IsDismissed(baseline, path);
+    internal Task<bool> IsDismissedAsync(SourceBaseline baseline, string path, CancellationToken ct) => _sourceService.IsDismissedAsync(baseline, path, ct);
 
     public async Task<IdentificationPreview> IdentifyForPreviewAsync(string path, IdentificationOptions? options,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default,

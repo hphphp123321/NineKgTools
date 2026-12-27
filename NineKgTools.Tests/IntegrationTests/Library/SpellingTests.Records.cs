@@ -596,4 +596,68 @@ public sealed partial class SpellingTests
         Assert.Equal(["Some shelf/A.mp3 = "], await RowsAsync());
         Assert.Empty(await FailuresAsync(At("Some shelf", "A.mp3")));
     }
+
+    /// <summary>
+    /// 同一首歌照两种写法各排了一个识别任务。第一个做完，用户把它移除了，第二个旧任务不能又把它加回来，重新扫描才会。区分大小写的系统上那是旁边的另一首，照常登记。
+    /// </summary>
+    [Fact]
+    public async Task SongRemovedInOneSpelling_IsNotAddedBackByTheOther()
+    {
+        ClearWatchFolders();
+        Write(At("Some song.mp3"), "一首歌");
+        var other = Flip(Folder);
+        var isSame = Directory.Exists(other);
+        Mount("none");
+        if (!isSame) File.SetLastWriteTimeUtc(Write(Path.Combine(other, "Some song.mp3"), "一首歌"), File.GetLastWriteTimeUtc(At("Some song.mp3"))); // 旁边的另一首，内容一模一样
+        var runner = Root.GetRequiredService<UnifiedTaskService>();
+        var (mine, its) = (await ScanOnceAsync(), await ScanOnceAsync(Path.Combine(other, "Some song.mp3"), other)); // 都还没有登记
+        await runner.ExecuteTaskAsync(mine, null);
+        Assert.Equal(["Some song.mp3 = "], await RowsAsync());
+        await Use<SourceService>().RunAsync(async s => { await s.RemoveUnidentifiedAsync(1); return true; });
+        await runner.ExecuteTaskAsync(its, null);
+        Assert.Equal(isSame ? [] : [Path.GetRelativePath(Folder, Path.Combine(other, "Some song.mp3")).Replace('\\', '/') + " = "], await RowsAsync());
+        await ScanAllAsync();
+        Assert.Contains("Some song.mp3 = ", await RowsAsync());
+        Assert.Equal(isSame ? 1 : 2, (await RowsAsync()).Length);
+    }
+
+    /// <summary>同上，第二个任务轮到的时候存储断开了，露出来的是空的挂载点，看不出两种写法是不是同一个位置。也不能加回来，接回来之后扫描才会。</summary>
+    [Fact]
+    public async Task SongRemovedInOneSpelling_IsNotAddedBackWhileDisconnected()
+    {
+        ClearWatchFolders();
+        Write(At("nas", "Shelf", "Some song.mp3"), "一首歌");
+        if (!Directory.Exists(At("nas", "SHELF"))) return;
+        var runner = Root.GetRequiredService<UnifiedTaskService>();
+        var (mine, its) = (await ScanOnceAsync(At("nas", "Shelf", "Some song.mp3"), At("nas", "Shelf")), await ScanOnceAsync(At("nas", "SHELF", "Some song.mp3"), At("nas", "SHELF")));
+        await runner.ExecuteTaskAsync(mine, null);
+        Assert.Equal(["nas/Shelf/Some song.mp3 = "], await RowsAsync());
+        await Use<SourceService>().RunAsync(async s => { await s.RemoveUnidentifiedAsync(1); return true; });
+        MoveFolder(At("nas"), Folder + "-断开的");
+        Directory.CreateDirectory(At("nas"));
+        await runner.ExecuteTaskAsync(its, null);
+        Assert.Empty(await RowsAsync());
+        Directory.Delete(At("nas"));
+        MoveFolder(Folder + "-断开的", At("nas"));
+        await ScanAllAsync(At("nas", "Shelf"));
+        Assert.Equal(["nas/Shelf/Some song.mp3 = "], await RowsAsync());
+    }
+
+    /// <summary>移除的是原来的那一首，它的位置上早就换成了只有大小写不一样的另一首，已经在排队。那一首照常登记。</summary>
+    /// <param name="isOldRecord">移除的是升级之前入库的，没有记过是哪个文件，从大小看得出不是现在的这一首。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SongThatReplacedTheRemovedOne_IsStillRegistered(bool isOldRecord)
+    {
+        ClearWatchFolders();
+        await ImportAsync(Write(At("Some song.mp3"), "一首歌"), "一首歌");
+        if (isOldRecord) await ForgetRecordAsync(1);
+        File.Delete(At("Some song.mp3"));
+        var path = Write(At("SOME SONG.mp3"), "另一首歌，完全不一样，也长得多");
+        var task = await ScanOnceAsync(path);
+        await Use<MediaService>().RunAsync(async s => { await s.RemoveMediaAsync(1); return true; });
+        await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(task, null);
+        Assert.Equal(["SOME SONG.mp3 = "], await RowsAsync());
+    }
 }

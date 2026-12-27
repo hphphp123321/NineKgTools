@@ -226,7 +226,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                         await sources.RefreshSeenAsync(filePath, context.Token);
                         return;
                     }
-                    if (discovery.IsDismissedSince(filePath, 0))
+                    if (await sources.IsDismissedSinceAsync(filePath, 0, context.Token))
                     {
                         Log.Debug("看过了又通知了一遍，用户移除过，不再识别: {FilePath}", filePath);
                         return;
@@ -355,7 +355,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     private async Task<bool> IsReplacedAsync(string path, WatchedFolder place, SourceService sources, CancellationToken ct)
     {
         // 监视自己上次收下的、登记过的、用户移除的，和其中一个是同一个就算。存储断开时露出来的挂载点里同名的，本来就不是登记的那一个，不是换上来的
-        var recorded = place.Recognises(path) ? await sources.FindSeenAsync(path, ct) ?? discovery.FindDismissed(path).Seen : null;
+        var recorded = place.Recognises(path) ? await sources.FindSeenAsync(path, ct) ?? discovery.FindDismissed(path)?.Source.FileKey : null;
         var known = new[] { place.FindTaken(path)?.Identity, SeenFile.ReadIdentity(recorded) }.OfType<string>().ToArray();
         if (known.Length == 0) return false;
         try { return (await storage.ReadAsync(path, () => storage.Identify(path), ct)).Value is { } now && known.All(one => FileIdentity.IsSurelyAnother(one, now)); }
@@ -380,9 +380,9 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// <param name="identity">现在是哪一个。</param>
     private long FindSince(string path, long since, string? identity, WatchedFolder place)
     {
-        var (seen, lookedAt) = discovery.FindDismissed(path);
-        var removed = SeenFile.ReadIdentity(seen);
-        if (FileIdentity.IsSurelyAnother(removed, identity) || !FileIdentity.IsSurelySame(removed, identity) && lookedAt < place.FindNotice(path)) return discovery.Now;
+        var dismissed = discovery.FindDismissed(path);
+        var removed = SeenFile.ReadIdentity(dismissed?.Source.FileKey);
+        if (FileIdentity.IsSurelyAnother(removed, identity) || !FileIdentity.IsSurelySame(removed, identity) && (dismissed?.LookedAt ?? 0) < place.FindNotice(path)) return discovery.Now;
         return Math.Max(since, place.FindScan(path));
     }
 
@@ -532,7 +532,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 if (!known.TryGetValue(path, out var isSettled))
                 {
                     // 用户移除过、文件一直在那里的，下次扫描才会重新出现。补扫可能很频繁，别的电脑每往网络盘里放一个就有一次
-                    if (!place.HasSeen(path) || !discovery.IsDismissedSince(path, 0)) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: true, Takes: takes), context, place));
+                    if (!place.HasSeen(path) || !await sources.IsDismissedSinceAsync(path, 0, ct)) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: true, Takes: takes), context, place));
                 }
                 else if (!isSettled || place.HasAppeared(path)) _ = context.TrackAsync(() => OnArrivedAsync(new(path, since, MayBeOld: false, Takes: takes), context, place)); // 登记过的，不用再看像不像作品
         }

@@ -603,13 +603,14 @@ public partial class MediaService
     /// <param name="confirmed">用户确认移除的内容。不为空时，数据库里的记录必须和它一致。</param>
     internal async Task RemoveMediaAsync(int id, MediaRemoval? confirmed)
     {
+        MediaBase? media;
         MediaSource? source;
         await using (var transaction = await _dbContext.Database.BeginTransactionAsync())
         {
             try
             {
                 if (confirmed != null) await CheckRemovalAsync(confirmed);
-                var media = await _dbContext.Medias.Include(m => m.Source).SingleOrDefaultAsync(m => m.Id == id);
+                media = await _dbContext.Medias.Include(m => m.Source).SingleOrDefaultAsync(m => m.Id == id);
                 if (media == null) return;
                 source = media.Source;
 
@@ -632,7 +633,7 @@ public partial class MediaService
                 throw;
             }
         }
-        if (source != null) _sourceService.RecordDismissal(source.FullPath, source.FileKey);
+        if (source != null) _sourceService.RecordDismissal(source, media);
         await _index.AfterDeleteAsync(id);
     }
 

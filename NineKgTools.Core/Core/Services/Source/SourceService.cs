@@ -305,6 +305,11 @@ public class SourceService
     /// <param name="Draft">升级之前登记的、等着确认的候选，见 <see cref="PendingIdentification.MediaBaseJson"/>。别的都为空。</param>
     internal sealed record SeenSource(int Id, string FullPath, string? EntryFilePath, string? EntryFileKey, bool IsFolder, string? FileKey, bool IsImported, long Size, List<Uri>? Links, DateTime? StoreDate, string? Draft)
     {
+        /// <param name="media">已入库的作品。</param>
+        /// <param name="candidate">等着确认的候选。</param>
+        public static SeenSource Of(MediaSource source, MediaBase? media, PendingIdentification? candidate = null) => new(source.Id, source.FullPath, source.EntryFilePath, source.EntryFileKey, source.IsFolder, source.FileKey,
+            media != null, media?.Size ?? 0, media?.Links, media?.StoreDate, source.FileKey == null && media == null ? candidate?.MediaBaseJson : null);
+
         /// <summary>已入库，或者有等着确认的候选。没有匹配上的记录上只有一个名字，跟错了也没有可丢的。</summary>
         public bool HasWork => IsImported || Draft != null;
 
@@ -1164,11 +1169,35 @@ public class SourceService
     }
 
     /// <summary>提交之后，来源被用户移除，或者移除后又重新登记过。</summary>
-    internal bool IsGone(SourceBaseline baseline, MediaSource now) =>
-        baseline.SourceId > 0 && now.Id != baseline.SourceId || now.Id == 0 && IsDismissed(baseline, now.FullPath);
+    internal async Task<bool> IsGoneAsync(SourceBaseline baseline, MediaSource now, CancellationToken ct) =>
+        baseline.SourceId > 0 && now.Id != baseline.SourceId || now.Id == 0 && await IsDismissedAsync(baseline, now.FullPath, ct);
 
-    /// <summary>提交之后，用户在这个位置上移除过来源或作品，或者丢弃过候选。只看内存。</summary>
-    internal bool IsDismissed(SourceBaseline baseline, string path) => _discovery.IsDismissedSince(path, baseline.Moment);
+    /// <summary>提交之后，用户在这个位置上移除过来源或作品，或者丢弃过候选。提交时登记过的只看它自己的写法，移除的是另一种写法登记的那一条时，这一条还在。</summary>
+    internal async Task<bool> IsDismissedAsync(SourceBaseline baseline, string path, CancellationToken ct) =>
+        baseline.SourceId > 0 ? _discovery.IsDismissedSince(path, baseline.Moment) : await IsDismissedSinceAsync(path, baseline.Moment, ct);
+
+    /// <summary>
+    /// 这个时刻之后，用户在这个位置上移除过来源或作品，或者丢弃过候选。移除的写法只有大小写不一样时，到磁盘上看：同一首歌可能照两种写法各排了一个任务。
+    /// 现在就在那里、看得出是旁边的另一个，或者是后来放进来的另一个的，不算。看不出来的都算，排着的旧任务先不登记，以后扫描还会发现它。
+    /// </summary>
+    internal async Task<bool> IsDismissedSinceAsync(string path, long moment, CancellationToken ct)
+    {
+        if (_discovery.IsDismissedSince(path, moment)) return true;
+        foreach (var removed in _discovery.FindOtherDismissals(path, moment))
+        {
+            try { if (await _storage.ListAsync(path, () => IsAt(removed), ct) is not (true, false)) return true; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Debug(ex, "看不出是不是刚刚移除的那一个: {Path}，{Removed}", path, removed.Path);
+                return true;
+            }
+        }
+        return false;
+
+        // 不在那里的也算：可能是存储断开了，露出来的挂载点分不分大小写和原来的不一样。真的没有了，也就没有什么可以登记的
+        bool IsAt(SourceDiscovery.Dismissal removed) => SourcePresence.FindPlace(path, SourcePresence.FindCommonFolder(path, removed.Path)) is not { } place ||
+            SourcePresence.AreSamePlace(path, removed.Path) != false && removed.Source.IsStillAt(place, _storage.Identify(place), _storage);
+    }
 
     /// <summary>因为站点没能答复，或者所在的存储读不到，而留在待识别列表里的来源。</summary>
     internal Task<List<MediaSource>> GetFailedAsync(CancellationToken ct) =>
@@ -1381,14 +1410,14 @@ public class SourceService
     // 界面列表可能早于另一个窗口的确认操作，不能直接删除从列表传来的实体。
     public async Task RemoveUnidentifiedAsync(int id, CancellationToken ct = default)
     {
-        var source = await Unidentified(_dbContext).Where(s => s.Id == id).Select(s => new { s.FullPath, s.FileKey }).SingleOrDefaultAsync(ct);
+        var source = await ReadSeen(_dbContext, Unidentified(_dbContext).Where(s => s.Id == id)).SingleOrDefaultAsync(ct);
         var removed = await Unidentified(_dbContext).Where(s => s.Id == id).ExecuteDeleteAsync(ct);
         if (source == null || removed != 1) throw new MediaConflictException("来源已被处理或移除，请刷新后重试。");
-        _discovery.RecordDismissal(source.FullPath, source.FileKey);
+        _discovery.RecordDismissal(source);
     }
 
     /// <summary>作品连同来源被用户移出媒体库之后调用，排队的旧任务不会再把它加回来。</summary>
-    internal void RecordDismissal(string path, string? seen) => _discovery.RecordDismissal(path, seen);
+    internal void RecordDismissal(MediaSource source, MediaBase media) => _discovery.RecordDismissal(SeenSource.Of(source, media));
 
     /// <summary>登记在这个位置上的是哪个文件，见 <see cref="MediaSource.FileKey"/>。没有登记过、没有记过的为空。</summary>
     internal Task<string?> FindSeenAsync(string path, CancellationToken ct) => _dbContext.MediaSources.Where(s => s.FullPath == path).Select(s => s.FileKey).SingleOrDefaultAsync(ct);
