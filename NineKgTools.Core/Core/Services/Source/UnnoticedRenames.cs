@@ -84,11 +84,13 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能列出文件夹: {Path}", parent); }
         }
 
-        // 同一个文件登记过两次，或者在两个位置上都看到（硬链接），认不准是哪一个
-        var owners = sources.GroupBy(source => source.Key).ToDictionary(group => group.Key, group => group.Count());
+        // 同一个文件登记过两次，或者在两个位置上都看到（硬链接），认不准是哪一个。只有大小写不一样的两条说的都是它，看有结果的那一条
+        var extra = await FindExtraAsync(sources, displaced, former, folder, ct);
+        var lost = displaced.Where(source => !extra.Contains(source.Id)).ToArray();
+        var owners = sources.Where(source => !extra.Contains(source.Id)).GroupBy(source => source.Key).ToDictionary(group => group.Key, group => group.Count());
         var at = places.Where(place => place.Value.Length > 0).GroupBy(place => place.Value, place => Locate(place.Key)).ToDictionary(group => group.Key, group => group.Distinct(Paths).ToArray());
         var folders = new List<(string From, string To)>(); // 认准了改过名的
-        foreach (var source in displaced)
+        foreach (var source in lost)
         {
             if (owners[source.Key] > 1 || at.GetValueOrDefault(source.Key) is not [var place] || Paths.Equals(place, Locate(source.Path))) continue; // 刚才不在、读不到，列文件夹的时候又在原处的，没有改过名
             // 单个文件的名字又给了没有登记过的文件时分不清：改标签的软件会把原文件改名留作备份，再把写好的改成原来的名字，这时记录要留在原处。只有大小写不一样的不是它放回来的
@@ -103,7 +105,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         var likely = new ConcurrentDictionary<Registered, string>();
         var located = identities.GroupBy(place => Locate(place.Key), place => place.Value).ToDictionary(group => group.Key, group => group.First(), Paths);
         var halves = located.SelectMany(place => FileIdentity.GetHalves(place.Value).Select(half => (Half: half, Path: place.Key))).ToLookup(place => place.Half, place => place.Path);
-        await Parallel.ForEachAsync(displaced.Where(source => source.IsFolder && !moves.ContainsKey(source) && owners[source.Key] == 1 && !FileIdentity.IsProof(source.Identity)),
+        await Parallel.ForEachAsync(lost.Where(source => source.IsFolder && !moves.ContainsKey(source) && owners[source.Key] == 1 && !FileIdentity.IsProof(source.Identity)),
             new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (source, token) =>
             {
                 if (await IsAsync(source.Path, () => SeenFile.IsProven(source.FileKey, identity: null, source.Path, storage.Inspect), token)) return; // 里面还是原来的，只是编号变了
@@ -111,7 +113,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             });
         // 重新挂载之后，网络盘上常常只剩编号或者创建时间对得上。原来的名字也没有了的，内容一点没有变才算
         var registered = sources.Select(source => Locate(source.Path)).ToHashSet(Paths);
-        await Parallel.ForEachAsync(displaced.Where(source => !moves.ContainsKey(source) && owners[source.Key] == 1 && FileIdentity.IsProof(source.Identity) && places.GetValueOrDefault(source.Path) == ""),
+        await Parallel.ForEachAsync(lost.Where(source => !moves.ContainsKey(source) && owners[source.Key] == 1 && FileIdentity.IsProof(source.Identity) && places.GetValueOrDefault(source.Path) == ""),
             new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (source, token) =>
                 await FindAsync(source, now => IsHalfKnown(source, now), path => !registered.Contains(path) && SeenFile.HasWholeContent(source.FileKey, path, source.IsFolder), token));
         // 几条记录都像是到了同一个位置的，分不清是哪一条，都留在原处
@@ -141,7 +143,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         // 文件夹改了名，里面的都跟着，不管原来的位置上现在有什么
         async Task FollowFoldersAsync()
         {
-            foreach (var source in displaced.Where(source => !moves.ContainsKey(source) && owners[source.Key] == 1))
+            foreach (var source in lost.Where(source => !moves.ContainsKey(source) && owners[source.Key] == 1))
                 foreach (var (from, to) in folders.Where(renamed => SourcePresence.MayBeInside(renamed.From, source.Path)).OrderByDescending(renamed => renamed.From.Length)) // 登记的写法可能不一样，下面看得出是不是它
                 {
                     var place = to + source.Path[from.Length..];
@@ -213,6 +215,22 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             // 单独挂载的存储没有接上时，系统对它上面的文件回答的也是没有这个名字
             return state == PathState.Missing && !SourcePresence.IsDisconnected(path, folder, isSeparate: true, storage.Inspect) ? "" : null;
         }
+    }
+
+    /// <summary>
+    /// 以前的版本能把同一个文件照两种大小写各登记一条。原来的名字都没有了的，跟到新的名字上的是入库了的，都没有入库就看有没有候选，和监听时改名一样，见 <see cref="SourceService.SeenSource.IsSupersededBy"/>。
+    /// </summary>
+    /// <param name="former">监视文件夹以前的写法。两条一样的，跟过去的是监视的写法上的那一条。</param>
+    /// <returns>留在原处的那些。</returns>
+    private async Task<HashSet<int>> FindExtraAsync(Registered[] sources, Registered[] displaced, HashSet<string> former, string folder, CancellationToken ct)
+    {
+        var count = sources.CountBy(source => source.Key).ToDictionary();
+        var twins = displaced.GroupBy(source => source.Key).Where(group => group.Count() > 1 && group.Count() == count[group.Key] && group.All(source => FileIdentity.IsProof(source.Identity)) &&
+            group.Select(source => source.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1).ToArray();
+        if (twins.Length == 0) return [];
+        var ids = twins.SelectMany(group => group.Select(source => source.Id)).ToArray();
+        var results = await SourceService.ReadSeen(db, db.MediaSources.Where(s => ids.Contains(s.Id))).ToDictionaryAsync(source => source.Id, source => (source.IsImported, source.HasPending), ct);
+        return [.. twins.SelectMany(group => group.OrderByDescending(source => results.GetValueOrDefault(source.Id)).ThenBy(source => former.Contains(source.Path[..folder.Length])).ThenBy(source => source.Id).Skip(1)).Select(source => source.Id)];
     }
 
     /// <summary>它所在的文件夹有标识。这样的存储上偏偏读不到它自己的，只是一时，可能已经换成了别的。</summary>

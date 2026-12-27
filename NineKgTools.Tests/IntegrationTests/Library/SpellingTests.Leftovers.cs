@@ -1,7 +1,11 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Source;
+using NineKgTools.Core.Services.Tasks;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
@@ -530,23 +534,115 @@ public sealed partial class SpellingTests
     }
 
     /// <summary>同上，反过来：收藏过的登记在另一种写法上，监视的写法上是又登记的那一条，没有识别成。两条说的都是它，跟过去的是收藏过的。</summary>
+    /// <param name="isStaged">还没有入库，是等着确认的候选。</param>
+    /// <param name="isSwapped">收藏过的就登记在监视的写法上。</param>
     [Theory]
     [InlineData("")]
     [InlineData("none")]
-    public async Task FavouriteRegisteredInTheOtherSpelling_FollowsInsteadOfItsDuplicate(string identities)
+    [InlineData("", true)]
+    [InlineData("none", true)]
+    [InlineData("", true, true)]
+    [InlineData("none", true, true)]
+    public async Task FavouriteRegisteredInTheOtherSpelling_FollowsInsteadOfItsDuplicate(string identities, bool isStaged = false, bool isSwapped = false)
     {
         ClearWatchFolders();
         Mount(identities);
-        var song = Write(At("Some shelf", "Song.mp3"), new string('一', 100));
-        if (!Path.Exists(At("SOME SHELF"))) return;
-        await ImportAsync(At("SOME SHELF", "Song.mp3"), "收藏的");
-        await RegisterAgainAsync(song);
+        var (song, other) = (Write(At("Some shelf", "Song.mp3"), new string('一', 100)), At("SOME SHELF", "Song.mp3"));
+        if (!Path.Exists(other)) return;
+        var (favourite, again) = isSwapped ? (song, other) : (other, song);
+        if (isStaged) await StageAsync(favourite, "收藏的");
+        else await ImportAsync(favourite, "收藏的");
+        await RegisterAgainAsync(again);
         Settings.Source.WatchFolders = [At("Some shelf")];
         _storage.IsSilent = true; // 开始监视的时候都还没有对过，马上就改名
         await StartUpAsync();
         await RenameAndFollowAsync(song, At("Some shelf", "X.mp3"));
         await Monitor.StopAsync(At("Some shelf"));
         Assert.Contains("Some shelf/X.mp3 = 收藏的", await RowsAsync());
+        Assert.Equal(At("Some shelf", "X.mp3"), (await Use<SourceService>().RunAsync(s => s.GetDetailsAsync(1)))!.FullPath);
+    }
+
+    /// <summary>同上，程序关着的时候改的名，没有通知。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task FavouriteRegisteredTwice_FollowsTheRenameMadeWhileTheProgramWasClosed(bool isStaged, bool isSwapped)
+    {
+        ClearWatchFolders();
+        var (song, other) = (Write(At("Some shelf", "Song.mp3"), new string('一', 100)), At("SOME SHELF", "Song.mp3"));
+        if (!Path.Exists(other) || !FileIdentity.IsProof(FileIdentity.Read(song))) return;
+        var (favourite, again) = isSwapped ? (song, other) : (other, song);
+        if (isStaged) await StageAsync(favourite, "收藏的");
+        else await ImportAsync(favourite, "收藏的");
+        await RegisterAgainAsync(again);
+        File.Move(song, At("Some shelf", "X.mp3"));
+        Settings.Source.WatchFolders = [At("Some shelf")];
+        await StartUpAsync();
+        await Monitor.AlignAsync(At("Some shelf"), again: false, default);
+        await Monitor.StopAsync(At("Some shelf"));
+        Assert.Contains("Some shelf/X.mp3 = 收藏的", await RowsAsync());
+        Assert.Equal(At("Some shelf", "X.mp3"), (await Use<SourceService>().RunAsync(s => s.GetDetailsAsync(1)))!.FullPath);
+    }
+
+    /// <summary>同上，改名的不是它自己，是放着它的文件夹。</summary>
+    /// <param name="isShelf">写法不一样的是外面的架子。不是的话就是改名的这个文件夹。</param>
+    [Theory]
+    [InlineData("", false, true)]
+    [InlineData("none", false, true)]
+    [InlineData("", true, true)]
+    [InlineData("none", true, true)]
+    [InlineData("", false, false)]
+    [InlineData("", true, false)]
+    public async Task FavouriteInsideARenamedFolder_FollowsInsteadOfItsDuplicate(string identities, bool isStaged, bool isShelf)
+    {
+        ClearWatchFolders();
+        Mount(identities);
+        var song = Write(At("Some shelf", "Album", "Song.mp3"), new string('一', 100));
+        var other = isShelf ? At("SOME SHELF", "Album", "Song.mp3") : At("Some shelf", "ALBUM", "Song.mp3");
+        if (!Path.Exists(other)) return;
+        if (isStaged) await StageAsync(other, "收藏的");
+        else await ImportAsync(other, "收藏的");
+        await RegisterAgainAsync(song);
+        await RenameAndFollowAsync(At("Some shelf", "Album"), At("Some shelf", "X"));
+        Assert.Contains("Some shelf/X/Song.mp3 = 收藏的", await RowsAsync());
+    }
+
+    /// <summary>专辑照两种写法登记过两条，都没有匹配上。扫描又识别它的时候改了名，问到的结果登记在新的名字上，不能因为另外那一条丢掉。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AlbumRegisteredTwice_RenamedWhileScanned_IsRegistered(bool isTwice)
+    {
+        ClearWatchFolders();
+        Settings.Tasks.RetryCount = 0;
+        Write(At("Some shelf", "A", "01.mp3"), "一首歌");
+        if (!Path.Exists(At("SOME SHELF"))) return;
+        await RegisterAgainAsync(At("Some shelf", "A"));
+        if (isTwice) await RegisterAgainAsync(At("SOME SHELF", "A"));
+        Website.RespondAsync = (_, _) =>
+        {
+            if (Path.Exists(At("Some shelf", "A"))) MoveFolder(At("Some shelf", "A"), At("Some shelf", "B"));
+            return Task.FromResult<WorkMetadata?>(AudioWork("作品", "1"));
+        };
+        await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(await ScanOnceAsync(folder: At("Some shelf")), null);
+        Assert.Contains("Some shelf/B = 作品", await RowsAsync());
+    }
+
+    /// <summary>同上，两条都没有识别成，正要改记录的时候，用户在另一个窗口里给另一种写法的那一条填好了资料。跟过去的是填好的，不是挑的时候看中的那一条。</summary>
+    [Fact]
+    public async Task CandidateSavedForTheOtherSpellingJustBeforeTheRecordFollows_Follows()
+    {
+        ClearWatchFolders();
+        var (song, other) = (Write(At("Some shelf", "Song.mp3"), new string('一', 100)), At("SOME SHELF", "Song.mp3"));
+        if (!Path.Exists(other)) return;
+        await RegisterAgainAsync(other);
+        var draft = await Use<FilesService>().RunAsync(async s => (await s.BeginManualAddAsync(other)).CreateDraft("刚填好的", TopCategory.Audio));
+        await RegisterAgainAsync(song);
+        _beforeWriting = () => Use<FilesService>().RunAsync(s => s.SavePendingAsync(draft));
+        await RenameAndFollowAsync(song, At("Some shelf", "X.mp3"));
+        Assert.Equal(["Some shelf/Song.mp3 = ", "Some shelf/X.mp3 = 刚填好的"], await RowsAsync());
     }
 
     /// <summary>区分大小写的文件夹里，换上了更好的版本之后又拷出来过一份，只有大小写不一样，入了库，后来删掉了。原来的这一首改名，跟过去的是它自己，不是删掉的那一份。</summary>

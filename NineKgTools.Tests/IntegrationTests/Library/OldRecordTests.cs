@@ -774,8 +774,8 @@ public sealed class OldRecordTests(ITestOutputHelper output) : MountFixture(outp
         Thread.Sleep(50); // 有的系统记创建时间没有那么细
         var (size, storedAt) = (chosen == "no size" ? 0 : 1000, chosen == "no date" ? (DateTime?)null : DateTime.Now);
         var draft = chosen == "candidate" ? MediaBaseJsonSerializer.Serialize(new AudioMedia { Title = "候选", Size = size, StoreDate = storedAt }) : null;
-        var source = draft == null ? new SourceService.SeenSource(1, place, entry, mark, IsFolder: true, FileKey: null, IsImported: true, size, Links: null, storedAt, draft)
-            : new(1, place, entry, mark, IsFolder: true, FileKey: null, IsImported: false, Size: 0, Links: null, StoreDate: null, draft);
+        var source = draft == null ? new SourceService.SeenSource(1, place, entry, mark, IsFolder: true, FileKey: null, IsImported: true, size, Links: null, storedAt, HasPending: false, draft)
+            : new(1, place, entry, mark, IsFolder: true, FileKey: null, IsImported: false, Size: 0, Links: null, StoreDate: null, HasPending: true, draft);
         Thread.Sleep(50);
         if (now.StartsWith("the same, rewritten")) File.AppendAllText(song, "新的标签");
         else if (now.StartsWith("the same, twice as large")) File.AppendAllText(song, new string('b', 1000));

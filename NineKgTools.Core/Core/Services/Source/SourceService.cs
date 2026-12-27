@@ -188,7 +188,8 @@ public partial class SourceService
             return null;
         }
         var entries = await AlignEntriesAsync(_storage, inside.Select(moved => (moved.Source, place + moved.Source.FullPath[oldPath.Length..])).Concat(record == null ? [] : [(record, place)]), ct);
-        var (result, nested) = record != null || inside.Count > 0 ? await WriteAsync() : default; // 没有登记过的不用占着库
+        var written = record != null || inside.Count > 0 ? await WriteAsync() : (null, 0); // 没有登记过的不用占着库
+        if (written is not var (result, nested)) return await MoveAsync(oldPath, newPath, ct, look);
         look.Finish(left);
         if (nested > 0)
             Log.Information("文件夹改名，其中 {Count} 条来源记录跟随到新路径: {OldPath} -> {NewPath}",
@@ -204,11 +205,15 @@ public partial class SourceService
             return null;
         }
 
-        async Task<(SourceState? Result, int Nested)> WriteAsync()
+        // 挑的时候看的已经变了，要从头再看的为空
+        async Task<(SourceState? Result, int Nested)?> WriteAsync()
         {
             await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
             _dbContext.ChangeTracker.Clear(); // 同一个操作里前面读过、写过的，别的窗口可能又改过
-            if (look.Prepare != null && !await look.Prepare()) return Cancel();
+            // 照两种写法登记着两条的，是看有没有入库、有没有候选挑出来的。之后别的窗口又存了候选、入了库、移除过的，跟过去的可能该是另一条
+            if (seen != null && beside != null && (await ReadSeen(_dbContext, _dbContext.MediaSources.Where(s => s.Id == seen.Id || s.Id == beside.Id)).ToListAsync(ct))
+                .Count(now => (now.IsImported, now.HasPending) == (now.Id == seen.Id ? (seen.IsImported, seen.HasPending) : (beside.IsImported, beside.HasPending))) < 2) return null;
+            if (look.Prepare != null && !await look.Prepare()) return Cancel(); // 可能就是去掉上面两条中的一条，所以在它们之后
             // 直接改到现在的名字。那里还有别的记录时（几个文件夹互换名字，要等轮到后面那次改名，它们才会让开），连同里面的都先改到这一次的新名字，后面那次再一起接着改。
             // 只有个别不冲突的先过去的话，轮到占着那里的文件夹时，会被当成它里面的一起带走
             var isBusy = !look.IsConcluded && newPath != place && (await _dbContext.MediaSources.AnyAsync(s => s.FullPath == place, ct) || await Inside(_dbContext, place).AnyAsync(ct));
@@ -315,16 +320,17 @@ public partial class SourceService
     }
 
     /// <summary>核对磁盘之前读到的来源。之后写入时要再比较一次，中间可能又被移动、入库或者重新识别过。</summary>
-    /// <param name="Draft">升级之前登记的、等着确认的候选，见 <see cref="PendingIdentification.MediaBaseJson"/>。别的都为空。</param>
-    internal sealed record SeenSource(int Id, string FullPath, string? EntryFilePath, string? EntryFileKey, bool IsFolder, string? FileKey, bool IsImported, long Size, List<Uri>? Links, DateTime? StoreDate, string? Draft)
+    /// <param name="HasPending">有等着确认的候选。</param>
+    /// <param name="Draft">升级之前登记的、等着确认的候选，见 <see cref="PendingIdentification.MediaBaseJson"/>。别的用不到，不读出来，都为空。</param>
+    internal sealed record SeenSource(int Id, string FullPath, string? EntryFilePath, string? EntryFileKey, bool IsFolder, string? FileKey, bool IsImported, long Size, List<Uri>? Links, DateTime? StoreDate, bool HasPending, string? Draft)
     {
         /// <param name="media">已入库的作品。</param>
         /// <param name="candidate">等着确认的候选。</param>
         public static SeenSource Of(MediaSource source, MediaBase? media, PendingIdentification? candidate = null) => new(source.Id, source.FullPath, source.EntryFilePath, source.EntryFileKey, source.IsFolder, source.FileKey,
-            media != null, media?.Size ?? 0, media?.Links, media?.StoreDate, source.FileKey == null && media == null ? candidate?.MediaBaseJson : null);
+            media != null, media?.Size ?? 0, media?.Links, media?.StoreDate, candidate != null, source.FileKey == null && media == null ? candidate?.MediaBaseJson : null);
 
         /// <summary>已入库，或者有等着确认的候选。没有匹配上的记录上只有一个名字，跟错了也没有可丢的。</summary>
-        public bool HasWork => IsImported || Draft != null;
+        public bool HasWork => IsImported || HasPending;
 
         /// <summary>
         /// 升级之前登记的没有记过是哪个文件，一个位置上的是不是它，只看它自己的凭据。选过入口的（放在作品外面的不算，它不跟着走，说明不了这里），入口要还在那里，升级之后选的还要是那一个：换成了别的、不在了的，一共有多大碰巧一样也不算。
@@ -419,6 +425,7 @@ public partial class SourceService
 
     internal static IQueryable<SeenSource> ReadSeen(MediaDbContext db, IQueryable<MediaSource> sources) => sources.AsNoTracking()
         .Select(s => new SeenSource(s.Id, s.FullPath, s.EntryFilePath, s.EntryFileKey, s.IsFolder, s.FileKey, s.MediaBase != null, (long?)s.MediaBase!.Size ?? 0, s.MediaBase!.Links, s.MediaBase!.StoreDate,
+            db.PendingIdentifications.Any(p => p.MediaSourceId == s.Id),
             s.FileKey == null && s.MediaBase == null ? db.PendingIdentifications.Where(p => p.MediaSourceId == s.Id).Select(p => p.MediaBaseJson).FirstOrDefault() : null));
 
     // 改名的时候已经是这样了，不是之后才放进去的。留三秒，有的文件系统只精确到两秒，通知也可能晚到。读不到时间的不算。
@@ -953,7 +960,7 @@ public partial class SourceService
         foreach (var beside in children.Select(source => source.FullPath[..oldPath.Length]).Where(name => name != oldPath).ToHashSet())
             if (await IsAnotherAsync(beside)) children.RemoveAll(source => source.FullPath.StartsWith(beside, StringComparison.Ordinal));
         var sources = children.Select(source => (Source: source, Place: folder + source.FullPath[oldPath.Length..], IsBeside: !source.FullPath.StartsWith(oldPath, StringComparison.Ordinal)))
-            .OrderBy(source => source.IsBeside).ToArray(); // 按改名的这一种写法登记的先占位置
+            .OrderByDescending(source => source.Source.IsImported).ThenByDescending(source => source.Source.HasPending).ThenBy(source => source.IsBeside).ToArray(); // 照两种写法登记过两条的，有结果的先占位置，都一样的是按改名的这一种写法登记的
 
         // 磁盘上另有一个就叫这个名字的文件夹。只看列不列得出来，它自己可能在断开的存储上
         async Task<bool> IsAnotherAsync(string name)
