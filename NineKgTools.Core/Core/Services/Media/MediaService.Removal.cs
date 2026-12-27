@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Source;
 
 namespace NineKgTools.Core.Services.Media;
 
@@ -11,12 +13,17 @@ public sealed class MediaRemoval
     public string Title { get; }
     internal string Version { get; }
 
-    internal MediaRemoval(MediaBase media, string version)
-    {
-        MediaId = media.Id;
-        Title = media.Title;
-        Version = version;
-    }
+    /// <summary>来源登记在哪里，入口是哪一个。</summary>
+    internal (int Id, string FullPath, string? EntryFilePath)? Source { get; }
+
+    internal MediaRemoval(MediaBase media, string version) : this(media.Id, media.Title, version, ReadSource(media)) { }
+
+    private MediaRemoval(int id, string title, string version, (int, string, string?)? source) => (MediaId, Title, Version, Source) = (id, title, version, source);
+
+    internal static (int Id, string FullPath, string? EntryFilePath)? ReadSource(MediaBase media) => media.Source is { } source ? (source.Id, source.FullPath, source.EntryFilePath) : null;
+
+    /// <summary>自己刚刚把来源改到了这个名字上，见 <see cref="SavedSource.MoveTo"/>。别的还要和原来一样。</summary>
+    internal MediaRemoval MoveTo(string path) => new(MediaId, Title, Version, Source is var (id, from, entry) ? (id, path, SourcePresence.Rebase(entry, from, path)) : null);
 }
 
 /// <summary>读取和移除分属两次操作，中间等用户确认。期间有任何会被删除的内容变过，就抛出 <see cref="MediaConflictException"/>，不移除。</summary>
@@ -39,25 +46,37 @@ public partial class MediaService
         return new MediaRemoval(media, await ReadRemovalVersionAsync(media));
     }
 
+    /// <summary>撤回刚刚入库的，在写事务里调用，提交之后再调用 <see cref="AfterWithdrawnAsync"/>。不是用户移除的，以后照样可以再加回来。</summary>
+    /// <returns>见 <see cref="SourceService.WithdrawAsync(Models.Media.Source.MediaSource)"/>。</returns>
+    internal async Task<bool?> WithdrawAsync(MediaRemoval added)
+    {
+        if (await GetMediaAsync(added.MediaId) is not { } media || MediaRemoval.ReadSource(media)?.FullPath != added.Source?.FullPath) return null;
+        if (MediaRemoval.ReadSource(media) != added.Source || added.Version != await ReadRemovalVersionAsync(media)) return false;
+        _dbContext.ChangeTracker.Clear();
+        await DeleteAsync(added.MediaId);
+        return true;
+    }
+
+    internal Task AfterWithdrawnAsync(int id) => _index.AfterDeleteAsync(id);
+
     /// <summary>在移除的事务里调用，确认数据库里的内容和用户确认时一致。</summary>
     private async Task CheckRemovalAsync(MediaRemoval removal)
     {
         var media = await RequireForRemovalAsync(removal.MediaId);
-        if (removal.Version != await ReadRemovalVersionAsync(media)) throw ChangedBeforeRemoval();
+        if (removal.Version != await ReadRemovalVersionAsync(media) || removal.Source != MediaRemoval.ReadSource(media)) throw ChangedBeforeRemoval();
         // 核对时加载了全部关联，移除时仍按原来的方式只处理要删除的记录。
         _dbContext.ChangeTracker.Clear();
     }
 
-    // 收藏、关联作品、创作者关联和来源可以在别处单独修改。保存详情时会保留它们，所以不在 MediaEdit 的比较范围里，
+    // 收藏、关联作品、创作者关联可以在别处单独修改，来源也是，见 MediaRemoval.Source。保存详情时会保留它们，所以不在 MediaEdit 的比较范围里，
     // 移除却会把它们一起删掉，要另外核对。打开时间不算，另一个窗口只是看看不该拦住移除。
     private async Task<string> ReadRemovalVersionAsync(MediaBase media) => JsonSerializer.Serialize(new
     {
         Details = MediaEdit.Snapshot(_dbContext.Entry(media)),
-        Favorites = media.Favorites.Select(f => f.Id).Order(),
-        Related = media.RelatedMedias.Select(m => m.Id).Order(),
+        Favorites = media.Favorites.Select(f => f.Id).Distinct().Order(),
+        Related = media.RelatedMedias.Select(m => m.Id).Distinct().Order(),
         RelatedFrom = await ReadIncomingRelationsAsync(media.Id),
-        Creators = media.Creators.Select(c => c.Id).Order(),
-        Source = media.Source == null ? null : new { media.Source.Id, media.Source.FullPath, media.Source.EntryFilePath }
+        Creators = media.Creators.Select(c => c.Id).Distinct().Order()
     });
 
     private async Task<MediaBase> RequireForRemovalAsync(int id) => await GetMediaAsync(id)

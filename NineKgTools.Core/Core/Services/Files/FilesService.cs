@@ -20,7 +20,7 @@ namespace NineKgTools.Core.Services.Files;
 /// <summary>
 /// 负责管理文件源、加入数据库
 /// </summary>
-public class FilesService
+public partial class FilesService
 {
     private readonly Config _config;
     private readonly WatchFolderService _watchFolders;
@@ -245,6 +245,7 @@ public class FilesService
         source = look.IsOutage || await DescribeAsync(source, look, cancellationToken) is not { } described
             ? throw new MediaConflictException($"不能手动添加：{StorageProbe.NoAnswer}。") : described;
         _discovery.RecordLook(path, lookedAt);
+        source.Sight = new(look, source.FileKey, lookedAt);
         if (source.Id == 0) source.Distinct = await _sourceService.EnsureNotKnownAsync(path, cancellationToken);
         // 资料是用户对着现在的这个文件填的，提交时要核对还是不是它
         return new ManualAddTarget(source);
@@ -254,7 +255,7 @@ public class FilesService
     /// <param name="IsOutage">是存储读不到，恢复之后可以再试。</param>
     /// <param name="File">看到的文件，不能识别时为空。</param>
     /// <param name="Folders">看的时候放着它的是哪些文件夹，见 <see cref="ReadFolders"/>。系统说不出来，或者看的时候正好换了的为空。</param>
-    private sealed record Look(string? Obstacle, bool IsOutage = false, FoundFile? File = null, (string Path, WatchRoot Root)[]? Folders = null);
+    internal sealed record Look(string? Obstacle, bool IsOutage = false, FoundFile? File = null, (string Path, WatchRoot Root)[]? Folders = null);
 
     /// <summary>
     /// 看一眼要识别的位置。断开的网络盘可能一直没有答复，所以有时限：不能卡住界面，也不能让后面的项目轮不到。
@@ -399,7 +400,8 @@ public class FilesService
         if ((keepImported || !refresh) && source.MediaBase is { } media)
             return new IdentificationOutcome.Existing(media.Id, media.Title, media.GetType().Name);
         // 排队或等待重试期间用户改选、丢弃或另外得到了结果，以现在的为准。读取后到写入前的变化由同一快照保护。
-        if (baseline != null && (source.Revision!.Pending != baseline.Pending || await _sourceService.IsDismissedAsync(baseline, path, cancellationToken))) return new IdentificationOutcome.Unavailable(ResultChanged);
+        // 后台自动识别出来的不算，用户点的时候选了哪个站点、哪个编号，后台不知道。
+        if (baseline != null && (source.Revision!.Pending != baseline.Pending && !_discovery.IsAutomatic(source.Revision.Pending) || await _sourceService.IsDismissedAsync(baseline, path, cancellationToken))) return new IdentificationOutcome.Unavailable(ResultChanged);
         // 到这里状态已核对一致：有记录、没有正式媒体也没有待确认结果，就是此前未匹配的来源。
         // 上次是站点没能答复的不算，还不知道有没有匹配，每次扫描都再试。
         var isKnownUnmatched = source is { Id: > 0, MediaBase: null, SiteFailures: null } && pending == null;
@@ -414,6 +416,7 @@ public class FilesService
         if (described == null && source.MediaBase == null) return await SkipRenamedAsync(unread);
         if (described != null) _discovery.RecordLook(path, lookedAt);
         source = described ?? source;
+        source.Sight = new(look, described?.FileKey, lookedAt);
         // 登记过只有大小写不一样的，趁现在看好是不是同一个。问完站点再看，存储可能已经断开了，看不出来，结果就留不下来
         if (source.Id == 0)
             try { source.Distinct = await _sourceService.EnsureNotKnownAsync(path, cancellationToken); }
@@ -426,7 +429,7 @@ public class FilesService
         if (IdentificationDiagnosticsContext.Current is { } diagnostics) diagnostics.PossibleTopCategory = source.PossibleTopCategory.ToString();
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
         var outcome = await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
-        var result = await SkipRenamedAsync(outcome with { HadResult = hadResult, Found = source, Follow = source.Id == 0 ? ct => FollowAsync(path, look, described?.FileKey, ct) : null });
+        var result = await SkipRenamedAsync(outcome with { HadResult = hadResult, Found = source });
         // 没有用上的不算问过
         if (result is IdentificationOutcome.NoMatch && query != null) _discovery.RecordAsked(path, query);
         return result;
@@ -440,10 +443,9 @@ public class FilesService
             if (source.Id == 0 && (await _sourceService.FindBeingRenamedAsync([path], cancellationToken)).Count > 0) return new IdentificationOutcome.Skipped(BeingRenamed);
             if (!await IsGoneSinceAsync(path, look, cancellationToken)) return found;
             // 后台发现的，监视着的话，新的名字收到通知之后自己会来。只扫描一次的、在监视文件夹更里面的，没有谁会来
-            if (preservePending && _monitorService.IsListening(Path.GetDirectoryName(path)!)) return new IdentificationOutcome.Skipped("识别期间它改了名或者移走了，没有按原来的名字登记");
-            return await FindNewNameAsync(path, look, described?.FileKey, cancellationToken) is { } name ? new IdentificationOutcome.Renamed(name, found)
-                : preservePending ? new IdentificationOutcome.Unavailable("识别期间它改了名或者移走了，没有登记。还在这个文件夹里的话，请再扫描一次。")
-                : found; // 用户自己点的，结果照样留下，可能只是暂时移走了
+            if (preservePending && IsListening(path)) return NotRegistered(path);
+            return await FindNewNameAsync(path, new(look, described?.FileKey, lookedAt), cancellationToken) is { } name ? new IdentificationOutcome.Renamed(name, found)
+                : preservePending ? NotRegistered(path) : found; // 用户自己点的，结果照样留下，可能只是暂时移走了
         }
     }
 
@@ -451,16 +453,16 @@ public class FilesService
     /// 看过之后改成了什么名字：在同一个文件夹里按标识找，标识说不清的看内容。删掉了、移到了别处的找不到，不只一个像它的分不清，都为空。
     /// 又有了的（撤销了改名，改标签的软件写好了放回来）还是原来的名字，从头再识别一次。
     /// </summary>
-    /// <param name="look">那时看到的。</param>
-    /// <param name="seen">那时识别的是哪个文件，见 <see cref="SeenFile"/>。没能读到的为空。</param>
-    private async Task<string?> FindNewNameAsync(string path, Look look, string? seen, CancellationToken ct)
+    /// <param name="sight">那时看到的。</param>
+    private async Task<string?> FindNewNameAsync(string path, Sight sight, CancellationToken ct)
     {
+        var (look, seen, lookedAt) = sight;
         var (folder, before) = (Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path))!, SeenFile.ReadIdentity(seen) ?? look.File?.Identity);
         try
         {
             var (name, isProven) = (await _storage.ListAsync(folder, Find, ct)).Value;
-            // 只是看上去一样的，已经登记过的是另一部
-            return name == null || isProven || name == path || !await _sourceService.IsAnyRegisteredAsync(folder, new HashSet<string>(SourceDiscovery.PathComparer) { name }, ct) ? name : null;
+            // 只是看上去一样的，已经登记过的是另一部。看了 path 之后才登记的，是用户照新的名字又登记了一遍
+            return name == null || isProven || name == path || !await _sourceService.IsAnyRegisteredAsync(folder, new HashSet<string>(SourceDiscovery.PathComparer) { name }, ct, before: lookedAt) ? name : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -501,30 +503,17 @@ public class FilesService
         return media;
     }
 
-    /// <summary>
-    /// 登记之后再看一眼。正要写进库里的那一下改了名的，记录留在了原来的名字上，收到通知的时候又还没有它，没有谁会来跟，新的名字会另外登记一条，所以自己跟过去。
-    /// 新的名字可能正在核对、识别，要等它让出来，它又可能在等原来的名字，所以不能占着原来的名字调用。
-    /// </summary>
-    /// <param name="look">登记之前最后看到的。</param>
-    /// <param name="seen">登记的是哪个文件，见 <see cref="SeenFile"/>。</param>
-    /// <returns>现在的名字。没有改名，或者没能跟过去时为空。</returns>
-    private async Task<string?> FollowAsync(string path, Look look, string? seen, CancellationToken ct)
-    {
-        for (var tries = 0; tries < 3 && await IsGoneSinceAsync(path, look, ct) && await FindNewNameAsync(path, look, seen, ct) is { } name && name != path; tries++)
-            if (await _discovery.RunAsync(name, () => _sourceService.MoveAsync(path, name, ct), ct) != null) return name;
-        return null;
-    }
-
     /// <summary>没有结果的来源留在待识别列表，用户才能看到并处理。站点没能答复的另外记下原因。</summary>
+    /// <param name="checkedAt">见 <see cref="MediaSource.CheckedAt"/>。</param>
     /// <returns>来源编号。没有登记或更新时为 0。</returns>
-    internal Task<int> RememberUnidentifiedAsync(IdentificationOutcome outcome, CancellationToken ct) => outcome switch
+    internal Task<int> RememberUnidentifiedAsync(IdentificationOutcome outcome, long checkedAt, CancellationToken ct) => outcome switch
     {
         // 查询之前就有识别结果的，原来的结果留着，不用记进待识别列表。
         IdentificationOutcome.NoMatch { HadResult: true } miss => Task.FromResult(miss.SourceId),
         IdentificationOutcome.SitesFailed { HadResult: true } failed => Task.FromResult(failed.SourceId),
-        IdentificationOutcome.NoMatch miss => _sourceService.RememberUnidentifiedAsync(miss.Path, miss.SourceId, null, miss.Found, ct),
+        IdentificationOutcome.NoMatch miss => _sourceService.RememberUnidentifiedAsync(miss.Path, miss.SourceId, null, miss.Found, checkedAt, ct),
         IdentificationOutcome.SitesFailed failed =>
-            _sourceService.RememberUnidentifiedAsync(failed.Path, failed.SourceId, failed.Failures, failed.Found, ct),
+            _sourceService.RememberUnidentifiedAsync(failed.Path, failed.SourceId, failed.Failures, failed.Found, checkedAt, ct),
         _ => Task.FromResult(0)
     };
 
@@ -536,13 +525,23 @@ public class FilesService
     internal Task<SourceBaseline> ReadBaselineAsync(string path, CancellationToken ct) =>
         _sourceService.ReadBaselineAsync(Path.GetFullPath(path), ct);
 
-    internal Task<bool> IsDismissedAsync(SourceBaseline baseline, string path, CancellationToken ct) => _sourceService.IsDismissedAsync(baseline, path, ct);
+    /// <summary>见 <see cref="SourceDiscovery.RecordIdentified"/>。</summary>
+    internal void RecordIdentified(PendingRevision pending, bool isAutomatic) => _discovery.RecordIdentified(pending, isAutomatic);
+
+    /// <summary>提交之后用户移除过它，识别的结果不能再存，见 <see cref="SourceService.IsDismissedAsync"/>。</summary>
+    /// <returns>没有移除过，是什么时候看的，见 <see cref="MediaSource.CheckedAt"/>。移除过的为空。</returns>
+    internal async Task<long?> CheckDismissedAsync(SourceBaseline baseline, string path, CancellationToken ct)
+    {
+        var now = _discovery.Now;
+        return await _sourceService.IsDismissedAsync(baseline, path, ct) ? null : now;
+    }
 
     public async Task<IdentificationPreview> IdentifyForPreviewAsync(string path, IdentificationOptions? options,
         IProgressReporter? progressReporter = null, CancellationToken cancellationToken = default,
         MediaSource? expectedSource = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var moment = _discovery.Now;
         if (progressReporter != null) await progressReporter.StartAsync($"识别媒体: {Path.GetFileName(path)}", 1);
         (path, var waiting) = await LocateAsync(path, cancellationToken);
         var outcome = waiting != null ? new IdentificationOutcome.Unavailable($"没有识别：{waiting}。")
@@ -562,8 +561,8 @@ public class FilesService
         {
             try
             {
-                await RememberUnidentifiedAsync(outcome, cancellationToken);
-                if (outcome.Follow is { } follow) await follow(cancellationToken);
+                if (await RememberUnidentifiedAsync(outcome, moment, cancellationToken) is not 0 and var remembered && outcome.Found is { } found)
+                    await SettleForUserAsync(new(SavedSource.Unidentified(found, remembered), Removal: null, IsDiscovery: false, HasResult: false, IsNew: found.Id == 0, MustStay: HasUsersResult(found), moment));
             }
             catch (MediaConflictException ex) { outcome = new IdentificationOutcome.Unavailable(ex.Message); }
         }
@@ -571,8 +570,17 @@ public class FilesService
         return new IdentificationPreview(outcome);
     }
 
-    /// <summary>在独立写事务中提交，成功后才把稳定 ID 和当前来源返回给界面。</summary>
+    /// <summary>用户确认入库。原来没有登记过的，存好之后再看一眼，见 <see cref="SettleAsync"/>。</summary>
     public async Task<int> CommitAsync(MediaDraft draft, CancellationToken cancellationToken = default)
+    {
+        var isNew = draft.Source.Id == 0;
+        var id = await ImportAsync(draft, cancellationToken);
+        if (isNew) await SettleForUserAsync(new(draft.Source, Removal: null, IsDiscovery: false, HasResult: true, IsNew: true, MustStay: true, draft.Source.Sight?.Moment ?? long.MaxValue));
+        return id;
+    }
+
+    /// <summary>在独立写事务中提交，成功后才把稳定 ID 和当前来源返回给界面。</summary>
+    internal async Task<int> ImportAsync(MediaDraft draft, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (draft.Preview.Id > 0 && draft.Source.InDatabase)
@@ -587,7 +595,7 @@ public class FilesService
         string? movedFrom;
         try
         {
-            (saved, movedFrom) = await writer.ImportAsync(draft.PrepareImport(), draft.Origin, draft.IsSeparateFrom, draft.AcceptedFile, cancellationToken);
+            (saved, movedFrom, draft.Removal) = await writer.ImportAsync(draft.PrepareImport(), draft.Origin, draft.IsSeparateFrom, draft.AcceptedFile, cancellationToken);
         }
         catch (MediaConflictException ex) when (ex.Existing is { } existing)
         {

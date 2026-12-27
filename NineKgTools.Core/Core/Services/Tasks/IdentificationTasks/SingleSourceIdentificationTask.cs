@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -27,7 +28,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
 {
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private string _filePath; // 识别期间改了名的换成新的
-    private Func<CancellationToken, Task<string?>>? _follow; // 保存之后再看一眼，见 IdentificationOutcome.Follow
+    private SavedSource? _saved; // 刚刚写进库里、还没有再看一眼的，见 FilesService.SettleAsync
     private readonly IdentificationOptions? _options;
 
     public string TaskId { get; }
@@ -219,12 +220,22 @@ public class SingleSourceIdentificationTask : IExecutableTask
         if (name == _filePath) await reporter.InfoAsync("识别期间它变过，再识别一次", 0, name); // 刚才没有了，去找新名字的时候又有了
         else
         {
-            if (IsDiscovery && MonitorService.FindQueued(services).Contains(name)) return new IdentificationOutcome.Skipped($"识别期间它改名为“{Path.GetFileName(name)}”，由另一个任务识别");
+            // 移除过的不能又加回来，所以时刻还是提交的时候。移除的是原来叫这个名字的另一个的除外，给那一个排的任务也不会再识别了
+            var moment = await services.GetRequiredService<SourceService>().FindSinceAsync(name, Baseline!.Moment, ct);
+            if (IsDiscovery && moment == Baseline.Moment && MonitorService.FindQueued(services).Contains(name)) return new IdentificationOutcome.Skipped($"识别期间它改名为“{Path.GetFileName(name)}”，由另一个任务识别");
             await reporter.InfoAsync($"识别期间它改名为“{Path.GetFileName(name)}”，按新的名字再识别一次", 0, name);
             await services.GetRequiredService<MonitorService>().AlignAsync(Path.GetDirectoryName(name)!, again: true, ct);
-            // 后台的重新看它现在的样子，已经有了结果的会保留。用户点的还和提交的时候比：那之后在新的名字上填好的、移除的，不能盖掉、又加回来
-            if (IsDiscovery) (Baseline, ExpectedUnidentifiedId) = (null, null);
-            else if (Baseline!.SourceId > 0 && (await files.ReadBaselineAsync(name, ct)).SourceId != Baseline.SourceId) return await SaveAsync(files, before, reporter, ct); // 登记过的记录跟不过去，结果还记在它上面，不另外登记
+            // 登记过的记录没有跟过去，多半是那里另外登记了一条，先对到一起
+            if (Baseline.SourceId > 0 && await files.ReadKnownAsync(Baseline.SourceId, before, IsDiscovery, Baseline.Moment, ct) is { } known && await SettleAsync(known) is { } settled) return settled;
+            // 还是跟不过去：新的名字上登记的是另一个，或者里面换过了。用户自己点的，结果记在它自己那一条上，不另外登记。里面换过的，记的就是现在的了，再对一次就跟得过去
+            if (!IsDiscovery && Baseline.SourceId > 0 && _filePath != name)
+            {
+                outcome = await SaveAsync(files, before, reporter, ct, canImport: false);
+                return Interlocked.Exchange(ref _saved, null) is { } replaced && await SettleAsync(replaced) is { } instead ? instead : outcome;
+            }
+            // 后台的重新看它现在的样子，已经有了结果的会保留。用户点的还和提交的时候比，那之后在新的名字上填好的不能盖掉
+            if (IsDiscovery) (Baseline, ExpectedUnidentifiedId) = (await files.ReadBaselineAsync(name, ct), null);
+            Baseline = Baseline with { Moment = moment };
             _filePath = name;
         }
         outcome = await IdentifyWhenKnownAsync(isAlone: true);
@@ -236,23 +247,27 @@ public class SingleSourceIdentificationTask : IExecutableTask
         {
             for (var canWait = !IsDiscovery; ; canWait = false)
             {
-                IdentificationOutcome found;
+                IdentificationOutcome? found = null;
+                var failure = default(ExceptionDispatchInfo);
                 try { found = isAlone ? await discovery.RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct) : await IdentifyAndSaveAsync(files, reporter, ct); }
                 catch (MediaConflictException ex) when (ex.IsBeingRenamed) { found = new IdentificationOutcome.Skipped(FilesService.BeingRenamed); } // 正要保存的时候才收到
                 catch (MediaConflictException ex) when (ex.IsKnown) { return new IdentificationOutcome.Skipped(FilesService.AlreadyKnown); }
-                finally { await FollowAsync(); }
-                if (!canWait || found is not IdentificationOutcome.Skipped) return found;
+                catch (MediaConflictException ex) when (_saved != null) { failure = ExceptionDispatchInfo.Capture(ex); } // 没能入库，留成了候选
+                if (Interlocked.Exchange(ref _saved, null) is { } saved && await SettleAsync(saved) is { } instead) return instead;
+                failure?.Throw();
+                if (!canWait || found is not IdentificationOutcome.Skipped) return found!;
                 await reporter.InfoAsync("收到了改名的通知，核对完之后再识别一次", 0, _filePath);
                 if (!await services.GetRequiredService<SourceService>().WaitUntilFollowedAsync(_filePath, ct)) return found;
             }
         }
 
-        // 没能入库、留成了候选的也要跟
-        async Task FollowAsync()
+        // 和同一个文件的另外几条对到一起。写进去的那一条没有留下时，返回算是什么结果
+        async Task<IdentificationOutcome?> SettleAsync(SavedSource own)
         {
-            if (Interlocked.Exchange(ref _follow, null) is not { } follow || await follow(ct) is not { } name) return;
-            await reporter.InfoAsync($"保存的时候它改名为“{Path.GetFileName(name)}”，记录跟了过去", 0, name);
-            _filePath = name;
+            var (place, instead) = await files.SettleAsync(own, ct);
+            if (instead == null && place != _filePath) await reporter.InfoAsync($"它改名为“{Path.GetFileName(place)}”，记录跟了过去", 0, place);
+            _filePath = place;
+            return instead;
         }
     }
 
@@ -268,54 +283,68 @@ public class SingleSourceIdentificationTask : IExecutableTask
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
             preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched,
             baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual, skipRenamed: true, requestedAt: RequestedAt);
-        if (outcome is IdentificationOutcome.Renamed) return outcome;
-        _follow = outcome.Follow;
-        return await SaveAsync(files, outcome, reporter, ct);
+        return outcome is IdentificationOutcome.Renamed ? outcome : await SaveAsync(files, outcome, reporter, ct);
     }
 
-    private async Task<IdentificationOutcome> SaveAsync(FilesService files, IdentificationOutcome outcome, IProgressReporter reporter, CancellationToken ct)
+    /// <param name="canImport">文件已经不叫这个名字的入不了库，先留成候选。</param>
+    private async Task<IdentificationOutcome> SaveAsync(FilesService files, IdentificationOutcome outcome, IProgressReporter reporter, CancellationToken ct, bool canImport = true)
     {
         ct.ThrowIfCancellationRequested();
+        var hadUsersResult = outcome.Found is { } read && files.HasUsersResult(read); // 要在存之前看，存的时候就换掉了
         // 已入库和等着确认的不再识别，只把记下的换成现在的。macOS 上接着写的时候，系统会再说一次新增，不只是监控自己看出来的才有
         if (IsDiscovery && ParentTaskId == null && outcome is IdentificationOutcome.Existing or IdentificationOutcome.Pending) await files.RefreshSeenAsync(_filePath, ct);
         // 查询期间另一个任务登记了它，用户又移除了。库里已经看不出来，不能再加回来。
-        if (outcome is not IdentificationOutcome.Unavailable && await files.IsDismissedAsync(Baseline!, _filePath, ct))
-            return new IdentificationOutcome.Unavailable(FilesService.SourceGone);
+        if (outcome is IdentificationOutcome.Unavailable) return outcome;
+        if (await files.CheckDismissedAsync(Baseline!, _filePath, ct) is not { } checkedAt) return new IdentificationOutcome.Unavailable(FilesService.SourceGone);
         if (outcome is not IdentificationOutcome.Matched match)
         {
             if (_options?.Strategy == IdentificationStrategy.Manual) return outcome;
-            var remembered = await files.RememberUnidentifiedAsync(outcome, ct);
-            if (remembered != 0) Baseline = Baseline! with { SourceId = remembered };
+            var remembered = await files.RememberUnidentifiedAsync(outcome, checkedAt, ct);
             // 没有更新到原来的来源：查询期间它被移除，或者已经由别的操作处理。站点有没有答复都不必再试了。
-            else if (outcome is IdentificationOutcome.NoMatch { SourceId: not 0 } or IdentificationOutcome.SitesFailed { SourceId: not 0 })
-                return new IdentificationOutcome.Unavailable(FilesService.SourceGone);
+            if (remembered == 0) return outcome is IdentificationOutcome.NoMatch { SourceId: not 0 } or IdentificationOutcome.SitesFailed { SourceId: not 0 } ? new IdentificationOutcome.Unavailable(FilesService.SourceGone) : outcome;
+            Baseline = Baseline! with { SourceId = remembered };
+            if (outcome.Found is { } found) Remember(SavedSource.Unidentified(found, remembered)); // 存储读不到的没有看清，不用再看一眼
             return outcome;
         }
 
         var draft = match.Draft;
+        draft.MarkChecked(checkedAt, isRequested: !IsDiscovery);
         // 名称只是相近时可能是续作或另一个版本，即使开了自动入库也先留给用户确认。
-        if (_options is { AutoAddToDatabase: true, Strategy: not IdentificationStrategy.Manual } && draft.Match is { IsCertain: true })
+        if (canImport && _options is { AutoAddToDatabase: true, Strategy: not IdentificationStrategy.Manual } && draft.Match is { IsCertain: true })
         {
             await reporter.PhaseAsync("正在保存到数据库", 90);
             try
             {
-                await files.CommitAsync(draft, ct);
+                await files.ImportAsync(draft, ct);
+                Remember(draft.Source, draft);
             }
             catch (MediaConflictException ex) when (!draft.Source.InDatabase && ex is { IsBeingRenamed: false, IsKnown: false })
             {
                 // 同名时保留候选。来源版本不一致时暂存也会被拒绝，不能覆盖新结果。
-                await files.SavePendingAsync(draft, ct);
+                await SavePendingAsync();
                 throw;
             }
         }
         else
         {
             await reporter.PhaseAsync("正在暂存识别结果", 90);
-            await files.SavePendingAsync(draft, ct);
+            await SavePendingAsync();
             if (draft.Source.Revision is { MediaId: int id, Title: { } title, MediaType: { } mediaType })
                 return new IdentificationOutcome.Existing(id, title, mediaType);
         }
         return match;
+
+        async Task SavePendingAsync()
+        {
+            await files.SavePendingAsync(draft, ct);
+            if (draft.Source.Revision is not { Pending: { } pending }) return; // 别的窗口刚刚入了库
+            files.RecordIdentified(pending, isAutomatic: IsDiscovery);
+            Remember(draft.Source, draft);
+        }
+
+        // 库里原来的那一部换了位置过来的，本来就在库里，不能撤回
+        void Remember(MediaSource source, MediaDraft? draft = null) => _saved = new(source, draft?.Removal, IsDiscovery, HasResult: draft != null, IsNew: outcome.Found is { Id: 0 },
+            MustStay: hadUsersResult || draft?.MovedFrom != null, Baseline!.Moment);
     }
 
     // 只看参数。文件在不在、会不会被过滤要访问磁盘，断开的网络盘可能一直没有答复，由提交前和执行时的限时检查负责。

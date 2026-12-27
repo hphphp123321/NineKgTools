@@ -63,12 +63,13 @@ public sealed class MediaEdit
         return JsonSerializer.Serialize(new
         {
             Values = entry.Properties.Where(p => p.Metadata.Name is not (nameof(MediaBase.LastOpenDate) or nameof(MediaBase.Size)))
-                // SQLite 的 DateTime 列不保存 Kind。按原始刻度比较，避免本地日期回读后误报冲突。
-                .ToDictionary(p => p.Metadata.Name, p => p.CurrentValue is DateTime date ? date.Ticks : p.CurrentValue),
+                // SQLite 的 DateTime 列不保存 Kind。按原始刻度比较，避免本地日期回读后误报冲突。链接存的是规范的写法，站点给的可能不是。
+                .ToDictionary(p => p.Metadata.Name, p => p.CurrentValue switch { DateTime date => date.Ticks, IEnumerable<Uri> links => links.Select(link => link.AbsoluteUri), var value => value }),
             Tags = media.Tags.Select(t => t.Id).Order(),
             Pictures = media.Pictures.Select(i => i.Id).Order(),
-            Makers = (media as VideoMedia)?.Makers?.Select(m => m.Id).Order(),
-            Roles = CreatorRoles(entry).ToDictionary(r => r.Metadata.Name, r => CreatorIds(r).Order())
+            // 站点把同一个人、同一家社团列了两遍的，库里只有一条关联
+            Makers = (media as VideoMedia)?.Makers?.Select(m => m.Id).Distinct().Order(),
+            Roles = CreatorRoles(entry).ToDictionary(r => r.Metadata.Name, r => CreatorIds(r).Distinct().Order())
         });
     }
 

@@ -1,0 +1,237 @@
+using Microsoft.EntityFrameworkCore;
+using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Files;
+using Serilog;
+
+namespace NineKgTools.Core.Services.Source;
+
+/// <summary>刚写进去的一条，和同一个文件的另外几条对过之后怎么样了，见 <see cref="SourceService.SettleAsync"/>。</summary>
+internal enum Settlement
+{
+    /// <summary>留在原处：已经在现在的名字上了，或者跟不过去，现在在那里的看不出还是它。</summary>
+    Kept,
+
+    /// <summary>让给了另一条，它要紧一些。</summary>
+    Yielded,
+
+    /// <summary>用户在新的名字上移除过，撤回了。</summary>
+    Dismissed,
+
+    /// <summary>用户刚刚改过，不能撤回。</summary>
+    Changed,
+
+    /// <summary>跟到了新的名字上、去掉了另外几条，写进去的那一下可能又改了名。或者看的时候又变了，什么都没有改。都要再看一遍。</summary>
+    Again
+}
+
+/// <summary>同一个文件有两条时，哪一条要紧。</summary>
+internal enum Worth
+{
+    /// <summary>没有匹配上，只有一个名字，丢了也没有什么。</summary>
+    Blank,
+
+    /// <summary>后台识别出来的，用户还没有动过。</summary>
+    Automatic,
+
+    /// <summary>
+    /// 带着用户的内容，请求识别之前就有了：入了库的，他填过、改过的候选，选过播放器、改过类型的。他接着又点了识别，要的是新的结果，所以两条都留着。
+    /// 程序重新启动之后，分不清候选是不是后台识别的，也当作他的。
+    /// </summary>
+    Earlier,
+
+    /// <summary>用户点的识别，这次的结果，他还没有动过。</summary>
+    Requested,
+
+    /// <summary>请求识别之后，用户在别的窗口里填好、改过的候选，还有这之后入了库的。</summary>
+    Since
+}
+
+public partial class SourceService
+{
+    /// <summary>同一个文件的另一条。</summary>
+    /// <param name="HasChoice">见 <see cref="MediaSource.HasChoice"/>。</param>
+    private sealed record Row(SeenSource Source, PendingRevision? Pending, bool HasChoice);
+
+    /// <param name="IsThere">就登记在文件现在的名字上。不是的话，它的名字上已经没有东西了。</param>
+    private sealed record Twin(Row Row, Worth Worth, bool IsThere)
+    {
+        public string Path => Row.Source.FullPath;
+    }
+
+    /// <summary>这一条现在登记在哪里，已经移除了的为空。</summary>
+    internal Task<string?> FindPathAsync(int id, CancellationToken ct) => _dbContext.MediaSources.Where(s => s.Id == id).Select(s => s.FullPath).SingleOrDefaultAsync(ct);
+
+    /// <summary>
+    /// 刚写进去的 <paramref name="own"/> 说的那个文件现在叫 <paramref name="name"/>。同一个文件只留一条，登记在现在的名字上：空着的跟过去，还有另一条的看哪一条要紧，一样的留 own。
+    /// 让位的那一条在同一个写事务里去掉，留下的那一条变过、跟不过去的，什么都不改。两边同时在看的时候，不会都让掉。
+    /// </summary>
+    /// <param name="isNewThere">写进去之后没有一直在这个名字上。用户在这里移除过的，不能又加回来。</param>
+    /// <param name="withdraw">去掉 own，在写事务里调用。用户改过的为 false，不在那里了的为空。</param>
+    internal async Task<Settlement> SettleAsync(SavedSource own, string name, bool isNewThere, Func<Task<bool?>> withdraw, CancellationToken ct)
+    {
+        var isAt = own.Source.FullPath == name;
+        try
+        {
+            if (await FindTwinsAsync(own, name, ct) is not { } twins) return await StayAsync(); // 这个名字上登记的是另一个文件，没有让开
+            var there = twins.Find(twin => twin.IsThere);
+            if (there == null && isNewThere && own.CanWithdraw && await IsDismissedSinceAsync(name, await FindSinceAsync(name, own.Moment, ct), ct))
+                return await WithdrawAsync(withdraw, ct) switch { true => Settlement.Dismissed, false => Settlement.Changed, _ => Settlement.Again };
+            // 现在的名字上那一条丢不得的，别的都过不去，只和它比。用户自己连着点了两次的，先存好的那一次算，已经入了库的不让
+            var best = there != null && !IsSpare(there) ? there : twins.MaxBy(twin => (twin.Worth, twin.IsThere));
+            var isYielding = own.CanWithdraw && (best?.Worth > own.Worth || best?.Worth == Worth.Requested && own is { Worth: Worth.Requested, IsImported: false });
+            var spare = twins.Where(twin => IsSpare(twin) && !(isYielding && twin == best)).ToArray();
+            if (isYielding)
+            {
+                bool? withdrawn = null;
+                async Task<bool> YieldAsync() => await AreUnchangedAsync(twins, ct) && (withdrawn = await withdraw()) == true && await DropAsync(spare, ct);
+                if (best!.IsThere ? await WriteAsync(YieldAsync, ct) : await MoveAsync(best.Path, name, ct, LookNow(best.Path, YieldAsync)) != null) return Settlement.Yielded;
+                return withdrawn == false ? Settlement.Changed : Settlement.Again;
+            }
+            async Task<bool> TakeAsync() => await FindPathAsync(own.Source.Id, ct) == own.Source.FullPath && await AreUnchangedAsync(spare, ct) && await DropAsync(spare, ct);
+            if (isAt)
+            {
+                if (spare.Length == 0) return Settlement.Kept;
+                await WriteAsync(TakeAsync, ct);
+                return Settlement.Again;
+            }
+            if (there != null && !IsSpare(there)) return Settlement.Kept; // 两条都丢不得
+            var look = LookNow(own.Source.FullPath, TakeAsync);
+            if (await MoveAsync(own.Source.FullPath, name, ct, look) != null) return Settlement.Again;
+            // 又改了名的、有了别的一条的再看一遍，不然看几遍都一样
+            return look.IsMissing || await FindPathAsync(own.Source.Id, ct) != own.Source.FullPath || !await AreUnchangedAsync(twins, ct) ||
+                there == null && await _dbContext.MediaSources.AnyAsync(s => s.FullPath == name, ct) ? Settlement.Again : Settlement.Kept;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Information(ex, "刚登记的改了名，新的名字现在读不到: {Path} -> {NewPath}", own.Source.FullPath, name);
+            return await StayAsync();
+        }
+
+        // 用户没有动过的，丢得。他点的识别留下的候选，自己已经入了库的话也用不着了
+        bool IsSpare(Twin twin) => twin.Worth <= Worth.Automatic || twin.Worth == Worth.Requested && own is { Worth: Worth.Requested, IsImported: true };
+
+        // 看的时候又改了名的，看到的说明不了什么
+        async Task<Settlement> StayAsync() => await _storage.ReadAsync(name, () => SourcePresence.Probe(name), ct) is (true, PathState.Missing) ? Settlement.Again : Settlement.Kept;
+
+        Renaming.Look LookNow(string from, Func<Task<bool>> prepare) => new Renaming(from, name).LookNow() with { Prepare = prepare };
+    }
+
+    /// <summary>
+    /// 同一个文件的另外几条：登记在它现在的名字上的，还有请求识别之后才写进库里、登记在别的位置上、那里已经没有了的（用户改成那个名字、登记过，又改了名，或者从那里搬了过来）。
+    /// 以前就登记在别处的不在这里管：扫描、开始监视的时候会自己对上，入库的时候也会，那里核对得更细，见 <see cref="UnnoticedRenames"/>。
+    /// </summary>
+    /// <returns><paramref name="name"/> 上登记的是另一个文件时为空。</returns>
+    private async Task<List<Twin>?> FindTwinsAsync(SavedSource own, string name, CancellationToken ct)
+    {
+        var identity = (await _storage.ReadAsync(name, () => _storage.Identify(name), ct, patient: true)).Value;
+        var there = own.Source.FullPath == name ? null : await FindThereAsync();
+        var others = _discovery.FindSavedSince(own.Moment, name, identity, own.Source.FileKey).Where(id => id != own.Source.Id && id != there);
+        var twins = new List<Twin>();
+        foreach (var row in await ReadRowsAsync([.. others, .. there is { } known ? [known] : Array.Empty<int>()], ct))
+        {
+            var isThere = row.Source.Id == there;
+            if (!isThere && await _storage.ReadAsync(row.Source.FullPath, () => SourcePresence.Probe(row.Source.FullPath), ct) is not (true, PathState.Missing)) continue;
+            if ((await _storage.ListAsync(name, () => isThere ? !IsReplaced(row.Source) : IsMovedHere(row.Source), ct)).Value) twins.Add(new Twin(row, WorthOf(row), isThere));
+            else if (isThere) return null;
+        }
+        return twins;
+
+        // 只有大小写不一样的，可能是同一个位置
+        async Task<int?> FindThereAsync()
+        {
+            var spellings = (await FindSpellingsAsync(_dbContext, name, ct)).ToLookup(one => one.Id == own.Source.Id);
+            var known = spellings[false].All(one => one.FullPath != name) && spellings[false].Any() ? await FindSamePlaceAsync(_dbContext, _storage, name, ct, judged: [.. spellings[true]]) : name;
+            return spellings[false].FirstOrDefault(one => one.FullPath == known)?.Id;
+        }
+
+        // 文件夹还是那一个，里面的也可能都换过了
+        bool IsReplaced(SeenSource source) => source.FileKey == null ? source.IsAt(name, _storage.Inspect) == false : SeenFile.FindReplacement(source.FileKey, identity, name, _storage.Inspect) != null;
+
+        // 标识证明不了的，内容要完全一样
+        bool IsMovedHere(SeenSource source) => SeenFile.ReadIdentity(source.FileKey) is var before && (FileIdentity.IsProof(identity)
+            ? FileIdentity.IsSurelySame(before, identity) && !IsReplaced(source) && (source.IsFolder || !HasOtherLink(Path.GetDirectoryName(source.FullPath)!))
+            : SeenFile.HasWholeContent(source.FileKey, name, source.IsFolder) && !FileIdentity.IsCopy(before, identity));
+
+        // 同一个文件可以有几个名字（硬链接），登记的那一个可能只是在自己的文件夹里改了名
+        bool HasOtherLink(string folder) => Directory.Exists(folder) && StorageProbe.Reporting(Directory.EnumerateFiles(folder))
+            .Any(file => !string.Equals(file, name, StringComparison.OrdinalIgnoreCase) && FileIdentity.IsSurelySame(identity, _storage.Identify(file)));
+
+        Worth WorthOf(Row row) => (row.Source.IsImported ? Worth.Since : _discovery.WorthOf(row.Pending)) is var worth &&
+            (worth > Worth.Automatic ? !_discovery.IsSavedSince(row.Source.Id, own.Moment) : row.HasChoice) ? Worth.Earlier : worth;
+    }
+
+    private async Task<List<Row>> ReadRowsAsync(int[] ids, CancellationToken ct)
+    {
+        if (ids.Length == 0) return [];
+        var pending = await _dbContext.PendingIdentifications.AsNoTracking().Where(p => ids.Contains(p.MediaSourceId)).ToDictionaryAsync(p => p.MediaSourceId, ct);
+        return [.. (await _dbContext.MediaSources.AsNoTracking().Include(s => s.MediaBase).Where(s => ids.Contains(s.Id)).ToListAsync(ct)).Select(source =>
+            new Row(SeenSource.Of(source, source.MediaBase, pending.GetValueOrDefault(source.Id)), PendingRevision.Read(pending.GetValueOrDefault(source.Id)), source.HasChoice))];
+    }
+
+    /// <summary>另外那几条还是刚才看到的样子。</summary>
+    private async Task<bool> AreUnchangedAsync(IReadOnlyCollection<Twin> twins, CancellationToken ct)
+    {
+        var now = (await ReadRowsAsync([.. twins.Select(twin => twin.Row.Source.Id)], ct)).ToDictionary(row => row.Source.Id);
+        return twins.All(twin => now.TryGetValue(twin.Row.Source.Id, out var row) && Read(row) == Read(twin.Row));
+
+        static (string, string?, string?, bool, PendingRevision?, bool) Read(Row row) => (row.Source.FullPath, row.Source.EntryFilePath, row.Source.FileKey, row.Source.IsImported, row.Pending, row.HasChoice);
+    }
+
+    private async Task<bool> DropAsync(IReadOnlyCollection<Twin> twins, CancellationToken ct)
+    {
+        var ids = twins.Select(twin => twin.Row.Source.Id).ToArray();
+        if (ids.Length == 0) return true;
+        await _dbContext.PendingIdentifications.Where(p => ids.Contains(p.MediaSourceId)).ExecuteDeleteAsync(ct);
+        await _dbContext.MediaSources.Where(s => ids.Contains(s.Id)).ExecuteDeleteAsync(ct);
+        Log.Information("同一个文件还登记过另外几条，用不着了，去掉了: {Paths}", twins.Select(twin => twin.Path));
+        return true;
+    }
+
+    /// <summary>在一个写事务里做完，返回 false 时什么都不改。</summary>
+    private async Task<bool> WriteAsync(Func<Task<bool>> act, CancellationToken ct)
+    {
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+        var isDone = await act();
+        if (isDone) await transaction.CommitAsync(ct);
+        _dbContext.ChangeTracker.Clear();
+        return isDone;
+    }
+
+    /// <summary>撤回刚写进去的一条，不看还有没有另一条。</summary>
+    /// <param name="withdraw">见 <see cref="SettleAsync"/>。</param>
+    internal async Task<bool?> WithdrawAsync(Func<Task<bool?>> withdraw, CancellationToken ct)
+    {
+        bool? isWithdrawn = null;
+        await WriteAsync(async () => (isWithdrawn = await withdraw()) == true, ct);
+        return isWithdrawn;
+    }
+
+    /// <summary>撤回刚写进去、还没有入库的一条，在写事务里调用。</summary>
+    /// <param name="saved">写进去的样子，带着那时的版本。</param>
+    /// <returns>之后别的窗口改过、处理过的为 false，不在原来的名字上了、移除了的为空，都没有动。</returns>
+    internal async Task<bool?> WithdrawAsync(MediaSource saved)
+    {
+        var row = await _dbContext.MediaSources.AsNoTracking().Where(s => s.Id == saved.Id)
+            .Select(s => new { Source = s, IsImported = s.MediaBase != null, Pending = _dbContext.PendingIdentifications.FirstOrDefault(p => p.MediaSourceId == s.Id) }).SingleOrDefaultAsync();
+        if (row == null || row.Source.FullPath != saved.FullPath) return null;
+        if (row.IsImported || SourceRevision.Read(row.Source, row.Pending) != saved.Revision || (row.Source.EntryFilePath, row.Source.PossibleTopCategory) != (saved.EntryFilePath, saved.PossibleTopCategory)) return false;
+        await _dbContext.PendingIdentifications.Where(p => p.MediaSourceId == saved.Id).ExecuteDeleteAsync();
+        await _dbContext.MediaSources.Where(s => s.Id == saved.Id).ExecuteDeleteAsync();
+        return true;
+    }
+
+    /// <summary>在原来的文件夹里找不到了，用户移到别处之后照那里的位置登记过。只有标识能证明的才算。</summary>
+    internal async Task<string?> FindElsewhereAsync(SavedSource own, CancellationToken ct)
+    {
+        var (path, seen) = (own.Source.FullPath, own.Source.Sight?.FileKey);
+        var identity = SeenFile.ReadIdentity(seen);
+        if (!FileIdentity.IsProof(identity)) return null;
+        foreach (var id in _discovery.FindSavedSince(own.Moment, path, identity, seen).Where(id => id != own.Source.Id))
+            try
+            {
+                if (await FindPathAsync(id, ct) is { } place && FileIdentity.IsSurelySame(identity, (await _storage.ReadAsync(place, () => _storage.Identify(place), ct)).Value)) return place;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "看不出是不是移到了别处: {Path}", path); }
+        return null;
+    }
+}

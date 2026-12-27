@@ -28,6 +28,9 @@ public sealed class MediaDraft
     /// <summary>提交后不为空时，本次没有新建记录：库里已有的同一作品从这个旧路径跟随到了当前来源。</summary>
     public string? MovedFrom { get; private set; }
 
+    /// <summary>提交后不为空时，是这次新入库的。还没有人改过的时候可以撤回，见 <see cref="Files.FilesService.SettleAsync"/>。</summary>
+    internal MediaRemoval? Removal { get; set; }
+
     private readonly Dictionary<int, string> _told = []; // 和库里哪一部冲突 → 告诉用户时的标题
 
     /// <summary>告诉用户这份草稿和库里的哪一部冲突之后记下来。</summary>
@@ -35,6 +38,9 @@ public sealed class MediaDraft
 
     /// <summary>用户知道和库里的那一部冲突之后又改了标题来入库，才是明确要另存一份。原样再点一次不算，之前就改过的也不算，那时他还不知道。</summary>
     internal bool IsSeparateFrom(int mediaId) => _told.TryGetValue(mediaId, out var title) && Preview.Title.Trim() != title;
+
+    /// <summary>见 <see cref="MediaSource.CheckedAt"/> 和 <see cref="MediaSource.IsRequested"/>。</summary>
+    internal void MarkChecked(long moment, bool isRequested) => (_source.CheckedAt, _source.IsRequested) = (moment, isRequested);
 
     /// <summary>记下这份草稿说的是哪个文件，之后发现换成了另一个就不能直接用它入库。</summary>
     internal void Remember(string? fileKey) => _source.FileKey = fileKey;
@@ -108,7 +114,9 @@ public sealed class MediaDraft
     internal void Accept(MediaSource source, int mediaId = 0)
     {
         (ReplacedNotice, _replacement) = (null, null);
+        var sight = _source.Sight;
         _source = source.Copy();
+        _source.Sight ??= sight; // 从库里读出来的没有
         Preview.Source = source.Copy();
         Preview.Id = mediaId;
     }

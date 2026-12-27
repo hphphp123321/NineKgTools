@@ -30,11 +30,12 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
             existing.Revision = SourceRevision.Read(source, null);
             return existing;
         }
-        SourceService.ValidateSnapshot(candidate, source, pending);
+        SourceService.ValidateSnapshot(discovery, candidate, source, pending);
         if (pending != null) EnsureReadable(pending);
 
         if (source == null)
         {
+            SourceService.EnsureNotDismissed(discovery, candidate);
             await SourceService.EnsureNotBeingRenamedAsync(db, discovery, storage, candidate.FullPath, ct);
             await SourceService.EnsureNotKnownAsync(db, storage, candidate.FullPath, ct, others);
             source = candidate.Copy();
@@ -58,6 +59,7 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
         pending.IdentifiedAt = pending.Id != 0 && pending.IdentifiedAt >= now
             ? pending.IdentifiedAt.AddTicks(1) : now;
         await db.SaveChangesAsync(ct);
+        discovery.RecordSaved(source);
         await transaction.CommitAsync(ct);
         var saved = source.Copy();
         saved.Revision = SourceRevision.Read(source, pending);
@@ -122,8 +124,8 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
             throw new MediaConflictException("识别结果已变更或已被处理，请刷新后重试。");
         ReadDraft(entry);
         await RemoveAsync([source.Id], ct);
+        discovery.RecordDismissal(SourceService.SeenSource.Of(source, media: null, entry)); // 排队的旧任务不会再把它找回来。要在提交之前，见 SourceService.RemoveUnidentifiedAsync
         await transaction.CommitAsync(ct);
-        discovery.RecordDismissal(SourceService.SeenSource.Of(source, media: null, entry)); // 排队的旧任务不会再把它找回来
     }
 
     private async Task RemoveAsync(int[] ids, CancellationToken ct)

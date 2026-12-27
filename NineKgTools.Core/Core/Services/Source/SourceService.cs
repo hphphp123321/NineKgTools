@@ -29,7 +29,7 @@ public enum SourceLocation
 /// <summary>
 /// 媒体源服务，负责处理媒体源的增删改查
 /// </summary>
-public class SourceService
+public partial class SourceService
 {
     private readonly MediaDbContext _dbContext;
     private readonly Config _config;
@@ -77,8 +77,11 @@ public class SourceService
         return (source, pending);
     }
 
-    // 在写事务中验证。旧预览不能消费后来替换的草稿，也不能在删除后复活来源。
-    internal static void ValidateSnapshot(MediaSource snapshot, MediaSource? current, PendingIdentification? pending)
+    /// <summary>
+    /// 在写事务中验证。旧预览不能消费后来替换的草稿，也不能在删除后复活来源。
+    /// 用户点的识别，问站点的时候后台也识别出来了、登记了的，照样换成他的：选了哪个站点、哪个编号，后台不知道。
+    /// </summary>
+    internal static void ValidateSnapshot(SourceDiscovery discovery, MediaSource snapshot, MediaSource? current, PendingIdentification? pending)
     {
         var version = SourceRevision.Read(current, pending);
         if (current != null && !version.IsConsistent(current))
@@ -86,7 +89,8 @@ public class SourceService
 
         if (snapshot.Revision is { } expected)
         {
-            if (expected != version)
+            var isAutomatic = snapshot.IsRequested && version is { SourceId: > 0, MediaId: null } && (version.Pending == null ? expected.Pending == null : discovery.IsAutomatic(version.Pending));
+            if (expected != version && !isAutomatic)
                 throw new MediaConflictException("来源或待入库结果已变更，请刷新后重试。");
         }
         else if (pending != null)
@@ -203,6 +207,8 @@ public class SourceService
         async Task<(SourceState? Result, int Nested)> WriteAsync()
         {
             await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
+            _dbContext.ChangeTracker.Clear(); // 同一个操作里前面读过、写过的，别的窗口可能又改过
+            if (look.Prepare != null && !await look.Prepare()) return Cancel();
             // 直接改到现在的名字。那里还有别的记录时（几个文件夹互换名字，要等轮到后面那次改名，它们才会让开），连同里面的都先改到这一次的新名字，后面那次再一起接着改。
             // 只有个别不冲突的先过去的话，轮到占着那里的文件夹时，会被当成它里面的一起带走
             var isBusy = !look.IsConcluded && newPath != place && (await _dbContext.MediaSources.AnyAsync(s => s.FullPath == place, ct) || await Inside(_dbContext, place).AnyAsync(ct));
@@ -236,10 +242,17 @@ public class SourceService
                 }
             }
 
-            if (result == null && nested == 0) return default;
+            if (result == null && (nested == 0 || look.Prepare != null)) return Cancel();
             await _dbContext.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
+            _dbContext.ChangeTracker.Clear();
             return (result, nested);
+
+            (SourceState?, int) Cancel()
+            {
+                _dbContext.ChangeTracker.Clear();
+                return (null, 0);
+            }
         }
 
         // 看的时候用户又改选过的，留着刚选的
@@ -480,11 +493,12 @@ public class SourceService
     }
 
     /// <summary>文件夹第一层的这些名字里，有没有自己登记过，或者里面有登记过的。</summary>
-    internal async Task<bool> IsAnyRegisteredAsync(string folder, IReadOnlySet<string> names, CancellationToken ct)
+    /// <param name="before">在这个时刻之后才写进库里的不算，见 <see cref="SourceDiscovery.IsSavedSince"/>。</param>
+    internal async Task<bool> IsAnyRegisteredAsync(string folder, IReadOnlySet<string> names, CancellationToken ct, long before = long.MaxValue)
     {
         var start = Path.EndsInDirectorySeparator(folder) ? folder.Length : folder.Length + 1;
-        return (await Inside(_dbContext, folder).Select(s => s.FullPath).ToListAsync(ct))
-            .Any(path => names.Contains(path.IndexOf(Path.DirectorySeparatorChar, start) is > 0 and var end ? path[..end] : path));
+        return (await Inside(_dbContext, folder).Select(s => new { s.Id, s.FullPath }).ToListAsync(ct)).Any(source => !_discovery.IsSavedSince(source.Id, before) &&
+            names.Contains(source.FullPath.IndexOf(Path.DirectorySeparatorChar, start) is > 0 and var end ? source.FullPath[..end] : source.FullPath));
     }
 
     /// <summary>
@@ -537,6 +551,22 @@ public class SourceService
     }
 
     internal Task EnsureNotBeingRenamedAsync(string path, CancellationToken ct) => EnsureNotBeingRenamedAsync(_dbContext, _discovery, _storage, path, ct);
+
+    /// <summary>
+    /// 同上，也不能是用户刚刚移除的。轮到写进库里之前可能等了一会儿，别的窗口登记了它，用户又移除了，库里已经看不出来。移除的那一边在提交之前就记下了，所以这时看得到。
+    /// </summary>
+    /// <exception cref="MediaConflictException">看过之后又移除过，见 <see cref="MediaSource.CheckedAt"/>。</exception>
+    internal static void EnsureNotDismissed(SourceDiscovery discovery, MediaSource source)
+    {
+        if (source.CheckedAt is { } moment && discovery.IsDismissedAgain(source.FullPath, moment, SeenFile.ReadIdentity(source.FileKey))) throw new MediaConflictException(FilesService.SourceGone);
+    }
+
+    internal void EnsureNotDismissed(MediaSource source) => EnsureNotDismissed(_discovery, source);
+
+    internal void ValidateSnapshot(MediaSource snapshot, MediaSource? current, PendingIdentification? pending) => ValidateSnapshot(_discovery, snapshot, current, pending);
+
+    /// <summary>见 <see cref="SourceDiscovery.RecordSaved"/>。</summary>
+    internal void RecordSaved(MediaSource source) => _discovery.RecordSaved(source);
 
     /// <summary>
     /// 同上，也不能已经用另一种大小写登记过。打开窗口、开始识别的时候看过一次，这之间别的窗口、别的任务可能刚刚登记了它。
@@ -1135,13 +1165,14 @@ public class SourceService
     /// </summary>
     /// <param name="sourceId">查询开始时读到的来源编号。不为 0 时只更新那一条：用户在查询期间移除的来源不会被加回来。</param>
     /// <param name="found">识别时在磁盘上看到的来源。没能读到时为空，这里不再访问磁盘，先按名字登记。</param>
+    /// <param name="checkedAt">见 <see cref="MediaSource.CheckedAt"/>。</param>
     /// <returns>来源编号。来源已移除、已有识别结果时没有改动，返回 0。</returns>
     /// <exception cref="MediaConflictException">见 <see cref="EnsureNotBeingRenamedAsync(string, CancellationToken)"/> 和 <see cref="EnsureNotKnownAsync(string, CancellationToken, IReadOnlyCollection{RegisteredSpelling}, string)"/>。</exception>
     internal async Task<int> RememberUnidentifiedAsync(string path, int sourceId, IReadOnlyList<SiteFailure>? failures,
-        MediaSource? found, CancellationToken ct)
+        MediaSource? found, long checkedAt, CancellationToken ct)
     {
         var added = sourceId == 0 ? found?.Copy() ?? MediaSource.Guess(path) : null;
-        if (added != null) (added.Id, added.SiteFailures) = (0, failures);
+        if (added != null) (added.Id, added.SiteFailures, added.CheckedAt) = (0, failures, checkedAt);
         var others = added == null ? null : await EnsureNotKnownAsync(path, ct, added.Distinct, added.FileKey);
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         if (added == null || await _dbContext.MediaSources.AnyAsync(s => s.FullPath == path, ct))
@@ -1160,10 +1191,12 @@ public class SourceService
             await transaction.CommitAsync(ct);
             return now.Id;
         }
+        EnsureNotDismissed(added);
         await EnsureNotBeingRenamedAsync(path, ct);
         await EnsureNotKnownAsync(path, ct, others);
         _dbContext.MediaSources.Add(added);
         await _dbContext.SaveChangesAsync(ct);
+        _discovery.RecordSaved(added);
         await transaction.CommitAsync(ct);
         return added.Id;
     }
@@ -1207,6 +1240,17 @@ public class SourceService
         // 不在那里的也算：可能是存储断开了，露出来的挂载点分不分大小写和原来的不一样。真的没有了，也就没有什么可以登记的
         bool IsAt(SourceDiscovery.Dismissal removed) => SourcePresence.FindPlace(path, SourcePresence.FindCommonFolder(path, removed.Path)) is not { } place ||
             SourcePresence.AreSamePlace(path, removed.Path) != false && removed.Source.IsStillAt(place, _storage.Identify(place), _storage);
+    }
+
+    /// <summary>
+    /// 识别期间改成了这个名字的，从什么时候起用户在这里移除、丢弃的才算数。移除的是原来叫这个名字的另一个时，说的不是它，到那时为止的都不算。标识说不清的照样算。
+    /// </summary>
+    /// <param name="moment">什么时候请求的识别，见 <see cref="SourceBaseline.Moment"/>。</param>
+    internal async Task<long> FindSinceAsync(string name, long moment, CancellationToken ct)
+    {
+        if (_discovery.FindDismissed(name) is not { } removed || removed.Moment <= moment) return moment;
+        try { return (await _storage.ReadAsync(name, () => FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(removed.Source.FileKey), _storage.Identify(name)), ct)).Value ? removed.Moment : moment; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return moment; }
     }
 
     /// <summary>因为站点没能答复，或者所在的存储读不到，而留在待识别列表里的来源。</summary>
@@ -1420,10 +1464,12 @@ public class SourceService
     // 界面列表可能早于另一个窗口的确认操作，不能直接删除从列表传来的实体。
     public async Task RemoveUnidentifiedAsync(int id, CancellationToken ct = default)
     {
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         var source = await ReadSeen(_dbContext, Unidentified(_dbContext).Where(s => s.Id == id)).SingleOrDefaultAsync(ct);
         var removed = await Unidentified(_dbContext).Where(s => s.Id == id).ExecuteDeleteAsync(ct);
         if (source == null || removed != 1) throw new MediaConflictException("来源已被处理或移除，请刷新后重试。");
-        _discovery.RecordDismissal(source);
+        _discovery.RecordDismissal(source); // 要在提交之前。提交之后才记的话，正等着写库的旧任务可能赶在中间，看不出来移除过
+        await transaction.CommitAsync(ct);
     }
 
     /// <summary>作品连同来源被用户移出媒体库之后调用，排队的旧任务不会再把它加回来。</summary>

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Source;
 
 namespace NineKgTools.Core.Services.Files;
@@ -44,6 +45,48 @@ public sealed class SourceDiscovery
         var key = Normalize(path);
         return _dismissals.GetValueOrDefault(key, []).Where(removed => removed.Moment > moment && removed.Path != key);
     }
+
+    /// <summary>
+    /// 在这个时刻之后这里又移除过。那之前移除的已经到磁盘上看过是不是同一个位置，这一次是占着库的时候看的，不能再去看磁盘，所以只有大小写不一样的看标识，说不清的也算。
+    /// </summary>
+    /// <param name="identity">现在在这里的是哪一个。</param>
+    internal bool IsDismissedAgain(string path, long moment, string? identity) => Normalize(path) is var key && _dismissals.GetValueOrDefault(key, [])
+        .Any(removed => removed.Moment > moment && (removed.Path == key || !FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(removed.Source.FileKey), identity)));
+
+    private readonly ConcurrentDictionary<int, Saved> _saved = new();
+
+    /// <param name="Key">是哪个文件，见 <see cref="FileIdentity.GetKey"/>。</param>
+    /// <param name="Size">里面最大的那个文件有多大。</param>
+    private sealed record Saved(long Moment, string? Key, string? Folder, long? Size);
+
+    /// <summary>刚刚登记的，或者有了候选、入了库的一条来源。在提交之前调用，这样看得到那一条的，也看得到这里记着的。只在内存里，这次运行之前就有的不知道。</summary>
+    internal void RecordSaved(MediaSource source) => _saved[source.Id] = Describe(Tick(), source.FullPath, SeenFile.ReadIdentity(source.FileKey), source.FileKey);
+
+    private static Saved Describe(long moment, string path, string? identity, string? seen) => new(moment, FileIdentity.GetKey(identity), Path.GetDirectoryName(path), SeenFile.ReadLargest(seen)?.File.Stamp?.Size);
+
+    /// <summary>在这个时刻之后写进库里的，见 <see cref="RecordSaved"/>。</summary>
+    internal bool IsSavedSince(int sourceId, long moment) => _saved.TryGetValue(sourceId, out var saved) && saved.Moment > moment;
+
+    /// <summary>同上，可能和 <paramref name="path"/> 是同一个文件的，都要再逐个核对。标识能证明的按标识找，在哪个文件夹里都算。证明不了的找同一个文件夹里一样大的。</summary>
+    /// <param name="identity">它现在的标识。</param>
+    /// <param name="seen">它的内容，见 <see cref="MediaSource.FileKey"/>。</param>
+    internal IEnumerable<int> FindSavedSince(long moment, string path, string? identity, string? seen)
+    {
+        var (it, isProof) = (Describe(moment, path, identity, seen), FileIdentity.IsProof(identity));
+        return _saved.Where(saved => saved.Value is var other && other.Moment > moment && (isProof ? other.Key == it.Key : other.Size == it.Size && string.Equals(other.Folder, it.Folder, StringComparison.OrdinalIgnoreCase))).Select(saved => saved.Key);
+    }
+
+    private readonly ConcurrentDictionary<int, (PendingRevision Pending, Worth Worth)> _identified = new();
+
+    /// <summary>识别出来的候选，用户还没有动过。只在内存里，程序重新启动之后都当作用户填过的。</summary>
+    /// <param name="isAutomatic">后台自己识别的，不是用户点的。</param>
+    internal void RecordIdentified(PendingRevision pending, bool isAutomatic) => _identified[pending.Id] = (pending, isAutomatic ? Worth.Automatic : Worth.Requested);
+
+    /// <summary>一个候选有多要紧。识别出来之后用户又改过、改选过的，版本就不一样了，和他自己填的一样。</summary>
+    internal Worth WorthOf(PendingRevision? pending) => pending == null ? Worth.Blank : _identified.TryGetValue(pending.Id, out var identified) && identified.Pending == pending ? identified.Worth : Worth.Since;
+
+    /// <summary>后台识别的候选，用户还没有动过。他自己点的识别可以换掉它。</summary>
+    internal bool IsAutomatic(PendingRevision? pending) => WorthOf(pending) == Worth.Automatic;
 
     /// <summary>记下一个时刻，之前的都比它早，之后的都比它晚。</summary>
     internal long Tick() => Interlocked.Increment(ref _moment);

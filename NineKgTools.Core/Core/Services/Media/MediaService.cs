@@ -198,7 +198,8 @@ public partial class MediaService
 
     /// <param name="Media">写入后的媒体。</param>
     /// <param name="MovedFrom">不为空时没有新建记录：库里已有的同一作品从这个旧路径跟随到了新路径。</param>
-    internal sealed record ImportResult(MediaBase Media, string? MovedFrom);
+    /// <param name="Removal">新入库的才有，说的是刚写进去的样子。</param>
+    internal sealed record ImportResult(MediaBase Media, string? MovedFrom, MediaRemoval? Removal = null);
 
     /// <param name="isSeparate">用户是不是明确要和库里的这一部分开，另存一份。</param>
     /// <param name="acceptedFile">文件在识别之后换过，用户核对过现在的这个还是这部作品。只认他核对的那个，之后又变了就要重新核对。</param>
@@ -206,6 +207,7 @@ public partial class MediaService
         string? acceptedFile, CancellationToken cancellationToken)
     {
         MediaBase saved;
+        MediaRemoval? removal = null; // 新入库的才有
         string? movedFrom = null;
         // 探测文件系统放在写事务之前，而且都有时限。路径可能在响应很慢甚至挂起的网络盘上，
         // 不能占着数据库写锁等它，也不能让整批入库停在这一项。
@@ -240,11 +242,15 @@ public partial class MediaService
                 var current = await _sourceService.FindMediaSourceAsync(source);
                 var pending = current == null ? null : await _dbContext.PendingIdentifications
                     .SingleOrDefaultAsync(p => p.MediaSourceId == current.Id, cancellationToken);
-                SourceService.ValidateSnapshot(source, current, pending);
+                _sourceService.ValidateSnapshot(source, current, pending);
                 if (pending != null) PendingIdentificationService.EnsureReadable(pending);
                 // 核对之后监控又更新过来源上记着的，那时看到的比刚才核对的新
                 if (recorded != null && current is { MediaBase: null } && current.FileKey != recorded) throw new MediaConflictException(JustChanged);
-                if (current == null && movedCandidate == null) await _sourceService.EnsureNotBeingRenamedAsync(source.FullPath, cancellationToken);
+                if (current == null && movedCandidate == null)
+                {
+                    _sourceService.EnsureNotDismissed(source);
+                    await _sourceService.EnsureNotBeingRenamedAsync(source.FullPath, cancellationToken);
+                }
                 if (current == null) await _sourceService.EnsureNotKnownAsync(source.FullPath, cancellationToken, others);
                 if (movedCandidate is { } candidate &&
                     await ConfirmMovedAsync(candidate, media, current, cancellationToken) is { Source: { } old } moved)
@@ -262,7 +268,9 @@ public partial class MediaService
                 }
                 else
                 {
+                    var isNew = current?.MediaBase == null;
                     saved = await SaveMediaAsync(media, origin, current, fileKey, entryKey);
+                    if (isNew) removal = new MediaRemoval(saved, await ReadRemovalVersionAsync(saved));
                     if (pending != null)
                     {
                         _dbContext.PendingIdentifications.Remove(pending);
@@ -270,7 +278,11 @@ public partial class MediaService
                     }
                 }
                 cancellationToken.ThrowIfCancellationRequested();
-                if (conflict == null) await transaction.CommitAsync(cancellationToken);
+                if (conflict == null)
+                {
+                    if (saved.Source is { } registered) _sourceService.RecordSaved(registered);
+                    await transaction.CommitAsync(cancellationToken);
+                }
             }
             catch
             {
@@ -299,7 +311,7 @@ public partial class MediaService
         // 派生资源失败不能重试已经提交的入库操作。
         await _imageService.StoreDeferredImagesAsync(allowNetwork: !media.CacheOnly);
         if (!media.CacheOnly) await _index.AfterCommitAsync(saved.Id);
-        return new ImportResult(saved, null);
+        return new ImportResult(saved, null, removal);
     }
 
     private const string JustChanged = "要入库的文件刚刚变化过，没有入库。请稍后再试。";
@@ -603,28 +615,13 @@ public partial class MediaService
     /// <param name="confirmed">用户确认移除的内容。不为空时，数据库里的记录必须和它一致。</param>
     internal async Task RemoveMediaAsync(int id, MediaRemoval? confirmed)
     {
-        MediaBase? media;
-        MediaSource? source;
         await using (var transaction = await _dbContext.Database.BeginTransactionAsync())
         {
             try
             {
                 if (confirmed != null) await CheckRemovalAsync(confirmed);
-                media = await _dbContext.Medias.Include(m => m.Source).SingleOrDefaultAsync(m => m.Id == id);
-                if (media == null) return;
-                source = media.Source;
-
-                // 旧库中的附图可能同时被海报或头像引用。先解除归属，避免级联删除图片。
-                if (media.Pictures.Count > 0)
-                {
-                    media.Pictures.Clear();
-                    await _dbContext.SaveChangesAsync();
-                }
-                // 未加载的附图只更新外键，整库扫描删除时无需把原始字节读入内存。
-                await _dbContext.Images.Where(i => EF.Property<int?>(i, "MediaId") == id)
-                    .ExecuteUpdateAsync(set => set.SetProperty(i => EF.Property<int?>(i, "MediaId"), (int?)null));
-                _dbContext.Medias.Remove(media);
-                await _dbContext.SaveChangesAsync();
+                if (await DeleteAsync(id) is not { } media) return;
+                if (media.Source is { } source) _sourceService.RecordDismissal(source, media); // 要在提交之前，见 SourceService.RemoveUnidentifiedAsync
                 await transaction.CommitAsync();
             }
             catch
@@ -633,8 +630,26 @@ public partial class MediaService
                 throw;
             }
         }
-        if (source != null) _sourceService.RecordDismissal(source, media);
         await _index.AfterDeleteAsync(id);
+    }
+
+    /// <summary>在写事务里调用。</summary>
+    private async Task<MediaBase?> DeleteAsync(int id)
+    {
+        var media = await _dbContext.Medias.Include(m => m.Source).SingleOrDefaultAsync(m => m.Id == id);
+        if (media == null) return null;
+        // 旧库中的附图可能同时被海报或头像引用。先解除归属，避免级联删除图片。
+        if (media.Pictures.Count > 0)
+        {
+            media.Pictures.Clear();
+            await _dbContext.SaveChangesAsync();
+        }
+        // 未加载的附图只更新外键，整库扫描删除时无需把原始字节读入内存。
+        await _dbContext.Images.Where(i => EF.Property<int?>(i, "MediaId") == id)
+            .ExecuteUpdateAsync(set => set.SetProperty(i => EF.Property<int?>(i, "MediaId"), (int?)null));
+        _dbContext.Medias.Remove(media);
+        await _dbContext.SaveChangesAsync();
+        return media;
     }
 
     /// <summary>

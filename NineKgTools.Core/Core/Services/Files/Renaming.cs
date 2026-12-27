@@ -114,6 +114,9 @@ internal sealed class Renaming(string oldPath, string newPath)
         /// <summary>改名之前，那里的是不是登记过的这一条来源，见 <see cref="WatchedFolder.Recognises"/>。为空时不知道，相信通知。</summary>
         public Func<string, bool>? Recognises { get; init; }
 
+        /// <summary>在改记录的那个写事务里先做的，返回 false 时不改了，见 <see cref="Source.SourceService.SettleAsync"/>。占着库，不能访问磁盘。</summary>
+        public Func<Task<bool>>? Prepare { get; init; }
+
         /// <summary>系统说新的名字也没有了。</summary>
         public bool IsMissing { get; set; }
 

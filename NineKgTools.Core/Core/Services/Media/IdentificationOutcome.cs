@@ -15,9 +15,6 @@ public abstract record IdentificationOutcome
     /// <summary>识别时在磁盘上看到的来源。查询可能要等很久，之后登记时不再访问磁盘。</summary>
     internal MediaSource? Found { get; init; }
 
-    /// <summary>没有登记过的，登记之后再看一眼，正要写进库里的那一下改了名的，记录跟过去。返回现在的名字，没有改的为空。见 <see cref="Files.FilesService.FollowAsync"/>。</summary>
-    internal Func<CancellationToken, Task<string?>>? Follow { get; init; }
-
     public sealed record Existing(int MediaId, string Title, string MediaType) : IdentificationOutcome;
     internal sealed record Pending(MediaBase Preview) : IdentificationOutcome;
     public sealed record Matched(WorkMetadata Metadata, MediaDraft Draft) : IdentificationOutcome;

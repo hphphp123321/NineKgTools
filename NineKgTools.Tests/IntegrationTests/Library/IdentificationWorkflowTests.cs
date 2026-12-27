@@ -203,6 +203,64 @@ public class IdentificationWorkflowTests : LibraryFixture
         Assert.Equal(1, Website.Calls);
     }
 
+    /// <summary>刚入库就发现改了名、新的名字上又有了别的，要撤得回来。写进去时算好的版本和重新读出来的不一样的话，会被当成已经有人改过：链接存成规范的写法，同一个人列了两遍的只关联一次。</summary>
+    [Theory]
+    [InlineData(TopCategory.Audio)]
+    [InlineData(TopCategory.Game)]
+    [InlineData(TopCategory.Video)]
+    [InlineData(TopCategory.Picture)]
+    [InlineData(TopCategory.Text)]
+    public async Task WorkJustImported_CanBeWithdrawnWithEverythingItCameWith(TopCategory type)
+    {
+        await SaveAsync(Audio("related.mp3", "相关的一部", favorite: true));
+        await Database.RunAsync(db =>
+        {
+            var group = new TopTag { Name = "组" };
+            db.Tags.AddRange(new Tag { Name = "甲", TopTag = group }, new Tag { Name = "乙", TopTag = group });
+            db.Creators.Add(new Creator { Name = "Person", Types = [], AliasNames = ["艺名"] });
+            db.Circles.Add(new Circle { Name = "Studio", AliasNames = ["旧名"] });
+            return db.SaveChangesAsync();
+        });
+        WorkImage Picture(byte content) => new("", null, [content, 2, 3], null, 0, 0);
+        var person = new WorkCreator("Person", [], ["别名"], Picture(1), "介绍", "译文");
+        var (studio, sample) = (new WorkCircle("Studio", [], null, null, null), SampleWork(type, "123"));
+        var details = sample.Details switch
+        {
+            WorkDetails.Audio audio => audio with { VoiceActors = [person, person with { Name = "艺名" }] },
+            WorkDetails.Video video => video with { Makers = [studio, studio with { Name = "旧名" }] },
+            var others => others
+        };
+        var work = sample with
+        {
+            Details = details,
+            Summary = "简介",
+            SummaryTranslated = "译文",
+            Description = "说明",
+            DescriptionTranslated = "译文",
+            ReleaseDate = new DateTime(2020, 1, 2),
+            Rating = 4.7f,
+            AliasTitles = ["另一个名字"],
+            RelatedTitles = ["相关的一部"],
+            Tags = [new WorkTag("甲", "说明", "组"), new WorkTag("乙", null, null)],
+            Circle = new WorkCircle("社团", ["别名"], Picture(2), "介绍", null),
+            Poster = Picture(3),
+            Pictures = [Picture(4), Picture(5)],
+            Links = [new Uri("https://example.invalid/works/123"), new Uri("HTTPS://Www.Example.invalid"), new Uri("https://example.invalid/作品/一 二")],
+            Infos = System.Collections.Immutable.ImmutableDictionary<string, string>.Empty.Add("编号", "123")
+        };
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(work);
+        var path = Source("new.mp3").FullPath;
+        var draft = Assert.IsType<IdentificationOutcome.Matched>(await Files.RunAsync(s => s.IdentifyAsync(path, ById()))).Draft;
+        await Files.RunAsync(s => s.CommitAsync(draft));
+        var added = await Database.RunAsync(db => db.Medias.Include(m => m.Tags).Include(m => m.RelatedMedias).Include(m => m.Pictures).SingleAsync(m => m.Id == draft.Removal!.MediaId));
+        Assert.Equal((2, 1, 2), (added.Tags.Count, added.RelatedMedias.Count, added.Pictures.Count));
+
+        Assert.True(await Use<MediaService>().RunAsync(s => s.WithdrawAsync(draft.Removal!)));
+        Assert.Equal("相关的一部", await Database.RunAsync(db => db.Medias.Select(m => m.Title).SingleAsync()));
+        Assert.False(await Database.RunAsync(db => db.MediaSources.AnyAsync(s => s.FullPath == path)));
+        Assert.False(Root.GetRequiredService<SourceDiscovery>().IsDismissedSince(path, 0)); // 不是用户移除的
+    }
+
     [Fact]
     public async Task Lookup_IsReadOnlyAndDoesNotLeakNestedStateOrUserTitleIntoTheCache()
     {

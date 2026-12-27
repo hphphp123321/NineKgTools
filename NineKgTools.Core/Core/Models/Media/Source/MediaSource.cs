@@ -30,6 +30,15 @@ public class MediaSource
     /// <summary>库里只有大小写和它不一样、识别时到磁盘上看过不是同一个的，不保存。登记的时候只用再看这之后新登记的、变过的。没有看过时为空。</summary>
     internal IReadOnlyCollection<RegisteredSpelling>? Distinct { get; set; }
 
+    /// <summary>什么时候看过用户没有移除它，不保存。登记的那一下只用再看之后移除的，见 <see cref="Services.Source.SourceService.EnsureNotDismissed"/>。用户自己在界面上保存的不看，为空。</summary>
+    internal long? CheckedAt { get; set; }
+
+    /// <summary>用户点的识别，不是后台自己识别的，不保存。见 <see cref="Services.Source.SourceService.ValidateSnapshot"/>。</summary>
+    internal bool IsRequested { get; set; }
+
+    /// <summary>登记之前最后看到的，存好之后再看一眼时用，不保存。</summary>
+    internal Sight? Sight { get; set; }
+
     /// <summary>
     /// 文件或者文件夹的全路径
     /// </summary>
@@ -114,6 +123,9 @@ public class MediaSource
             FileKey = FileKey,
             Content = Content,
             Distinct = Distinct,
+            CheckedAt = CheckedAt,
+            IsRequested = IsRequested,
+            Sight = Sight,
             FullPath = FullPath,
             IsFolder = IsFolder,
             PossibleTopCategory = PossibleTopCategory,
@@ -146,6 +158,10 @@ public class MediaSource
             (IsFolder, PossibleTopCategory, EntryFilePath, EntryFileKey) = (found.IsFolder, found.PossibleTopCategory, found.EntryFilePath, null);
         else if (PossibleTopCategory == TopCategory.Unknown || IsFolder && found.FileKey != null && PossibleTopCategory == SeenFile.ReadCategory(FileKey)) PossibleTopCategory = found.PossibleTopCategory;
     }
+
+    /// <summary>用户给它选过入口，或者改过类型。登记的时候，单个文件的入口就是它自己，类型是照扩展名、里面的内容认的。</summary>
+    internal bool HasChoice => EntryFilePath != (IsFolder ? null : FullPath) ||
+        PossibleTopCategory != (IsFolder ? SeenFile.ReadCategory(FileKey) ?? PossibleTopCategory : MediaSourceExtensions.GetMediaTopCategory(FullPath));
 
     public void Update(MediaSource target)
     {

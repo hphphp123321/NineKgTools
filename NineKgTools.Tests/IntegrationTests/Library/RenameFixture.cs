@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using NineKgTools.Core.DbContexts;
@@ -38,8 +40,27 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
     {
         services.RemoveAll<StorageProbe>();
         services.AddSingleton<StorageProbe>(_storage);
+        services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(new Writing(() => Interlocked.Exchange(ref _beforeWriting, null)?.Invoke() ?? Task.CompletedTask, () => Interlocked.Exchange(ref _beforeCommitting, null)?.Invoke())));
         Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
         if (output != null) _log = new TestLog(Folder, output);
+    }
+
+    private protected Func<Task>? _beforeWriting; // 下一次写进库里之前做什么，只做一次
+    private protected Action? _beforeCommitting; // 下一次提交之前做什么，只做一次
+
+    private sealed class Writing(Func<Task> starting, Action committing) : DbTransactionInterceptor
+    {
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken ct = default)
+        {
+            committing();
+            return base.TransactionCommittingAsync(transaction, eventData, result, ct);
+        }
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result, CancellationToken ct = default)
+        {
+            await starting();
+            return await base.TransactionStartingAsync(connection, eventData, result, ct);
+        }
     }
 
     public void Dispose()
@@ -92,13 +113,14 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
     /// <summary>扫描一次，不监视。</summary>
     /// <param name="path">要哪一个的，里面只有一个时不用说。</param>
     /// <param name="folder">扫描哪个文件夹，默认是监视文件夹。</param>
+    /// <param name="isImported">名字对得上的自动入库。</param>
     /// <returns>识别它的任务，还排着队。扫描之前就在排队的不算。</returns>
-    private protected async Task<string> ScanOnceAsync(string? path = null, string? folder = null)
+    private protected async Task<string> ScanOnceAsync(string? path = null, string? folder = null, bool isImported = false)
     {
         var tasks = Root.GetRequiredService<TaskMetadataStore>();
         var before = tasks.GetActiveTaskIds();
         await Root.GetRequiredService<UnifiedTaskService>().ExecuteParentTaskAsync(
-            await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(folder ?? Folder, new IdentificationOptions { AutoAddToDatabase = false }, startMonitoring: false)), null);
+            await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(folder ?? Folder, new IdentificationOptions { AutoAddToDatabase = isImported }, startMonitoring: false)), null);
         return tasks.GetActiveTaskIds().Except(before).Single(id => tasks.Find(id)?.Task is SingleSourceIdentificationTask task && (path == null || task.SourcePath == path));
     }
 

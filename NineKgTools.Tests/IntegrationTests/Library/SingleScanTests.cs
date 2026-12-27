@@ -1,12 +1,11 @@
 using System.Collections.Concurrent;
-using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using Xunit.Abstractions;
@@ -289,16 +288,15 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
         await Monitor.StopAsync(Folder);
     }
 
-    /// <summary>同上，登记过的，存储不提供标识，没有在监视的时候记录跟不过去。结果记在原来那一条上，不另外登记，也不能丢掉。</summary>
+    /// <summary>同上，登记过的，存储不提供标识，没有在监视。刚才看着它改的名，内容又一样，记录跟得过去，不另外登记，结果也不能丢掉。</summary>
     [Theory]
     [InlineData("matched")]
     [InlineData("unmatched")]
-    public async Task ResultForASourceThatCannotFollow_StaysOnItsRecord(string answer)
+    public async Task KnownSourceWithoutIdentity_RenamedWhileIdentified_FollowsWithTheResult(string answer)
     {
         Mount("none");
         Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
         Write(At("A.mp3"), "作品");
-        if (File.Exists(At("a.mp3"))) return; // 只有大小写不一样的跟得过去，这里测的是别的名字
         var runner = Root.GetRequiredService<UnifiedTaskService>();
         await runner.ExecuteTaskAsync(await ScanOnceAsync(), null);
         var site = HoldSite(_ => answer == "matched" ? AudioWork("站点上的", "1") : null);
@@ -307,7 +305,7 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
         MoveFolder(At("A.mp3"), At("B.mp3"));
         site.Answer();
         await identifying;
-        Assert.Equal([answer == "matched" ? "A.mp3 = 站点上的" : "A.mp3 = "], await RowsAsync());
+        Assert.Equal([answer == "matched" ? "B.mp3 = 站点上的" : "B.mp3 = "], await RowsAsync());
     }
 
     /// <summary>
@@ -550,22 +548,5 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
             Assert.Equal(["B = 作品"], await RowsAsync());
         }
         finally { File.SetUnixFileMode(At("lost+found"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
-    }
-
-    private Func<Task>? _beforeWriting; // 下一次写进库里之前做什么，只做一次
-
-    protected override void ConfigureServices(IServiceCollection services, Config config)
-    {
-        base.ConfigureServices(services, config);
-        services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(new BeforeWriting(() => Interlocked.Exchange(ref _beforeWriting, null)?.Invoke() ?? Task.CompletedTask)));
-    }
-
-    private sealed class BeforeWriting(Func<Task> act) : DbTransactionInterceptor
-    {
-        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result, CancellationToken ct = default)
-        {
-            await act();
-            return await base.TransactionStartingAsync(connection, eventData, result, ct);
-        }
     }
 }

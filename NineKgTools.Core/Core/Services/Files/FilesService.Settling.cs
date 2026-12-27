@@ -1,0 +1,101 @@
+using Microsoft.Extensions.DependencyInjection;
+using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Source;
+using Serilog;
+
+namespace NineKgTools.Core.Services.Files;
+
+public partial class FilesService
+{
+    /// <summary>
+    /// 写进库里之后再看一眼。正要写的那一下改了名的，收到通知的时候库里还没有它，没有谁会来跟，新的名字会另外登记一条，所以自己跟过去，跟过去的那一下又改了名的接着跟。
+    /// 写进去之前可能等了很久，用户在别的窗口里也许已经照新的名字填好了资料，或者移除过，别的任务也可能登记了它。同一个文件只留一条，留哪一条见 <see cref="SourceService.SettleAsync"/>。
+    /// 新的名字可能正在核对、识别，要等它让出来，它又可能在等原来的名字，所以不能占着原来的名字调用。
+    /// </summary>
+    /// <returns>Path 是登记在哪个名字上。Instead 是写进去的那一条没有留下时，这次识别算是什么结果。</returns>
+    internal async Task<(string Path, IdentificationOutcome? Instead)> SettleAsync(SavedSource own, CancellationToken ct)
+    {
+        var (first, sight, hasMoved) = (own.Source.FullPath, own.Source.Sight, false);
+        for (var tries = 0; sight != null && tries < 6; tries++)
+        {
+            // 监视、别的窗口可能已经把它对到了现在的名字上，也可能移除了，同时在识别它的另一个任务也可能留下了自己的
+            if (await _sourceService.FindPathAsync(own.Source.Id, ct) is not { } place) return (own.Source.FullPath, GiveWay(SourceGone));
+            if (place != own.Source.FullPath) own = own.MoveTo(place);
+            hasMoved |= place != first;
+            var isGone = await IsGoneSinceAsync(place, sight.Look, ct);
+            var name = !isGone ? place : await FindAsync(place);
+            if (name == null)
+            {
+                // 用户自己点的、本来就登记着的照样留下，可能只是暂时移走了
+                if (own is not { IsDiscovery: true, IsNew: true, CanWithdraw: true }) return (place, null);
+                var withdrawn = await _sourceService.WithdrawAsync(() => WithdrawAsync(own), ct);
+                if (withdrawn == null) continue; // 刚刚又被对到了别处
+                if (withdrawn == false) return (place, null);
+                await ForgetAsync(own);
+                return (place, NotRegistered(place));
+            }
+            if (isGone && name == place) continue; // 又改了回来
+            Task<Settlement> SettleOnceAsync() => _sourceService.SettleAsync(own, name, isNewThere: hasMoved || name != first, () => WithdrawAsync(own), ct);
+            var settlement = isGone ? await _discovery.RunAsync(name, SettleOnceAsync, ct) : await SettleOnceAsync();
+            if (settlement is Settlement.Yielded or Settlement.Dismissed) await ForgetAsync(own);
+            switch (settlement)
+            {
+                case Settlement.Kept: return (place, null);
+                case Settlement.Yielded:
+                    var (known, _) = await _sourceService.ReadForIdentificationAsync(name, ct);
+                    return (name, known.MediaBase is { } media ? new IdentificationOutcome.Existing(media.Id, media.Title, media.GetType().Name) : GiveWay(ResultChanged));
+                case Settlement.Dismissed: return (name, new IdentificationOutcome.Unavailable(SourceGone));
+                case Settlement.Changed: own = own with { MustStay = true }; break; // 用户刚刚改过
+            }
+        }
+        return (own.Source.FullPath, null);
+
+        // 先在登记的文件夹里找，挪走又挪了回来的在识别时的文件夹里，再看是不是照别处的位置登记过
+        async Task<string?> FindAsync(string place) => await FindNewNameAsync(place, sight, ct) ??
+            (Path.GetDirectoryName(place) == Path.GetDirectoryName(first) ? null : await FindNewNameAsync(first, sight, ct)) ?? await _sourceService.FindElsewhereAsync(own, ct);
+
+        // 后台识别的没有留下，不算失败
+        IdentificationOutcome GiveWay(string reason) => own.IsDiscovery ? new IdentificationOutcome.Skipped("识别期间它已经处理过了，保留现在的结果") : new IdentificationOutcome.Unavailable(reason);
+    }
+
+    /// <summary>登记过的一条，照库里现在的样子。它已经不在了的，识别时没能看清的，看到的是另一个文件的（原来的删掉了，又放进来一个只有大小写不一样的）为空。</summary>
+    /// <param name="found">刚才识别的结果，还没有存。</param>
+    internal async Task<SavedSource?> ReadKnownAsync(int id, IdentificationOutcome found, bool isDiscovery, long moment, CancellationToken ct)
+    {
+        if (found.Found?.Sight is not { } sight || await _sourceService.FindPathAsync(id, ct) is not { } path) return null;
+        var (source, _) = await _sourceService.ReadForIdentificationAsync(path, ct);
+        source.Sight = sight;
+        return source.Id == id && !FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(source.FileKey), SeenFile.ReadIdentity(sight.FileKey))
+            ? new(source, Removal: null, isDiscovery, HasResult: found is IdentificationOutcome.Matched || source.Revision!.Pending != null, IsNew: false, MustStay: HasUsersResult(source), moment) : null;
+    }
+
+    /// <summary>读到的时候就有结果，不是后台自动识别的候选。换掉了、撤回了，用户的就没有了。</summary>
+    internal bool HasUsersResult(MediaSource read) => read.Revision is { MediaId: not null } || read.Revision?.Pending is { } pending && !_discovery.IsAutomatic(pending);
+
+    /// <summary>用户在对话框里识别、保存之后也看一眼。多半马上就有结论。新的名字正在识别的要等它让出来，不能让用户等着，在后台接着做。</summary>
+    private async Task SettleForUserAsync(SavedSource own)
+    {
+        var settling = Task.Run(async () =>
+        {
+            try
+            {
+                await using var scope = _serviceScopeFactory.CreateAsyncScope();
+                await scope.ServiceProvider.GetRequiredService<FilesService>().SettleAsync(own, CancellationToken.None);
+            }
+            catch (Exception ex) { Log.Warning(ex, "保存之后没能核对它有没有改名，下次扫描时再对: {Path}", own.Source.FullPath); }
+        });
+        await Task.WhenAny(settling, Task.Delay(TimeSpan.FromSeconds(2)));
+    }
+
+    /// <summary>撤回这次识别刚写进去的，在写事务里调用。别的窗口改过的为 false，不在原来的名字上了、移除了的为空，都没有动。</summary>
+    private Task<bool?> WithdrawAsync(SavedSource own) => own.Removal is { } removal ? _mediaService.WithdrawAsync(removal) : _sourceService.WithdrawAsync(own.Source);
+
+    /// <summary>撤回已经提交了。</summary>
+    private Task ForgetAsync(SavedSource own) => own.Removal is { } removal ? _mediaService.AfterWithdrawnAsync(removal.MediaId) : Task.CompletedTask;
+
+    private bool IsListening(string path) => _monitorService.IsListening(Path.GetDirectoryName(path)!);
+
+    private IdentificationOutcome NotRegistered(string path) => IsListening(path) ? new IdentificationOutcome.Skipped("识别期间它改了名或者移走了，没有按原来的名字登记")
+        : new IdentificationOutcome.Unavailable("识别期间它改了名或者移走了，没有登记。还在这个文件夹里的话，请再扫描一次。");
+}
