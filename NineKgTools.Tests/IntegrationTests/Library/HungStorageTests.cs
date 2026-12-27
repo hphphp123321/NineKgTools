@@ -124,7 +124,7 @@ internal sealed class HungStorage : StorageProbe
     public void Hang(string folder)
     {
         _answer.Reset();
-        _folder = folder;
+        _folder = Path.GetFullPath(folder); // 访问时用的都是完整的路径，逐字比较
     }
 
     /// <summary>强制卸载后重新挂载：新的访问正常，已经卡住的仍然不返回。</summary>
