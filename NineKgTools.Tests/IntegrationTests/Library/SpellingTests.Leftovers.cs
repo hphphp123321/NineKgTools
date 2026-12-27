@@ -638,7 +638,7 @@ public sealed partial class SpellingTests
     {
         ClearWatchFolders();
         var (song, other) = (Write(At("Some shelf", "Album", "Song.mp3"), new string('一', 100)), At("Some shelf", "ALBUM", "Song.mp3"));
-        if (!Path.Exists(other)) return;
+        if (!Path.Exists(other) || !CanRespell()) return;
         if (isTwice) await ImportAsync(song, "收藏的");
         await RegisterAgainAsync(other);
         var renaming = new Renaming(At("Some shelf", "Album"), At("Some shelf", "ALBUM"));

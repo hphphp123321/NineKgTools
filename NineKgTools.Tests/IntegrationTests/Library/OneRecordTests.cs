@@ -1149,7 +1149,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     public async Task RespelledLikeTheUnmatchedOneItReplaced_TheRecordFollows(bool isWatched)
     {
         Write(At("Song.mp3"), "没有匹配上的，之后换掉了");
-        if (!File.Exists(At("SONG.mp3"))) return;
+        if (!File.Exists(At("SONG.mp3")) || !CanRespell()) return;
         Write(At("占着编号的.txt"), "有的系统马上又会用到删掉的那一个的编号");
         await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(At("Song.mp3"), options: null));
         File.Delete(At("Song.mp3"));
@@ -1171,7 +1171,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     public async Task FileRegisteredTwice_KeepsTheOneThatIsIdentified(bool isRemoved)
     {
         Write(At("SONG.mp3"), "作品");
-        if (!File.Exists(At("Song.mp3"))) return;
+        if (!File.Exists(At("Song.mp3")) || !isRemoved && !CanRespell()) return;
         await IdentifyAsync(At("SONG.mp3"));
         var again = (await _storage.DescribeAsync(At("Song.mp3"), default)).Value!;
         await Use<MediaDbContext>().RunAsync(db =>

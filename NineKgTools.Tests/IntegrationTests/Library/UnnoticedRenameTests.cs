@@ -628,17 +628,6 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await Monitor.StopAsync(Folder);
     }
 
-    /// <summary>直接只改大小写，列出来的就是新的写法。FAT 和 exFAT 上不起作用，要先改成别的名字再改回来，那是两次改名。</summary>
-    private bool CanRespell()
-    {
-        var (name, other) = (Path.Combine(Path.GetDirectoryName(Folder)!, "Respelled"), Path.Combine(Path.GetDirectoryName(Folder)!, "RESPELLED"));
-        Directory.CreateDirectory(name);
-        MoveFolder(name, other);
-        var can = SourcePresence.FindSpelling(other) == other;
-        Directory.Delete(other);
-        return can;
-    }
-
     /// <summary>
     /// 没有在监视的文件夹里，登记过的只改了大小写，用户又单独点了它。先把记录对过来，不能登记成第二条。改了写法的也可能是上面的架子，也不只是英文字母才分大小写。
     /// FAT32 上改成符合 8.3 的名字（SONG.mp3），系统可能还原成以前的长文件名，磁盘上还是原来的写法，说的也是同一个。

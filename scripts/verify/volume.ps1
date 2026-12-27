@@ -25,5 +25,5 @@ $env:TEMP = 'T:\tmp'
 # 只有 NTFS 能单独给一个文件夹启用区分大小写。这里一定要真的测到，启用不了就算失败
 if ($FileSystem -eq 'NTFS') { $env:NINEKG_NEEDS_CASE_SENSITIVE_FOLDERS = '1' }
 dotnet test NineKgTools.Tests -c Release --no-build --logger 'console;verbosity=detailed' `
-    --filter 'FullyQualifiedName~FileIdentityTests|FullyQualifiedName~SwappedWorkTests|FullyQualifiedName~FileOwnerTests|FullyQualifiedName~UnnoticedRenameTests|FullyQualifiedName~SpellingTests|FullyQualifiedName~SourcePresenceTests'
+    --filter 'FullyQualifiedName~FileIdentityTests|FullyQualifiedName~SwappedWorkTests|FullyQualifiedName~FileOwnerTests|FullyQualifiedName~UnnoticedRenameTests|FullyQualifiedName~SpellingTests|FullyQualifiedName~SourcePresenceTests|FullyQualifiedName~OneRecordTests'
 exit $LASTEXITCODE

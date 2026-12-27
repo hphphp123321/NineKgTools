@@ -283,6 +283,17 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
             catch (IOException) when (OperatingSystem.IsWindows() && i < 100 && Path.Exists(from) && (!Path.Exists(to) || from.Equals(to, StringComparison.OrdinalIgnoreCase))) { Thread.Sleep(10); }
     }
 
+    /// <summary>直接只改大小写，列出来的就是新的写法。FAT 和 exFAT 上不起作用，要先改成别的名字再改回来，那是两次改名。</summary>
+    private protected bool CanRespell()
+    {
+        var (name, other) = (Path.Combine(Path.GetDirectoryName(Folder)!, "Respelled"), Path.Combine(Path.GetDirectoryName(Folder)!, "RESPELLED"));
+        Directory.CreateDirectory(name);
+        MoveFolder(name, other);
+        var can = SourcePresence.FindSpelling(other) == other;
+        Directory.Delete(other);
+        return can;
+    }
+
     /// <summary>程序开着时改一次名，等记录跟完。</summary>
     private protected async Task RenameAndFollowAsync(string from, string to)
     {
