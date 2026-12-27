@@ -426,7 +426,7 @@ public class FilesService
         if (IdentificationDiagnosticsContext.Current is { } diagnostics) diagnostics.PossibleTopCategory = source.PossibleTopCategory.ToString();
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
         var outcome = await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
-        var result = await SkipRenamedAsync(outcome with { HadResult = hadResult, Found = source });
+        var result = await SkipRenamedAsync(outcome with { HadResult = hadResult, Found = source, Follow = source.Id == 0 ? ct => FollowAsync(path, look, described?.FileKey, ct) : null });
         // 没有用上的不算问过
         if (result is IdentificationOutcome.NoMatch && query != null) _discovery.RecordAsked(path, query);
         return result;
@@ -501,6 +501,20 @@ public class FilesService
         return media;
     }
 
+    /// <summary>
+    /// 登记之后再看一眼。正要写进库里的那一下改了名的，记录留在了原来的名字上，收到通知的时候又还没有它，没有谁会来跟，新的名字会另外登记一条，所以自己跟过去。
+    /// 新的名字可能正在核对、识别，要等它让出来，它又可能在等原来的名字，所以不能占着原来的名字调用。
+    /// </summary>
+    /// <param name="look">登记之前最后看到的。</param>
+    /// <param name="seen">登记的是哪个文件，见 <see cref="SeenFile"/>。</param>
+    /// <returns>现在的名字。没有改名，或者没能跟过去时为空。</returns>
+    private async Task<string?> FollowAsync(string path, Look look, string? seen, CancellationToken ct)
+    {
+        for (var tries = 0; tries < 3 && await IsGoneSinceAsync(path, look, ct) && await FindNewNameAsync(path, look, seen, ct) is { } name && name != path; tries++)
+            if (await _discovery.RunAsync(name, () => _sourceService.MoveAsync(path, name, ct), ct) != null) return name;
+        return null;
+    }
+
     /// <summary>没有结果的来源留在待识别列表，用户才能看到并处理。站点没能答复的另外记下原因。</summary>
     /// <returns>来源编号。没有登记或更新时为 0。</returns>
     internal Task<int> RememberUnidentifiedAsync(IdentificationOutcome outcome, CancellationToken ct) => outcome switch
@@ -546,7 +560,11 @@ public class FilesService
         }
         if (options?.Strategy != IdentificationStrategy.Manual)
         {
-            try { await RememberUnidentifiedAsync(outcome, cancellationToken); }
+            try
+            {
+                await RememberUnidentifiedAsync(outcome, cancellationToken);
+                if (outcome.Follow is { } follow) await follow(cancellationToken);
+            }
             catch (MediaConflictException ex) { outcome = new IdentificationOutcome.Unavailable(ex.Message); }
         }
         if (progressReporter != null) await progressReporter.FailAsync(outcome.FailureReason!);

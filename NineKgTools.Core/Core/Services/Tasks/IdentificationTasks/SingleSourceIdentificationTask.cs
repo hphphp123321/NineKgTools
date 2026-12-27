@@ -27,6 +27,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
 {
     private readonly IServiceScopeFactory _serviceScopeFactory;
     private string _filePath; // 识别期间改了名的换成新的
+    private Func<CancellationToken, Task<string?>>? _follow; // 保存之后再看一眼，见 IdentificationOutcome.Follow
     private readonly IdentificationOptions? _options;
 
     public string TaskId { get; }
@@ -239,10 +240,19 @@ public class SingleSourceIdentificationTask : IExecutableTask
                 try { found = isAlone ? await discovery.RunAsync(_filePath, () => IdentifyAndSaveAsync(files, reporter, ct), ct) : await IdentifyAndSaveAsync(files, reporter, ct); }
                 catch (MediaConflictException ex) when (ex.IsBeingRenamed) { found = new IdentificationOutcome.Skipped(FilesService.BeingRenamed); } // 正要保存的时候才收到
                 catch (MediaConflictException ex) when (ex.IsKnown) { return new IdentificationOutcome.Skipped(FilesService.AlreadyKnown); }
+                finally { await FollowAsync(); }
                 if (!canWait || found is not IdentificationOutcome.Skipped) return found;
                 await reporter.InfoAsync("收到了改名的通知，核对完之后再识别一次", 0, _filePath);
                 if (!await services.GetRequiredService<SourceService>().WaitUntilFollowedAsync(_filePath, ct)) return found;
             }
+        }
+
+        // 没能入库、留成了候选的也要跟
+        async Task FollowAsync()
+        {
+            if (Interlocked.Exchange(ref _follow, null) is not { } follow || await follow(ct) is not { } name) return;
+            await reporter.InfoAsync($"保存的时候它改名为“{Path.GetFileName(name)}”，记录跟了过去", 0, name);
+            _filePath = name;
         }
     }
 
@@ -258,7 +268,9 @@ public class SingleSourceIdentificationTask : IExecutableTask
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
             preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched,
             baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual, skipRenamed: true, requestedAt: RequestedAt);
-        return outcome is IdentificationOutcome.Renamed ? outcome : await SaveAsync(files, outcome, reporter, ct);
+        if (outcome is IdentificationOutcome.Renamed) return outcome;
+        _follow = outcome.Follow;
+        return await SaveAsync(files, outcome, reporter, ct);
     }
 
     private async Task<IdentificationOutcome> SaveAsync(FilesService files, IdentificationOutcome outcome, IProgressReporter reporter, CancellationToken ct)

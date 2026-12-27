@@ -161,6 +161,94 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
     }
 
     /// <summary>
+    /// 问完之后看过磁盘，它还在，正要写进库里的那一下才改了名。收到通知的时候库里还没有它，没有可以跟过去的。写进去之后要自己跟到新的名字上，不能留在原处、又按新的名字登记一条。
+    /// </summary>
+    /// <param name="answer">imported 是名字对得上、开了自动入库的。checked 同上，写之前还要从头核对一遍，这时改的名，没有入库，留成了候选。preview 是在对话框里识别的，没有匹配上，问站点的时候改的名。</param>
+    /// <param name="to">改成了什么。只改了大小写的，按原来的写法也找得到。</param>
+    /// <param name="isWatched">在监视的，写进去的时候新的名字已经排着队等识别了。没有监视的，之后又扫描一次。</param>
+    /// <param name="identities">none 是存储不提供标识。</param>
+    [Theory]
+    [InlineData("matched", "B.mp3", true, "none")]
+    [InlineData("matched", "B.mp3", false, "none")]
+    [InlineData("matched", "B.mp3", true)]
+    [InlineData("unmatched", "B.mp3", true)]
+    [InlineData("imported", "B.mp3", true)]
+    [InlineData("checked", "B.mp3", true)]
+    [InlineData("preview", "B.mp3", true)]
+    [InlineData("matched", "B.mp3", false)]
+    [InlineData("unmatched", "B.mp3", false)]
+    [InlineData("imported", "B.mp3", false)]
+    [InlineData("checked", "B.mp3", false)]
+    [InlineData("preview", "B.mp3", false)]
+    [InlineData("matched", "a.mp3", true)]
+    [InlineData("matched", "a.mp3", false)]
+    public async Task WorkRenamedWhileItIsBeingWritten_IsRegisteredOnce(string answer, string to, bool isWatched, string identities = "")
+    {
+        if (identities.Length > 0) Mount(identities);
+        Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
+        Write(At("A.mp3"), "作品");
+        if (isWatched)
+        {
+            Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+            await Monitor.AlignAsync(Folder, again: false, default);
+        }
+        var checking = answer == "checked" ? _storage.PauseWhen("CheckFileAsync", At("A.mp3")) : null;
+        Website.RespondAsync = async (_, _) =>
+        {
+            if (answer == "preview" && File.Exists(At("A.mp3"))) await RenameAsync();
+            else if (checking == null) _beforeWriting ??= RenameAsync;
+            return answer is "unmatched" or "preview" ? null : AudioWork("A", "1");
+        };
+        var (runner, options) = (Root.GetRequiredService<UnifiedTaskService>(), new IdentificationOptions { AutoAddToDatabase = answer is "imported" or "checked" });
+        var task = answer == "preview" ? null : await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(At("A.mp3"), options));
+        var identifying = task == null ? Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(At("A.mp3"), options)) : (Task)runner.ExecuteTaskAsync(task, null);
+        if (checking != null)
+        {
+            await checking.Reached;
+            await RenameAsync();
+            checking.Continue();
+        }
+        await identifying;
+        string[] expected = [answer is "unmatched" or "preview" ? to + " = " : to + " = A"];
+        Assert.Equal(expected, await RowsAsync());
+        Assert.Equal(answer == "imported", await Use<MediaDbContext>().RunAsync(db => db.Medias.AnyAsync()));
+        if (task != null) Assert.Equal((answer is "matched" or "imported", At(to)), (runner.GetExecutionHistory().Single(item => item.TaskId == task) is var ended && ended.Success, ended.SourcePath));
+        if (isWatched) await ExecuteQueuedAsync();
+        else await ScanAllAsync();
+        Assert.Equal(expected, await RowsAsync());
+        await Monitor.StopAsync(Folder);
+
+        async Task RenameAsync()
+        {
+            MoveFolder(At("A.mp3"), At(to));
+            if (isWatched) await UntilAsync(() => QueuedNames().Contains(to));
+        }
+    }
+
+    /// <summary>同上，记录正要跟过去的时候又改了一次名，跟到最后的名字上。</summary>
+    [Fact]
+    public async Task WorkRenamedAgainWhileItsRecordFollows_IsRegisteredOnce()
+    {
+        Write(At("A.mp3"), "作品");
+        Website.RespondAsync = (_, _) =>
+        {
+            _beforeWriting = () =>
+            {
+                MoveFolder(At("A.mp3"), At("B.mp3"));
+                return Task.CompletedTask;
+            };
+            return Task.FromResult<WorkMetadata?>(AudioWork("作品", "1"));
+        };
+        var following = _storage.PauseWhen("MoveAsync", At("B.mp3"));
+        var identifying = Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(At("A.mp3"))), null);
+        await following.Reached;
+        MoveFolder(At("B.mp3"), At("C.mp3"));
+        following.Continue();
+        await identifying;
+        Assert.Equal(["C.mp3 = 作品"], await RowsAsync());
+    }
+
+    /// <summary>
     /// 同上，用户改名之后又在新的名字上自己填好了资料，或者把它从待识别里移除了。先点的那一次按新的名字接着识别时，不能盖掉填好的，也不能又加回来。
     /// </summary>
     [Theory]
