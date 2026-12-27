@@ -27,8 +27,8 @@ public class MediaSource
     /// <summary>识别时读到的内容，不保存。从数据库读出的来源没有，要用时通过 StorageProbe 重新读取。</summary>
     internal SourceContent? Content { get; set; }
 
-    /// <summary>库里只有大小写和它不一样、识别时到磁盘上看过不是同一个的，不保存。登记的时候只用再看这之后新登记的。没有看过时为空。</summary>
-    internal IReadOnlyCollection<string>? Distinct { get; set; }
+    /// <summary>库里只有大小写和它不一样、识别时到磁盘上看过不是同一个的，不保存。登记的时候只用再看这之后新登记的、变过的。没有看过时为空。</summary>
+    internal IReadOnlyCollection<RegisteredSpelling>? Distinct { get; set; }
 
     /// <summary>
     /// 文件或者文件夹的全路径

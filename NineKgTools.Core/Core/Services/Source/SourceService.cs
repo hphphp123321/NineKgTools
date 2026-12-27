@@ -542,13 +542,16 @@ public class SourceService
     /// 同上，也不能已经用另一种大小写登记过。打开窗口、开始识别的时候看过一次，这之间别的窗口、别的任务可能刚刚登记了它。
     /// 要到磁盘上看，网络盘可能很慢，不能一直占着库。所以打开写事务之前先看，在事务里只看这之后新登记的。
     /// </summary>
-    /// <param name="judged">开始识别时、打开写事务之前看过，不是同一个的，见 <see cref="MediaSource.Distinct"/>。</param>
+    /// <param name="judged">开始识别时、打开写事务之前看过，不是同一个的，见 <see cref="MediaSource.Distinct"/>。之后移除了、同样的写法又登记了别的，记着的文件换过的，都要重新看。</param>
+    /// <param name="seen">那时看到的这一个是哪个文件，见 <see cref="MediaSource.FileKey"/>。这里又换过的也要重新看：原来那一首可能放了回来。现在读不到、看不出来的，照那时的结论。刚刚看过的不用给。</param>
     /// <returns>看过了、不是同一个的。</returns>
     /// <exception cref="MediaConflictException">登记过了，或者看不出来。</exception>
-    internal static async Task<IReadOnlyCollection<string>> EnsureNotKnownAsync(MediaDbContext db, StorageProbe storage, string path, CancellationToken ct, IReadOnlyCollection<string>? judged = null)
+    internal static async Task<IReadOnlyCollection<RegisteredSpelling>> EnsureNotKnownAsync(MediaDbContext db, StorageProbe storage, string path, CancellationToken ct, IReadOnlyCollection<RegisteredSpelling>? judged = null, string? seen = null)
     {
-        string[] others = [.. (await FindSpellingsAsync(db, path, ct)).Select(source => source.FullPath)];
-        if (others.Contains(path) || others.All(other => judged?.Contains(other) == true)) return others;
+        var others = await FindSpellingsAsync(db, path, ct);
+        if (others.Count == 0 || others.Any(other => other.FullPath == path)) return others;
+        if (judged is { Count: > 0 } && await IsReplacedAsync()) judged = null;
+        if (others.All(other => judged?.Contains(other) == true)) return others;
         string? known;
         try { known = await FindSamePlaceAsync(db, storage, path, ct, judged); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -558,19 +561,26 @@ public class SourceService
         }
         if (known != null) throw new MediaConflictException($"没有保存：它刚刚已经登记过了，写法是“{known}”，只有大小写不一样。请刷新之后再看。") { IsKnown = true };
         return others;
+
+        async Task<bool> IsReplacedAsync()
+        {
+            if (seen == null) return false;
+            try { return (await storage.ListAsync(path, () => storage.Inspect(path) is { State: PathState.Present } now && SeenFile.FindReplacement(seen, now.Identity, path, storage.Inspect) != null, ct)).Value; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
     }
 
-    internal Task<IReadOnlyCollection<string>> EnsureNotKnownAsync(string path, CancellationToken ct, IReadOnlyCollection<string>? judged = null) => EnsureNotKnownAsync(_dbContext, _storage, path, ct, judged);
+    internal Task<IReadOnlyCollection<RegisteredSpelling>> EnsureNotKnownAsync(string path, CancellationToken ct, IReadOnlyCollection<RegisteredSpelling>? judged = null, string? seen = null) => EnsureNotKnownAsync(_dbContext, _storage, path, ct, judged, seen);
 
     /// <summary>用户自己识别、添加时，为什么要等一等。</summary>
     internal const string BeingRenamed = "它可能是登记过的来源改了名，要等原来的记录跟过来。请过几分钟再试，一直这样的话，看看里面的文件有没有访问权限、是不是别的程序占着";
 
     /// <summary>登记过的里面，和它一样，或者只有大小写不一样的。SQLite 自己比较时只认得英文字母，所以先找一样长的，取出来再比。</summary>
-    private static async Task<List<(int Id, string FullPath)>> FindSpellingsAsync(MediaDbContext db, string path, CancellationToken ct)
+    private static async Task<List<RegisteredSpelling>> FindSpellingsAsync(MediaDbContext db, string path, CancellationToken ct)
     {
         var length = path.EnumerateRunes().Count(); // SQLite 也是这样数的
-        return (await db.MediaSources.Where(s => s.FullPath.Length == length).Select(s => new { s.Id, s.FullPath }).ToListAsync(ct))
-            .Where(source => string.Equals(source.FullPath, path, StringComparison.OrdinalIgnoreCase)).Select(source => (source.Id, source.FullPath)).ToList();
+        return (await db.MediaSources.Where(s => s.FullPath.Length == length).Select(s => new RegisteredSpelling(s.Id, s.FullPath, s.FileKey)).ToListAsync(ct))
+            .Where(source => string.Equals(source.FullPath, path, StringComparison.OrdinalIgnoreCase)).ToList();
     }
 
     /// <summary>登记过的里面，只有大小写和它不一样、可能是同一个的。两种写法都列得出来的不是，见 <see cref="SourcePresence.AreListedApart"/>。</summary>
@@ -604,9 +614,9 @@ public class SourceService
     internal Task<string?> FindSamePlaceAsync(string path, CancellationToken ct, string? watched = null) => FindSamePlaceAsync(_dbContext, _storage, path, ct, watched: watched);
 
     /// <param name="judged">已经看过、不是同一个的，不用再看。</param>
-    private static async Task<string?> FindSamePlaceAsync(MediaDbContext db, StorageProbe storage, string path, CancellationToken ct, IReadOnlyCollection<string>? judged = null, string? watched = null)
+    private static async Task<string?> FindSamePlaceAsync(MediaDbContext db, StorageProbe storage, string path, CancellationToken ct, IReadOnlyCollection<RegisteredSpelling>? judged = null, string? watched = null)
     {
-        var others = (await FindSpellingsAsync(db, path, ct)).Select(source => source.FullPath).Except(judged ?? []).ToArray();
+        var others = (await FindSpellingsAsync(db, path, ct)).Except(judged ?? []).Select(source => source.FullPath).ToArray();
         if (others.Length == 0 || others.Contains(path)) return null;
         if (others.FirstOrDefault(other => SourcePresence.DifferOnlyInRoot(other, path)) is { } known) return known; // 不用看磁盘
         var sources = await ReadSeen(db, db.MediaSources.Where(s => others.Contains(s.FullPath))).ToListAsync(ct);
@@ -794,7 +804,7 @@ public class SourceService
     /// 监视文件夹叫什么以配置文件里的为准。直接改过它的大小写（盘符也是），登记在里面的还是以前的写法，扫描列出来的对不上，每次都要重新查询，收到改名的通知也找不到是哪一条。
     /// 还是那个文件夹的，登记的上面这一段改成现在的。原来的拿走之后又放进来的另一个不动，见 <see cref="IsAnyStillInAsync"/>。
     /// 登记的就是磁盘上的写法时，变的只是配置，和没有改过一样，里面的都跟着改。磁盘上也改过的，里面的可能也换过，所以一条一条地看：叫一样的名字、看得出已经是另一个的不动，不然旧的记录就指到新的文件上了。不在了的照改，以后放回来还是它。
-    /// 看不出来的下次核对时再说，登记之前会再看，不会多出来，见 <see cref="EnsureNotKnownAsync(string, CancellationToken, IReadOnlyCollection{string})"/>。
+    /// 看不出来的下次核对时再说，登记之前会再看，不会多出来，见 <see cref="EnsureNotKnownAsync(string, CancellationToken, IReadOnlyCollection{RegisteredSpelling}, string)"/>。
     /// </summary>
     internal async Task RespellAsync(string folder, CancellationToken ct)
     {
@@ -1126,13 +1136,13 @@ public class SourceService
     /// <param name="sourceId">查询开始时读到的来源编号。不为 0 时只更新那一条：用户在查询期间移除的来源不会被加回来。</param>
     /// <param name="found">识别时在磁盘上看到的来源。没能读到时为空，这里不再访问磁盘，先按名字登记。</param>
     /// <returns>来源编号。来源已移除、已有识别结果时没有改动，返回 0。</returns>
-    /// <exception cref="MediaConflictException">见 <see cref="EnsureNotBeingRenamedAsync(string, CancellationToken)"/> 和 <see cref="EnsureNotKnownAsync(string, CancellationToken, IReadOnlyCollection{string})"/>。</exception>
+    /// <exception cref="MediaConflictException">见 <see cref="EnsureNotBeingRenamedAsync(string, CancellationToken)"/> 和 <see cref="EnsureNotKnownAsync(string, CancellationToken, IReadOnlyCollection{RegisteredSpelling}, string)"/>。</exception>
     internal async Task<int> RememberUnidentifiedAsync(string path, int sourceId, IReadOnlyList<SiteFailure>? failures,
         MediaSource? found, CancellationToken ct)
     {
         var added = sourceId == 0 ? found?.Copy() ?? MediaSource.Guess(path) : null;
         if (added != null) (added.Id, added.SiteFailures) = (0, failures);
-        var others = added == null ? null : await EnsureNotKnownAsync(path, ct, added.Distinct);
+        var others = added == null ? null : await EnsureNotKnownAsync(path, ct, added.Distinct, added.FileKey);
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(ct);
         if (added == null || await _dbContext.MediaSources.AnyAsync(s => s.FullPath == path, ct))
         {

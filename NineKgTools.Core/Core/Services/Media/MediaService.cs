@@ -230,7 +230,7 @@ public partial class MediaService
             size = now.Size ?? SeenFile.ReadSize(fileKey);
             media.Size = size ?? media.Size;
         }
-        var others = await _sourceService.EnsureNotKnownAsync(source.FullPath, cancellationToken, source.Distinct);
+        var others = await _sourceService.EnsureNotKnownAsync(source.FullPath, cancellationToken, source.Distinct, source.FileKey);
         // SQLite 写事务覆盖来源查询、子类型和关联写入、批准待入库记录的整个过程。
         LibraryConflict? conflict = null;
         await using (var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken))

@@ -660,4 +660,75 @@ public sealed partial class SpellingTests
         await Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(task, null);
         Assert.Equal(["SOME SONG.mp3 = "], await RowsAsync());
     }
+
+    /// <summary>
+    /// 打开窗口时，登记过的旧歌已经拿走，只有大小写不一样的新歌不是它，看好了。之后另一个窗口把旧歌从库里移除，又照旧歌的写法添加了现在的这一首。先打开的窗口保存时，看过的那一条已经是别的了，要重新看，不能再登记一条。
+    /// </summary>
+    /// <param name="how">后登记的那一次：staged 是等着确认，imported 是直接入库，task 是后台识别，正在问站点。</param>
+    [Theory]
+    [InlineData("staged")]
+    [InlineData("imported")]
+    [InlineData("task")]
+    public async Task SpellingUsedAgainForTheNewSong_IsLookedAtAgain(string how)
+    {
+        ClearWatchFolders();
+        await ImportAsync(Write(At("Some song.mp3"), "旧的一首"), "旧歌");
+        File.Move(At("Some song.mp3"), Folder + "-拿走的.mp3");
+        var path = Write(At("SOME SONG.mp3"), "新的一首，完全不一样，也长得多");
+        var form = await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(path));
+        var site = HoldSite(_ => AudioWork("后保存的", "1"));
+        var task = how == "task" ? await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(path)) : null;
+        var identifying = task == null ? Task.CompletedTask : Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(task, null);
+        if (task != null) await site.UntilAskedAsync();
+        await Use<MediaService>().RunAsync(async s => { await s.RemoveMediaAsync(1); return true; });
+        var isSame = File.Exists(At("Some song.mp3"));
+        if (!isSame) Write(At("Some song.mp3"), "又一首");
+        await StageAsync(At("Some song.mp3"), "先保存的");
+        site.Answer();
+        await identifying;
+        if (task == null)
+        {
+            var saving = Use<FilesService>().RunAsync(async s =>
+            {
+                var draft = form.CreateDraft("后保存的", TopCategory.Audio);
+                return how == "imported" ? await s.CommitAsync(draft) : await s.SavePendingAsync(draft);
+            });
+            if (isSame) Assert.Contains("只有大小写不一样", (await Assert.ThrowsAsync<MediaConflictException>(() => saving)).Message);
+            else await saving;
+        }
+        Assert.Equal((isSame ? new[] { "Some song.mp3 = 先保存的" } : ["SOME SONG.mp3 = 后保存的", "Some song.mp3 = 先保存的"]).Order(), await RowsAsync());
+    }
+
+    /// <summary>
+    /// 反过来，登记过的没有移除，打开窗口、正在问站点的时候把它放了回来，盖掉了那时看到的新歌。看过的是新歌，现在的要重新看，不能又登记一条。
+    /// </summary>
+    /// <param name="how">见 <see cref="SpellingUsedAgainForTheNewSong_IsLookedAtAgain"/>。</param>
+    [Theory]
+    [InlineData("staged")]
+    [InlineData("imported")]
+    [InlineData("task")]
+    public async Task RegisteredSongPutBack_IsLookedAtAgain(string how)
+    {
+        ClearWatchFolders();
+        await ImportAsync(Write(At("Some song.mp3"), "旧的一首"), "旧歌");
+        File.Move(At("Some song.mp3"), Folder + "-拿走的.mp3");
+        var path = Write(At("SOME SONG.mp3"), "新的一首，完全不一样，也长得多");
+        if (!File.Exists(At("Some song.mp3"))) return;
+        var form = await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(path));
+        var site = HoldSite(_ => AudioWork("后保存的", "1"));
+        var task = how == "task" ? await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(path)) : null;
+        var identifying = task == null ? Task.CompletedTask : Root.GetRequiredService<UnifiedTaskService>().ExecuteTaskAsync(task, null);
+        if (task != null) await site.UntilAskedAsync();
+        File.Delete(path);
+        File.Move(Folder + "-拿走的.mp3", At("Some song.mp3"));
+        site.Answer();
+        await identifying;
+        if (task == null)
+            await Assert.ThrowsAsync<MediaConflictException>(() => Use<FilesService>().RunAsync(async s =>
+            {
+                var draft = form.CreateDraft("后保存的", TopCategory.Audio);
+                return how == "imported" ? await s.CommitAsync(draft) : await s.SavePendingAsync(draft);
+            }));
+        Assert.Equal(["Some song.mp3 = 旧歌"], await RowsAsync());
+    }
 }
