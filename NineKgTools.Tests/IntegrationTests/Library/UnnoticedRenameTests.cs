@@ -864,13 +864,15 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     /// <summary>
     /// 原来的专辑删掉了，记录还在。又建了一个只有大小写不一样的文件夹，还没有往里放东西。空着的不是它，不能把记录改过去，不然放进来的另一部就算在原来的收藏上了。
     /// </summary>
-    /// <param name="when">空着的时候怎样看到它的。</param>
+    /// <param name="when">空着的时候怎样看到它的。filled just now 是开始监视、正在核对的时候放进来的。</param>
     /// <param name="isOld">升级之前入库的旧记录。</param>
     [Theory]
     [InlineData("scanned", false)]
     [InlineData("scanned", true)]
     [InlineData("watching starts", false)]
     [InlineData("watching starts", true)]
+    [InlineData("filled just now", false)]
+    [InlineData("filled just now", true)]
     [InlineData("noticed", false)]
     [InlineData("noticed", true)]
     public async Task EmptyFolderWithAnotherSpelling_IsNotTheAlbumThatIsGone(string when, bool isOld)
@@ -883,13 +885,22 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         if (isOld) await ForgetRecordAsync(1);
         var before = await ReadSourcesAsync(1);
         MoveFolder(At("Some album"), Folder + "-删掉的");
-        if (when != "watching starts") Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        var isStarting = when is "watching starts" or "filled just now";
+        if (!isStarting) Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         Directory.CreateDirectory(At("SOME ALBUM"));
-        if (when == "watching starts") Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        var look = when == "filled just now" ? _storage.PauseWhen("Check", At("SOME ALBUM")) : null;
+        if (isStarting) Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         else if (when == "scanned") await ScanAllAsync();
         else await Task.Delay(Settled);
+        if (look != null)
+        {
+            await look.Reached;
+            Write(At("SOME ALBUM", "另一部.mp3"), new string('z', 4321));
+            look.Continue();
+        }
+        if (isStarting) await Monitor.AlignAsync(Folder, again: false, default);
         await ExecuteQueuedAsync();
-        Assert.Equal(before, await ReadSourcesAsync(1));
+        Assert.Equal(before, (await ReadSourcesAsync(look == null ? 1 : 2)).Where(source => source.Id == 1));
         Write(At("SOME ALBUM", "另一部.mp3"), new string('z', 4321));
         await Task.Delay(Settled);
         await ScanAllAsync();

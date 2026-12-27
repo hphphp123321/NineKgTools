@@ -369,7 +369,8 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         FoundFile? Check(Registered source, string place)
         {
             var file = storage.Inspect(place);
-            if (file.State == PathState.Unknown && !(file.IsFolder && SourcePresence.IsEmpty(place))) throw new IOException($"暂时读不到: {place}"); // 空着的不是它
+            // 空着的不是它。看的时候正好有东西放了进来的，再看一眼
+            if (file.State == PathState.Unknown && !(file.IsFolder && SourcePresence.IsEmpty(place)) && (file = storage.Inspect(place)).State == PathState.Unknown) throw new IOException($"暂时读不到: {place}");
             return file.State == PathState.Present && file.IsFolder == source.IsFolder &&
                 (source.Key.Length == 0 ? SourcePresence.Exists(source.Path) && known.GetValueOrDefault(source.Id)?.IsStillAt(place, file.Identity, storage) != false : FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.FileKey, place, file.IsFolder)
                         : file.IsFolder && !FileIdentity.IsProof(file.Identity) && SeenFile.IsMovedTo(source.FileKey, place, storage.Inspect)
