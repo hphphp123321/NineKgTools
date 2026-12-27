@@ -39,6 +39,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     public static (string Name, FileMark File)? ReadLargest(string? seen) =>
         Parse(seen) is { } before ? (before.Name, new(before.Name.Length > 0 ? before.MainIdentity : before.Identity, before.Files[0])) : null;
 
+    /// <summary>文件夹里代表作品的只有一个文件时，是哪一个。不止一个的、来源就是单个文件的为空。</summary>
+    public static FileMark? ReadOnlyFile(string? seen) => Parse(seen) is { Name.Length: > 0, Files: [var stamp] } before ? new(before.MainIdentity, stamp) : null;
+
     /// <summary>来源自己的标识，不知道时为空。</summary>
     public static string? ReadIdentity(string? seen) => seen?.Split('|', 2)[0] is { Length: > 0 } identity ? identity : null;
 

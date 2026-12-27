@@ -652,6 +652,63 @@ public class SourceMoveTests : LibraryFixture
         Assert.Equal((album, true, Path.Combine(album, "A.mp3")), (source.FullPath, source.IsFolder, source.EntryFilePath));
     }
 
+    /// <summary>用户给单个文件选了外面的播放器，之后把文件整理进了专辑文件夹。认得出还是它，播放器不变。拷了一份进去、再把原来的删掉的，不能因为播放器没有变就当成是它。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OfflineMove_FileTidiedIntoAFolder_KeepsThePlayerOutside(bool isCopied)
+    {
+        Respond("Album", Page);
+        var id = await ImportEditedAsync("A.mp3");
+        var player = Path.Combine(Directory.CreateDirectory(Folder + "-播放器").FullName, "player.exe");
+        await File.WriteAllTextAsync(player, "播放器");
+        await Sources.RunAsync(async s => await s.SetEntryFileAsync((await s.GetDetailsAsync(1))!, player));
+        var before = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        Assert.NotNull(before.EntryFileKey);
+        var album = Directory.CreateDirectory(Path.Combine(Folder, "Album")).FullName;
+        var (from, to) = (Path.Combine(Folder, "A.mp3"), Path.Combine(album, "A.mp3"));
+        if (isCopied) File.Copy(from, to);
+        if (isCopied) File.Delete(from);
+        else File.Move(from, to);
+
+        var result = await IdentifyAsync(album);
+        var after = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync(s => s.Id == before.Id));
+        Assert.Equal((player, before.EntryFileKey), (after.EntryFilePath, after.EntryFileKey));
+        if (isCopied)
+        {
+            Assert.False(result.Success);
+            Assert.Equal(before.FullPath, after.FullPath);
+            return;
+        }
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal("Relinked", result.ResultData!["outcome"]);
+        Assert.Equal((album, true), (after.FullPath, after.IsFolder));
+        Assert.Equal((id, "我自己写的简介"), await Database.RunAsync(async db => await db.Medias.SingleAsync() is var media ? (media.Id, media.Summary) : default));
+    }
+
+    /// <summary>同上，反过来：专辑文件夹里只有一首，搬出来成了单个文件。</summary>
+    [Fact]
+    public async Task OfflineMove_FolderReducedToASingleFile_KeepsThePlayerOutside()
+    {
+        Respond("Album", Page);
+        var album = Directory.CreateDirectory(Path.Combine(Folder, "Album")).FullName;
+        var inner = Path.Combine(album, "disc.mp3");
+        await File.WriteAllTextAsync(inner, "test");
+        Assert.True((await IdentifyAsync(album)).Success);
+        var player = Path.Combine(Directory.CreateDirectory(Folder + "-播放器").FullName, "player.exe");
+        await File.WriteAllTextAsync(player, "播放器");
+        await Sources.RunAsync(async s => await s.SetEntryFileAsync((await s.GetDetailsAsync(1))!, player));
+        var single = Path.Combine(Folder, "single.mp3");
+        File.Move(inner, single);
+        Directory.Delete(album);
+
+        var result = await IdentifyAsync(single);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal("Relinked", result.ResultData!["outcome"]);
+        var source = await Database.RunAsync(db => db.MediaSources.SingleAsync());
+        Assert.Equal((single, false, player), (source.FullPath, source.IsFolder, source.EntryFilePath));
+    }
+
     [Fact]
     public async Task OfflineMove_FolderReducedToASingleFile_EntryIsThatFile()
     {

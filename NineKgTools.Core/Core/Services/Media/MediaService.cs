@@ -427,16 +427,17 @@ public partial class MediaService
             var old = candidate.Source!;
             var aligned = old.EntryFilePath is { Length: > 0 } chosen ? await SourceService.AlignEntryAsync(_storage, old.FullPath, chosen, ct, source.FullPath, old.EntryFileKey) : null;
             // 先比较文件，这一步不碰原位置。挂载点即使只剩占位文件也能列举，但同作品的另一份拷贝不具备原文件的身份。
-            // 文件和文件夹相互转换时，必须核对实际的入口文件，不能只看同名。
+            // 文件和文件夹相互转换时，必须核对实际的那个文件，不能只看同名。用户选的入口可能是外面的播放器，说明不了作品自己搬到了哪里。
             var (entry, entryFile, sameObject) = await ReadFileAsync(source, () =>
             {
                 var found = SourcePresence.ResolveEntry(old, aligned, source, _storage.Inspect);
                 // 标识证明不了的，内容也要没有变。FAT 和 exFAT 上，别的文件可能用上原来那个的编号和创建时间
-                var (before, isProof) = (SeenFile.ReadIdentity(old.FileKey), FileIdentity.IsProof(identity));
+                var (before, isProof, isOutside) = (SeenFile.ReadIdentity(old.FileKey), FileIdentity.IsProof(identity), aligned != null && !SourcePresence.IsInside(old.FullPath, aligned));
+                var inside = isOutside && !old.IsFolder ? SourcePresence.ResolveEntry(old, old.FullPath, source, _storage.Inspect) : found;
                 return (found, ReadEntry(source, found), (old.IsFolder, source.IsFolder) switch
                 {
-                    (false, true) => before != null && found != null && before == _storage.Inspect(found).Identity && (FileIdentity.IsProof(before) || SeenFile.HasSameContent(old.FileKey, found)),
-                    (true, false) => FileMark.Parse(old.EntryFileKey) is { } launcher && launcher.Identity == identity && (isProof || IsStill(launcher)),
+                    (false, true) => before != null && inside != null && before == _storage.Inspect(inside).Identity && (FileIdentity.IsProof(before) || SeenFile.HasSameContent(old.FileKey, inside)),
+                    (true, false) => (isOutside ? SeenFile.ReadOnlyFile(old.FileKey) : FileMark.Parse(old.EntryFileKey)) is { } launcher && launcher.Identity == identity && (isProof || IsStill(launcher)),
                     _ => isProof && before == identity || FileIdentity.IsSame(before, identity) && SeenFile.HasSameContent(old.FileKey, source.FullPath)
                 });
 
