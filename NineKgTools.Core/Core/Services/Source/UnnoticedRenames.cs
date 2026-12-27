@@ -70,7 +70,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         var paths = rows[false].Select(row => places.GetValueOrDefault(row.Path) != "" ? row.Path : Path.GetDirectoryName(row.Path)!).ToArray();
         var spell = await ReadSpellingsAsync(storage, folder, former.Count == 0 ? paths : paths.Concat(paths.Select(Align)), ct);
         var respelled = rows[false].Where(row => spell(row.Path) != row.Path).ToDictionary(row => row.Id, row => new Registered(row.Id, row.Path, row.IsFolder, row.FileKey, ""));
-        if (displaced.Length == 0 && respelled.Count == 0) return await FinishAsync(new Dictionary<int, string>(), []);
+        if (displaced.Length == 0 && respelled.Count == 0) return await FinishAsync(new Dictionary<int, string>(), [], []);
 
         // 换到了没有登记过的名字上的，到原来所在的文件夹里去找。登记的有几种写法时只列一遍，不然里面的都像是在两个位置上
         var (found, looked) = (places.Values.ToHashSet(), places.Where(place => place.Value.Length > 0).Select(place => Locate(place.Key)).ToHashSet(Paths));
@@ -84,7 +84,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能列出文件夹: {Path}", parent); }
         }
 
-        // 同一个文件登记过两次，或者在两个位置上都看到（硬链接），认不准是哪一个。只有大小写不一样的两条说的都是它，看有结果的那一条
+        // 同一个文件登记过两次，或者在两个位置上都看到（硬链接），认不准是哪一个。没有匹配上的那一条不算，只有大小写不一样的两条看有结果的那一条
         var extra = await FindExtraAsync(sources, displaced, former, folder, ct);
         var lost = displaced.Where(source => !extra.Contains(source.Id)).ToArray();
         var owners = sources.Where(source => !extra.Contains(source.Id)).GroupBy(source => source.Key).ToDictionary(group => group.Key, group => group.Count());
@@ -132,8 +132,8 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             respelled.Remove(source.Id);
         }
         foreach (var source in respelled.Values) moves[source] = spell(source.Path);
-        var (gone, toRetry) = moves.Count == 0 ? (new Dictionary<int, string>(), []) : await MoveAsync(moves, ct);
-        return await FinishAsync(gone, toRetry);
+        var (gone, toRetry, removed) = moves.Count == 0 ? (new Dictionary<int, string>(), [], []) : await MoveAsync(moves, ct);
+        return await FinishAsync(gone, toRetry, removed);
 
         // 以前的写法换成监视的写法，说的还是那个位置
         string Align(string path) => former.Contains(path[..folder.Length]) ? folder + path[folder.Length..] : path;
@@ -155,13 +155,13 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
                 }
         }
 
-        async Task<Result> FinishAsync(IReadOnlyDictionary<int, string> gone, IReadOnlyList<string> toRetry)
+        async Task<Result> FinishAsync(IReadOnlyDictionary<int, string> gone, IReadOnlyList<string> toRetry, IReadOnlyCollection<int> removed)
         {
             var moved = moves.Where(move => gone.ContainsKey(move.Key.Id)).ToDictionary(move => move.Key.Path, move => move.Value, Paths);
             var (skipped, present) = (rows[true].Select(row => row.Path).ToArray(), places.Values.ToHashSet());
             // 留在以前写法上的不用管：通知说的都是监视的写法，说的不会是它们
             bool IsFormer(string path) => former.Contains(path[..folder.Length]);
-            var changed = displaced.Where(source => !gone.ContainsKey(source.Id) && !IsFormer(source.Path) && places.GetValueOrDefault(source.Path) is { Length: > 0 }).ToLookup(source => present.Contains(source.Key) && Paths.Equals(Path.GetDirectoryName(source.Path), folder));
+            var changed = displaced.Where(source => !gone.ContainsKey(source.Id) && !removed.Contains(source.Id) && !IsFormer(source.Path) && places.GetValueOrDefault(source.Path) is { Length: > 0 }).ToLookup(source => present.Contains(source.Key) && Paths.Equals(Path.GetDirectoryName(source.Path), folder));
             var replaced = new List<string>();
             foreach (var source in changed[true])
                 if (!await IsAsync(source.Path, () => SeenFile.HasSameContent(source.FileKey, source.Path), ct)) replaced.Add(source.Path);
@@ -170,6 +170,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             // 登记时放着它的还是现在这个文件夹的，换过内容也还是它
             await LookAsync(changed[false].Select(source => Path.GetDirectoryName(source.Path)!).Distinct(Paths).Where(parent => !places.ContainsKey(parent)));
             var known = gone.Keys.Except(respelled.Keys).Concat(sources.Except(displaced).Where(source => places.ContainsKey(source.Path)).Concat(changed[false].Where(source => IsAtHome(source.Path, source.FileKey) == true)).Select(source => source.Id)).ToHashSet();
+            known.UnionWith(removed);
             var strangers = await FindStrangersAsync(rows[false].Where(row => !IsFormer(row.Path) && !known.Contains(row.Id) && isDoubtful(row.Path)), ct);
             var (strange, alike) = (strangers.ToHashSet(Paths), strangers.ToHashSet(StringComparer.OrdinalIgnoreCase));
             var recognised = rows[false].Select(row => row.Path).Where(path => alike.Contains(path) && !strange.Contains(path) && !IsFormer(path));
@@ -218,19 +219,24 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
     }
 
     /// <summary>
+    /// 同一个文件登记过两条，其中一条已经不在原处了，该跟着走的是哪一条。没有匹配上、用户也没有动过的不算，另外那一条才是：改了名、还没有扫描，用户就照新的名字识别过的会这样，见 <see cref="SourceService.FindIdleAsync"/>。
     /// 以前的版本能把同一个文件照两种大小写各登记一条。原来的名字都没有了的，跟到新的名字上的是入库了的，都没有入库就看有没有候选，和监听时改名一样，见 <see cref="SourceService.SeenSource.IsSupersededBy"/>。
     /// </summary>
     /// <param name="former">监视文件夹以前的写法。两条一样的，跟过去的是监视的写法上的那一条。</param>
     /// <returns>留在原处的那些。</returns>
     private async Task<HashSet<int>> FindExtraAsync(Registered[] sources, Registered[] displaced, HashSet<string> former, string folder, CancellationToken ct)
     {
-        var count = sources.CountBy(source => source.Key).ToDictionary();
-        var twins = displaced.GroupBy(source => source.Key).Where(group => group.Count() > 1 && group.Count() == count[group.Key] && group.All(source => FileIdentity.IsProof(source.Identity)) &&
+        var (gone, moved) = (displaced.ToHashSet(), displaced.Where(source => FileIdentity.IsProof(source.Identity)).Select(source => source.Key).ToHashSet());
+        var shared = sources.Where(source => moved.Contains(source.Key)).GroupBy(source => source.Key).Where(group => group.Count() > 1).ToArray();
+        if (shared.Length == 0) return [];
+        var ids = shared.SelectMany(group => group.Select(source => source.Id)).ToArray();
+        var idle = (await SourceService.FindIdleAsync(db, db.MediaSources.Where(s => ids.Contains(s.Id)), ct)).Values.ToHashSet();
+        var extra = shared.Where(group => !group.All(source => idle.Contains(source.Id))).SelectMany(group => group.Select(source => source.Id)).Where(idle.Contains).ToHashSet();
+        var twins = shared.Select(group => group.Where(source => !extra.Contains(source.Id)).ToArray()).Where(group => group.Length > 1 && group.All(gone.Contains) &&
             group.Select(source => source.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1).ToArray();
-        if (twins.Length == 0) return [];
-        var ids = twins.SelectMany(group => group.Select(source => source.Id)).ToArray();
-        var results = await SourceService.ReadSeen(db, db.MediaSources.Where(s => ids.Contains(s.Id))).ToDictionaryAsync(source => source.Id, source => (source.IsImported, source.HasPending), ct);
-        return [.. twins.SelectMany(group => group.OrderByDescending(source => results.GetValueOrDefault(source.Id)).ThenBy(source => former.Contains(source.Path[..folder.Length])).ThenBy(source => source.Id).Skip(1)).Select(source => source.Id)];
+        var results = twins.Length == 0 ? [] : await SourceService.ReadSeen(db, db.MediaSources.Where(s => ids.Contains(s.Id))).ToDictionaryAsync(source => source.Id, source => (source.IsImported, source.HasPending), ct);
+        extra.UnionWith(twins.SelectMany(group => group.OrderByDescending(source => results.GetValueOrDefault(source.Id)).ThenBy(source => former.Contains(source.Path[..folder.Length])).ThenBy(source => source.Id).Skip(1)).Select(source => source.Id));
+        return extra;
     }
 
     /// <summary>它所在的文件夹有标识。这样的存储上偏偏读不到它自己的，只是一时，可能已经换成了别的。</summary>
@@ -339,10 +345,10 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         return Paths.Equals(Path.GetDirectoryName(from), Path.GetDirectoryName(to)) ? (from, to) : null;
     }
 
-    /// <summary>一起改到新的位置上。核对之后又变过的、新的位置上还有别的记录的，留在原处。</summary>
+    /// <summary>一起改到新的位置上。核对之后又变过的、新的位置上还有别的记录的，留在原处。没有匹配上、用户也没有动过的让开，见 <see cref="SourceService.FindIdleAsync"/>。</summary>
     /// <param name="moves">没有带着标识的还在原来的位置上，只是写法变了。</param>
-    /// <returns>改过的记录和它们原来的位置，还有 <see cref="Result.Renamed"/>。</returns>
-    private async Task<(IReadOnlyDictionary<int, string>, IReadOnlyList<string>)> MoveAsync(Dictionary<Registered, string> moves, CancellationToken ct)
+    /// <returns>改过的记录和它们原来的位置，还有 <see cref="Result.Renamed"/>，和让开了的编号。</returns>
+    private async Task<(IReadOnlyDictionary<int, string>, IReadOnlyList<string>, IReadOnlyCollection<int>)> MoveAsync(Dictionary<Registered, string> moves, CancellationToken ct)
     {
         var files = new ConcurrentDictionary<int, FoundFile>();
         var respelled = moves.Keys.Where(source => source.Key.Length == 0).Select(source => source.Id).ToArray();
@@ -390,14 +396,18 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             .GroupBy(move => move.Value, Paths).Where(claims => claims.Count() == 1).ToDictionary(claims => claims.Key, claims => claims.Single().Key.Id, Paths);
         var targets = ready.Keys.ToArray();
         var taken = await db.MediaSources.AsNoTracking().Where(s => targets.Contains(s.FullPath)).Select(s => new { s.Id, s.FullPath }).ToListAsync(ct);
+        // 只是写法变了、现在又看不出是不是它的，不能占了别的位置
+        var idle = (await SourceService.FindIdleAsync(db, db.MediaSources.Where(s => targets.Contains(s.FullPath)), ct)).Where(other => files[ready[other.Key]].State == PathState.Present).Select(other => other.Value).ToHashSet();
         // 占着新位置的那一条自己不走，这一条就也走不了，再占着它的位置
         for (var count = -1; count != ready.Count;)
         {
             count = ready.Count;
             var leaving = ready.Values.ToHashSet();
-            foreach (var other in taken.Where(other => !leaving.Contains(other.Id))) ready.Remove(other.FullPath);
+            foreach (var other in taken.Where(other => !leaving.Contains(other.Id) && !idle.Contains(other.Id))) ready.Remove(other.FullPath);
         }
-        if (ready.Count == 0) return (new Dictionary<int, string>(), []);
+        if (ready.Count == 0) return (new Dictionary<int, string>(), [], []);
+        var givingWay = taken.Where(other => ready.ContainsKey(other.FullPath) && !ready.ContainsValue(other.Id)).Select(other => other.Id).ToArray();
+        await SourceService.GiveWayAsync(db, givingWay, ct);
 
         // 路径不能重复。互换名字的先都让开，再改到新的位置上
         var occupied = taken.Select(other => other.Id).ToHashSet();
@@ -416,6 +426,6 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         }
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
-        return (old, renamed);
+        return (old, renamed, givingWay);
     }
 }

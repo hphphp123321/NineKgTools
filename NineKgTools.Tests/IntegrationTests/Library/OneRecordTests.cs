@@ -1030,6 +1030,139 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
         Assert.Contains("已暂存待确认", ReadMessage(task));
     }
 
+    /// <summary>
+    /// 删掉了一个，又把登记过的改成它的名字。删掉的那一个没有匹配上、用户也没有动过的，记着的只有一个名字，要让开，不然原来的记录跟不过去，那里再识别一次，同一个文件就有了两条。
+    /// 有结果的、用户改过类型的保持原样。
+    /// </summary>
+    /// <param name="how">watched 是监视着，told 是只处理一次改名的通知、之后不再核对，scan 是没有监视、之后扫描，written 是正要写进库里的时候改的。inside 开头的，它们在同名的文件夹里，改名的是文件夹。</param>
+    /// <param name="old">删掉的那一个：没有匹配上，改过类型，还是有候选。</param>
+    /// <param name="identities">none 是存储不提供标识。</param>
+    [Theory]
+    [InlineData("watched", "unmatched")]
+    [InlineData("watched", "unmatched", "none")]
+    [InlineData("watched", "changed")]
+    [InlineData("watched", "matched")]
+    [InlineData("scan", "unmatched")]
+    [InlineData("scan", "changed")]
+    [InlineData("scan", "matched")]
+    [InlineData("written", "unmatched")]
+    [InlineData("written", "changed")]
+    [InlineData("inside, watched", "unmatched")]
+    [InlineData("inside, watched", "changed")]
+    [InlineData("inside, told", "unmatched")]
+    [InlineData("inside, told", "unmatched", "none")]
+    [InlineData("inside, told", "changed")]
+    [InlineData("inside, told", "matched")]
+    [InlineData("inside, scan", "unmatched")]
+    [InlineData("inside, scan", "changed")]
+    public async Task RenamedToTheNameOfAnUnmatchedOneThatIsGone_TheRecordFollows(string how, string old, string identities = "")
+    {
+        if (identities.Length > 0) Mount(identities);
+        var isInside = how.StartsWith("inside");
+        string Name(string name) => isInside ? $"{name}/01.mp3" : $"{name}.mp3";
+        var (first, second) = (Write(At(Name("A").Split('/')), "没有匹配上的，之后删掉了"), Write(At(Name("B").Split('/')), "作品"));
+        await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(first, options: null));
+        if (old == "matched") await StageAsync(first, "有结果的");
+        if (old == "changed") await Use<SourceService>().RunAsync(async s => { await s.SetCategoryAsync(await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync()), TopCategory.Game); return true; });
+        if (how != "written") await StageAsync(second, "用户填的");
+        if (how.EndsWith("watched")) Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = false }));
+        if (how == "written")
+        {
+            Website.RespondAsync = (_, _) =>
+            {
+                _beforeWriting = () => { Rename(); return Task.CompletedTask; };
+                return Task.FromResult(Answer("matched", "用户填的"));
+            };
+            await IdentifyAsync(second);
+        }
+        else Rename();
+        var isGivingWay = old == "unmatched";
+        var kept = $"{Name("A")} = {(old == "matched" ? "有结果的" : "")}";
+        string[] expected = isGivingWay ? [$"{Name("A")} = 用户填的"] : [kept, $"{Name("B")} = 用户填的"];
+        if (how.EndsWith("watched")) await FinishWatchingAsync(expected);
+        if (how.EndsWith("told")) await Use<SourceService>().RunAsync(s => s.MoveAsync(At("B"), At("A"), default));
+        if (how.EndsWith("scan")) await ScanAllAsync();
+        Assert.Equal(expected, await SongsAsync());
+
+        void Rename()
+        {
+            if (isInside) Directory.Delete(At("A"), recursive: true);
+            else File.Delete(first);
+            MoveFolder(isInside ? At("B") : second, isInside ? At("A") : first);
+        }
+    }
+
+    /// <summary>歌曲自己的记录，文件夹也会登记。</summary>
+    private async Task<string[]> SongsAsync() => [.. (await RowsAsync()).Where(row => row.Contains(".mp3"))];
+
+    /// <summary>监视提交的识别也照常做，等记录成了这样，之后不再变，再停止监视。</summary>
+    private async Task FinishWatchingAsync(params string[] expected)
+    {
+        try
+        {
+            await UntilAsync(async () =>
+            {
+                await ExecuteQueuedAsync();
+                return (await SongsAsync()).SequenceEqual(expected);
+            });
+        }
+        catch (OperationCanceledException) { Assert.Equal(expected, await SongsAsync()); }
+        await Task.Delay(Settled);
+        await ExecuteQueuedAsync();
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>和没有匹配上的那一个互换了名字，它还在，两条都跟着走，不能当成用不着的去掉。</summary>
+    /// <param name="isWatched">监视着，一步一步地换。一口气换完的，分不清是不是改标签的软件换上来的，见 <see cref="WatchedRenameTests.FileSavedByWayOfABackup_KeepsItsRecordInPlace"/>。不然是没有监视的时候换的，之后扫描。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SwappedWithAnUnmatchedOne_BothRecordsFollow(bool isWatched)
+    {
+        var (first, second, away) = (Write(At("A.mp3"), "没有匹配上的"), Write(At("B.mp3"), "作品"), At("临时.mp3"));
+        if (!FileIdentity.IsProof(FileIdentity.Read(first))) return; // 扫描时要能证明是哪一个
+        await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(first, options: null));
+        await StageAsync(second, "用户填的");
+        if (isWatched)
+        {
+            Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = false }));
+            MoveFolder(first, away);
+            await UntilRowsAsync("B.mp3 = 用户填的", "临时.mp3 = ");
+            MoveFolder(second, first);
+            await UntilRowsAsync("A.mp3 = 用户填的", "临时.mp3 = ");
+            MoveFolder(away, second);
+            await FinishWatchingAsync("A.mp3 = 用户填的", "B.mp3 = ");
+        }
+        else
+        {
+            Move((first, away), (second, first), (away, second));
+            await ScanAllAsync();
+        }
+        Assert.Equal(["A.mp3 = 用户填的", "B.mp3 = "], await RowsAsync());
+        Assert.Equal(second, await Use<SourceService>().RunAsync(s => s.FindPathAsync(1, default))); // 没有匹配上的也还是原来的那一条
+    }
+
+    /// <summary>同上，只改了大小写：存储断开的时候换成了另一个文件，大小写也不一样，按新的登记了，之后又改回原来的写法。只有不区分大小写的系统上会这样。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RespelledLikeTheUnmatchedOneItReplaced_TheRecordFollows(bool isWatched)
+    {
+        Write(At("Song.mp3"), "没有匹配上的，之后换掉了");
+        if (!File.Exists(At("SONG.mp3"))) return;
+        Write(At("占着编号的.txt"), "有的系统马上又会用到删掉的那一个的编号");
+        await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(At("Song.mp3"), options: null));
+        File.Delete(At("Song.mp3"));
+        Write(At("song.mp3"), "作品");
+        await StageAsync(At("song.mp3"), "用户填的");
+        Assert.Equal(["Song.mp3 = ", "song.mp3 = 用户填的"], await RowsAsync());
+        if (isWatched) Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = false }));
+        File.Move(At("song.mp3"), At("Song.mp3"));
+        if (isWatched) await FinishWatchingAsync("Song.mp3 = 用户填的");
+        else await ScanAllAsync();
+        Assert.Equal(["Song.mp3 = 用户填的"], await SongsAsync());
+    }
+
     /// <summary>以前的版本能照两种大小写把同一个登记两遍，只有不区分大小写的系统上会这样。正在重新识别其中一条，结果记在这一条上，多余的另一条去掉。</summary>
     /// <param name="isRemoved">用户在这期间移除了多余的那一条，这一条还在。不然是又换了一种写法。</param>
     [Theory]

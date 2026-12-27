@@ -586,6 +586,24 @@ public sealed partial class SpellingTests
         Assert.Equal(At("Some shelf", "X.mp3"), (await Use<SourceService>().RunAsync(s => s.GetDetailsAsync(1)))!.FullPath);
     }
 
+    /// <summary>同上，两条都没有匹配上。跟过去的是监视的写法上的那一条，不能都留在原处，不然扫描又会登记一条。</summary>
+    [Fact]
+    public async Task UnmatchedRegisteredTwice_FollowsTheRenameMadeWhileTheProgramWasClosed()
+    {
+        ClearWatchFolders();
+        var (song, other) = (Write(At("Some shelf", "Song.mp3"), new string('一', 100)), At("SOME SHELF", "Song.mp3"));
+        if (!Path.Exists(other) || !FileIdentity.IsProof(FileIdentity.Read(song))) return;
+        await RegisterAgainAsync(other);
+        await RegisterAgainAsync(song);
+        File.Move(song, At("Some shelf", "X.mp3"));
+        Settings.Source.WatchFolders = [At("Some shelf")];
+        await StartUpAsync();
+        await Monitor.AlignAsync(At("Some shelf"), again: false, default);
+        await Monitor.StopAsync(At("Some shelf"));
+        Assert.Equal(At("Some shelf", "X.mp3"), await Use<SourceService>().RunAsync(s => s.FindPathAsync(2, default)));
+        Assert.Equal(2, (await RowsAsync()).Length);
+    }
+
     /// <summary>同上，改名的不是它自己，是放着它的文件夹。</summary>
     /// <param name="isShelf">写法不一样的是外面的架子。不是的话就是改名的这个文件夹。</param>
     [Theory]
@@ -607,6 +625,31 @@ public sealed partial class SpellingTests
         await RegisterAgainAsync(song);
         await RenameAndFollowAsync(At("Some shelf", "Album"), At("Some shelf", "X"));
         Assert.Contains("Some shelf/X/Song.mp3 = 收藏的", await RowsAsync());
+    }
+
+    /// <summary>同上，文件夹只改了大小写，新的写法里正好登记着没有匹配上的那一条，它让开。只有那一条的，它自己就在新的写法上，不动。</summary>
+    /// <param name="isRenamedAgain">马上又改了一次，先跟到中间的那个名字上，等轮到第二次再接着改。</param>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task UnmatchedSongAlreadyInTheNewSpelling_GivesWayToTheFavourite(bool isTwice, bool isRenamedAgain)
+    {
+        ClearWatchFolders();
+        var (song, other) = (Write(At("Some shelf", "Album", "Song.mp3"), new string('一', 100)), At("Some shelf", "ALBUM", "Song.mp3"));
+        if (!Path.Exists(other)) return;
+        if (isTwice) await ImportAsync(song, "收藏的");
+        await RegisterAgainAsync(other);
+        var renaming = new Renaming(At("Some shelf", "Album"), At("Some shelf", "ALBUM"));
+        MoveFolder(renaming.OldPath, renaming.NewPath);
+        if (isRenamedAgain)
+        {
+            MoveFolder(renaming.NewPath, At("Some shelf", "album"));
+            renaming.Note(renaming.NewPath, At("Some shelf", "album"));
+        }
+        await Use<SourceService>().RunAsync(s => s.MoveAsync(renaming.OldPath, renaming.NewPath, default, renaming.LookNow()));
+        Assert.Equal([isTwice ? "Some shelf/ALBUM/Song.mp3 = 收藏的" : "Some shelf/ALBUM/Song.mp3 = "], await RowsAsync());
     }
 
     /// <summary>专辑照两种写法登记过两条，都没有匹配上。扫描又识别它的时候改了名，问到的结果登记在新的名字上，不能因为另外那一条丢掉。</summary>

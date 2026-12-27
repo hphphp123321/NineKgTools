@@ -120,7 +120,7 @@ public partial class SourceService
     /// 同一个文件的另外几条：登记在它现在的名字上的，还有请求识别之后才写进库里、登记在别的位置上、那里已经没有了的（用户改成那个名字、登记过，又改了名，或者从那里搬了过来）。
     /// 以前就登记在别处的不在这里管：扫描、开始监视的时候会自己对上，入库的时候也会，那里核对得更细，见 <see cref="UnnoticedRenames"/>。
     /// </summary>
-    /// <returns><paramref name="name"/> 上登记的是另一个文件时为空。</returns>
+    /// <returns><paramref name="name"/> 上登记的是另一个文件时为空。没有匹配上、用户也没有动过的不算，见 <see cref="FindIdleAsync"/>。</returns>
     private async Task<List<Twin>?> FindTwinsAsync(SavedSource own, string name, CancellationToken ct)
     {
         var identity = (await _storage.ReadAsync(name, () => _storage.Identify(name), ct, patient: true)).Value;
@@ -131,7 +131,8 @@ public partial class SourceService
         {
             var isThere = row.Source.Id == there;
             if (!isThere && await _storage.ReadAsync(row.Source.FullPath, () => SourcePresence.Probe(row.Source.FullPath), ct) is not (true, PathState.Missing)) continue;
-            if ((await _storage.ListAsync(name, () => isThere ? !IsReplaced(row.Source) : IsMovedHere(row.Source), ct)).Value) twins.Add(new Twin(row, WorthOf(row), isThere));
+            var worth = WorthOf(row);
+            if (isThere && worth == Worth.Blank || (await _storage.ListAsync(name, () => isThere ? !IsReplaced(row.Source) : IsMovedHere(row.Source), ct)).Value) twins.Add(new Twin(row, worth, isThere)); // 只剩一个名字的，说的是谁都让开
             else if (isThere) return null;
         }
         return twins;

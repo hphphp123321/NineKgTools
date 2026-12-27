@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
@@ -368,6 +369,59 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         Assert.Equal(["作品.mp3 = 作品"], await RowsAsync());
     }
 
+    /// <summary>
+    /// 改成了没有匹配上的那一个的名字，那一条让开了。那里现在的就是改名的这一个，不能当成认不出来的，不然之后给它改名的通知就不算数了。
+    /// </summary>
+    /// <param name="isStillThere">没有匹配上的那一个不是删掉了，是改成了另一部作品的名字，那一部删掉了，记录还占着。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkRenamedToTheNameOfAnUnmatchedOne_IsRecognisedThere(bool isStillThere)
+    {
+        var (unmatched, work, gone) = (Write(At("A.mp3"), "没有匹配上的"), Write(At("B.mp3"), "作品"), At("C.mp3"));
+        if (!FileIdentity.IsProof(FileIdentity.Read(work))) return; // FAT 和 exFAT 上编号会给别的文件用，看不出是谁
+        await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(unmatched, options: null));
+        await ImportAsync(work, "作品");
+        if (isStillThere)
+        {
+            await ImportAsync(Write(gone, "删掉了的"), "删掉了的");
+            Write(At("占着编号的.txt"), "有的系统马上又会用到删掉的那一个的编号");
+            File.Delete(gone);
+            File.Move(unmatched, gone);
+        }
+        else File.Delete(unmatched);
+        File.Move(work, unmatched);
+        var found = await FollowAsync();
+        Assert.Equal(isStillThere ? ["A.mp3 = 作品", "C.mp3 = 删掉了的"] : ["A.mp3 = 作品"], await RowsAsync());
+        Assert.Empty(found.Strangers.Concat(found.Replaced));
+    }
+
+    /// <summary>
+    /// 没有在监视，改了名，还没有扫描，用户就照新的名字识别过，没有匹配上，登记成了另一条。那一条记着的只有一个名字，让开，原来的跟过去。有结果的、用户改过类型的认不准该留哪一条，都不动。
+    /// </summary>
+    /// <param name="again">照新的名字登记的那一条：没有匹配上，改过类型，还是有候选。</param>
+    /// <param name="isRenamedAgain">之后又改了一次名，两条都不在原处了。</param>
+    [Theory]
+    [InlineData("unmatched", false)]
+    [InlineData("unmatched", true)]
+    [InlineData("changed", false)]
+    [InlineData("matched", false)]
+    public async Task WorkIdentifiedByItsNewNameBeforeTheScan_TheRecordFollows(string again, bool isRenamedAgain)
+    {
+        var (work, renamed, last) = (Write(At("A.mp3"), "作品"), At("B.mp3"), At("C.mp3"));
+        if (!FileIdentity.IsProof(FileIdentity.Read(work))) return; // 要能证明是同一个文件
+        await ImportAsync(work, "收藏的");
+        File.Move(work, renamed);
+        if (again == "matched") await StageAsync(renamed, "又填了一遍的");
+        else await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(renamed, options: null));
+        if (again == "changed") await Use<SourceService>().RunAsync(async s => { await s.SetCategoryAsync((await s.GetUnidentifiedAsync()).Single(), TopCategory.Game); return true; });
+        var second = again == "matched" ? "B.mp3 = 又填了一遍的" : "B.mp3 = ";
+        Assert.Equal(["A.mp3 = 收藏的", second], await RowsAsync());
+        if (isRenamedAgain) File.Move(renamed, last);
+        await ScanAllAsync();
+        Assert.Equal(again != "unmatched" ? ["A.mp3 = 收藏的", second] : isRenamedAgain ? ["B.mp3 = ", "C.mp3 = 收藏的"] : ["B.mp3 = 收藏的"], await RowsAsync());
+    }
+
     /// <summary>升级之前登记的，没有记过是哪个文件。之后在同一个文件夹里又登记过几部，只能说明那几部自己在这里，说明不了它。</summary>
     [Theory]
     [InlineData("")]
@@ -455,6 +509,26 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await ExecuteQueuedAsync();
         Assert.Equal(before, await ReadSourcesAsync(3));
         Assert.Equal(["SOME SONG.mp3 = ", "Some album = 专辑", "Some shelf/Some album = 架子上的", "Some song.mp3 = 单曲"], (await RowsAsync()).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>原来的删掉了，又放进来只有大小写不一样的另一个，没有匹配上。核对的时候正好看不出还是不是原来的，不能把后来的这一条去掉。</summary>
+    [Fact]
+    public async Task SourceThatCannotBeCompared_DoesNotReplaceTheUnmatchedOne()
+    {
+        await ImportAsync(Write(At("Some song.mp3"), "原来的"), "单曲");
+        if (!Path.Exists(At("SOME SONG.mp3"))) return;
+        Write(At("占着编号的.txt"), "有的系统马上又会用到删掉的那一个的编号");
+        File.Delete(At("Some song.mp3"));
+        Write(At("SOME SONG.mp3"), "后来放进来的另一首，没有匹配上");
+        await Use<FilesService>().RunAsync(s => s.IdentifyDiscoveredAsync(At("SOME SONG.mp3"), new IdentificationOptions(), 0));
+        await ExecuteQueuedAsync();
+        string[] rows = ["SOME SONG.mp3 = ", "Some song.mp3 = 单曲"];
+        Assert.Equal(rows, (await RowsAsync()).Order(StringComparer.Ordinal));
+        _storage.Alter = (path, found) => string.Equals(path, At("Some song.mp3"), StringComparison.OrdinalIgnoreCase) ? found with { State = PathState.Unknown, Identity = null } : found;
+        await FollowAsync();
+        _storage.Alter = null;
+        await FollowAsync();
+        Assert.Equal(rows, (await RowsAsync()).Order(StringComparer.Ordinal));
     }
 
     /// <summary>

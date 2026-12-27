@@ -102,7 +102,7 @@ public partial class SourceService
 
     /// <summary>
     /// 来源在磁盘上改名或移动后，让原记录跟随到新路径。已入库媒体、待确认结果和入口文件一并保留。
-    /// 只在旧路径确认已不存在、新路径存在时处理；目标路径已有记录的那一条保持原样，不会被覆盖。
+    /// 只在旧路径确认已不存在、新路径存在时处理；目标路径已有记录的那一条保持原样，不会被覆盖。没有匹配上、用户也没有动过的让开，见 <see cref="FindIdleAsync"/>。
     /// 改名的是文件夹时，里面单独登记过的来源一并跟随，不论文件夹自己有没有记录，见 <see cref="FindInsideAsync"/>。
     /// </summary>
     /// <param name="look">
@@ -221,8 +221,11 @@ public partial class SourceService
             SourceState? result = null;
             var source = record == null ? null : await _dbContext.MediaSources.Include(s => s.MediaBase).SingleOrDefaultAsync(s => s.Id == record.Id, ct);
             // 拒绝迟到的改名事件：新位置上已经是另一个文件。核对之后记录又变过的，看到的也不算数。
-            if (source != null && record!.Matches(source, isEntryFree: true) && !await _dbContext.MediaSources.AnyAsync(s => s.FullPath == target, ct))
+            var (there, givingWay) = (_dbContext.MediaSources.Where(s => s.FullPath == target), new List<int>());
+            var idle = await FindIdleAsync(_dbContext, there, ct);
+            if (source != null && record!.Matches(source, isEntryFree: true) && (idle.Count > 0 || !await there.AnyAsync(ct)))
             {
+                givingWay.AddRange(idle.Values);
                 var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
                 Align(source, record);
                 Relocate(source, target, isKnown ? newKey : null, hasPending);
@@ -231,16 +234,19 @@ public partial class SourceService
 
             // 文件夹内单独登记过的来源随文件夹一起移动，与文件夹自己有没有记录、能不能移动无关：
             // 只登记了里面某个文件的文件夹改名后，那个文件的记录同样要跟到新路径。
-            // 记录原地改写，已入库媒体和待确认结果都挂在同一条记录上，不受影响。目标路径已有记录的保持原样。
+            // 记录原地改写，已入库媒体和待确认结果都挂在同一条记录上，不受影响。目标路径已有记录的保持原样，只剩一个名字的让开。
             var nested = 0;
             if (inside.Count > 0)
             {
                 var children = await Inside(_dbContext, oldPath).Include(s => s.MediaBase).ToDictionaryAsync(s => s.Id, ct);
                 var taken = await Inside(_dbContext, target).Select(s => s.FullPath).ToHashSetAsync(ct);
+                idle = await FindIdleAsync(_dbContext, Inside(_dbContext, target), ct);
                 foreach (var (before, key) in inside)
                 {
                     var path = target + before.FullPath[oldPath.Length..];
-                    if (!children.TryGetValue(before.Id, out var child) || !before.Matches(child, isEntryFree: true) || !taken.Add(path)) continue;
+                    if (!children.TryGetValue(before.Id, out var child) || !before.Matches(child, isEntryFree: true)) continue;
+                    if (!taken.Add(path) && idle.GetValueOrDefault(path, child.Id) == child.Id) continue; // 照两种写法登记过的，占着的可能就是它自己
+                    if (idle.Remove(path, out var other)) givingWay.Add(other);
                     Align(child, before);
                     Relocate(child, path, key, hasPending: true); // 自己的名字没有变，不用重新猜分类
                     nested++;
@@ -248,6 +254,7 @@ public partial class SourceService
             }
 
             if (result == null && (nested == 0 || look.Prepare != null)) return Cancel();
+            await GiveWayAsync(_dbContext, givingWay, ct); // 路径有唯一索引，先腾出来
             await _dbContext.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
             _dbContext.ChangeTracker.Clear();
@@ -1301,9 +1308,27 @@ public partial class SourceService
     }
 
     // 查询和条件删除共用完全相同的条件。即使标志被旧版本写错也不能级联删除关联。
-    internal static IQueryable<MediaSource> Unidentified(MediaDbContext db) =>
-        db.MediaSources.Where(s => !s.Identified && !s.InDatabase && s.MediaBase == null &&
+    internal static IQueryable<MediaSource> Unidentified(MediaDbContext db) => Unidentified(db, db.MediaSources);
+
+    private static IQueryable<MediaSource> Unidentified(MediaDbContext db, IQueryable<MediaSource> sources) =>
+        sources.Where(s => !s.Identified && !s.InDatabase && s.MediaBase == null &&
             !db.PendingIdentifications.Any(p => p.MediaSourceId == s.Id));
+
+    /// <summary>
+    /// 没有匹配上、用户也没有动过的，记着的只有一个名字。登记过的另一个改成了这个名字时要让开：这里原来的那一个已经删掉、移走了。
+    /// 留着的话，改名的那一条跟不过去，用户填的、收藏的就丢在了原来的名字上，这里又会再识别一次，同一个文件有了两条。它只是还没有轮到改名的，之后当作新放进来的再识别一次，也没有丢什么。
+    /// </summary>
+    /// <returns>登记在哪里，还有编号。</returns>
+    internal static async Task<Dictionary<string, int>> FindIdleAsync(MediaDbContext db, IQueryable<MediaSource> sources, CancellationToken ct) =>
+        (await Unidentified(db, sources).AsNoTracking().ToListAsync(ct)).Where(source => !source.HasChoice).ToDictionary(source => source.FullPath, source => source.Id);
+
+    /// <summary>把 <see cref="FindIdleAsync"/> 找到的去掉，在同一个写事务里调用。</summary>
+    internal static async Task GiveWayAsync(MediaDbContext db, IReadOnlyCollection<int> ids, CancellationToken ct)
+    {
+        if (ids.Count == 0) return;
+        await db.MediaSources.Where(s => ids.Contains(s.Id)).ExecuteDeleteAsync(ct);
+        Log.Information("登记过的改名改到了没有匹配上的名字上，原来在那里的 {Count} 条让开了", ids.Count);
+    }
 
     /// <summary>登记在这个位置上，还没有匹配上。</summary>
     internal Task<bool> IsUnidentifiedAsync(string path, CancellationToken ct) => Unidentified(_dbContext).AnyAsync(s => s.FullPath == path, ct);
