@@ -367,10 +367,10 @@ public sealed partial class SpellingTests
     {
         ClearWatchFolders();
         if (how is "copied" or "away") _storage.Alter = (path, found) => Path.GetFileName(path) == "run.txt" ? found with { Identity = null } : found;
-        Write(At("专辑", "01.mp3"), "一首歌");
         var chosen = Write(At("移动硬盘", "播放器", "run.txt"), "选在外面的");
+        if (!FileIdentity.IsProof(FileIdentity.Read(chosen))) return; // 换了位置之后重新识别，要标识证明还是那张专辑
+        Write(At("专辑", "01.mp3"), "一首歌");
         if (how != "alone") Write(At("移动硬盘", "播放器", "说明.txt"), "x");
-        else if (!FileIdentity.IsProof(FileIdentity.Read(chosen))) return; // 空文件夹可能是没有接上的挂载点，要标识证明
         await IdentifyAlbumAsync(At("专辑"));
         await ChooseAsync(1, chosen);
         var place = Path.Combine(Directory.CreateDirectory(At("整理过的")).FullName, "X");
@@ -416,7 +416,7 @@ public sealed partial class SpellingTests
     {
         ClearWatchFolders();
         Write(At("Some album", "第一碟", "01.mp3"), "一首歌");
-        if (!Path.Exists(At("SOME ALBUM"))) return;
+        if (!Path.Exists(At("SOME ALBUM")) || how == "identified" && !FileIdentity.IsProof(FileIdentity.Read(At("Some album")))) return; // 重新识别的要标识证明
         await IdentifyAlbumAsync(At("Some album"));
         await ChooseAsync(1, At("Some album", "第一碟", "01.mp3"));
         await Use<MediaDbContext>().RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.EntryFilePath, At("SOME ALBUM", "第一碟", "01.mp3"))));

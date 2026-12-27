@@ -64,14 +64,15 @@ public sealed partial class SpellingTests
     {
         ClearWatchFolders();
         Mount("none");
-        foreach (var name in new[] { "Song", "01", "02" }) await ImportAsync(Write(At("Some shelf", name + ".mp3"), "原来的 " + name), name);
+        // FAT32 上刚删掉的短文件名马上再用，Windows 会还给它原来的写法，所以用长一点的
+        foreach (var name in new[] { "Some song", "01", "02" }) await ImportAsync(Write(At("Some shelf", name + ".mp3"), "原来的 " + name), name);
         if (!Path.Exists(At("SOME SHELF"))) return;
-        File.Delete(At("Some shelf", "Song.mp3"));
-        foreach (var name in new[] { "SONG", "01" }) Write(At("Some shelf", name + ".mp3"), "换成了另一首，完全不一样，也长得多");
+        File.Delete(At("Some shelf", "Some song.mp3"));
+        foreach (var name in new[] { "SOME SONG", "01" }) Write(At("Some shelf", name + ".mp3"), "换成了另一首，完全不一样，也长得多");
         if (isRenamedOnDisk) Move((At("Some shelf"), At("临时")), (At("临时"), At("SOME SHELF")));
         Settings.Source.WatchFolders = [At("SOME SHELF")];
         await StartUpAndScanAsync();
-        string[] rows = ["SOME SHELF/02.mp3 = 02", "SOME SHELF/SONG.mp3 = ", "SOME SHELF/Song.mp3 = Song"];
+        string[] rows = ["SOME SHELF/02.mp3 = 02", "SOME SHELF/SOME SONG.mp3 = ", "SOME SHELF/Some song.mp3 = Some song"];
         Assert.Equal(rows.Concat(isRenamedOnDisk ? ["SOME SHELF/01.mp3 = ", "Some shelf/01.mp3 = 01"] : ["SOME SHELF/01.mp3 = 01"]).Order(), await RowsAsync());
         await Monitor.StopAsync(At("SOME SHELF"));
     }
