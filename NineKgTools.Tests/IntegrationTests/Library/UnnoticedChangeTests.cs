@@ -24,7 +24,12 @@ public sealed class UnnoticedChangeTests(ITestOutputHelper output) : RenameFixtu
     {
         foreach (var name in names) _hidden[At(name)] = 0;
         _storage.AlterEntries = (_, entries) => entries.Where(path => !_hidden.ContainsKey(path));
-        if (IsMac) await Task.Delay(2000); // 刚建好的，开始监听之后也会补发通知，等它过去
+        if (IsMac)
+        {
+            // 修改时间改到创建时间之前，创建时间也会跟着变，.NET 随后再改回来。监视正好在这一下看到的，就不是原来的文件夹了。所以先让它建得早一些，见 ChangeTime
+            Directory.SetCreationTimeUtc(Folder, DateTime.UtcNow.AddHours(-1));
+            await Task.Delay(2000); // 刚建好的，开始监听之后也会补发通知，等它过去
+        }
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         await Monitor.AlignAsync(Folder, again: false, default);
         await Task.Delay(3000);

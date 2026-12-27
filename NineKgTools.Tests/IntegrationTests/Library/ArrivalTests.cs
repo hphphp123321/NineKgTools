@@ -360,6 +360,7 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         {
             await ImportAsync(path, "作品");
             Retag(path);
+            if (IsMac) await Task.Delay(2000); // 刚改好的，开始监听之后会补发改名的通知，像是又放进来了一个，等它过去
         }
         await StartAsync();
         if (work == "identified")
