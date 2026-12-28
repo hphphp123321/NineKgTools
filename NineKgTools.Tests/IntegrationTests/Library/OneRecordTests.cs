@@ -29,6 +29,9 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
 
     private UnifiedTaskService Runner => Root.GetRequiredService<UnifiedTaskService>();
 
+    /// <summary>系统给的标识能证明是哪一个文件。FAT32 和 exFAT 上不能，改名之后编号会变，也会给别的文件用。那里分不清的照规则留在原处、不登记，和能证明的不一样。</summary>
+    private bool CanProve => FileIdentity.IsProof(FileIdentity.Read(Folder));
+
     /// <summary>用户点的识别，或者扫描时发现的。还没有轮到。</summary>
     private async Task<string> SubmitAsync(string path, bool isScan = false, bool isImported = false, IdentificationOptions? options = null) => isScan ? await ScanOnceAsync(path, isImported: isImported)
         : await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(path, options ?? new IdentificationOptions { AutoAddToDatabase = isImported }));
@@ -193,7 +196,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
         if (identities.Length > 0) Mount(identities);
         string Place(string name) => At([.. $"{name}.mp3".Split('/')]);
         Write(At("A.mp3"), "作品");
-        if (steps.Contains('/') && !FileIdentity.IsProof(FileIdentity.Read(At("A.mp3")))) return; // 挪了地方的只认标识
+        if (steps.Contains('/') && !CanProve || steps.StartsWith('a') && !CanRespell()) return; // 挪了地方的只认标识
         Write(At("子", "说明.txt"), "这里还有别的");
         var (current, count, isElsewhere, moments) = ("A", 0, false, new Queue<string>(steps.Split(';')));
         Website.RespondAsync = (_, _) =>
@@ -654,6 +657,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     [InlineData("unmatched", true)]
     public async Task OlderCandidateOnTheFormerName_IsKeptNextToWhatTheUserJustPicked(string answer, bool isFilledIn)
     {
+        if (answer == "unmatched" && !CanProve) return; // 名字早就登记过，只有内容一样的，当作另一个
         await StageAsync(Write(At("B.mp3"), "作品"), "以前的候选");
         MoveFolder(At("B.mp3"), At("A.mp3"));
         Website.RespondAsync = (_, _) =>
@@ -674,6 +678,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     [Fact]
     public async Task FileRenamedAgainRightAfterItsNewNameIsFound_IsFollowed()
     {
+        if (!CanProve) return; // 要读内容才认得出来的，停下来的时候还没有读到
         Write(At("A.mp3"), "作品");
         var isElsewhere = false;
         Website.RespondAsync = (_, _) =>
@@ -709,6 +714,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     [InlineData("meanwhile", "matched")]
     public async Task AlbumRefilledUnderAnotherName_IsNotTheSameWork(string when, string answer)
     {
+        if (when == "back" && !CanProve) return; // 找不到新的名字，请用户再扫描一次
         Write(At("A", "01.mp3"), "第一张专辑");
         if (when != "meanwhile")
         {
@@ -825,8 +831,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
             return Task.FromResult<WorkMetadata?>(AudioWork("作品", "1"));
         };
         await IdentifyAsync(At("A"), isScan, isImported);
-        var isProof = FileIdentity.IsProof(FileIdentity.Read(At("B")));
-        Assert.Equal(isProof || !isReplaced || !isScan ? ["B = 作品"] : ["A = ", "B = 作品"], await RowsAsync());
+        Assert.Equal(["B = 作品"], await RowsAsync());
     }
 
     /// <summary>记录正要跟过去的那一下，用户在另一个窗口里给它选了播放器，要留着。</summary>
@@ -986,6 +991,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     [InlineData("imported", false, true)]
     public async Task WorkRenamedToTheNameOfADeletedOne_BothAreKept(string answer, bool isScan, bool isImported = false)
     {
+        if (!CanProve) return; // 看上去像是原来那一个改过标签
         var old = Write(At("B.mp3"), "另一部，早就在这里了");
         if (isImported) await ImportAsync(old, "另一部");
         else await StageAsync(old, "另一部");
@@ -1011,6 +1017,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     [InlineData(true)]
     public async Task KnownWorkRenamedToTheNameOfADeletedOne_KeepsWhatTheUserPicked(bool isImported)
     {
+        if (!CanProve) return;
         var old = Write(At("B.mp3"), "另一部，早就在这里了");
         await ImportAsync(old, "另一部");
         Write(At("A.mp3"), "作品");
@@ -1057,6 +1064,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     [InlineData("inside, scan", "changed")]
     public async Task RenamedToTheNameOfAnUnmatchedOneThatIsGone_TheRecordFollows(string how, string old, string identities = "")
     {
+        if (how is "scan" or "written" && !CanProve) return; // 没有收到通知的，要能证明是同一个
         if (identities.Length > 0) Mount(identities);
         var isInside = how.StartsWith("inside");
         string Name(string name) => isInside ? $"{name}/01.mp3" : $"{name}.mp3";
@@ -1120,7 +1128,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     public async Task SwappedWithAnUnmatchedOne_BothRecordsFollow(bool isWatched)
     {
         var (first, second, away) = (Write(At("A.mp3"), "没有匹配上的"), Write(At("B.mp3"), "作品"), At("临时.mp3"));
-        if (!FileIdentity.IsProof(FileIdentity.Read(first))) return; // 扫描时要能证明是哪一个
+        if (!CanProve) return; // 扫描时要能证明是哪一个
         await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(first, options: null));
         await StageAsync(second, "用户填的");
         if (isWatched)
