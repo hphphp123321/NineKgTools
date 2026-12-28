@@ -93,6 +93,9 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
             .Select(s => $"{Path.GetRelativePath(Folder, s.FullPath).Replace('\\', '/')} = {s.MediaBase?.Title ?? pending.GetValueOrDefault(s.Id)}").Order().ToArray();
     });
 
+    /// <summary>同上，不算“说明.txt”。开始监视之前刚写好的，macOS 可能补发一条通知，它就当成刚放进来的识别了。</summary>
+    private protected async Task<string[]> WorksAsync() => [.. (await RowsAsync()).Where(row => row != "说明.txt = ")];
+
     /// <summary>收到通知、等到写完、提交识别，一共要多久。</summary>
     private protected TimeSpan Settled { get; } = TimeSpan.FromSeconds(settle * 4.5 + (IsMac ? 4 : 1.5));
 

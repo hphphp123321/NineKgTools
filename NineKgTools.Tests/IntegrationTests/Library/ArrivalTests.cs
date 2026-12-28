@@ -147,10 +147,10 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         var second = await UntilQueuedAsync("B.mp3");
         site.Answer();
         await identifying;
-        Assert.Empty(await RowsAsync());
+        Assert.Empty(await WorksAsync());
         await identifier.ExecuteTaskAsync(second, null);
         var title = isMatched ? "作品" : "";
-        Assert.Equal([$"B.mp3 = {title}"], await RowsAsync());
+        Assert.Equal([$"B.mp3 = {title}"], await WorksAsync());
         await Monitor.StopAsync(Folder);
         File.Move(At("B.mp3"), At("C.mp3"));
         await StartAsync();
@@ -178,7 +178,7 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         await identifying;
         await ExecuteQueuedAsync();
         // 原来的那一条还没有匹配上。改名时这一个放进来还不到三秒的，它留在原处，久一点的跟着改名
-        Assert.Equal(["B.mp3 = 作品"], (await RowsAsync()).Where(row => row is not "A.mp3 = " and not "说明.txt = "));
+        Assert.Equal(["B.mp3 = 作品"], (await WorksAsync()).Where(row => row != "A.mp3 = "));
         await Monitor.StopAsync(Folder);
     }
 
@@ -201,9 +201,9 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         };
         await ExecuteQueuedAsync();
         Assert.True(isRenamed);
-        Assert.Empty(await RowsAsync());
+        Assert.Empty(await WorksAsync());
         await ExecuteQueuedAsync();
-        Assert.Equal(["改过的名字 = "], await RowsAsync());
+        Assert.Equal(["改过的名字 = "], await WorksAsync());
         await Monitor.StopAsync(Folder);
     }
 
@@ -217,7 +217,7 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         await PauseAsync(() => MoveFolder(At("Song.mp3"), At("SONG.mp3")));
         await UntilAsync(() => QueuedNames().Contains("SONG.mp3"));
         await ExecuteQueuedAsync();
-        Assert.Equal(["SONG.mp3 = "], (await RowsAsync()).Where(row => row != "说明.txt = "));
+        Assert.Equal(["SONG.mp3 = "], await WorksAsync());
         await Monitor.StopAsync(Folder);
     }
 
@@ -442,7 +442,7 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
         }
         Write(At("又来的.mp3"), "内容");
         await AssertQueuedAsync("新来的.mp3", "又来的.mp3");
-        Assert.Equal(["登记过的.mp3 = 登记过的"], await RowsAsync());
+        Assert.Equal(["登记过的.mp3 = 登记过的"], await WorksAsync());
     }
 
     /// <summary>里面有一个没有权限的子文件夹（群晖的 @eaDir、别的账号拷来的），识别时跳过它，等写完时也要跳过，不然永远等不到。</summary>

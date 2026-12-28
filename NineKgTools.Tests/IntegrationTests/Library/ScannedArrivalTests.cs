@@ -183,13 +183,13 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
         WriteMore(path, "，写完了");
         await Task.Delay(Settled * 2);
         await ExecuteAsync(path);
-        Assert.Empty(await RowsAsync());
+        Assert.Empty(await WorksAsync());
         Cover(path, "换上来的另一个");
         await UntilAsync(async () =>
         {
             if (how == "elsewhere" || _storage.HasLooseNotices && how is "unclear" or "by hand") await ScanAsync(); // 没有通知，或者说不清是不是又说了一次，要等下次扫描
             await ExecuteAsync(path);
-            return (await RowsAsync()).Length == 1;
+            return (await WorksAsync()).Length == 1;
         });
         await Monitor.StopAsync(Folder);
     }
@@ -251,7 +251,7 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
         WriteMore(path, "，写完了");
         await UntilAsync(() => QueuedAt(path).Length > 0);
         await ExecuteAsync(path);
-        Assert.Equal(["作品.mp3 = "], await RowsAsync());
+        Assert.Equal(["作品.mp3 = "], await WorksAsync());
         Assert.True(SeenFile.HasSameContent((await FindAsync(path)).FileKey, path));
         await Monitor.StopAsync(Folder);
     }
@@ -271,7 +271,7 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
         async Task DiscardItAsync()
         {
             await ExecuteAsync(path);
-            Assert.Equal(["作品.mp3 = 认错了的"], await RowsAsync());
+            Assert.Equal(["作品.mp3 = 认错了的"], await WorksAsync());
             await DiscardAsync(path);
         }
         if (isPaused)
@@ -288,7 +288,7 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
         await UntilWholeAsync(path);
         await Task.Delay(Settled);
         await ExecuteAsync(path);
-        Assert.Equal(["作品.mp3 = "], await RowsAsync());
+        Assert.Equal(["作品.mp3 = "], await WorksAsync());
         await Monitor.StopAsync(Folder);
     }
 
@@ -336,7 +336,7 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
         if (how == "given up")
         {
             await Task.Delay(Settled);
-            Assert.Empty(await RowsAsync());
+            Assert.Empty(await WorksAsync());
             await RegisterAgainAsync();
         }
         WriteMore(path, "，写完了");
@@ -445,9 +445,9 @@ public sealed class ScannedArrivalTests(ITestOutputHelper output) : PausedWriter
         var path = Write(At("作品.mp3"), "已经写完了");
         await UntilTakenAsync(path);
         await Use<FilesService>().RunAsync(s => s.IdentifyAsync(path, new IdentificationOptions()));
-        Assert.Empty(await RowsAsync());
+        Assert.Empty(await WorksAsync());
         await ExecuteAsync(path);
-        Assert.Equal(["作品.mp3 = "], await RowsAsync());
+        Assert.Equal(["作品.mp3 = "], await WorksAsync());
         Assert.Equal(2, Website.Calls);
         await Monitor.StopAsync(Folder);
     }

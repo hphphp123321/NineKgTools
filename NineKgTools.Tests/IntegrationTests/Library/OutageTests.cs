@@ -490,8 +490,8 @@ public sealed class OutageTests : LibraryFixture, IDisposable
             await UntilAsync(() => Queued<BatchSourceIdentificationTask>().Length == 1);
         }
         else await Use<FilesService>().RunAsync(s => s.IdentifyBatchMedia(Nas));
-        var accesses = 0;
-        if (what == "one failed access") _storage.Failing = path => path == Nas && Interlocked.Increment(ref accesses) == 2 ? new IOException("Stale file handle") : null;
+        var isFailed = 0;
+        if (what == "one failed access") _storage.AlterInfos = (folder, entries) => folder == Nas && Interlocked.Exchange(ref isFailed, 1) == 0 ? throw new IOException("Stale file handle") : entries;
         await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
         Assert.Equal(["识别: 专辑", "识别: 别的作品.mp3"], QueuedNames());
         if (what == "one work cancelled") Assert.True(await Tasks.CancelByIdAsync(Queued<SingleSourceIdentificationTask>()[0].TaskId));
