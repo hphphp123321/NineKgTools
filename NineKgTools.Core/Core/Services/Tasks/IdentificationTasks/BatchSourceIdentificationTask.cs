@@ -66,7 +66,11 @@ public class BatchSourceIdentificationTask : IParentTask
 
     /// <param name="IsUnchecked">里面现在读不到，还不知道是不是作品。</param>
     /// <param name="IsBeingWritten">多半正在往里写，见 <see cref="IsBeingWritten"/>。</param>
-    private sealed record Found(string Path, bool IsUnchecked = false, bool IsBeingWritten = false);
+    private sealed record Found(string Path, bool IsUnchecked = false, bool IsBeingWritten = false)
+    {
+        /// <summary>扫描到它的时候旁边有些什么，见 <see cref="Trail.Beside"/>。</summary>
+        public Names? Beside { get; init; }
+    }
 
     /// <summary>
     /// 创建子任务列表 - 为每个文件创建独立的 SingleSourceIdentificationTask
@@ -99,8 +103,9 @@ public class BatchSourceIdentificationTask : IParentTask
 
         // 为每个文件创建独立的子任务
         var childTasks = new List<IExecutableTask>();
-        foreach (var (path, isUnchecked, _) in found)
+        foreach (var it in found)
         {
+            var path = it.Path;
             cancellationToken.ThrowIfCancellationRequested();
             if (await sources.IsDismissedSinceAsync(path, requestedAt, cancellationToken)) continue;
             var childTask = new SingleSourceIdentificationTask(
@@ -112,9 +117,10 @@ public class BatchSourceIdentificationTask : IParentTask
             {
                 ParentTaskId = TaskId,
                 IsDiscovery = true,
-                IsUnchecked = isUnchecked,
+                IsUnchecked = it.IsUnchecked,
                 SkipKnownUnmatched = SkipKnownUnmatched,
-                RequestedAt = requestedAt
+                RequestedAt = requestedAt,
+                Trail = it.Beside == null ? null : new(path, it.Beside)
             };
 
             childTasks.Add(childTask);
@@ -177,16 +183,21 @@ public class BatchSourceIdentificationTask : IParentTask
     // 未能枚举的目录必须报告失败，不能当作一次成功的空扫描。
     private async Task ScanDirectoryAsync(string path, int depth, FilesService filesService, StorageProbe storage, WatchedFolder? watched, List<Found> results, List<string> others, CancellationToken cancellationToken)
     {
-        var (answered, entries) = await storage.ListAsync(path, () => (Files: StorageProbe.Reporting(Directory.EnumerateFiles(path)).Where(filesService.IsValidMediaSource).Select(file => new Found(file, IsBeingWritten: IsBeingWritten(file, isFolder: false, filesService, storage, watched))).ToArray(),
-            Folders: StorageProbe.Reporting(Directory.EnumerateDirectories(path)).ToArray()), cancellationToken);
+        var (answered, entries) = await storage.ListAsync(path, () =>
+        {
+            var all = storage.ListEntries(path).ToArray();
+            var files = all.OfType<FileInfo>().Select(file => Path.Combine(path, file.Name)).Where(filesService.IsValidMediaSource);
+            return (Files: files.Select(file => new Found(file, IsBeingWritten: IsBeingWritten(file, isFolder: false, filesService, storage, watched))).ToArray(),
+                Folders: all.OfType<DirectoryInfo>().Select(folder => Path.Combine(path, folder.Name)).ToArray(), Names: StorageProbe.ReadNames(all));
+        }, cancellationToken);
         if (!answered) throw new IOException($"没有扫描：{StorageProbe.NoAnswer}。");
-        results.AddRange(entries.Files);
+        results.AddRange(entries.Files.Select(file => file with { Beside = entries.Names }));
 
         // 里面可能单独挂载着别的存储，每个文件夹分开限时查看。没有答复的那个留到最后单独重试，不能拖住其余的。
         var folders = new Found?[entries.Folders.Length];
         await Parallel.ForEachAsync(Enumerable.Range(0, folders.Length), new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancellationToken },
             async (i, ct) => folders[i] = await CheckFolderAsync(entries.Folders[i], filesService, storage, watched, ct));
-        results.AddRange(folders.OfType<Found>());
+        results.AddRange(folders.OfType<Found>().Select(folder => folder with { Beside = entries.Names }));
         if (depth == 0) others.AddRange(entries.Folders.Where((_, i) => folders[i] == null));
 
         if (_maxDepth != -1 && depth >= _maxDepth) return;

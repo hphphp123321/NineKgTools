@@ -12,17 +12,27 @@ internal static class ContentPrint
 
     /// <summary>要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     /// <returns>读不到时为空。</returns>
-    public static string? Read(string path)
+    public static string? Read(string path) => Read(path, length: null, Parts);
+
+    /// <summary>
+    /// 只在开头 <paramref name="length"/> 这么长里取四段。用户点了识别的时候取，写进库里之前靠它认出还是那一个：只拷了一半的，之后写长了也认得出来。
+    /// 挂载的云盘上取一段就要好几百毫秒，所以比入口的少。
+    /// </summary>
+    /// <returns>读不到、没有这么长时为空。</returns>
+    public static string? ReadBrief(string path, long length) => Read(path, length, 4);
+
+    private static string? Read(string path, long? length, int parts)
     {
         try
         {
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
-            var sample = new byte[Math.Min(file.Length, Parts * PartSize)];
-            if (file.Length <= sample.Length) file.ReadExactly(sample);
+            var size = length ?? file.Length;
+            var sample = new byte[Math.Min(size, parts * PartSize)];
+            if (size <= sample.Length) file.ReadExactly(sample);
             else
-                for (var i = 0; i < Parts; i++)
+                for (var i = 0; i < parts; i++)
                 {
-                    file.Position = (file.Length - PartSize) / (Parts - 1) * i;
+                    file.Position = (size - PartSize) / (parts - 1) * i;
                     file.ReadExactly(sample, i * PartSize, PartSize);
                 }
             return Convert.ToHexString(SHA256.HashData(sample), 0, 8);

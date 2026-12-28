@@ -31,9 +31,7 @@ internal static class FileIdentity
 
             if (OperatingSystem.IsWindows())
             {
-                // FILE_READ_ATTRIBUTES，允许其他进程读、写、删除。BACKUP_SEMANTICS 允许读取目录。
-                using var handle = CreateFileW(path, 0x80, FileShare.ReadWrite | FileShare.Delete,
-                    IntPtr.Zero, FileMode.Open, 0x02000000, IntPtr.Zero);
+                using var handle = Hold(path);
                 if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info)) return default;
                 return (info.Created == 0 || info.Volume == 0 || info.Index == 0 ? null : $"win:{info.Volume:x}:{info.Index:x}:{info.Created:x}",
                     ToStamp((long)info.SizeHigh << 32 | info.SizeLow, info.Modified));
@@ -54,6 +52,33 @@ internal static class FileIdentity
             return default;
         }
         return default;
+    }
+
+    /// <summary>打开一个文件或者文件夹，只读它的属性。只有 Windows 上能用，打不开时 <see cref="SafeHandle.IsInvalid"/> 为 true。</summary>
+    // FILE_READ_ATTRIBUTES，允许其他进程读、写、改名、删除。BACKUP_SEMANTICS 允许读取目录。
+    public static SafeFileHandle Hold(string path) => CreateFileW(path, 0x80, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, FileMode.Open, 0x02000000, IntPtr.Zero);
+
+    /// <summary>
+    /// 只有这一个名字：没有别的硬链接，自己也不是链接。文件夹没有硬链接，不是链接就是。标识一样、又只有一个名字的，登记在别的名字上的那一条说的一定也是它。
+    /// </summary>
+    /// <returns>看不出来的为 false。</returns>
+    public static bool HasOneName(string path)
+    {
+        try
+        {
+            FileSystemInfo entry = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
+            return entry.LinkTarget == null && (entry is DirectoryInfo || CountNames(path) == 1);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or EntryPointNotFoundException or DllNotFoundException) { return false; }
+    }
+
+    private static uint CountNames(string path)
+    {
+        if (OperatingSystem.IsLinux()) return LinuxStat.Read(path, isFresh: true)?.Names ?? 0;
+        if (OperatingSystem.IsMacOS()) return (RuntimeInformation.ProcessArchitecture == Architecture.X64 ? StatIntel(path, out var stat) : StatArm(path, out stat)) == 0 ? stat.Names : 0u;
+        if (!OperatingSystem.IsWindows()) return 0;
+        using var handle = Hold(path);
+        return !handle.IsInvalid && GetFileInformationByHandle(handle, out var info) ? info.Names : 0;
     }
 
     // 和 FileStamp.Read 换算得一样，不然同一个文件前后两次读到的对不上
@@ -162,6 +187,7 @@ internal static class FileIdentity
         [FieldOffset(28)] public uint Volume;
         [FieldOffset(32)] public uint SizeHigh;
         [FieldOffset(36)] public uint SizeLow;
+        [FieldOffset(40)] public uint Names; // nNumberOfLinks
         [FieldOffset(44)] public ulong Index;
     }
 
@@ -177,6 +203,7 @@ internal static class FileIdentity
     private struct MacStat
     {
         [FieldOffset(0)] public uint Device;
+        [FieldOffset(6)] public ushort Names; // st_nlink
         [FieldOffset(8)] public ulong Inode;
         [FieldOffset(48)] public long ModifiedSeconds;
         [FieldOffset(56)] public long ModifiedNanos;
@@ -197,8 +224,9 @@ internal static class FileIdentity
 internal struct LinuxStat
 {
     // 内核 6.8 起可以要一个不会重复使用的挂载 ID。普通的那个，卸载之后马上再挂载常常还是同一个
-    private const uint InodeMask = 0x100, BirthMask = 0x800, MountMask = 0x1000 | 0x4000, StampMask = 0x40 | 0x200;
+    private const uint NamesMask = 0x4, InodeMask = 0x100, BirthMask = 0x800, MountMask = 0x1000 | 0x4000, StampMask = 0x40 | 0x200;
     [FieldOffset(0)] private uint _mask;
+    [FieldOffset(0x10)] private uint _names; // stx_nlink
     [FieldOffset(0x20)] public ulong Inode;
     [FieldOffset(0x28)] public long Size;
     [FieldOffset(0x50)] public long BirthSeconds;
@@ -209,14 +237,24 @@ internal struct LinuxStat
     [FieldOffset(0x90)] public ulong Mount;
 
     public readonly bool HasBirthTime => (_mask & BirthMask) != 0 && BirthSeconds > 0;
+
+    /// <summary>
+    /// 放在磁盘上，有主设备号。网络盘、FUSE、overlay 这些没有对应的磁盘，内核给的主设备号是 0，它们的标识自己可能会变。
+    /// 不用 <see cref="DriveInfo"/> 看：挂载点的名字里有空格的，它认不出来，说成是外面那一块上的。
+    /// </summary>
+    public readonly bool IsOnDisk => (uint)Device != 0;
     public readonly bool HasStamp => (_mask & StampMask) == StampMask;
 
-    public static LinuxStat? Read(string path)
+    /// <summary>有几个硬链接，不知道时为空。</summary>
+    public readonly uint? Names => (_mask & NamesMask) != 0 ? _names : null;
+
+    /// <param name="isFresh">网络盘上也重新去问，不用记着的。刚列过文件夹的时候，Samba 那边没有说有几个硬链接，记着的都是一个。</param>
+    public static LinuxStat? Read(string path, bool isFresh = false)
     {
         try
         {
-            const int atFdcwd = -100;
-            if (Statx(atFdcwd, path, 0, InodeMask | BirthMask | MountMask | StampMask, out var info) == 0 &&
+            const int atFdcwd = -100, forceSync = 0x2000;
+            if (Statx(atFdcwd, path, isFresh ? forceSync : 0, NamesMask | InodeMask | BirthMask | MountMask | StampMask, out var info) == 0 &&
                 (info._mask & InodeMask) != 0)
                 return info;
         }

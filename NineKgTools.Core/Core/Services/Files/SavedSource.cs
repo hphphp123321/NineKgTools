@@ -4,16 +4,123 @@ using NineKgTools.Core.Services.Source;
 
 namespace NineKgTools.Core.Services.Files;
 
+/// <summary>一个文件夹里有哪些名字，那些文件各有多大、什么时候改的。只留散列，碰巧一样的当作一样。</summary>
+internal sealed class Names
+{
+    /// <summary>文件夹是这个样子。要看里面才知道一样不一样，都算一样。</summary>
+    public static readonly FileStamp Folder = new(-1, default);
+
+    private readonly long[] _entries; // 高半边是名字，低半边是样子，说不清的为 0，排好了
+
+    private Names(IEnumerable<long> entries)
+    {
+        _entries = [.. entries];
+        Array.Sort(_entries);
+    }
+
+    /// <param name="entries">Stamp 为空的说不清是什么样，读不到的就是这样。</param>
+    public Names(IEnumerable<(string Name, FileStamp? Stamp)> entries) : this(entries.Select(entry => (long)Hash(entry.Name) << 32 | (uint)Hash(entry.Stamp))) { }
+
+    /// <summary>有几个叫这个名字的，样子又和 <paramref name="other"/> 一样，见 <see cref="GetAlike"/>。不分大小写。</summary>
+    public int CountAlike(string name, string other) => GetAlike(other).Find(name).Count();
+
+    /// <summary>只要和它一样的那些，说不清是什么样的也算。文件夹里有几万个的时候，每一部都记着全部的话太多了。</summary>
+    public Names GetAlike(string name) => Find(name).DefaultIfEmpty(0).ToHashSet() is var looks && looks.Contains(0) ? this : new(_entries.Where(entry => (int)entry == 0 || looks.Contains((int)entry)));
+
+    /// <summary>和 <paramref name="name"/> 一样的，除了它自己，在 <paramref name="now"/> 里都还叫原来的名字、没有变样。文件夹不看，别的走了说明不了它。</summary>
+    public bool AreOthersIn(Names now, string name)
+    {
+        var (i, isOwnLeft) = (0, true);
+        foreach (var entry in GetAlike(name)._entries)
+        {
+            while (i < now._entries.Length && now._entries[i] < entry) i++;
+            if (i < now._entries.Length && now._entries[i] == entry) i++;
+            else if ((int)entry == Hash(Folder)) continue;
+            else if (isOwnLeft && (int)(entry >> 32) == Hash(name)) isOwnLeft = false;
+            else return false;
+        }
+        return true;
+    }
+
+    private IEnumerable<int> Find(string name)
+    {
+        var hash = Hash(name);
+        var at = Array.BinarySearch(_entries, (long)hash << 32);
+        for (at = at < 0 ? ~at : at; at > 0 && (int)(_entries[at - 1] >> 32) == hash;) at--;
+        for (; at < _entries.Length && (int)(_entries[at] >> 32) == hash; at++) yield return (int)_entries[at];
+    }
+
+    private static int Hash(FileStamp? stamp) => stamp is { } known ? known.GetHashCode() | 1 : 0;
+
+    private static int Hash(string name) => string.GetHashCode(Path.GetFileName(name.AsSpan()), StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>
+/// 一次识别从请求的时候起（手动添加从打开窗口的时候起），在哪些名字上看到过它的文件，请求的时候旁边又有些什么。
+/// 登记在另一个名字上、看上去一样的，靠它分清是这一个改了名，还是另一个：硬链接、拷出来的一份，或者碰巧一样长的一首。
+/// </summary>
+/// <param name="Places">第一个是请求的时候给的，最后一个是现在的。</param>
+/// <param name="Beside">请求的时候，同一个文件夹里有什么。那时就有、和它一样的是另一个，那时还没有的、不是那个样子的（旧版本，后来换掉了）才可能是它改的名。没有看、没能列出来的为空，说不清的都当作另一个。</param>
+internal sealed record Trail(IReadOnlyList<string> Places, Names? Beside)
+{
+    public Trail(string place, Names? beside) : this([place], beside) { }
+
+    /// <summary>它现在叫这个名字。</summary>
+    public Trail To(string place) => Places[^1] == place ? this : this with { Places = [.. Places.Where(other => other != place), place] };
+
+    /// <summary>这个名字是它用过的，或者请求的时候还没有，在那里的不是这个样子。</summary>
+    public bool MayLeadTo(string place) => Places.Contains(place) || Knows(place) && !Saw(place);
+
+    /// <summary>两边看到的一样时，看得出是同一个：两边的名字没有同时在过，又看到过对方用的名字，或者知道请求的时候还没有那个名字、也不会是旁边的另一个改的。</summary>
+    /// <param name="now">这个文件夹里现在有什么。</param>
+    public bool IsOne(Trail other, Names? now) => !other.Places.Any(Saw) && !Places.Any(other.Saw) &&
+        (other.Places.Any(Places.Contains) || (other.Places.Any(Knows) || Places.Any(other.Knows)) && AreOthersIn(now) && other.AreOthersIn(now));
+
+    /// <summary>
+    /// 请求的时候旁边和它一样的（硬链接、拷出来的一份、一样长的另一首），现在都还在原来的名字上。有一个不在了的，后来才有的名字也可能是那一个改的。不知道旁边有什么的也说不清。
+    /// </summary>
+    public bool AreOthersIn(Names? now) => Beside != null && now != null && Beside.AreOthersIn(now, Places[0]);
+
+    private bool Knows(string place) => Beside != null && Path.GetDirectoryName(place) == Path.GetDirectoryName(Places[0]);
+
+    // 请求的时候旁边就有，和它一样。只有大小写不一样的，它自己也算在里面
+    private bool Saw(string place) => !Places.Contains(place) && Knows(place) &&
+        Beside!.CountAlike(place, Places[0]) > (string.Equals(Path.GetFileName(place), Path.GetFileName(Places[0]), StringComparison.OrdinalIgnoreCase) ? 1 : 0);
+}
+
 /// <summary>登记之前最后看到的是什么。存好之后再看一眼时和它比，见 <see cref="FilesService.SettleAsync"/>。跟着来源走，不保存。</summary>
 /// <param name="FileKey">是哪个文件，见 <see cref="SeenFile"/>。</param>
 /// <param name="Moment">什么时候看的，见 <see cref="SourceDiscovery.Tick"/>。</param>
-internal sealed record Sight(FilesService.Look Look, string? FileKey, long Moment);
+/// <param name="Print">见 <see cref="SourceContent.Print"/>。没有取的为空，只比大小和修改时间。</param>
+internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKey, long Moment, string? Print = null)
+{
+    /// <summary>在哪里看到的。</summary>
+    public string Place => Trail.Places[^1];
+
+    /// <summary>要记很久的，几千部作品都识别一遍的时候合起来很长。标识就认得出来的只留标识，不留里面有哪些文件，旁边的只留和它一样的。</summary>
+    public Sight Trim() => this with
+    {
+        Trail = Trail with { Beside = Trail.Beside?.GetAlike(Trail.Places[0]) },
+        Look = Look with { Beside = null },
+        FileKey = Print == null && SeenFile.ReadIdentity(FileKey) is var identity && FileIdentity.IsProof(identity) ? identity : FileKey
+    };
+
+    /// <summary>
+    /// 看上去这里的就是那时看到的那一个：标识能证明，或者大小、修改时间和内容的样本都一样。没有取过样本的，两首歌的长度和时间可能碰巧一样，还要有别的证据，见 <see cref="Trail"/>。在限时的读取里调用。
+    /// </summary>
+    /// <param name="identity">这里现在的标识。</param>
+    /// <exception cref="IOException">没能读全里面的内容。</exception>
+    public bool IsAt(string path, string? identity, bool isFolder) => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity) ||
+        !FileIdentity.IsCopy(SeenFile.ReadIdentity(FileKey), identity) && SeenFile.HasWholeContent(FileKey, path, isFolder) && HasSamePrint(path);
+
+    private bool HasSamePrint(string path) => Print == null || SeenFile.ReadPrint(FileKey, path) == Print;
+}
 
 /// <summary>刚刚写进库里的一条，见 <see cref="FilesService.SettleAsync"/>。</summary>
 /// <param name="Source">写进去的样子，带着编号、那时的版本，还有登记之前看到的。</param>
 /// <param name="Removal">直接入了库的才有，撤回时靠它确认还没有人改过。</param>
 /// <param name="IsDiscovery">扫描、监视自己识别的，不是用户点的。</param>
-/// <param name="HasResult">识别出了结果，还没有存进去的也算。</param>
+/// <param name="HasResult">有结果，已经存在库里了。这次没有匹配上、原来就有的也算。</param>
 /// <param name="IsNew">识别之前没有登记过。</param>
 /// <param name="MustStay">不能撤回：识别之前就有结果的，库里原来那一部跟过来的，用户自己入库的，刚刚又改过的。</param>
 /// <param name="Moment">什么时候请求的识别，见 <see cref="SourceBaseline.Moment"/>，之后用户移除过的不能又加回来。</param>
@@ -32,6 +139,7 @@ internal sealed record SavedSource(MediaSource Source, MediaRemoval? Removal, bo
     {
         var moved = Source.Copy();
         (moved.FullPath, moved.EntryFilePath) = (path, SourcePresence.Rebase(Source.EntryFilePath, Source.FullPath, path));
+        if (moved.Sight is { } sight) moved.Sight = sight with { Trail = sight.Trail.To(path) };
         return this with { Source = moved, Removal = Removal?.MoveTo(path) };
     }
 

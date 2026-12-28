@@ -21,6 +21,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// <summary>放着它的那个文件夹，见 <see cref="FileIdentity"/>。</summary>
     internal string? Home { get; init; }
 
+    /// <summary>最大的那个文件的内容样本，见 <see cref="ContentPrint.ReadBrief"/>。用户点的识别才取，标识就能证明是哪一个的也不取。没有取的为空，没能读到的是空的文字。</summary>
+    internal string? Print { get; init; }
+
     /// <summary>每种扩展名取几个。</summary>
     internal const int Kept = 10;
 

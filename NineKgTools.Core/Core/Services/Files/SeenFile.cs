@@ -137,6 +137,20 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         Parse(seen) is { } before && before.HasLargest(path) && (before.Name.Length == 0 ? FileIdentity.IsSame(before.Identity, identity)
             : FileIdentity.IsSame(before.MainIdentity, inspect(Path.Combine(path, before.Name)).Identity));
 
+    /// <summary>两次看到的内容一样：代表作品的文件一个不多，一个不少，大小和修改时间都没有变。</summary>
+    public static bool HasSameFiles(string? one, string? other) => Parse(one) is { } mine && Parse(other) is { } its && mine.Files.Length == its.Files.Length && Except(mine.Files, its.Files).Length == 0;
+
+    /// <summary>在两个位置上看到的可能是同一个：标识能证明，或者内容一样。</summary>
+    public static bool IsLike(string? one, string? print, string? other, string? otherPrint)
+    {
+        var (mine, its) = (ReadIdentity(one), ReadIdentity(other));
+        return FileIdentity.IsSurelySame(mine, its) || !FileIdentity.IsCopy(mine, its) && HasSameFiles(one, other) && (print == null || otherPrint == null || print == otherPrint);
+    }
+
+    /// <summary>最大的那个文件里，那时就有的那一段现在的样本，见 <see cref="ContentPrint.ReadBrief"/>。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
+    /// <returns>没有记过，读不到，或者变短了时为空。</returns>
+    public static string? ReadPrint(string? seen, string path) => Parse(seen) is { } before ? ContentPrint.ReadBrief(Path.Combine(path, before.Name), before.Files[0].Size) : null;
+
     /// <summary>看到的最大的那个文件还在原来的相对位置上，大小和修改时间都没有变。</summary>
     public static bool HasSameContent(string? seen, string path) => Parse(seen) is { } before && before.HasLargest(path);
 

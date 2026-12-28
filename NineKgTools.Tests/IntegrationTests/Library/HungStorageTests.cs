@@ -116,6 +116,11 @@ internal sealed class HungStorage : StorageProbe
 
     internal override IEnumerable<string> List(string folder) => AlterEntries?.Invoke(folder, base.List(folder)) ?? base.List(folder);
 
+    /// <summary>看旁边有些什么、扫描时列出一个文件夹。</summary>
+    public Func<string, IEnumerable<FileSystemInfo>, IEnumerable<FileSystemInfo>>? AlterInfos { get; set; }
+
+    internal override IEnumerable<FileSystemInfo> ListEntries(string folder) => AlterInfos?.Invoke(folder, base.ListEntries(folder)) ?? base.ListEntries(folder);
+
     /// <summary>改写列出来的内容，模拟列到一半出错。</summary>
     public Func<MediaSource, MediaSource>? AlterListing { get; set; }
 

@@ -16,18 +16,19 @@ public partial class FilesService
     /// <returns>Path 是登记在哪个名字上。Instead 是写进去的那一条没有留下时，这次识别算是什么结果。</returns>
     internal async Task<(string Path, IdentificationOutcome? Instead)> SettleAsync(SavedSource own, CancellationToken ct)
     {
-        var (first, sight, hasMoved) = (own.Source.FullPath, own.Source.Sight, false);
-        for (var tries = 0; sight != null && tries < 6; tries++)
+        var (first, hasMoved) = (own.Source.FullPath, false);
+        for (var tries = 0; own.Source.Sight is { } sight && tries < 6; tries++)
         {
             // 监视、别的窗口可能已经把它对到了现在的名字上，也可能移除了，同时在识别它的另一个任务也可能留下了自己的
             if (await _sourceService.FindPathAsync(own.Source.Id, ct) is not { } place) return (own.Source.FullPath, GiveWay(SourceGone));
-            if (place != own.Source.FullPath) own = own.MoveTo(place);
+            if (place != own.Source.FullPath) (own, sight) = (own.MoveTo(place), sight with { Trail = sight.Trail.To(place) });
             hasMoved |= place != first;
-            var isGone = await IsGoneSinceAsync(place, sight.Look, ct);
-            var name = !isGone ? place : await FindAsync(place);
+            var isGone = await sight.Look.IsGoneAsync(place, _storage, ct);
+            var (name, isTaken) = isGone ? await FindAsync(place, sight) : (place, false);
+            if (isTaken) return (place, null); // 现在的名字上登记的是另一个，过不去，两条都留着
             if (name == null)
             {
-                // 用户自己点的、本来就登记着的照样留下，可能只是暂时移走了
+                // 用户自己点的、本来就登记着的照样留下，可能只是暂时移走了，换上了另一个的入库时会请他核对
                 if (own is not { IsDiscovery: true, IsNew: true, CanWithdraw: true }) return (place, null);
                 var withdrawn = await _sourceService.WithdrawAsync(() => WithdrawAsync(own), ct);
                 if (withdrawn == null) continue; // 刚刚又被对到了别处
@@ -52,22 +53,26 @@ public partial class FilesService
         return (own.Source.FullPath, null);
 
         // 先在登记的文件夹里找，挪走又挪了回来的在识别时的文件夹里，再看是不是照别处的位置登记过
-        async Task<string?> FindAsync(string place) => await FindNewNameAsync(place, sight, ct) ??
-            (Path.GetDirectoryName(place) == Path.GetDirectoryName(first) ? null : await FindNewNameAsync(first, sight, ct)) ?? await _sourceService.FindElsewhereAsync(own, ct);
+        async Task<(string? Name, bool IsTaken)> FindAsync(string place, Sight sight)
+        {
+            foreach (var path in new[] { place, first }.DistinctBy(Path.GetDirectoryName))
+                if (await FindNewNameAsync(path, own.Source.Id, sight, own.HasResult, ct) is { Name: not null } found) return found;
+            return (await _sourceService.FindElsewhereAsync(own, ct), false);
+        }
 
         // 后台识别的没有留下，不算失败
         IdentificationOutcome GiveWay(string reason) => own.IsDiscovery ? new IdentificationOutcome.Skipped("识别期间它已经处理过了，保留现在的结果") : new IdentificationOutcome.Unavailable(reason);
     }
 
     /// <summary>登记过的一条，照库里现在的样子。它已经不在了的，识别时没能看清的，看到的是另一个文件的（原来的删掉了，又放进来一个只有大小写不一样的）为空。</summary>
-    /// <param name="found">刚才识别的结果，还没有存。</param>
+    /// <param name="found">刚才识别的结果，还没有存。是用户点的，就不能让给后台的，存好了再比。</param>
     internal async Task<SavedSource?> ReadKnownAsync(int id, IdentificationOutcome found, bool isDiscovery, long moment, CancellationToken ct)
     {
         if (found.Found?.Sight is not { } sight || await _sourceService.FindPathAsync(id, ct) is not { } path) return null;
         var (source, _) = await _sourceService.ReadForIdentificationAsync(path, ct);
         source.Sight = sight;
         return source.Id == id && !FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(source.FileKey), SeenFile.ReadIdentity(sight.FileKey))
-            ? new(source, Removal: null, isDiscovery, HasResult: found is IdentificationOutcome.Matched || source.Revision!.Pending != null, IsNew: false, MustStay: HasUsersResult(source), moment) : null;
+            ? new(source, Removal: null, isDiscovery, HasResult: source.Revision!.Pending != null, IsNew: false, MustStay: HasUsersResult(source) || !isDiscovery && found is IdentificationOutcome.Matched, moment) : null;
     }
 
     /// <summary>读到的时候就有结果，不是后台自动识别的候选。换掉了、撤回了，用户的就没有了。</summary>

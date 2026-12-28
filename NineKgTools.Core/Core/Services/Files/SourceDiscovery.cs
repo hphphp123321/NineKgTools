@@ -57,10 +57,18 @@ public sealed class SourceDiscovery
 
     /// <param name="Key">是哪个文件，见 <see cref="FileIdentity.GetKey"/>。</param>
     /// <param name="Size">里面最大的那个文件有多大。</param>
-    private sealed record Saved(long Moment, string? Key, string? Folder, long? Size);
+    private sealed record Saved(long Moment, string? Key, string? Folder, long? Size)
+    {
+        public Sight? Sight { get; init; }
+    }
 
     /// <summary>刚刚登记的，或者有了候选、入了库的一条来源。在提交之前调用，这样看得到那一条的，也看得到这里记着的。只在内存里，这次运行之前就有的不知道。</summary>
-    internal void RecordSaved(MediaSource source) => _saved[source.Id] = Describe(Tick(), source.FullPath, SeenFile.ReadIdentity(source.FileKey), source.FileKey);
+    /// <param name="sight">登记之前看到的是什么。没有再去看过的（用户改了库里的候选）照上一次的。</param>
+    internal void RecordSaved(MediaSource source, Sight? sight) => _saved[source.Id] =
+        Describe(Tick(), source.FullPath, SeenFile.ReadIdentity(source.FileKey), source.FileKey) with { Sight = sight?.Trim() ?? FindSight(source.Id) };
+
+    /// <summary>登记这一条之前看到的是什么。不知道时为空。</summary>
+    internal Sight? FindSight(int sourceId) => _saved.GetValueOrDefault(sourceId)?.Sight;
 
     private static Saved Describe(long moment, string path, string? identity, string? seen) => new(moment, FileIdentity.GetKey(identity), Path.GetDirectoryName(path), SeenFile.ReadLargest(seen)?.File.Stamp?.Size);
 

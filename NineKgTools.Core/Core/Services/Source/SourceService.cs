@@ -580,7 +580,7 @@ public partial class SourceService
     internal void ValidateSnapshot(MediaSource snapshot, MediaSource? current, PendingIdentification? pending) => ValidateSnapshot(_discovery, snapshot, current, pending);
 
     /// <summary>见 <see cref="SourceDiscovery.RecordSaved"/>。</summary>
-    internal void RecordSaved(MediaSource source) => _discovery.RecordSaved(source);
+    internal void RecordSaved(MediaSource source, Sight? sight) => _discovery.RecordSaved(source, sight);
 
     /// <summary>
     /// 同上，也不能已经用另一种大小写登记过。打开窗口、开始识别的时候看过一次，这之间别的窗口、别的任务可能刚刚登记了它。
@@ -1199,6 +1199,7 @@ public partial class SourceService
             {
                 now.CorrectType(found);
                 now.FileKey = found.FileKey ?? now.FileKey;
+                _discovery.RecordSaved(now, found.Sight);
             }
             await current.ExecuteUpdateAsync(set => set.SetProperty(s => s.SiteFailures, failures).SetProperty(s => s.IsFolder, now.IsFolder).SetProperty(s => s.PossibleTopCategory, now.PossibleTopCategory)
                 .SetProperty(s => s.EntryFilePath, now.EntryFilePath).SetProperty(s => s.EntryFileKey, now.EntryFileKey).SetProperty(s => s.FileKey, now.FileKey), ct);
@@ -1210,7 +1211,7 @@ public partial class SourceService
         await EnsureNotKnownAsync(path, ct, others);
         _dbContext.MediaSources.Add(added);
         await _dbContext.SaveChangesAsync(ct);
-        _discovery.RecordSaved(added);
+        _discovery.RecordSaved(added, added.Sight);
         await transaction.CommitAsync(ct);
         return added.Id;
     }

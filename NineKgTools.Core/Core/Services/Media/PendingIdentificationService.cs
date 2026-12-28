@@ -59,7 +59,8 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
         pending.IdentifiedAt = pending.Id != 0 && pending.IdentifiedAt >= now
             ? pending.IdentifiedAt.AddTicks(1) : now;
         await db.SaveChangesAsync(ct);
-        discovery.RecordSaved(source);
+        discovery.RecordSaved(source, candidate.Sight);
+        if (candidate.CheckedAt != null) discovery.RecordIdentified(PendingRevision.Read(pending)!, isAutomatic: !candidate.IsRequested); // 用户在界面上填的不记。要在提交之前，不然别处看到的时候当作是他填的
         await transaction.CommitAsync(ct);
         var saved = source.Copy();
         saved.Revision = SourceRevision.Read(source, pending);

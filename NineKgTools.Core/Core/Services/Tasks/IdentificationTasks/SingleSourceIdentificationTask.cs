@@ -59,6 +59,9 @@ public class SingleSourceIdentificationTask : IExecutableTask
     /// </summary>
     internal long? RequestedAt { get; init; }
 
+    /// <summary>请求的时候旁边有些什么，见 <see cref="Files.Trail"/>。监视发现的没有，轮到的时候再看。</summary>
+    internal Trail? Trail { get; init; }
+
     public SingleSourceIdentificationTask(
         IServiceScopeFactory serviceScopeFactory,
         string filePath,
@@ -282,8 +285,8 @@ public class SingleSourceIdentificationTask : IExecutableTask
         // 后台没有用户确认，不能覆盖已入库记录的字段，所以已入库的来源直接保留，不为它查询站点。
         var outcome = await files.IdentifyAsync(_filePath, _options, reporter, ct, ExpectedUnidentifiedId,
             preservePending: IsDiscovery, keepImported: true, skipKnownUnmatched: SkipKnownUnmatched,
-            baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual, skipRenamed: true, requestedAt: RequestedAt);
-        return outcome is IdentificationOutcome.Renamed ? outcome : await SaveAsync(files, outcome, reporter, ct);
+            baseline: Baseline, mustExist: _options?.Strategy != IdentificationStrategy.Manual, skipRenamed: true, requestedAt: RequestedAt, trail: Trail);
+        return outcome is IdentificationOutcome.Renamed ? outcome : await SaveAsync(files, outcome, reporter, ct, canImport: !outcome.HasLeft);
     }
 
     /// <param name="canImport">文件已经不叫这个名字的入不了库，先留成候选。</param>
@@ -337,13 +340,11 @@ public class SingleSourceIdentificationTask : IExecutableTask
         async Task SavePendingAsync()
         {
             await files.SavePendingAsync(draft, ct);
-            if (draft.Source.Revision is not { Pending: { } pending }) return; // 别的窗口刚刚入了库
-            files.RecordIdentified(pending, isAutomatic: IsDiscovery);
-            Remember(draft.Source, draft);
+            if (draft.Source.Revision?.Pending != null) Remember(draft.Source, draft); // 没有的是别的窗口刚刚入了库
         }
 
         // 库里原来的那一部换了位置过来的，本来就在库里，不能撤回
-        void Remember(MediaSource source, MediaDraft? draft = null) => _saved = new(source, draft?.Removal, IsDiscovery, HasResult: draft != null, IsNew: outcome.Found is { Id: 0 },
+        void Remember(MediaSource source, MediaDraft? draft = null) => _saved = new(source, draft?.Removal, IsDiscovery, HasResult: draft != null || outcome.HadResult, IsNew: outcome.Found is { Id: 0 },
             MustStay: hadUsersResult || draft?.MovedFrom != null, Baseline!.Moment);
     }
 

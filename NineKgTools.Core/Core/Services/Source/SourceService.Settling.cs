@@ -46,11 +46,28 @@ internal enum Worth
     Since
 }
 
+/// <summary>一个名字上登记的是哪一个文件，见 <see cref="SourceService.FindHolderAsync"/>。</summary>
+internal enum Holder
+{
+    /// <summary>没有登记，登记的只有一个名字，或者登记的就是它。</summary>
+    None,
+
+    /// <summary>另一个文件。那一个删掉了、挪走了，名字给了它。</summary>
+    Another,
+
+    /// <summary>看上去一样，说不清：可能是另一个硬链接、拷出来的一份。</summary>
+    Unclear
+}
+
 public partial class SourceService
 {
     /// <summary>同一个文件的另一条。</summary>
     /// <param name="HasChoice">见 <see cref="MediaSource.HasChoice"/>。</param>
-    private sealed record Row(SeenSource Source, PendingRevision? Pending, bool HasChoice);
+    private sealed record Row(SeenSource Source, PendingRevision? Pending, bool HasChoice)
+    {
+        /// <summary>没有匹配上，用户也没有动过，见 <see cref="FindIdleAsync"/>。</summary>
+        public bool IsIdle => Pending == null && !Source.IsImported && !HasChoice;
+    }
 
     /// <param name="IsThere">就登记在文件现在的名字上。不是的话，它的名字上已经没有东西了。</param>
     private sealed record Twin(Row Row, Worth Worth, bool IsThere)
@@ -72,7 +89,8 @@ public partial class SourceService
         var isAt = own.Source.FullPath == name;
         try
         {
-            if (await FindTwinsAsync(own, name, ct) is not { } twins) return await StayAsync(); // 这个名字上登记的是另一个文件，没有让开
+            var identity = (await _storage.ReadAsync(name, () => _storage.Identify(name), ct, patient: true)).Value;
+            if (await FindTwinsAsync(own, name, identity, ct) is not { } twins) return await StayAsync(); // 这个名字上登记的是另一个文件，没有让开
             var there = twins.Find(twin => twin.IsThere);
             if (there == null && isNewThere && own.CanWithdraw && await IsDismissedSinceAsync(name, await FindSinceAsync(name, own.Moment, ct), ct))
                 return await WithdrawAsync(withdraw, ct) switch { true => Settlement.Dismissed, false => Settlement.Changed, _ => Settlement.Again };
@@ -107,8 +125,9 @@ public partial class SourceService
             return await StayAsync();
         }
 
-        // 用户没有动过的，丢得。他点的识别留下的候选，自己已经入了库的话也用不着了
-        bool IsSpare(Twin twin) => twin.Worth <= Worth.Automatic || twin.Worth == Worth.Requested && own is { Worth: Worth.Requested, IsImported: true };
+        // 用户没有动过的，丢得。他点的识别留下的候选，自己已经入了库的话也用不着了。带着结果的，自己也要有结果才行
+        bool IsSpare(Twin twin) => twin.Worth == Worth.Blank || own.HasResult &&
+            (twin.Worth == Worth.Automatic || twin.Worth == Worth.Requested && own is { Worth: Worth.Requested, IsImported: true });
 
         // 看的时候又改了名的，看到的说明不了什么
         async Task<Settlement> StayAsync() => await _storage.ReadAsync(name, () => SourcePresence.Probe(name), ct) is (true, PathState.Missing) ? Settlement.Again : Settlement.Kept;
@@ -119,23 +138,42 @@ public partial class SourceService
     /// <summary>
     /// 同一个文件的另外几条：登记在它现在的名字上的，还有请求识别之后才写进库里、登记在别的位置上、那里已经没有了的（用户改成那个名字、登记过，又改了名，或者从那里搬了过来）。
     /// 以前就登记在别处的不在这里管：扫描、开始监视的时候会自己对上，入库的时候也会，那里核对得更细，见 <see cref="UnnoticedRenames"/>。
+    /// 看上去一样的可能是另一个：硬链接、拷出来的一份，没有标识时碰巧一样长的一首。带着结果的要看得出是同一个：标识一样、又只有这一个名字，或者看得出是改了名，见 <see cref="Trail.IsOne"/>。
+    /// 它原来的位置也要核对过、确实已经没有了，不然各留各的：那一个可能只是暂时移走，存储也可能只是没有接上。
     /// </summary>
+    /// <param name="identity">它现在的标识。</param>
     /// <returns><paramref name="name"/> 上登记的是另一个文件时为空。没有匹配上、用户也没有动过的不算，见 <see cref="FindIdleAsync"/>。</returns>
-    private async Task<List<Twin>?> FindTwinsAsync(SavedSource own, string name, CancellationToken ct)
+    private async Task<List<Twin>?> FindTwinsAsync(SavedSource own, string name, string? identity, CancellationToken ct)
     {
-        var identity = (await _storage.ReadAsync(name, () => _storage.Identify(name), ct, patient: true)).Value;
+        // 它改走了，这个名字上又换进来了另一个：看到的说明不了它，那一个的几条记录也不归它管
+        if (!(await _storage.ListAsync(name, () => own.Source.Sight!.IsAt(name, identity, own.Source.IsFolder), ct)).Value) return own.Source.FullPath == name ? [] : null;
         var there = own.Source.FullPath == name ? null : await FindThereAsync();
         var others = _discovery.FindSavedSince(own.Moment, name, identity, own.Source.FileKey).Where(id => id != own.Source.Id && id != there);
+        var rows = await ReadRowsAsync([.. others, .. there is { } known ? [known] : Array.Empty<int>()], ct);
+        var now = rows.Count == 0 || own.Source.Sight!.Trail.Beside == null ? null : await _storage.ListNamesAsync(Path.GetDirectoryName(name)!, ct, isFresh: true);
         var twins = new List<Twin>();
-        foreach (var row in await ReadRowsAsync([.. others, .. there is { } known ? [known] : Array.Empty<int>()], ct))
+        foreach (var row in rows)
         {
-            var isThere = row.Source.Id == there;
-            if (!isThere && await _storage.ReadAsync(row.Source.FullPath, () => SourcePresence.Probe(row.Source.FullPath), ct) is not (true, PathState.Missing)) continue;
-            var worth = WorthOf(row);
-            if (isThere && worth == Worth.Blank || (await _storage.ListAsync(name, () => isThere ? !IsReplaced(row.Source) : IsMovedHere(row.Source), ct)).Value) twins.Add(new Twin(row, worth, isThere)); // 只剩一个名字的，说的是谁都让开
+            var (source, its, worth) = (row.Source, _discovery.FindSight(row.Source.Id), WorthOf(row));
+            var isThere = source.Id == there;
+            if (!isThere && (its == null || Path.GetDirectoryName(source.FullPath) != Path.GetDirectoryName(its.Place) || !await its.Look.IsGoneAsync(source.FullPath, _storage, ct))) continue;
+            // 只剩一个名字的，说的是谁都让开
+            if (isThere && worth == Worth.Blank || (await _storage.ListAsync(name, () => IsIt(source, its, isThere), ct)).Value) twins.Add(new Twin(row, worth, isThere));
             else if (isThere) return null;
         }
         return twins;
+
+        bool IsIt(SeenSource source, Sight? its, bool isThere)
+        {
+            var sight = own.Source.Sight!;
+            if (IsReplaced(source)) return false;
+            if (IsCertainly(sight, its?.FileKey ?? source.FileKey, name, identity)) return true;
+            if (isThere && own.Worth == Worth.Blank && !IsAnother(source)) return true;
+            if (its?.IsAt(name, identity, source.IsFolder) != true) return false;
+            // 后台识别的没有取样本，标识又证明不了的，另一首也可能碰巧一样长，再挪走。看到过它叫那个名字才算
+            var isSure = isThere || its.Print != null || FileIdentity.IsSurelySame(SeenFile.ReadIdentity(its.FileKey), identity) || sight.Trail.Places.Contains(source.FullPath);
+            return isSure && sight.Trail.IsOne(its.Trail.To(source.FullPath), now);
+        }
 
         // 只有大小写不一样的，可能是同一个位置
         async Task<int?> FindThereAsync()
@@ -148,14 +186,8 @@ public partial class SourceService
         // 文件夹还是那一个，里面的也可能都换过了
         bool IsReplaced(SeenSource source) => source.FileKey == null ? source.IsAt(name, _storage.Inspect) == false : SeenFile.FindReplacement(source.FileKey, identity, name, _storage.Inspect) != null;
 
-        // 标识证明不了的，内容要完全一样
-        bool IsMovedHere(SeenSource source) => SeenFile.ReadIdentity(source.FileKey) is var before && (FileIdentity.IsProof(identity)
-            ? FileIdentity.IsSurelySame(before, identity) && !IsReplaced(source) && (source.IsFolder || !HasOtherLink(Path.GetDirectoryName(source.FullPath)!))
-            : SeenFile.HasWholeContent(source.FileKey, name, source.IsFolder) && !FileIdentity.IsCopy(before, identity));
-
-        // 同一个文件可以有几个名字（硬链接），登记的那一个可能只是在自己的文件夹里改了名
-        bool HasOtherLink(string folder) => Directory.Exists(folder) && StorageProbe.Reporting(Directory.EnumerateFiles(folder))
-            .Any(file => !string.Equals(file, name, StringComparison.OrdinalIgnoreCase) && FileIdentity.IsSurelySame(identity, _storage.Identify(file)));
+        // 大小和时间碰巧一样的，标识说得清是另一个文件
+        bool IsAnother(SeenSource source) => !source.IsFolder && FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(source.FileKey), identity);
 
         Worth WorthOf(Row row) => (row.Source.IsImported ? Worth.Since : _discovery.WorthOf(row.Pending)) is var worth &&
             (worth > Worth.Automatic ? !_discovery.IsSavedSince(row.Source.Id, own.Moment) : row.HasChoice) ? Worth.Earlier : worth;
@@ -221,7 +253,34 @@ public partial class SourceService
         return true;
     }
 
-    /// <summary>在原来的文件夹里找不到了，用户移到别处之后照那里的位置登记过。只有标识能证明的才算。</summary>
+    /// <summary>
+    /// 标识证明登记的就是现在在这里的这一个，正在识别的那时和现在又都只有一个名字：不用知道中间改成过什么，一定是同一个。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。
+    /// 那时就有几个硬链接的不算：正在识别的删掉了，剩下的那一个有它自己的记录。
+    /// </summary>
+    /// <param name="sight">正在识别的，那时看到的。</param>
+    /// <param name="seen">登记的是哪个文件。</param>
+    /// <param name="identity">现在在这里的标识。</param>
+    private static bool IsCertainly(Sight sight, string? seen, string path, string? identity) =>
+        sight.Look.HasOneName && FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen), identity) && FileIdentity.HasOneName(path);
+
+    /// <summary>
+    /// 正在识别的现在叫这个名字，这个名字上登记的是不是它。登记的是另一个的，它的候选、入了库的、选过的播放器都不能给这一个用。
+    /// 没有匹配上、用户也没有动过的会让开，不算。
+    /// </summary>
+    /// <param name="own">正在识别的是哪一条，没有登记过的为 0。</param>
+    /// <param name="sight">正在识别的是哪一个文件。</param>
+    /// <param name="now">见 <see cref="Trail.IsOne"/>。</param>
+    internal async Task<Holder> FindHolderAsync(string name, int own, Sight sight, Names? now, CancellationToken ct)
+    {
+        if (await ReadRowsAsync(await _dbContext.MediaSources.Where(s => s.FullPath == name && s.Id != own).Select(s => s.Id).ToArrayAsync(ct), ct) is not [{ IsIdle: false, Source: var source }]) return Holder.None;
+        var its = _discovery.FindSight(source.Id);
+        if ((its?.FileKey ?? source.FileKey) is not { } seen) return Holder.Unclear;
+        if ((await _storage.ReadAsync(name, () => IsCertainly(sight, seen, name, _storage.Identify(name)), ct, patient: true)).Value) return Holder.None;
+        if (!SeenFile.IsLike(seen, its?.Print, sight.FileKey, sight.Print)) return Holder.Another;
+        return its != null && sight.Trail.IsOne(its.Trail.To(name), now) ? Holder.None : Holder.Unclear;
+    }
+
+    /// <summary>在原来的文件夹里找不到了，用户移到别处之后照那里的位置登记过。只有标识能证明的才算，还要看得出是从那里移过去的，不是另一个硬链接。</summary>
     internal async Task<string?> FindElsewhereAsync(SavedSource own, CancellationToken ct)
     {
         var (path, seen) = (own.Source.FullPath, own.Source.Sight?.FileKey);
@@ -230,7 +289,10 @@ public partial class SourceService
         foreach (var id in _discovery.FindSavedSince(own.Moment, path, identity, seen).Where(id => id != own.Source.Id))
             try
             {
-                if (await FindPathAsync(id, ct) is { } place && FileIdentity.IsSurelySame(identity, (await _storage.ReadAsync(place, () => _storage.Identify(place), ct)).Value)) return place;
+                if (await FindPathAsync(id, ct) is not { } place) continue;
+                var (sight, its) = (own.Source.Sight!, _discovery.FindSight(id));
+                var isOne = its != null && sight.Trail.IsOne(its.Trail.To(place), now: null);
+                if ((await _storage.ReadAsync(place, () => _storage.Identify(place) is var now && (isOne ? FileIdentity.IsSurelySame(identity, now) : IsCertainly(sight, seen, place, now)), ct)).Value) return place;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "看不出是不是移到了别处: {Path}", path); }
         return null;

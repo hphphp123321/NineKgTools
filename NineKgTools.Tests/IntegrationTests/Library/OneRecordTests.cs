@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
@@ -17,7 +18,7 @@ namespace NineKgTools.Tests.IntegrationTests.Library;
 /// 同一个文件只留一条记录，登记在它现在的名字上。识别要等站点、等别的操作写完库，这期间用户可能改了名，在另一个窗口里照新的名字填好、移除过，别的任务也可能登记了它。
 /// 用户填的、改过的不能丢，移除过的不能加回来，见 <see cref="SourceService.SettleAsync"/>。
 /// </summary>
-public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(patience: 5, settle: 0.4, check: 1, output)
+public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFixture(patience: 5, settle: 0.4, check: 1, output)
 {
     private static readonly AsyncLocal<string> Who = new(); // 是哪个任务在写库
 
@@ -39,6 +40,8 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     private async Task IdentifyAsync(string path, bool isScan = false, bool isImported = false) => await Runner.ExecuteTaskAsync(await SubmitAsync(path, isScan, isImported), null);
 
     private string ReadMessage(string task) => Runner.GetExecutionHistory().Single(item => item.TaskId == task).Message!;
+
+    private bool IsSuccessful(string task) => Runner.GetExecutionHistory().Single(item => item.TaskId == task).Success;
 
     /// <summary>站点怎样答复：matched 匹配上了，imported 是匹配上了、直接入库，unmatched 没有匹配上。</summary>
     private static WorkMetadata? Answer(string answer, string title = "A") => answer == "unmatched" ? null : AudioWork(title, "1");
@@ -124,7 +127,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
 
     /// <summary>同上，每一次写库之前都可能又有变化。</summary>
     /// <param name="steps">
-    /// 每次写库之前做什么，用分号隔开：fill 是照现在的名字填好候选，import 是在对话框里填好、入库，look 是在对话框里识别、没有匹配上，edit 是改过这次识别出来的候选，remove 是移除它，
+    /// 每次写库之前做什么，用分号隔开：fill 是照现在的名字填好候选，import 是在对话框里填好、入库，look 是在对话框里识别、没有匹配上，edit 是改过这次识别出来的候选，refine 是打开自己填好的又改了一次，remove 是移除它，
     /// align 是监视、扫描把记录对了一遍，别的都是改成这个名字。
     /// </param>
     /// <param name="expected">最后有哪些，用竖线隔开。</param>
@@ -160,6 +163,8 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     [InlineData("B; align C fill", "C.mp3 = 用户填的 1", "matched")]
     [InlineData("B; align C fill", "C.mp3 = 用户填的 1", "imported")]
     [InlineData("B fill C", "C.mp3 = 用户填的 1", "matched")]
+    [InlineData("B fill refine C", "C.mp3 = 用户填的 2", "matched")]
+    [InlineData("B fill refine C", "C.mp3 = 用户填的 2", "imported", true, "none")]
     [InlineData("B fill C", "C.mp3 = 用户填的 1", "imported", true)]
     [InlineData("B fill A", "A.mp3 = 用户填的 1", "matched")]
     [InlineData("B fill A", "A.mp3 = 用户填的 1", "imported")]
@@ -220,6 +225,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
                 else if (step == "fill") await StageAsync(Place(current), $"用户填的 {++count}");
                 else if (step == "import") await ImportAsync(Place(current), $"用户填的 {++count}");
                 else if (step == "edit") await EditAsync("A", $"用户填的 {++count}");
+                else if (step == "refine") await EditAsync($"用户填的 {count}", $"用户填的 {++count}");
                 else if (step == "remove") await RemoveAsync(Place(current));
                 else if (step == "align") await Monitor.AlignAsync(Folder, again: true, default);
                 else
@@ -496,6 +502,51 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
         Assert.Equal(["B.mp3 = 用户选的"], await RowsAsync());
     }
 
+    /// <summary>以前登记过、选过播放器的，识别期间改了名，扫描、监视已经把它的记录对到了新的名字上。那里登记的就是它自己，不是另一个，结果记在它上面。</summary>
+    [Fact]
+    public async Task RecordThatFollowedWhileItWasIdentified_GetsTheResult()
+    {
+        if (!CanProve) return; // 没有收到通知的，要能证明是同一个
+        var (path, player) = (Write(At("A.mp3"), "作品"), Write(Folder + "-播放器.exe", "播放器"));
+        await Use<SourceService>().RunAsync(async s => await s.AddMediaSourceAsync(new MediaSource(path) { FileKey = await _storage.SeeAsync(path, default), EntryFilePath = player }));
+        Website.RespondAsync = async (_, _) =>
+        {
+            if (File.Exists(path))
+            {
+                MoveFolder(path, At("B.mp3"));
+                await Monitor.AlignAsync(Folder, again: true, default);
+                Assert.Equal(["B.mp3 = "], await RowsAsync());
+            }
+            return AudioWork("A", "1");
+        };
+        await IdentifyAsync(path);
+        Assert.Equal(["B.mp3 = A"], await RowsAsync());
+        Assert.Equal((1, player), await Use<MediaDbContext>().RunAsync(async db => await db.MediaSources.SingleAsync() is var source ? (source.Id, source.EntryFilePath) : default));
+    }
+
+    /// <summary>后台识别过的改了名，用户照新的名字点了识别，正要写进去的时候又改了回去。看得出是同一个，记在原来的名字上，不留两条。</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("none")]
+    public async Task WorkRenamedBackToTheNameTheScanFoundItBy_IsRegisteredOnce(string identities)
+    {
+        if (identities.Length > 0) Mount(identities);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "自动猜的"));
+        await IdentifyAsync(Write(At("B.mp3"), "作品"), isScan: true);
+        MoveFolder(At("B.mp3"), At("A.mp3"));
+        Website.RespondAsync = (_, _) =>
+        {
+            _beforeWriting = () =>
+            {
+                MoveFolder(At("A.mp3"), At("B.mp3"));
+                return Task.CompletedTask;
+            };
+            return Task.FromResult(Answer("matched", "用户选的"));
+        };
+        await IdentifyAsync(At("A.mp3"));
+        Assert.Equal(["B.mp3 = 用户选的"], await RowsAsync());
+    }
+
     /// <summary>没有改名，问站点的时候后台也识别了同一个，先写了进去。用户自己在别的窗口里填的、丢弃的不能盖掉。</summary>
     /// <param name="what">这期间发生了什么。automatic 是扫描识别出来的，unmatched 是扫描了、没有匹配上，staged 是用户自己填的，discarded 是扫描识别出来、用户又丢弃了的。</param>
     /// <param name="isKnown">本来就在待识别列表里，上次站点没有答复，扫描会再试。</param>
@@ -554,7 +605,14 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     }
 
     [DllImport("libc", EntryPoint = "link", SetLastError = true)]
-    private static extern int HardLink([MarshalAs(UnmanagedType.LPUTF8Str)] string from, [MarshalAs(UnmanagedType.LPUTF8Str)] string to);
+    private static extern int LinkOnUnix([MarshalAs(UnmanagedType.LPUTF8Str)] string from, [MarshalAs(UnmanagedType.LPUTF8Str)] string to);
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool LinkOnWindows(string to, string from, IntPtr security);
+
+    /// <summary>做一个硬链接。</summary>
+    /// <returns>这个文件系统不支持的为 false。</returns>
+    private static bool HardLink(string from, string to) => OperatingSystem.IsWindows() ? LinkOnWindows(to, from, IntPtr.Zero) : LinkOnUnix(from, to) == 0;
 
     /// <summary>下载文件夹里还有它的硬链接，识别过、没有匹配上，后来被下载工具删掉了。标识一样，可是库里要的是这一个，照样登记。</summary>
     [Theory]
@@ -564,10 +622,9 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     [InlineData(true, true)]
     public async Task FileWhoseOtherHardLinkIsGone_IsStillRegistered(bool isImported, bool isScan)
     {
-        if (OperatingSystem.IsWindows()) return;
         var (kept, removed) = (Write(At("库", "作品.mp3"), "作品"), At("下载", "作品.mp3"));
         Directory.CreateDirectory(At("下载"));
-        if (HardLink(kept, removed) != 0) return; // 这个文件系统不支持
+        if (!HardLink(kept, removed)) return;
         var task = isScan ? await ScanOnceAsync(folder: At("库"), isImported: isImported) : await SubmitAsync(kept, isImported: isImported);
         await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(removed, options: null));
         Assert.Equal(["下载/作品.mp3 = "], await RowsAsync());
@@ -583,7 +640,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     [InlineData(false)]
     public async Task HardLinksSideBySide_EachHaveTheirOwnRecord(bool isScan)
     {
-        if (OperatingSystem.IsWindows() || HardLink(Write(At("A.mp3"), "作品"), At("B.mp3")) != 0) return;
+        if (!HardLink(Write(At("A.mp3"), "作品"), At("B.mp3"))) return;
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
         await IdentifyAsync(At("A.mp3"), isScan);
         await IdentifyAsync(At("B.mp3"), isScan);
@@ -594,7 +651,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     [Fact]
     public async Task OtherHardLinkRenamedMeanwhile_KeepsItsOwnRecord()
     {
-        if (OperatingSystem.IsWindows() || HardLink(Write(At("A.mp3"), "作品"), At("B.mp3")) != 0) return;
+        if (!HardLink(Write(At("A.mp3"), "作品"), At("B.mp3"))) return;
         Website.RespondAsync = (_, _) =>
         {
             _beforeWriting = async () =>
@@ -620,7 +677,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     {
         var (song, link) = (Write(At("库", "作品.mp3"), "作品"), At("下载", "RJ123.mp3"));
         Directory.CreateDirectory(At("下载"));
-        if (OperatingSystem.IsWindows() || HardLink(song, link) != 0) return;
+        if (!HardLink(song, link)) return;
         await ImportAsync(song, "库里的");
         MoveFolder(song, At("库", "好听的.mp3"));
         Website.RespondAsync = (_, _) => Task.FromResult(Answer(answer));
@@ -638,7 +695,7 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     {
         var (kept, removed) = (Write(At("库", "作品.mp3"), "作品"), At("下载", "作品.mp3"));
         Directory.CreateDirectory(At("下载"));
-        if (OperatingSystem.IsWindows() || HardLink(kept, removed) != 0) return;
+        if (!HardLink(kept, removed)) return;
         await StageAsync(removed, "以前的候选");
         await IdentifyAsync(kept);
         File.Delete(removed);
@@ -893,12 +950,17 @@ public sealed class OneRecordTests(ITestOutputHelper output) : RenameFixture(pat
     }
 
     /// <summary>区分大小写的系统上，旁边只有大小写不一样的是另一首。正要写这一首的时候用户移除了那一首，说的不是它。</summary>
-    [Fact]
-    public async Task NeighbourThatDiffersInCaseRemovedMeanwhile_DoesNotStopThisOne()
+    /// <param name="isKnown">这一首本来就在待识别列表里，还在，存储不提供标识也看得出来。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NeighbourThatDiffersInCaseRemovedMeanwhile_DoesNotStopThisOne(bool isKnown)
     {
+        if (isKnown) Mount("none");
         await StageAsync(Write(At("song.mp3"), "另一首，早就登记过"), "另一首");
         if (File.Exists(At("Song.mp3"))) return; // 不区分大小写的系统上放不下两首
         Write(At("Song.mp3"), "这一首");
+        if (isKnown) await IdentifyAsync(At("Song.mp3"));
         Website.RespondAsync = (_, _) =>
         {
             _beforeWriting = () => RemoveAsync(At("song.mp3"));

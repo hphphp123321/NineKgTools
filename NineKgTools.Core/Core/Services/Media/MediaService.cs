@@ -280,7 +280,7 @@ public partial class MediaService
                 cancellationToken.ThrowIfCancellationRequested();
                 if (conflict == null)
                 {
-                    if (saved.Source is { } registered) _sourceService.RecordSaved(registered);
+                    if (saved.Source is { } registered) _sourceService.RecordSaved(registered, source.Sight);
                     await transaction.CommitAsync(cancellationToken);
                 }
             }

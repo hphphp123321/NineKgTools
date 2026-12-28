@@ -109,13 +109,51 @@ public class StorageProbe
     /// <summary>一个文件夹的第一层有什么。在限时的读取里调用。测试用它模拟别的电脑放进来的，系统不会通知。</summary>
     internal virtual IEnumerable<string> List(string folder) => Reporting(Directory.EnumerateFileSystemEntries(folder));
 
+    /// <summary>同上，连同大小和修改时间。Windows 上这些是一起列出来的，一个个另外去问的话，网络盘上要慢很多。</summary>
+    internal virtual IEnumerable<FileSystemInfo> ListEntries(string folder) => Reporting(new DirectoryInfo(folder).EnumerateFileSystemInfos());
+
+    private readonly ConcurrentDictionary<string, (Names Names, DateTime Modified, long At, TimeSpan Took)> _names = new(SourceDiscovery.PathComparer);
+
+    /// <summary>
+    /// 这个文件夹里有哪些名字，各是什么样。拖进来几千个文件时每一个都要看，所以刚列过、文件夹的修改时间又没有变的不再列，列得慢的隔得久一点。
+    /// 不能只看修改时间：Windows 上的 FAT32 和 exFAT，往里放东西它不变。
+    /// </summary>
+    /// <param name="isFresh">要现在的，刚列过也再列一遍。</param>
+    /// <returns>没有答复、没能列全的为空。</returns>
+    internal async Task<Names?> ListNamesAsync(string folder, CancellationToken ct, bool isFresh = false)
+    {
+        try { return (await ListAsync(folder, ListNames, ct)).Value; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+
+        Names ListNames()
+        {
+            var (modified, startedAt, last) = (FileStamp.ReadTime(new DirectoryInfo(folder)), Stopwatch.GetTimestamp(), _names.GetValueOrDefault(folder));
+            if (!isFresh && last.Names != null && last.Modified == modified && Stopwatch.GetElapsedTime(last.At) < TimeSpan.FromSeconds(2) + last.Took * 20) return last.Names;
+            var names = ReadNames(ListEntries(folder));
+            _names[folder] = (names, modified, Stopwatch.GetTimestamp(), Stopwatch.GetElapsedTime(startedAt));
+            return names;
+        }
+    }
+
+    internal static Names ReadNames(IEnumerable<FileSystemInfo> entries)
+    {
+        return new(Reporting(entries).Select(entry => (entry.Name, entry is FileInfo file ? Read(file) : Names.Folder)));
+
+        static FileStamp? Read(FileInfo file)
+        {
+            try { return FileStamp.Read(SourceContent.Follow(file)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        }
+    }
+
     /// <summary>按磁盘上现在的样子描述这个来源，记下看到的是哪个文件。文件夹的分类要看里面的全部文件。一直在换、说不清是哪一个的，和没有答复一样，过一会儿再试。</summary>
-    internal async Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct) =>
-        await ListAsync(path, () => See(path), ct) is (true, { } source) ? (true, source) : (false, null);
+    /// <param name="takesPrint">连同内容的样本，见 <see cref="SourceContent.Print"/>。</param>
+    internal async Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct, bool takesPrint = false) =>
+        await ListAsync(path, () => See(path, takesPrint), ct) is (true, { } source) ? (true, source) : (false, null);
 
     /// <summary>这个位置现在是什么，记下来以后核对，见 <see cref="SeenFile"/>。没有答复、不在了、没能读全，或者一直在换的为空。</summary>
     internal async Task<string?> SeeAsync(string path, CancellationToken ct) =>
-        (await ListAsync(path, () => Inspect(path).State == PathState.Present ? See(path)?.FileKey : null, ct)).Value;
+        (await ListAsync(path, () => Inspect(path).State == PathState.Present ? See(path, takesPrint: false)?.FileKey : null, ct)).Value;
 
     /// <summary>
     /// 标识和内容是分开读的，中间可能换成了另一个，不能把两个文件的拼在一起记下来。前后两次的标识一样才算，不一样的重新看，最多看三遍。
@@ -124,13 +162,16 @@ public class StorageProbe
     /// 在限时的读取里调用。
     /// </summary>
     /// <returns>三遍都在换的说不清是哪一个，为空。后来读不到标识的也是，多半是刚刚断开了，再看也没有用。</returns>
-    private MediaSource? See(string path)
+    private MediaSource? See(string path, bool takesPrint)
     {
         var isFolder = Directory.Exists(path);
         var (before, last) = (Look(), default(SourceContent));
+        takesPrint = takesPrint && !IsFirm(path, before.Identity);
         for (var tries = 1; tries <= 3; tries++)
         {
             var source = DescribeWithIdentity(path);
+            // 在后一次看标识之前读：读的时候换了的不算数，读过之后 Samba 给的创建时间可能也变了
+            if (takesPrint && source.Content is { MainFiles: [var largest, ..] } content) source.Content = content with { Print = ContentPrint.ReadBrief(Path.Combine(path, largest.Path), largest.Stamp.Size) ?? "" };
             var now = Look();
             var isUnchanged = now.Identity == before.Identity;
             var hasSameContent = isFolder ? last != null && source.Content?.HasSameFiles(last) == true : source.Content?.MainFiles is [var file] && file.Stamp == now.Stamp;
@@ -148,6 +189,10 @@ public class StorageProbe
 
         FoundFile Look() => isFolder ? new(PathState.Present, IsFolder: true, Identify(path)) : Inspect(path);
     }
+
+    /// <summary>标识证明得了是哪一个，自己也不会变。网络盘上的会，Linux 上别的不在磁盘上的也可能会。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
+    internal bool IsFirm(string path, string? identity) =>
+        FileIdentity.IsProof(identity) && !IsShared(Path.GetDirectoryName(path) ?? path) && !(OperatingSystem.IsLinux() && LinuxStat.Read(path) is { IsOnDisk: false });
 
     /// <summary>同 <see cref="SourcePresence.AreListedApart"/>，限时看。没有答复的也是 false。</summary>
     public async Task<bool> AreListedApartAsync(string one, string other, CancellationToken ct) =>
