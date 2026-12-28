@@ -78,6 +78,9 @@ public partial class SourceService
     /// <summary>这一条现在登记在哪里，已经移除了的为空。</summary>
     internal Task<string?> FindPathAsync(int id, CancellationToken ct) => _dbContext.MediaSources.Where(s => s.Id == id).Select(s => s.FullPath).SingleOrDefaultAsync(ct);
 
+    /// <summary>这一条还有候选，或者入了库。</summary>
+    internal Task<bool> HasResultAsync(int id, CancellationToken ct) => _dbContext.MediaSources.AnyAsync(s => s.Id == id && (s.MediaBase != null || _dbContext.PendingIdentifications.Any(p => p.MediaSourceId == id)), ct);
+
     /// <summary>
     /// 刚写进去的 <paramref name="own"/> 说的那个文件现在叫 <paramref name="name"/>。同一个文件只留一条，登记在现在的名字上：空着的跟过去，还有另一条的看哪一条要紧，一样的留 own。
     /// 让位的那一条在同一个写事务里去掉，留下的那一条变过、跟不过去的，什么都不改。两边同时在看的时候，不会都让掉。
@@ -86,14 +89,15 @@ public partial class SourceService
     /// <param name="withdraw">去掉 own，在写事务里调用。用户改过的为 false，不在那里了的为空。</param>
     internal async Task<Settlement> SettleAsync(SavedSource own, string name, bool isNewThere, Func<Task<bool?>> withdraw, CancellationToken ct)
     {
-        var isAt = own.Source.FullPath == name;
+        var (isAt, checkedAt) = (own.Source.FullPath == name, _discovery.Now);
         try
         {
             var identity = (await _storage.ReadAsync(name, () => _storage.Identify(name), ct, patient: true)).Value;
             if (await FindTwinsAsync(own, name, identity, ct) is not { } twins) return await StayAsync(); // 这个名字上登记的是另一个文件，没有让开
             var there = twins.Find(twin => twin.IsThere);
-            if (there == null && isNewThere && own.CanWithdraw && await IsDismissedSinceAsync(name, await FindSinceAsync(name, own.Moment, ct), ct))
-                return await WithdrawAsync(withdraw, ct) switch { true => Settlement.Dismissed, false => Settlement.Changed, _ => Settlement.Again };
+            // 选过播放器、改过类型的，还有他原来就有候选的，只去掉这次的候选
+            if (isNewThere && (own.CanWithdraw || own is { HasResult: true, IsImported: false }) && await IsDismissedSinceAsync(name, await FindSinceAsync(name, own.Moment, ct), ct))
+                return await WithdrawAsync(own.CanWithdraw && twins.Count == 0 && _discovery.FindDismissed(name) is { IsDiscard: true } ? KeepUnidentifiedAsync : withdraw, ct) switch { true => Settlement.Dismissed, false => Settlement.Changed, _ => Settlement.Again };
             // 现在的名字上那一条丢不得的，别的都过不去，只和它比。用户自己连着点了两次的，先存好的那一次算，已经入了库的不让
             var best = there != null && !IsSpare(there) ? there : twins.MaxBy(twin => (twin.Worth, twin.IsThere));
             var isYielding = own.CanWithdraw && (best?.Worth > own.Worth || best?.Worth == Worth.Requested && own is { Worth: Worth.Requested, IsImported: false });
@@ -105,7 +109,9 @@ public partial class SourceService
                 if (best!.IsThere ? await WriteAsync(YieldAsync, ct) : await MoveAsync(best.Path, name, ct, LookNow(best.Path, YieldAsync)) != null) return Settlement.Yielded;
                 return withdrawn == false ? Settlement.Changed : Settlement.Again;
             }
-            async Task<bool> TakeAsync() => await FindPathAsync(own.Source.Id, ct) == own.Source.FullPath && await AreUnchangedAsync(spare, ct) && await DropAsync(spare, ct);
+            async Task<bool> TakeAsync() => !IsDismissedAgain() && await FindPathAsync(own.Source.Id, ct) == own.Source.FullPath && (!own.HasResult || await HasResultAsync(own.Source.Id, ct)) &&
+                await AreUnchangedAsync(spare, ct) && await DropAsync(spare, ct);
+            bool IsDismissedAgain() => isNewThere && own.CanWithdraw && _discovery.IsDismissedAgain(name, checkedAt, identity); // 用户可能刚刚才移除、丢弃的
             if (isAt)
             {
                 if (spare.Length == 0) return Settlement.Kept;
@@ -116,7 +122,7 @@ public partial class SourceService
             var look = LookNow(own.Source.FullPath, TakeAsync);
             if (await MoveAsync(own.Source.FullPath, name, ct, look) != null) return Settlement.Again;
             // 又改了名的、有了别的一条的再看一遍，不然看几遍都一样
-            return look.IsMissing || await FindPathAsync(own.Source.Id, ct) != own.Source.FullPath || !await AreUnchangedAsync(twins, ct) ||
+            return look.IsMissing || IsDismissedAgain() || await FindPathAsync(own.Source.Id, ct) != own.Source.FullPath || !await AreUnchangedAsync(twins, ct) ||
                 there == null && await _dbContext.MediaSources.AnyAsync(s => s.FullPath == name, ct) ? Settlement.Again : Settlement.Kept;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -128,6 +134,17 @@ public partial class SourceService
         // 用户没有动过的，丢得。他点的识别留下的候选，自己已经入了库的话也用不着了。带着结果的，自己也要有结果才行
         bool IsSpare(Twin twin) => twin.Worth == Worth.Blank || own.HasResult &&
             (twin.Worth == Worth.Automatic || twin.Worth == Worth.Requested && own is { Worth: Worth.Requested, IsImported: true });
+
+        // 用户只丢弃了候选，来源还要留在待识别列表里。他那一条已经给这一条让开了：扫描、监视先把这一条对到了新的名字上
+        async Task<bool?> KeepUnidentifiedAsync()
+        {
+            if (await withdraw() is var isWithdrawn && isWithdrawn != true) return isWithdrawn;
+            var left = own.MoveTo(name).Source;
+            (left.Id, left.Identified, left.InDatabase, left.SiteFailures) = (0, false, false, null);
+            _dbContext.MediaSources.Add(left);
+            await _dbContext.SaveChangesAsync(ct);
+            return true;
+        }
 
         // 看的时候又改了名的，看到的说明不了什么
         async Task<Settlement> StayAsync() => await _storage.ReadAsync(name, () => SourcePresence.Probe(name), ct) is (true, PathState.Missing) ? Settlement.Again : Settlement.Kept;
@@ -241,15 +258,17 @@ public partial class SourceService
 
     /// <summary>撤回刚写进去、还没有入库的一条，在写事务里调用。</summary>
     /// <param name="saved">写进去的样子，带着那时的版本。</param>
+    /// <param name="keepsSource">只去掉候选，来源留在待识别列表里。</param>
     /// <returns>之后别的窗口改过、处理过的为 false，不在原来的名字上了、移除了的为空，都没有动。</returns>
-    internal async Task<bool?> WithdrawAsync(MediaSource saved)
+    internal async Task<bool?> WithdrawAsync(MediaSource saved, bool keepsSource)
     {
         var row = await _dbContext.MediaSources.AsNoTracking().Where(s => s.Id == saved.Id)
             .Select(s => new { Source = s, IsImported = s.MediaBase != null, Pending = _dbContext.PendingIdentifications.FirstOrDefault(p => p.MediaSourceId == s.Id) }).SingleOrDefaultAsync();
         if (row == null || row.Source.FullPath != saved.FullPath) return null;
         if (row.IsImported || SourceRevision.Read(row.Source, row.Pending) != saved.Revision || (row.Source.EntryFilePath, row.Source.PossibleTopCategory) != (saved.EntryFilePath, saved.PossibleTopCategory)) return false;
         await _dbContext.PendingIdentifications.Where(p => p.MediaSourceId == saved.Id).ExecuteDeleteAsync();
-        await _dbContext.MediaSources.Where(s => s.Id == saved.Id).ExecuteDeleteAsync();
+        if (keepsSource) await _dbContext.MediaSources.Where(s => s.Id == saved.Id).ExecuteUpdateAsync(set => set.SetProperty(s => s.Identified, false));
+        else await _dbContext.MediaSources.Where(s => s.Id == saved.Id).ExecuteDeleteAsync();
         return true;
     }
 

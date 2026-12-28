@@ -32,10 +32,10 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
         }
         SourceService.ValidateSnapshot(discovery, candidate, source, pending);
         if (pending != null) EnsureReadable(pending);
+        SourceService.EnsureNotDismissed(discovery, candidate, isKnown: source != null);
 
         if (source == null)
         {
-            SourceService.EnsureNotDismissed(discovery, candidate);
             await SourceService.EnsureNotBeingRenamedAsync(db, discovery, storage, candidate.FullPath, ct);
             await SourceService.EnsureNotKnownAsync(db, storage, candidate.FullPath, ct, others);
             source = candidate.Copy();

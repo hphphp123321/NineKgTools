@@ -228,6 +228,8 @@ public class SingleSourceIdentificationTask : IExecutableTask
             if (IsDiscovery && moment == Baseline.Moment && MonitorService.FindQueued(services).Contains(name)) return new IdentificationOutcome.Skipped($"识别期间它改名为“{Path.GetFileName(name)}”，由另一个任务识别");
             await reporter.InfoAsync($"识别期间它改名为“{Path.GetFileName(name)}”，按新的名字再识别一次", 0, name);
             await services.GetRequiredService<MonitorService>().AlignAsync(Path.GetDirectoryName(name)!, again: true, ct);
+            // 改名之前就丢弃了的，不用再照新的名字识别
+            if (before.Found?.Sight is { } sight && discovery.IsDismissedAsBefore(sight with { Trail = sight.Trail.To(name) }, Baseline.Moment)) return new IdentificationOutcome.Unavailable(FilesService.SourceGone);
             // 登记过的记录没有跟过去，多半是那里另外登记了一条，先对到一起
             if (Baseline.SourceId > 0 && await files.ReadKnownAsync(Baseline.SourceId, before, IsDiscovery, Baseline.Moment, ct) is { } known && await SettleAsync(known) is { } settled) return settled;
             // 还是跟不过去：新的名字上登记的是另一个，或者里面换过了。用户自己点的，结果记在它自己那一条上，不另外登记。里面换过的，记的就是现在的了，再对一次就跟得过去

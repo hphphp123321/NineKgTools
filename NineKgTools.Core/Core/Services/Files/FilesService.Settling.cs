@@ -43,10 +43,10 @@ public partial class FilesService
             switch (settlement)
             {
                 case Settlement.Kept: return (place, null);
-                case Settlement.Yielded:
+                case Settlement.Yielded or Settlement.Dismissed: // 移除之后用户又自己入了库的，也在那里
                     var (known, _) = await _sourceService.ReadForIdentificationAsync(name, ct);
-                    return (name, known.MediaBase is { } media ? new IdentificationOutcome.Existing(media.Id, media.Title, media.GetType().Name) : GiveWay(ResultChanged));
-                case Settlement.Dismissed: return (name, new IdentificationOutcome.Unavailable(SourceGone));
+                    return (name, known.MediaBase is { } media ? new IdentificationOutcome.Existing(media.Id, media.Title, media.GetType().Name)
+                        : settlement == Settlement.Dismissed ? new IdentificationOutcome.Unavailable(SourceGone) : GiveWay(ResultChanged));
                 case Settlement.Changed: own = own with { MustStay = true }; break; // 用户刚刚改过
             }
         }
@@ -93,8 +93,8 @@ public partial class FilesService
         await Task.WhenAny(settling, Task.Delay(TimeSpan.FromSeconds(2)));
     }
 
-    /// <summary>撤回这次识别刚写进去的，在写事务里调用。别的窗口改过的为 false，不在原来的名字上了、移除了的为空，都没有动。</summary>
-    private Task<bool?> WithdrawAsync(SavedSource own) => own.Removal is { } removal ? _mediaService.WithdrawAsync(removal) : _sourceService.WithdrawAsync(own.Source);
+    /// <summary>撤回这次识别刚写进去的，在写事务里调用。来源不能一起去掉的，只去掉候选。别的窗口改过的为 false，不在原来的名字上了、移除了的为空，都没有动。</summary>
+    private Task<bool?> WithdrawAsync(SavedSource own) => own.Removal is { } removal ? _mediaService.WithdrawAsync(removal) : _sourceService.WithdrawAsync(own.Source, keepsSource: !own.CanWithdraw);
 
     /// <summary>撤回已经提交了。</summary>
     private Task ForgetAsync(SavedSource own) => own.Removal is { } removal ? _mediaService.AfterWithdrawnAsync(removal.MediaId) : Task.CompletedTask;

@@ -568,14 +568,18 @@ public partial class SourceService
 
     /// <summary>
     /// 同上，也不能是用户刚刚移除的。轮到写进库里之前可能等了一会儿，别的窗口登记了它，用户又移除了，库里已经看不出来。移除的那一边在提交之前就记下了，所以这时看得到。
+    /// 只丢弃了候选的，来源还留在待识别列表里，看上去和没有匹配上一样，也要看。用原来的名字丢弃之后又改了名的也一样。
     /// </summary>
-    /// <exception cref="MediaConflictException">看过之后又移除过，见 <see cref="MediaSource.CheckedAt"/>。</exception>
-    internal static void EnsureNotDismissed(SourceDiscovery discovery, MediaSource source)
+    /// <param name="isKnown">来源还在库里。移除的是只有大小写不一样的另一条时，说的不是它，所以只看写法一样的。</param>
+    /// <exception cref="MediaConflictException">看过之后又移除、丢弃过，见 <see cref="MediaSource.CheckedAt"/>。</exception>
+    internal static void EnsureNotDismissed(SourceDiscovery discovery, MediaSource source, bool isKnown)
     {
-        if (source.CheckedAt is { } moment && discovery.IsDismissedAgain(source.FullPath, moment, SeenFile.ReadIdentity(source.FileKey))) throw new MediaConflictException(FilesService.SourceGone);
+        if (source.CheckedAt is { } moment && ((isKnown ? discovery.IsDismissedSince(source.FullPath, moment) : discovery.IsDismissedAgain(source.FullPath, moment, SeenFile.ReadIdentity(source.FileKey))) ||
+            source.Sight is { } sight && discovery.IsDismissedAsBefore(sight, moment)))
+            throw new MediaConflictException(FilesService.SourceGone);
     }
 
-    internal void EnsureNotDismissed(MediaSource source) => EnsureNotDismissed(_discovery, source);
+    internal void EnsureNotDismissed(MediaSource source, bool isKnown) => EnsureNotDismissed(_discovery, source, isKnown);
 
     internal void ValidateSnapshot(MediaSource snapshot, MediaSource? current, PendingIdentification? pending) => ValidateSnapshot(_discovery, snapshot, current, pending);
 
@@ -1206,7 +1210,7 @@ public partial class SourceService
             await transaction.CommitAsync(ct);
             return now.Id;
         }
-        EnsureNotDismissed(added);
+        EnsureNotDismissed(added, isKnown: false);
         await EnsureNotBeingRenamedAsync(path, ct);
         await EnsureNotKnownAsync(path, ct, others);
         _dbContext.MediaSources.Add(added);

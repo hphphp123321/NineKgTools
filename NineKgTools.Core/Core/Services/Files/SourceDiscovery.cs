@@ -34,7 +34,11 @@ public sealed class SourceDiscovery
     /// <param name="Source">移除的那一条，那时登记的是哪个文件。</param>
     /// <param name="Moment">什么时候，见 <see cref="Tick"/>。</param>
     /// <param name="LookedAt">登记它的时候什么时候去看的，这次运行之前就登记了的为 0。</param>
-    internal sealed record Dismissal(string Path, SourceService.SeenSource Source, long Moment, long LookedAt);
+    internal sealed record Dismissal(string Path, SourceService.SeenSource Source, long Moment, long LookedAt)
+    {
+        /// <summary>只丢弃了候选，来源留在待识别列表里。</summary>
+        public bool IsDiscard => Source is { HasPending: true, IsImported: false };
+    }
 
     /// <summary>在这个时刻之后，用户在这个位置上移除过来源、移除过作品，或者丢弃过候选。只看写法一样的，别的写法见 <see cref="SourceService.IsDismissedSinceAsync"/>。</summary>
     internal bool IsDismissedSince(string path, long moment) => FindDismissed(path)?.Moment > moment;
@@ -52,6 +56,10 @@ public sealed class SourceDiscovery
     /// <param name="identity">现在在这里的是哪一个。</param>
     internal bool IsDismissedAgain(string path, long moment, string? identity) => Normalize(path) is var key && _dismissals.GetValueOrDefault(key, [])
         .Any(removed => removed.Moment > moment && (removed.Path == key || !FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(removed.Source.FileKey), identity)));
+
+    /// <summary>在这个时刻之后，用户在它这次识别里用过的别的名字上移除、丢弃过它。丢弃之后才改名的，照新的名字找不到。那里后来又放进来过另一个的，说的不是它。</summary>
+    internal bool IsDismissedAsBefore(Sight sight, long moment) => sight.Trail.Places.SkipLast(1).Any(place => FindDismissed(place) is { } removed && removed.Moment > moment &&
+        (removed.Source.FileKey is not { } seen || SeenFile.IsLike(seen, null, sight.FileKey, null)));
 
     private readonly ConcurrentDictionary<int, Saved> _saved = new();
 
