@@ -140,6 +140,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>两次看到的内容一样：代表作品的文件一个不多，一个不少，大小和修改时间都没有变。</summary>
     public static bool HasSameFiles(string? one, string? other) => Parse(one) is { } mine && Parse(other) is { } its && mine.Files.Length == its.Files.Length && Except(mine.Files, its.Files).Length == 0;
 
+    /// <summary>两次在同一个位置上看到的，光看记下的就能确认是同一个：标识能证明，文件夹里面的也没有变。别的要到磁盘上核对，见 <see cref="Sight.IsStillAt"/>。</summary>
+    public static bool IsSame(string? one, string? other) => FileIdentity.IsSurelySame(ReadIdentity(one), ReadIdentity(other)) && (Parse(one) is not { Name.Length: > 0 } || HasSameFiles(one, other));
+
     /// <summary>在两个位置上看到的可能是同一个：标识能证明，或者内容一样。</summary>
     public static bool IsLike(string? one, string? print, string? other, string? otherPrint)
     {
@@ -168,15 +171,17 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
     /// <summary>
     /// 看到的那些都还是原来的，有的又写长了，其余的是后来放进来的。登记的时候还没有写完、写完之后再看就是这样。
-    /// 变过的要标识能证明还是它，而且没有变短，写完之后改了名字的也算。标识对不上的、证明不了的、不在了的都不算，分不清是写完了还是换成了别的。
+    /// 变过的要标识能证明还是它，而且没有变短，写完之后改了名字的也算。标识对不上的、不在了的都不算。标识证明不了的，分不清是写完了还是换成了别的，最大的那一个取过样本才看得出来。
     /// 比全部的百分之一还小的不管：下载工具会在旁边放一个记着进度的文件，写完了自己删掉。
     /// </summary>
     /// <param name="identity">来源现在的标识。</param>
+    /// <param name="print">最大的那个文件那时的样本，没有取过的为空，见 <see cref="ReadPrint"/>。</param>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
-    public static bool HasOnlyGrown(string? seen, string? identity, string path, Func<string, FoundFile> inspect)
+    public static bool HasOnlyGrown(string? seen, string? identity, string path, Func<string, FoundFile> inspect, string? print = null)
     {
         if (Parse(seen) is not { } before) return false;
-        if (before.Name.Length == 0) return FileIdentity.IsSurelySame(before.Identity, identity) && FileStamp.Read(path)?.Size >= before.Files[0].Size;
+        var hasSamePrint = print != null && ReadPrint(seen, path) == print;
+        if (before.Name.Length == 0) return (hasSamePrint || FileIdentity.IsSurelySame(before.Identity, identity)) && FileStamp.Read(path)?.Size >= before.Files[0].Size;
         if (FileIdentity.IsCopy(before.Identity, identity)) return false;
         var left = SourceContent.List(path).Select(file => (Path: Path.GetRelativePath(path, file.FullName), File: SourceContent.Follow(file)))
             .Select(file => new MainFile(file.Path, FileStamp.Read(file.File))).OrderByDescending(file => file.Stamp.Size).ToList();
@@ -186,6 +191,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         gone.RemoveAll(file =>
         {
             bool IsIt(MainFile now) => FileIdentity.IsSurelySame(file.Identity, Identify(now));
+            if (hasSamePrint && file.Stamp == before.Files[0] && Use(now => now.Path == before.Name)) return true;
             return FileIdentity.IsProof(file.Identity) && (Use(now => file.Stamp.Matches(now.Stamp) && IsIt(now)) || Use(now => now.Stamp.Size >= file.Stamp.Size && IsIt(now)));
         });
         gone.RemoveAll(file =>

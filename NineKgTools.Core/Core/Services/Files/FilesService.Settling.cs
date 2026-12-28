@@ -24,7 +24,7 @@ public partial class FilesService
             if (place != own.Source.FullPath) (own, sight) = (own.MoveTo(place), sight with { Trail = sight.Trail.To(place) });
             hasMoved |= place != first;
             var isGone = await sight.Look.IsGoneAsync(place, _storage, ct);
-            var (name, isTaken) = isGone ? await FindAsync(place, sight) : (place, false);
+            var (name, isTaken) = isGone || await IsReplacedAsync(place, sight, ct) ? await FindAsync(place, sight) : (place, false);
             if (isTaken) return (place, null); // 现在的名字上登记的是另一个，过不去，两条都留着
             if (name == null)
             {
@@ -38,7 +38,7 @@ public partial class FilesService
             }
             if (isGone && name == place) continue; // 又改了回来
             Task<Settlement> SettleOnceAsync() => _sourceService.SettleAsync(own, name, isNewThere: hasMoved || name != first, () => WithdrawAsync(own), ct);
-            var settlement = isGone ? await _discovery.RunAsync(name, SettleOnceAsync, ct) : await SettleOnceAsync();
+            var settlement = name != place ? await _discovery.RunAsync(name, SettleOnceAsync, ct) : await SettleOnceAsync();
             if (settlement is Settlement.Yielded or Settlement.Dismissed) await ForgetAsync(own);
             switch (settlement)
             {

@@ -65,6 +65,9 @@ internal sealed record Trail(IReadOnlyList<string> Places, Names? Beside)
 {
     public Trail(string place, Names? beside) : this([place], beside) { }
 
+    /// <summary>用户点的时候在那里看到的。轮到的时候那里换成了另一个的，跟着这一个走。后台的没有，那里现在是什么就识别什么。</summary>
+    public FilesService.Look? Asked { get; init; }
+
     /// <summary>它现在叫这个名字。</summary>
     public Trail To(string place) => Places[^1] == place ? this : this with { Places = [.. Places.Where(other => other != place), place] };
 
@@ -97,10 +100,13 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
     /// <summary>在哪里看到的。</summary>
     public string Place => Trail.Places[^1];
 
+    /// <summary>库里记着的是这个文件的时候，到磁盘上核对过，那里的还是它，见 <see cref="IsStillAt"/>。没有核对过的为空，库里没有记着的是空的文字。</summary>
+    public string? Confirmed { get; init; }
+
     /// <summary>要记很久的，几千部作品都识别一遍的时候合起来很长。标识就认得出来的只留标识，不留里面有哪些文件，旁边的只留和它一样的。</summary>
     public Sight Trim() => this with
     {
-        Trail = Trail with { Beside = Trail.Beside?.GetAlike(Trail.Places[0]) },
+        Trail = Trail with { Beside = Trail.Beside?.GetAlike(Trail.Places[0]), Asked = null },
         Look = Look with { Beside = null },
         FileKey = Print == null && SeenFile.ReadIdentity(FileKey) is var identity && FileIdentity.IsProof(identity) ? identity : FileKey
     };
@@ -112,6 +118,15 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
     /// <exception cref="IOException">没能读全里面的内容。</exception>
     public bool IsAt(string path, string? identity, bool isFolder) => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity) ||
         !FileIdentity.IsCopy(SeenFile.ReadIdentity(FileKey), identity) && SeenFile.HasWholeContent(FileKey, path, isFolder) && HasSamePrint(path);
+
+    /// <summary>同一个位置上现在的还是它，没有换过。正在往里拷的，写长了、又放进来了别的也算。在限时的读取里调用。</summary>
+    /// <param name="inspect">见 <see cref="StorageProbe.Inspect"/>。</param>
+    /// <exception cref="IOException">没能读全里面的内容。</exception>
+    public bool IsStillAt(string path, string? identity, Func<string, FoundFile> inspect) => FileKey != null &&
+        (SeenFile.FindReplacement(FileKey, identity, path, inspect) == null && HasSamePrint(path) || SeenFile.HasOnlyGrown(FileKey, identity, path, inspect, Print));
+
+    /// <summary>标识说得清，这里现在的是另一个：它挪走了，别的又放了进来，或者互换了名字。</summary>
+    public bool IsReplacedBy(FoundFile now) => now.State == PathState.Present && FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(FileKey), now.Identity);
 
     private bool HasSamePrint(string path) => Print == null || SeenFile.ReadPrint(FileKey, path) == Print;
 }

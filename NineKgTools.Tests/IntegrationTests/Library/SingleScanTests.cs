@@ -401,18 +401,21 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
 
     /// <summary>
     /// 问完的时候没有了，去找新名字的时候又有了：改标签的软件把原文件改名留作备份，再把写好的放回来，也可能是用户撤销了改名。再识别一次，不能当成有别的任务在管，结果丢了还说成功。
+    /// 用户自己点的，放回来的看得出不是原来那一个，结果留着，记着的还是识别时的那一个，入库时会请他核对。
     /// </summary>
     /// <param name="isReplaced">放回来的是新写好的那一个。</param>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task SourceThatIsBackWhileItsNewNameIsLookedFor_IsIdentifiedAgain(bool isReplaced)
+    [InlineData(true, false)]
+    public async Task SourceThatIsBackWhileItsNewNameIsLookedFor_IsIdentifiedAgain(bool isReplaced, bool isScan = true)
     {
         var runner = Root.GetRequiredService<UnifiedTaskService>();
         Write(At("A.mp3"), "作品");
+        if (isReplaced) await Task.Delay(20); // 创建时间没有那么细，再快的话标识说不清是不是同一个
         if (isReplaced) Write(Folder + "-new.mp3", "作品，改过标签");
         var site = HoldSite(_ => AudioWork("作品", "1"));
-        var task = await ScanOnceAsync();
+        var task = isScan ? await ScanOnceAsync() : await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(At("A.mp3"), new IdentificationOptions { AutoAddToDatabase = false }));
         var identifying = runner.ExecuteTaskAsync(task, null);
         await site.UntilAskedAsync();
         MoveFolder(At("A.mp3"), Folder + "-backup.mp3");
@@ -429,7 +432,7 @@ public sealed class SingleScanTests(ITestOutputHelper output) : RenameFixture(pa
         Assert.Equal(["A.mp3 = 作品"], await RowsAsync());
         Assert.True(runner.GetExecutionHistory().Single(item => item.TaskId == task).Success);
         var source = await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
-        Assert.True(SeenFile.HasSameContent(source.FileKey, source.FullPath));
+        Assert.Equal(isScan || !FileIdentity.IsProof(FileIdentity.Read(Folder)), SeenFile.HasSameContent(source.FileKey, source.FullPath));
     }
 
     /// <summary>改名的是上面的架子，不管外面这一层有没有在监视。原来的位置已经没有了，不能登记在那里还说成功。</summary>

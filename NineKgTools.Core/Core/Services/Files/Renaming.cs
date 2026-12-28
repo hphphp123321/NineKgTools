@@ -117,6 +117,9 @@ internal sealed class Renaming(string oldPath, string newPath)
         /// <summary>在改记录的那个写事务里先做的，返回 false 时不改了，见 <see cref="Source.SourceService.SettleAsync"/>。占着库，不能访问磁盘。</summary>
         public Func<Task<bool>>? Prepare { get; init; }
 
+        /// <summary>已经看过了：它就在新的名字上，原来的名字上又有了的是另一个。不用再看那里空没空出来。</summary>
+        public bool HasLeft { get; init; }
+
         /// <summary>系统说新的名字也没有了。</summary>
         public bool IsMissing { get; set; }
 

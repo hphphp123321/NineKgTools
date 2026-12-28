@@ -42,6 +42,9 @@ public sealed class MediaDraft
     /// <summary>见 <see cref="MediaSource.CheckedAt"/> 和 <see cref="MediaSource.IsRequested"/>。</summary>
     internal void MarkChecked(long moment, bool isRequested) => (_source.CheckedAt, _source.IsRequested) = (moment, isRequested);
 
+    /// <summary>见 <see cref="Files.Sight.Confirmed"/>。</summary>
+    internal void Confirm(string recorded) => _source.Sight = _source.Sight! with { Confirmed = recorded };
+
     /// <summary>记下这份草稿说的是哪个文件，之后发现换成了另一个就不能直接用它入库。</summary>
     internal void Remember(string? fileKey) => _source.FileKey = fileKey;
 

@@ -77,9 +77,12 @@ public partial class SourceService
         return (source, pending);
     }
 
+    internal const string FileChanged = "识别期间这个位置上的文件变过，不能确定还是同一个，没有保存这次的结果。请核对之后再识别一次。";
+
     /// <summary>
     /// 在写事务中验证。旧预览不能消费后来替换的草稿，也不能在删除后复活来源。
     /// 用户点的识别，问站点的时候后台也识别出来了、登记了的，照样换成他的：选了哪个站点、哪个编号，后台不知道。
+    /// 要能确认说的是同一个文件：原来的可能已经挪走，在这个位置上又放进来另一个，后台识别的是那一个，不能盖掉。光看记下的分不出来的，核对过再写，见 <see cref="MediaConflictException.Unconfirmed"/>。
     /// </summary>
     internal static void ValidateSnapshot(SourceDiscovery discovery, MediaSource snapshot, MediaSource? current, PendingIdentification? pending)
     {
@@ -92,6 +95,11 @@ public partial class SourceService
             var isAutomatic = snapshot.IsRequested && version is { SourceId: > 0, MediaId: null } && (version.Pending == null ? expected.Pending == null : discovery.IsAutomatic(version.Pending));
             if (expected != version && !isAutomatic)
                 throw new MediaConflictException("来源或待入库结果已变更，请刷新后重试。");
+            // 没有匹配上的，版本不会变，看是不是别的任务后来又看过。用户在界面上保存的不管，换过的入库时另外请他核对。登记的时候存储没有答复、又没有候选的，记着的只有一个名字，没有可以盖掉的
+            var its = current == null ? null : discovery.FindSight(current.Id);
+            var isChanged = expected != version || snapshot.CheckedAt != null && its?.Moment > snapshot.Sight?.Moment;
+            if (isChanged && current is { } now && (now.FileKey, pending) is not (null, null) && !SeenFile.IsSame(snapshot.FileKey, now.FileKey) && snapshot.Sight?.Confirmed != (now.FileKey ?? ""))
+                throw new MediaConflictException(FileChanged) { Unconfirmed = now.FileKey ?? "" };
         }
         else if (pending != null)
             throw new MediaConflictException("已有待入库结果，请刷新后重新确认。");
@@ -138,7 +146,7 @@ public partial class SourceService
             var isSamePlace = listed == place;
             if (listed == oldPath && SourcePresence.FindSpelling(place) == oldPath) return null; // 列出来的还是原来的写法：又改了回来，或者没有改成，FAT 上直接只改大小写就是这样
             if (seen != null && !isSamePlace && IsNewcomer(seen, place, look, isNameTaken: true)) seen = null; // 登记的是后来放到原来的名字上的那一个，改名的那一个自己没有登记过
-            if (!isSamePlace && !IsVacated(oldPath, seen, renamedAt))
+            if (!isSamePlace && !look.HasLeft && !IsVacated(oldPath, seen, renamedAt))
             {
                 if (SourcePresence.Probe(oldPath) == PathState.Unknown) state = PathState.Unknown; // 不知道它是不是真的改走了，恢复之后再看
                 return null;
@@ -1198,8 +1206,11 @@ public partial class SourceService
             // 查询期间可能已由另一个窗口入库或暂存，只改仍未识别的来源。
             var current = Unidentified(_dbContext).Where(s => s.FullPath == path && (sourceId == 0 || s.Id == sourceId));
             if (await current.AsNoTracking().SingleOrDefaultAsync(ct) is not { } now) return 0;
-            // 登记时读不到磁盘的，类型是按名字猜的，这次看到了就更正。文件也可能已经换过。
-            if (found != null)
+            var its = _discovery.FindSight(now.Id);
+            var isLatest = !(its?.Moment > found?.Sight?.Moment);
+            if (!isLatest && !SeenFile.IsSame(found!.FileKey, now.FileKey)) return now.Id; // 这期间换成了另一个，别的任务看过它。站点有没有答复，说的是原来那一个
+            // 登记时读不到磁盘的，类型是按名字猜的，这次看到了就更正。别的任务后来又看过的照它的。
+            if (found != null && isLatest)
             {
                 now.CorrectType(found);
                 now.FileKey = found.FileKey ?? now.FileKey;

@@ -15,6 +15,9 @@ public sealed class MediaConflictException(string message) : InvalidOperationExc
     /// <summary>没有登记是因为它刚刚已经用另一种大小写登记过了，见 <see cref="Source.SourceService.EnsureNotKnownAsync(string, CancellationToken, IReadOnlyCollection{string})"/>。</summary>
     internal bool IsKnown { get; init; }
 
+    /// <summary>没有写是因为后台这期间看过这里，光看记下的，分不出还是不是同一个文件，要到磁盘上核对。是库里记着的那一个，没有记着的是空的文字，见 <see cref="Files.Sight.Confirmed"/>。</summary>
+    internal string? Unconfirmed { get; init; }
+
     /// <summary>说明换过时看到的是哪个文件，见 <see cref="Files.SeenFile"/>。用户核对的就是它。</summary>
     internal string? FoundFile { get; init; }
 }

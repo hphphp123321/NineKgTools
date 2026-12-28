@@ -220,7 +220,7 @@ public partial class FilesService
             IsDiscovery = isDiscovery,
             RequestedAt = foundAt,
             Baseline = baseline,
-            Trail = look == null ? null : new(path, look.Beside)
+            Trail = look == null ? null : new(path, look.Beside) { Asked = look }
         };
 
         // SubmitTaskAsync 返回 Hangfire JobId（仅 Hangfire 内部用），调用方需要的是
@@ -423,6 +423,18 @@ public partial class FilesService
         var (hadResult, lookedAt) = (pending != null || source.MediaBase != null, _discovery.Tick());
         var look = await LookAsync(path, options?.Strategy != IdentificationStrategy.Manual, mustExist, cancellationToken, listsNames: trail == null);
         trail = trail?.To(path) ?? new(path, look.Beside);
+        // 排队的时候就改了名的，用户点的是那时的那一个。找不到它的，多半是改标签的软件重新存过，识别现在的这一个
+        if (trail.Asked is { File.Identity: { } identity } asked && !look.IsOutage && (look.File == null || FileIdentity.IsSurelyAnother(identity, look.File.Identity)))
+        {
+            var before = new Sight(trail, asked, identity, lookedAt);
+            var (name, isTaken) = await FindNewNameAsync(path, source.Id, before, hasResult: true, cancellationToken);
+            if (isTaken) return new IdentificationOutcome.Unavailable($"没有识别：排队的时候它改名为“{Path.GetFileName(name)}”，那里登记的是另一个文件，请先核对那一条。");
+            if (name != null && name != path)
+            {
+                source.Sight = before;
+                return new IdentificationOutcome.Renamed(name, new IdentificationOutcome.Unavailable(SourceGone) { Found = source });
+            }
+        }
         if (look is { Obstacle: { } obstacle, IsOutage: false }) return new IdentificationOutcome.Unavailable($"没有识别：{obstacle}。");
         // 后台的不取内容的样本：扫描一遍有几千部，挂载的云盘上每一部都要多花好几秒
         var described = look.IsOutage ? null : await DescribeAsync(source, look, takesPrint: !preservePending, cancellationToken);
@@ -457,15 +469,20 @@ public partial class FilesService
             // 改走了又改了回来的，记录还在中间的那个名字上，正等着跟回来，这时再登记就成了两条。没有记录可跟的，那一边会再来识别
             if (source.Id == 0 && (await _sourceService.FindBeingRenamedAsync([path], cancellationToken)).Count > 0) return new IdentificationOutcome.Skipped(BeingRenamed);
             var sight = source.Sight ?? new(trail, look, FileKey: null, lookedAt);
-            if (!await look.IsGoneAsync(path, _storage, cancellationToken)) return found;
+            var isGone = await look.IsGoneAsync(path, _storage, cancellationToken);
+            if (!isGone && !await IsReplacedAsync(path, sight, cancellationToken)) return found;
             // 后台发现的，监视着的话，新的名字收到通知之后自己会来。只扫描一次的、在监视文件夹更里面的，没有谁会来
-            if (preservePending && IsListening(path)) return NotRegistered(path);
+            if (preservePending && IsListening(path)) return isGone ? NotRegistered(path) : new IdentificationOutcome.Renamed(path, found);
             var (name, isTaken) = await FindNewNameAsync(path, source.Id, sight, found is IdentificationOutcome.Matched, cancellationToken);
             if (isTaken) return found with { HasLeft = true };
             if (name != null) return new IdentificationOutcome.Renamed(name, found);
-            return preservePending ? NotRegistered(path) : found; // 用户自己点的，结果照样留下，可能只是暂时移走了
+            // 用户自己点的，结果照样留下：可能只是暂时移走了，换上了另一个的入库时会请他核对。后台的重新识别换上来的这一个，刚刚找的时候才放进来的也是
+            return !preservePending ? found : isGone && await look.IsGoneAsync(path, _storage, cancellationToken) ? NotRegistered(path) : new IdentificationOutcome.Renamed(path, found);
         }
     }
+
+    /// <summary>见 <see cref="Sight.IsReplacedBy"/>。没有答复的不算。</summary>
+    private async Task<bool> IsReplacedAsync(string path, Sight sight, CancellationToken ct) => (await _storage.ReadAsync(path, () => sight.IsReplacedBy(_storage.Inspect(path)), ct, patient: true)).Value;
 
     /// <summary>
     /// 看过之后改成了什么名字：在同一个文件夹里按标识找，标识说不清的看内容。请求的时候就在旁边、和它一样的多半是另一个：硬链接、拷出来的一份。删掉了、移到了别处的找不到，不只一个像它的分不清，都为空。
@@ -505,11 +522,18 @@ public partial class FilesService
         ((string Name, bool IsClear)[] Entries, bool IsProven) Find()
         {
             // 不区分大小写的存储上，改走之后又放进来一个只有大小写不一样的，按原来的写法找到的是它，所以写法变了的要能证明还是它
-            if (SourcePresence.FindSpelling(path) is { } spelling && (spelling == path || FileIdentity.IsSurelySame(before, _storage.Inspect(spelling).Identity))) return ([(spelling, true)], true);
+            var (spelling, isReplaced) = (SourcePresence.FindSpelling(path), false);
+            if (spelling != null && _storage.Inspect(spelling) is var there)
+            {
+                isReplaced = spelling == path && sight.IsReplacedBy(there);
+                if (spelling == path ? !isReplaced : FileIdentity.IsSurelySame(before, there.Identity)) return ([(spelling, true)], true);
+            }
             var (same, alike) = (new List<string>(), new List<(string, bool)>());
             foreach (var entry in StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)))
                 if (_storage.Inspect(entry) is var now && FileIdentity.IsSurelySame(before, now.Identity)) same.Add(entry);
                 else if (IsAlike(entry, now)) alike.Add((entry, now.Identity != null || before == null));
+            // 原来的名字上又有了、它自己换了扩展名的，是改标签的软件留的备份，写好的放回了原来的名字上
+            if (isReplaced && same is [var backup] && !Directory.Exists(backup) && !string.Equals(Path.GetExtension(backup), Path.GetExtension(path), StringComparison.OrdinalIgnoreCase)) return ([(path, true)], true);
             return same.Count > 0 ? ([.. same.Select(entry => (entry, true))], true) : ([.. alike], false);
         }
 
@@ -607,8 +631,30 @@ public partial class FilesService
         return id;
     }
 
+    /// <summary>
+    /// 用户点的识别，写的时候后台已经看过这里，光看记下的又分不出还是不是同一个文件的，到磁盘上核对了再写：正在往里拷的，写长了、又放进来了别的还是它，真正换过的不写。
+    /// </summary>
+    private async Task<int> WriteAsync(MediaDraft draft, Func<Task<int>> write, CancellationToken ct)
+    {
+        for (var tries = 1; ; tries++)
+            try { return await write(); }
+            catch (MediaConflictException ex) when (ex.Unconfirmed != null && tries < 5)
+            {
+                if (draft.Source is not { Sight: { } sight, FullPath: var path } || !await IsStillAsync(path, sight)) throw;
+                draft.Confirm(ex.Unconfirmed);
+            }
+
+        async Task<bool> IsStillAsync(string path, Sight sight)
+        {
+            try { return (await _storage.ListAsync(path, () => sight.IsStillAt(path, _storage.Identify(path), _storage.Inspect), ct)).Value; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
+    }
+
+    internal Task<int> ImportAsync(MediaDraft draft, CancellationToken cancellationToken) => WriteAsync(draft, () => ImportOnceAsync(draft, cancellationToken), cancellationToken);
+
     /// <summary>在独立写事务中提交，成功后才把稳定 ID 和当前来源返回给界面。</summary>
-    internal async Task<int> ImportAsync(MediaDraft draft, CancellationToken cancellationToken)
+    private async Task<int> ImportOnceAsync(MediaDraft draft, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (draft.Preview.Id > 0 && draft.Source.InDatabase)
@@ -646,11 +692,14 @@ public partial class FilesService
         cancellationToken.ThrowIfCancellationRequested();
         // 没有记过的，以现在的文件为准。
         if (draft.Source is { FileKey: null } unseen) draft.Remember(await _storage.SeeAsync(unseen.FullPath, cancellationToken));
-        await using var scope = _serviceScopeFactory.CreateAsyncScope();
-        var pending = scope.ServiceProvider.GetRequiredService<PendingIdentificationService>();
-        var saved = await pending.SaveCandidateAsync(draft, cancellationToken);
-        draft.Accept(saved, saved.Revision?.MediaId ?? 0);
-        return saved.Id;
+        return await WriteAsync(draft, async () =>
+        {
+            await using var scope = _serviceScopeFactory.CreateAsyncScope();
+            var pending = scope.ServiceProvider.GetRequiredService<PendingIdentificationService>();
+            var saved = await pending.SaveCandidateAsync(draft, cancellationToken);
+            draft.Accept(saved, saved.Revision?.MediaId ?? 0);
+            return saved.Id;
+        }, cancellationToken);
     }
 
     /// <summary>

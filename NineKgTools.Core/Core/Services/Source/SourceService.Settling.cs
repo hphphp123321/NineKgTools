@@ -119,7 +119,7 @@ public partial class SourceService
                 return Settlement.Again;
             }
             if (there != null && !IsSpare(there)) return Settlement.Kept; // 两条都丢不得
-            var look = LookNow(own.Source.FullPath, TakeAsync);
+            var look = LookNow(own.Source.FullPath, TakeAsync) with { HasLeft = FileIdentity.IsSurelySame(SeenFile.ReadIdentity(own.Source.Sight!.FileKey), identity) };
             if (await MoveAsync(own.Source.FullPath, name, ct, look) != null) return Settlement.Again;
             // 又改了名的、有了别的一条的再看一遍，不然看几遍都一样
             return look.IsMissing || IsDismissedAgain() || await FindPathAsync(own.Source.Id, ct) != own.Source.FullPath || !await AreUnchangedAsync(twins, ct) ||
