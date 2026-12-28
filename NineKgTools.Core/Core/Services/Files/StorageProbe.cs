@@ -99,6 +99,12 @@ public class StorageProbe
     /// <summary>监听一个文件夹的第一层有什么名字出现、没有了、改了。还没有开始，要由调用的一方打开。</summary>
     internal virtual FileSystemWatcher Watch(string folder) => new(folder) { NotifyFilter = NotifyFilters.DirectoryName | NotifyFilters.FileName };
 
+    /// <summary>监视的位置上现在是哪一个文件夹。测试用它模拟移走之后新建的用了同一个编号。</summary>
+    internal virtual WatchRoot? ReadRoot(string folder) => WatchRoot.Read(folder);
+
+    /// <summary>监听期间一直开着它，见 <see cref="HeldFolder"/>。不用开着的为空。</summary>
+    internal virtual HeldFolder? Hold(string folder) => HeldFolder.Open(folder);
+
     /// <summary>别的电脑也会改这里，而且系统不会通知：挂载在 Linux 和 macOS 上的网络盘。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     internal virtual bool IsShared(string folder)
     {

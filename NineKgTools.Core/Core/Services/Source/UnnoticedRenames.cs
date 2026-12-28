@@ -45,7 +45,8 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
     /// <param name="folder">只看它里面登记过的来源。</param>
     /// <param name="isElsewhere">由别处去管的位置：改名还没有处理完的，里面单独监视着的文件夹。</param>
     /// <param name="isDoubtful">还要看哪些认不认得出来，见 <see cref="WatchedFolder.GetDoubts"/>。都不用看时为空。</param>
-    public async Task<Result> FollowAsync(string folder, Func<string, bool> isElsewhere, CancellationToken ct, Func<string, bool>? isDoubtful = null)
+    /// <param name="isHomeKnown">标识说得清是不是登记时的那个文件夹，见 <see cref="FolderMonitor.HasMoved"/>。说不清的，里面换过内容的都当作认不出来。</param>
+    public async Task<Result> FollowAsync(string folder, Func<string, bool> isElsewhere, CancellationToken ct, Func<string, bool>? isDoubtful = null, bool isHomeKnown = true)
     {
         folder = SourceDiscovery.Normalize(folder);
         var all = await SourceService.Inside(db, folder).AsNoTracking().Select(s => new Row(s.Id, s.FullPath, s.IsFolder, s.FileKey)).ToListAsync(ct);
@@ -169,7 +170,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
 
             // 登记时放着它的还是现在这个文件夹的，换过内容也还是它
             await LookAsync(changed[false].Select(source => Path.GetDirectoryName(source.Path)!).Distinct(Paths).Where(parent => !places.ContainsKey(parent)));
-            var known = gone.Keys.Except(respelled.Keys).Concat(sources.Except(displaced).Where(source => places.ContainsKey(source.Path)).Concat(changed[false].Where(source => IsAtHome(source.Path, source.FileKey) == true)).Select(source => source.Id)).ToHashSet();
+            var known = gone.Keys.Except(respelled.Keys).Concat(sources.Except(displaced).Where(source => places.ContainsKey(source.Path)).Concat(changed[false].Where(source => isHomeKnown && IsAtHome(source.Path, source.FileKey) == true)).Select(source => source.Id)).ToHashSet();
             known.UnionWith(removed);
             var strangers = await FindStrangersAsync(rows[false].Where(row => !IsFormer(row.Path) && !known.Contains(row.Id) && isDoubtful(row.Path)), ct);
             var (strange, alike) = (strangers.ToHashSet(Paths), strangers.ToHashSet(StringComparer.OrdinalIgnoreCase));

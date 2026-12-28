@@ -7,7 +7,8 @@ namespace NineKgTools.Core.Services.Files;
 /// 所以用收到的通知之前，要再看一眼监听着的还是不是 <see cref="Place"/>。
 /// </summary>
 /// <param name="fault">断开时有结果。</param>
-internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSource<Exception> fault, StorageProbe storage)
+/// <param name="held">编号会给别的文件夹用时才有，见 <see cref="HeldFolder"/>。</param>
+internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSource<Exception> fault, StorageProbe storage, HeldFolder? held = null)
 {
     private volatile WatchedFolder? _place;
     private readonly Lock _gate = new();
@@ -137,7 +138,7 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     {
         try
         {
-            if (WatchRoot.Read(folderPath) is { } now && now == root) return now != default || !IsOver; // 系统说不出是哪一个的，断了之后就不知道了
+            if (IsAtPlace()) return root != default || !IsOver; // 系统说不出是哪一个的，断了之后就不知道了
             fault.TrySetResult(new IOException("监控目录不可用或已被替换"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -145,5 +146,34 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
             fault.TrySetResult(ex);
         }
         return false;
+    }
+
+    /// <summary>同上，只看，不影响这一次监听。编号会给别的文件夹用的，要能证明还是原来那一个。</summary>
+    public bool IsAtPlace()
+    {
+        var now = storage.ReadRoot(folderPath);
+        if (held == null) return now == root;
+        if (held.ReadKey() is not { } key) return false; // 已经关掉了，存储断开了
+        IsMoved = key != now?.Key;
+        IsReplaced = IsMoved && now != null;
+        return now == root && key == root.Key;
+    }
+
+    /// <summary>最后看到的时候，它不在那里了。之后那里再有的可能是另一个，标识一样也说明不了。</summary>
+    public bool IsMoved { get; private set; }
+
+    /// <summary>同上，那里现在的是另一个。</summary>
+    public bool IsReplaced { get; private set; }
+
+    /// <summary>不再开着它，之后就证明不了还是不是它了。重新监听的时候要和它比，比过了、那里已经没有了的就要关掉：一直开着的话，别人删掉它之后腾不出名字来，移动硬盘也弹不出去。</summary>
+    public void Release() => held?.Dispose();
+
+    /// <summary>断开的时候马上看一眼，已经不在那里了的不再开着它：重新监听之前要等登记过的来源对完，作品多的时候要好几分钟。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
+    /// <returns>不在那里了，不再开着它。</returns>
+    public bool ReleaseIfGone()
+    {
+        if (held == null || IsAtPlace()) return false;
+        Release();
+        return true;
     }
 }

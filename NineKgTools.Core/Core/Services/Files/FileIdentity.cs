@@ -58,6 +58,17 @@ internal static class FileIdentity
     // FILE_READ_ATTRIBUTES，允许其他进程读、写、改名、删除。BACKUP_SEMANTICS 允许读取目录。
     public static SafeFileHandle Hold(string path) => CreateFileW(path, 0x80, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, FileMode.Open, 0x02000000, IntPtr.Zero);
 
+    /// <summary><see cref="Hold"/> 打开的那一个现在的编号，格式同 <see cref="GetObject"/>。读不到时为空。</summary>
+    public static string? ReadObject(SafeFileHandle handle) =>
+        !handle.IsInvalid && GetFileInformationByHandle(handle, out var info) && info is { Volume: not 0, Index: not 0 } ? $"win:{info.Volume:x}:{info.Index:x}" : null;
+
+    /// <summary>在哪一个卷上，格式同 <see cref="GetObject"/>。FAT 和 exFAT 的根目录没有编号，只有它知道。只有 Windows 上能用，读不到时为空。</summary>
+    public static string? ReadVolume(string path)
+    {
+        using var handle = Hold(path);
+        return !handle.IsInvalid && GetFileInformationByHandle(handle, out var info) && info.Volume != 0 ? $"win:{info.Volume:x}:0" : null;
+    }
+
     /// <summary>
     /// 只有这一个名字：没有别的硬链接，自己也不是链接。文件夹没有硬链接，不是链接就是。标识一样、又只有一个名字的，登记在别的名字上的那一条说的一定也是它。
     /// </summary>

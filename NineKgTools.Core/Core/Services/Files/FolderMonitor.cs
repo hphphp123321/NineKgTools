@@ -62,7 +62,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     /// 一直在监听，而且还是开始监听时的那个文件夹。这时里面空了就是真的空了，不是存储没有接上。
     /// 开始监听时就是空的不算，那可能只是一个空的挂载点。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。
     /// </summary>
-    public bool IsIntact => _hasContent && !Status.IsRecovering && _watch is { } watch && watch.Root != default && WatchRoot.Read(FolderPath) == watch.Root;
+    public bool IsIntact => _hasContent && !Status.IsRecovering && _watch is { } watch && watch.Root != default && watch.IsAtPlace();
 
     /// <summary>现在的这一次监听。第一次开始之前为空，断开之后、重新监听之前是断开了的那一次。</summary>
     public Watch? Current => _watch;
@@ -77,6 +77,9 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     /// <summary>已经提交了，或者已经有别的任务在处理。</summary>
     public void MarkRetried(int source) { lock (_gate) _unseen.Remove(source); }
 
+    /// <summary>监听着的文件夹移走过，那里可能换成了另一个，编号却一样，见 <see cref="HeldFolder"/>。之后编号说明不了那里的是哪一个，也说明不了里面的来源登记时是不是放在这个文件夹里。</summary>
+    public bool HasMoved { get; private set; }
+
     /// <summary>现在监听着的，或者断开之前监听的是哪个文件夹。</summary>
     public WatchedFolder Place { get { lock (_gate) return _folders[0]; } }
 
@@ -85,15 +88,18 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     /// </summary>
     /// <param name="identity">见 <see cref="FileIdentity"/>。</param>
     /// <param name="entries">第一层里现在有的。</param>
+    /// <param name="isContinued">上一次监听的就是这个文件夹，中间没有换过。</param>
     /// <param name="isSame">刚才一直看着，知道还是那个文件夹，不用认。没有标识、里面又换了大半的，认不出来。</param>
     /// <returns>在这之前收到的通知，按先后，现在可以处理了。</returns>
-    private Notice[] Begin(Watch watch, string? identity, HashSet<string> entries, bool isSame)
+    private Notice[] Begin(Watch watch, string? identity, HashSet<string> entries, bool isContinued, bool isSame)
     {
         lock (_gate)
         {
-            // 标识说明就是它的最好，其次看哪一个里面现在还在的最多
+            // 标识说明就是它的最好，其次看哪一个里面现在还在的最多。移走过之后，标识一样的还要看里面有什么。看得出它在别处的，那里现在的一定不是它
+            HasMoved |= _watch is { IsMoved: true };
+            var replaced = _watch is { IsReplaced: true } last ? last.Place : null;
             var known = _folders.Where(folder => folder.IsKnown).ToArray();
-            var place = isSame ? _folders[0] : known.Where(folder => IsSameFolder(folder.Identity, folder.Seen, identity, entries))
+            var place = isSame ? _folders[0] : known.Where(folder => IsSameFolder(folder == replaced ? null : folder.Identity, folder.Seen, identity, entries, isProof: !HasMoved))
                 .MaxBy(folder => (FileIdentity.IsSame(folder.Identity, identity), folder.Seen.Count(entries.Contains)));
             var isUnsure = !isSame && place is { Seen.Count: 0 } && !FileIdentity.IsSame(place.Identity, identity); // 空着的和什么都对得上，说明不了是哪一个
             var early = watch.Early.Select(notice => (notice.Gone, notice.Arrived, Taken: place?.Note(notice.Gone, notice.Arrived))).ToArray(); // 收到时还不知道是哪个文件夹
@@ -111,7 +117,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             _folders.Remove(place);
             _folders.Insert(0, place);
             if (_folders.Count > MaxFolders) _folders.RemoveAt(MaxFolders);
-            watch.Begin(place, _watch is { } last && last.Place == place && last.Root == watch.Root && watch.Root != default ? last : null);
+            watch.Begin(place, isContinued && _watch!.Place == place ? _watch : null);
             _watch = watch;
             return early.Select(notice => Tell(notice.Gone, notice.Arrived, notice.Taken, watch, place)).ToArray();
         }
@@ -141,9 +147,10 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     /// 标识说不清时（NFS 不提供，往 Samba 的文件夹里放东西会变），上次有的大部分还在就是同一个。个别重名的不算，没有接上存储的挂载点里可能也放着东西。
     /// 说得清不是同一个的，也可能是把整个库拷到了新硬盘上，现在的大部分还得是上次就有的。
     /// </summary>
-    internal static bool IsSameFolder(string? before, IReadOnlyCollection<string> seen, string? now, IReadOnlySet<string> entries)
+    /// <param name="isProof">标识一样就是同一个。不然当作说不清，见 <see cref="HasMoved"/>。</param>
+    internal static bool IsSameFolder(string? before, IReadOnlyCollection<string> seen, string? now, IReadOnlySet<string> entries, bool isProof = true)
     {
-        if (FileIdentity.IsSame(before, now)) return true;
+        if (isProof && FileIdentity.IsSame(before, now)) return true;
         var kept = seen.Count(entries.Contains);
         return (kept * 2 > seen.Count || seen.Count == 0) && (FileIdentity.IsUnclear(before, now) || kept * 2 > entries.Count);
     }
@@ -170,9 +177,9 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         // 每次订阅独占一个信号。旧监听器迟到的事件不能影响新监听器。
         Subscription Subscribe(TaskCompletionSource<Exception> fault)
         {
-            var root = WatchRoot.Read(FolderPath) ?? throw new DirectoryNotFoundException($"找不到这个文件夹: {FolderPath}");
-            var watch = new Watch(FolderPath, root, fault, storage) { IsShared = storage.IsShared(FolderPath) };
-            var watcher = storage.Watch(FolderPath);
+            var held = storage.Hold(FolderPath); // 比监听先打开，最后再核对一次，才知道听着的、开着的是同一个
+            var (watch, watcher) = Open();
+            if (held != null) _ = fault.Task.ContinueWith(_ => ReleaseIfGoneAsync(watch), TaskScheduler.Default);
             // gone 是没有了的名字，arrived 是出现的名字，两个都有就是改名
             void Dispatch(string? gone, string? arrived, List<Task>? finishing = null)
             {
@@ -247,12 +254,27 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 var identity = storage.Identify(FolderPath);
                 // 存储可能恰好在这几步之间接上，列出来的和标识不是同一个文件夹的
                 if (!watch.Check()) throw new IOException("监控目录刚刚换成了另一个");
-                return new(watcher, watch, identity, entries, notice => Handle(notice, null));
+                return new(watcher, watch, identity, entries, IsSame: _watch is { } last && last.Root == watch.Root && last.IsAtPlace(), notice => Handle(notice, null));
             }
             catch
             {
                 watcher.Dispose();
+                watch.Release();
                 throw;
+            }
+
+            (Watch, FileSystemWatcher) Open()
+            {
+                try
+                {
+                    var root = storage.ReadRoot(FolderPath) ?? throw new DirectoryNotFoundException($"找不到这个文件夹: {FolderPath}");
+                    return (new(FolderPath, root, fault, storage, held) { IsShared = storage.IsShared(FolderPath) }, storage.Watch(FolderPath));
+                }
+                catch
+                {
+                    held?.Dispose();
+                    throw;
+                }
             }
         }
 
@@ -412,8 +434,16 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
 
     /// <param name="Identity">是哪个文件夹。</param>
     /// <param name="Entries">第一层的内容。</param>
+    /// <param name="IsSame">和上一次监听的是同一个文件夹。系统说不出是哪一个的，两次都说不出来也算。</param>
     /// <param name="Handle">处理一条通知。</param>
-    private sealed record Subscription(FileSystemWatcher Watcher, Watch Watch, string? Identity, HashSet<string> Entries, Action<Notice> Handle);
+    private sealed record Subscription(FileSystemWatcher Watcher, Watch Watch, string? Identity, HashSet<string> Entries, bool IsSame, Action<Notice> Handle) : IDisposable
+    {
+        public void Dispose()
+        {
+            Watcher.Dispose();
+            Watch.Release();
+        }
+    }
 
     /// <summary>
     /// 开始监听。它要访问文件夹，断开的网络盘可能一直不返回，所以有时限。超时或者停止监控之后才返回的监听器没有人要了，马上释放。
@@ -433,7 +463,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 lock (gate)
                 {
                     if (waiting) found = created;
-                    else created.Watcher.Dispose(); // 没有人要了
+                    else created.Dispose(); // 没有人要了
                 }
                 return true;
             }, ct, patient: true);
@@ -450,19 +480,23 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             lock (gate)
             {
                 waiting = false;
-                found?.Watcher.Dispose();
+                found?.Dispose();
             }
             throw;
         }
         lock (gate) waiting = false;
+        var last = _watch;
         if (found == null)
         {
             fault.TrySetCanceled(CancellationToken.None); // 之后才开始监听的，在释放之前收到的事件也不处理
+            if (last != null) await ReleaseIfGoneAsync(last); // 可能正好移走了，下次那里的是另一个，编号却一样。还在的接着开着，下次再比
             return null;
         }
         _problem = null;
         _hasContent |= found.Entries.Count > 0;
-        foreach (var notice in Begin(found.Watch, found.Identity, found.Entries, isSame: isUnnoticed && found.Watch.Root == _watch?.Root)) found.Handle(notice);
+        var early = Begin(found.Watch, found.Identity, found.Entries, isContinued: found.IsSame && found.Watch.Root != default, isSame: isUnnoticed && found.IsSame);
+        last?.Release(); // 已经和它比过了
+        foreach (var notice in early) found.Handle(notice);
         return found.Watcher;
     }
 
@@ -549,6 +583,12 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             }
         }
         finally { watcher?.Dispose(); }
+    }
+
+    private async Task ReleaseIfGoneAsync(Watch watch)
+    {
+        try { await storage.ReadAsync(FolderPath, watch.ReleaseIfGone, patient: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "监视断开之后读不到文件夹: {Path}", FolderPath); }
     }
 
     public async Task ScanAsync(Func<Task> reconcile)
@@ -670,6 +710,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 _cts.Dispose();
             }
             else Log.Warning("监控的回调还没有结束，不再等待: {FolderPath}", FolderPath);
+            _watch?.Release(); // 收到了通知的改名要做完，做的时候还要看监听着的是不是那个文件夹，所以留到最后才关
         }
     }
 }

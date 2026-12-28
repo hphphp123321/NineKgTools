@@ -74,6 +74,267 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : MountFixture(
     }
 
     /// <summary>
+    /// exFAT 上，监视的文件夹移走之后又在原处新建一个，编号正好一样。旧的监听还挂在移走的那一个上，它里面改了名，通知说的是原来的位置，不能改到新文件夹里同名的头上。
+    /// 看出来之后重新监听，补扫新文件夹里的，之后放进来的照样收。里面整理用的架子早就在那里，和原来那个文件夹里有什么没有关系，不能当成刚放进来的。移走的那一个不能一直开着，不然删不掉。
+    /// </summary>
+    /// <param name="isSimulated">照 exFAT 的样子编号。不然用磁盘自己的，storage-check 会在 FAT32 和 exFAT 上也跑一遍。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FolderReplacedByOneWithTheSameNumber_IgnoresNoticesFromTheOldOne(bool isSimulated)
+    {
+        if (isSimulated) _storage.ReusedRoot = Folder;
+        await ImportAsync(Write(At("歌.mp3"), "登记过的"), "作品");
+        await StageAsync(Write(At("另一首.mp3"), "也登记过"), "候选");
+        await FavoriteAllAsync();
+        var (before, old) = (await ReadSourcesAsync(2), Folder + "-移到旁边放着的原来那一个文件夹"); // 名字长得多，占的目录项就多，要挪地方，原来的编号才空得出来
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        await Task.Delay(4000); // 改名之前早就在那里了
+        var (held, number) = (_storage.Held, WatchRoot.Read(Folder)!.Value.Key);
+        MoveFolder(Folder, old);
+        var watching = WatchedAgainAsync();
+        Directory.CreateDirectory(Folder);
+        for (var i = 1; i <= 4; i++) Directory.CreateDirectory(At($"空着的架子 {i}")); // 从里面有什么也看得出是另一个文件夹
+        Write(At("按年份整理", "2024", "某张专辑", "01.mp3"), "架子上的");
+        Write(At("改过名.mp3"), "新文件夹里的，不是那一首");
+        Write(At("也改过名.mp3"), "也不是");
+        output.WriteLine($"监视的文件夹：{number} -> {WatchRoot.Read(Folder)!.Value.Key}");
+        MoveFolder(Path.Combine(old, "歌.mp3"), Path.Combine(old, "改过名.mp3"));
+        MoveFolder(Path.Combine(old, "另一首.mp3"), Path.Combine(old, "也改过名.mp3"));
+        await watching;
+        Assert.True(held?.IsReleased ?? !isSimulated);
+        await UntilAsync(() => Queued().SequenceEqual(["也改过名.mp3", "改过名.mp3"]));
+        Assert.Equal(before, await ReadSourcesAsync(2));
+        Write(At("后来放的.mp3"), "新放进来的");
+        await UntilAsync(() => Queued().Contains("后来放的.mp3"));
+        await Task.Delay(Settled);
+        Assert.Equal(["也改过名.mp3", "后来放的.mp3", "改过名.mp3"], Queued());
+        Assert.Equal(before, await ReadSourcesAsync(2));
+        held = _storage.Held;
+        Assert.False(held?.IsReleased ?? isSimulated);
+        await Monitor.StopAsync(Folder);
+        Assert.True(held?.IsReleased ?? true);
+
+        string[] Queued() => [.. QueuedNames().Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>编号会给别的文件夹用的，接连换了两次，第三个的标识和第一个也一样。里面什么都对不上，不是第一个又回来了：早就在里面的架子不能当成刚放进来的，第一个里的作品也不在这里。</summary>
+    [Fact]
+    public async Task FolderReplacedTwice_IsNotTakenForTheFirstOne()
+    {
+        _storage.ReusedRoot = Folder;
+        await ImportAsync(Write(At("歌.mp3"), "登记过的"), "作品");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        await ReplaceAsync(() => Write(At("第二个里的.mp3"), "不是登记过的那一首"));
+        await UntilAsync(() => QueuedNames().Contains("第二个里的.mp3"));
+        await ReplaceAsync(() => Write(At("按年份整理", "2024", "某张专辑", "01.mp3"), "架子上的"));
+        Write(At("第三个里的.mp3"), "后来放进来的");
+        await UntilAsync(() => QueuedNames().Contains("第三个里的.mp3"));
+        await Task.Delay(Settled);
+        Assert.DoesNotContain("按年份整理", QueuedNames());
+        Assert.Equal(["歌.mp3 = 作品"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+
+        async Task ReplaceAsync(Action fill)
+        {
+            MoveFolder(Folder, Folder + $"-{Guid.NewGuid():N}");
+            var watching = WatchedAgainAsync();
+            fill();
+            await watching;
+        }
+    }
+
+    /// <summary>里面有变化没有通知，正要重新监听的那一下，文件夹又移走了，原处新建了一个，编号也一样。这不是一直看着的那一个，早就在里面的架子不能当成刚放进来的。</summary>
+    /// <param name="when">before 是监听之前，while 是监听到一半，这一次没有监听成。gone 也是监听到一半，先是什么都没有，过一会儿才新建。</param>
+    [Theory]
+    [InlineData("before")]
+    [InlineData("while")]
+    [InlineData("gone")]
+    public async Task FolderReplacedRightBeforeItIsWatchedAgain_IsNotTakenForTheSameOne(string when)
+    {
+        (_storage.ReusedRoot, _storage.IsSilent) = (Folder, true);
+        Write(At("歌.mp3"), "早就在那里的");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        var (isMoved, held) = (0, _storage.Held!);
+        if (when == "before") _storage.Failing = path => path == Folder ? Replace() : null;
+        else _storage.Subscribing = () => { Thread.Sleep(300); Replace(); }; // 断开的时候还会看一眼，等它看过了再移走
+        Write(At("没有通知的.mp3"), "别的电脑放进来的");
+        if (when == "gone")
+        {
+            await UntilAsync(() => held.IsReleased);
+            Fill();
+        }
+        await UntilAsync(() => QueuedNames().Contains("新文件夹里的.mp3"));
+        await Task.Delay(Settled);
+        Assert.DoesNotContain("按年份整理", QueuedNames());
+        await Monitor.StopAsync(Folder);
+
+        Exception? Replace()
+        {
+            if (!IsRecovering || Interlocked.Exchange(ref isMoved, 1) == 1) return null;
+            MoveFolder(Folder, Detached);
+            if (when != "gone") Fill();
+            return null;
+        }
+
+        void Fill()
+        {
+            Write(At("按年份整理", "2024", "某张专辑", "01.mp3"), "架子上的");
+            Write(At("新文件夹里的.mp3"), "不是原来那一首");
+        }
+    }
+
+    /// <summary>
+    /// 监视的文件夹不小心改了名、扔进了回收站，过一会儿又放了回来，还是原来那一个。刚放进来、还在等着写完的两碟专辑照样识别，不能当成早就在那里的架子。
+    /// </summary>
+    /// <param name="isReusable">编号会给别的文件夹用的，标识一样也说明不了，要连里面有什么一起看。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FolderMovedAwayAndBack_IsStillTheSameOne(bool isReusable)
+    {
+        if (isReusable) _storage.ReusedRoot = Folder;
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        Write(At("两碟专辑", "Disc 1", "01.mp3"), "第一碟");
+        Write(At("两碟专辑", "Disc 2", "01.mp3"), "第二碟");
+        await Task.Delay(300); // 收到了通知，正在等它写完
+        MoveFolder(Folder, Detached);
+        await UntilAsync(() => IsRecovering);
+        MoveFolder(Detached, Folder);
+        await UntilAsync(() => QueuedNames().Contains("两碟专辑"));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>刚开始监听，登记过的来源还没有对完（作品多的时候要好几分钟），文件夹就删掉了。系统的监听自己马上就停了，这里也不能等对完了才关，不然名字一直腾不出来。</summary>
+    [Fact]
+    public async Task FolderDeletedWhileTheRecordsAreAligned_IsReleasedAtOnce()
+    {
+        (_storage.ReusedRoot, _storage.IsSilent) = (Folder, true);
+        await ImportAsync(Write(At("歌.mp3"), "登记过的"), "作品");
+        var pause = _storage.PauseAt(At("歌.mp3"));
+        var starting = Monitor.StartAsync(Folder, "watch", new IdentificationOptions());
+        await pause.Reached;
+        Assert.False(_storage.Held!.IsReleased);
+        DeleteFolder(Folder);
+        _storage.Silent!.Fail();
+        await UntilAsync(() => Task.FromResult(_storage.Held.IsReleased), seconds: 3);
+        pause.Continue();
+        await starting;
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>打开了监视的文件夹，却没有监听成：还没有订阅它就没有了，或者它还在，可是读不了。打开的那一个不能就这样留着。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FolderThatCannotBeWatched_IsNotHeldOpen(bool isGone)
+    {
+        _storage.ReusedRoot = Folder;
+        var first = default(HungStorage.HeldRoot);
+        if (isGone) _storage.Subscribing = Fail;
+        else _storage.AlterEntries = (_, entries) => { Fail(); return entries; };
+        void Fail()
+        {
+            if (first != null) return;
+            first = _storage.Held;
+            if (!isGone) throw new IOException("磁盘读取错误");
+            Directory.Delete(Folder);
+        }
+        await Monitor.StartAsync(Folder, "watch", new IdentificationOptions());
+        Assert.True(first!.IsReleased);
+        Directory.CreateDirectory(Folder);
+        await UntilAsync(() => !IsRecovering);
+        Assert.NotSame(first, _storage.Held);
+        await Monitor.StopAsync(Folder);
+        Assert.True(_storage.Held!.IsReleased);
+    }
+
+    /// <summary>监视的文件夹移走、删掉了，那里什么都没有。不能一直开着它，不然删掉了的腾不出名字来，移动硬盘也弹不出去。又放了回来的接着监视。</summary>
+    /// <param name="isInterrupted">监听先断开，看的时候它还在，正要重新监听的时候才移走。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FolderThatIsGone_IsNotHeldOpen(bool isInterrupted)
+    {
+        (_storage.ReusedRoot, _storage.IsSilent) = (Folder, isInterrupted);
+        Write(At("歌.mp3"), "早就在那里的");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        var held = _storage.Held!;
+        Assert.False(held.IsReleased);
+        if (isInterrupted)
+        {
+            _storage.Silent!.Fail();
+            await Task.Delay(300);
+            Assert.False(held.IsReleased);
+        }
+        MoveFolder(Folder, Detached);
+        await UntilAsync(() => held.IsReleased);
+        Assert.False(Directory.Exists(Folder));
+        MoveFolder(Detached, Folder);
+        await UntilAsync(() => !IsRecovering);
+        Assert.False(_storage.Held!.IsReleased);
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>正在建立监听，存储还没有答复，用户就停止了监视。之后才打开的没有人要了，马上关掉。</summary>
+    [Fact]
+    public async Task FolderStoppedWhileSubscribing_IsNotHeldOpen()
+    {
+        (_storage.ReusedRoot, _storage.IsSilent) = (Folder, true);
+        var (reached, hold) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new ManualResetEventSlim());
+        _storage.AlterEntries = (_, entries) =>
+        {
+            reached.TrySetResult();
+            hold.Wait(TimeSpan.FromSeconds(30));
+            return entries;
+        };
+        var starting = Monitor.StartAsync(Folder, "watch", new IdentificationOptions());
+        await reached.Task;
+        await Monitor.StopAsync(Folder);
+        await starting;
+        Assert.False(_storage.Held!.IsReleased);
+        hold.Set();
+        await UntilAsync(() => _storage.Held.IsReleased);
+    }
+
+    /// <summary>监视的文件夹刚刚移走，原处又新建了一个空的，编号正好一样，监视还没有看出来。里面空着说明不了原来那些都删掉了。</summary>
+    [Fact]
+    public async Task EmptyFolderWithTheSameNumber_SaysNothingAboutTheOldOne()
+    {
+        (_storage.ReusedRoot, _storage.IsSilent) = (Folder, true);
+        Write(At("歌.mp3"), "早就在那里的");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        Assert.True(Monitor.IsIntact(Folder));
+        MoveFolder(Folder, Detached);
+        Directory.CreateDirectory(Folder);
+        Assert.False(Monitor.IsIntact(Folder));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>编号会给别的文件夹用的，监听断了又好了，或者有变化没有通知，那里还是原来的文件夹时照样接着看，不当成换过。</summary>
+    [Fact]
+    public async Task FolderWithAReusableNumber_IsStillTheSameAfterTheWatchIsRestarted()
+    {
+        (_storage.ReusedRoot, _storage.IsSilent) = (Folder, true);
+        await ImportAsync(Write(At("歌.mp3"), "登记过的"), "作品");
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
+        var (place, held, watch) = (Monitor.FindWatched(Folder), _storage.Held!, _storage.Silent!);
+        Write(At("没有通知的.mp3"), "别的电脑放进来的");
+        await UntilAsync(() => QueuedNames().Contains("没有通知的.mp3"));
+        Assert.NotSame(watch, _storage.Silent);
+        Assert.True(held.IsReleased);
+        Assert.False(_storage.Held!.IsReleased);
+        Assert.Same(place, Monitor.FindWatched(Folder));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
     /// 露出来的挂载点里有和存储上的作品同名的，内容是别的。给它们改名，通知是真的，说的却不是记录里的那些，存储上的作品的收藏、入口和候选都不能跟着走。
     /// 接回来之后还在原处，在存储上真的改名时照样跟过去。
     /// </summary>
@@ -83,9 +344,12 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : MountFixture(
     [InlineData("none", false)]
     [InlineData("none", true)]
     [InlineData("old record", true)] // 升级之前入库的，没有记过是哪个文件
+    [InlineData("reused number", false)] // exFAT 上移走之后又新建一个，文件夹的编号和创建时间都一样，里面的文件不一样
     public async Task FolderRenamedInTheMountPoint_DoesNotTakeTheRecordsOfTheStorage(string kind, bool isStartedLater)
     {
         if (kind == "none") Mount("none");
+        if (kind == "reused number") Mount("renumbered folders");
+        if (kind == "reused number") _storage.ReusedRoot = Folder;
         void Put(string name, string content) => File.SetLastWriteTimeUtc(Write(At(name.Split('/')), content), DateTime.UtcNow.AddDays(-content.Length));
         Put("A/01.mp3", "存储上的专辑里最大的一首");
         Put("A/02.mp3", "存储上单独登记的");

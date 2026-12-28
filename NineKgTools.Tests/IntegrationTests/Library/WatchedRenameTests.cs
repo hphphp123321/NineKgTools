@@ -26,6 +26,7 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
         Write(Path.Combine(path, "01.mp3"), "01");
         await (imported ? ImportAsync(path, "用户自己填的") : StageAsync(path, "用户自己填的"));
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = true }));
+        await Monitor.AlignAsync(Folder, again: false, default); // 开始监视时还要把登记过的对一遍，对到一半断开的话要等很久
         _storage.Hang(Folder);
         MoveFolder(path, At("社团 - 专辑 RJ123456"));
         await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
@@ -185,6 +186,7 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
         await ImportAsync(At("A"), "专辑 A");
         foreach (var name in new[] { "A", "E", "F" }) await ImportAsync(At(name, "01.mp3"), $"{name} 里的单曲");
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
         if (outage) _storage.Hang(Folder);
         // A 改了两次，D 用了它中间的名字。E 和 F 互换了名字
         await RenameAsync(("A", "B"), ("B", "C"), ("D", "B"), ("E", "临时"), ("F", "E"), ("临时", "F"));
@@ -239,6 +241,7 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
         await ImportAsync(At("A"), "专辑 A");
         await ImportAsync(At("A", "01.mp3"), "A 里的单曲");
         Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
+        await Monitor.AlignAsync(Folder, again: false, default);
         _storage.Hang(Folder);
         MoveFolder(At("A"), At("B"));
         await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
@@ -259,6 +262,7 @@ public sealed class WatchedRenameTests(ITestOutputHelper output) : RenameFixture
         var path = Write(At("作品.mp3"), "content");
         await ImportAsync(path, "作品");
         Assert.True(await Monitor.StartAsync(Folder, "watch", null));
+        await Monitor.AlignAsync(Folder, again: false, default);
         Write(At("作品.mp3.new"), "content with new tags");
         _storage.Hang(Folder);
         File.Move(path, At("作品.mp3.old"));

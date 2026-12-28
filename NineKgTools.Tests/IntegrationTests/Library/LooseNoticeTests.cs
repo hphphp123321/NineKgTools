@@ -372,12 +372,15 @@ public sealed class LooseNoticeTests : RenameFixture
     }
 
     /// <summary>刚收到改名的通知，还没有轮到，就停止监视、退出程序了。每个系统上都要先做完，等下次启动再对的话，升级之前入库的就认不出来了。</summary>
+    /// <param name="isReusable">编号会给别的文件夹用的，一直开着监视的那一个，做完了才能关：做的时候还要看是不是它。</param>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task RenameNoticedRightBeforeStopping_IsFinished(bool isLoose)
+    [InlineData(false, true)]
+    public async Task RenameNoticedRightBeforeStopping_IsFinished(bool isLoose, bool isReusable = false)
     {
         (_storage.IsSilent, _storage.HasLooseNotices) = (true, isLoose);
+        if (isReusable) _storage.ReusedRoot = Folder;
         await ImportAsync(Write(At("旧名.mp3"), "歌"), "作品");
         await ForgetRecordAsync(1);
         await StartAsync();
@@ -386,6 +389,7 @@ public sealed class LooseNoticeTests : RenameFixture
         _storage.Silent.Rename("改名.mp3", "又改名.mp3");
         await Monitor.StopAsync(Folder);
         Assert.Equal(["又改名.mp3 = 作品"], await RowsAsync());
+        Assert.NotEqual(false, _storage.Held?.IsReleased);
     }
 
     /// <summary>

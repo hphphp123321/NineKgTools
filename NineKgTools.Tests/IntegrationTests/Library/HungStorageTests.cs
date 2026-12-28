@@ -71,8 +71,38 @@ internal sealed class HungStorage : StorageProbe
 
     internal override FoundFile Inspect(string path) => Alter?.Invoke(path, base.Inspect(path)) ?? base.Inspect(path);
 
-    internal override string? Identify(string folder) =>
-        Alter == null ? base.Identify(folder) : Alter(folder, new FoundFile(PathState.Present, IsFolder: true, base.Identify(folder))).Identity;
+    internal override string? Identify(string folder) => folder == ReusedRoot ? Reused + ":1dc0a7b20000000"
+        : Alter == null ? base.Identify(folder) : Alter(folder, new FoundFile(PathState.Present, IsFolder: true, base.Identify(folder))).Identity;
+
+    /// <summary>
+    /// 这个监视文件夹照 Windows 上 exFAT 的样子编号：编号就是位置，移走之后在原处新建的用同一个，创建时间也沿用刚空出来的名字的。一直开着的那一个移走之后，自己的编号就变了。
+    /// </summary>
+    public string? ReusedRoot { get; set; }
+    private const string Reused = "win:1:2";
+
+    /// <summary>系统说不出监视的是哪个文件夹，旧的内核、受限的容器里没有 statx 时就是这样。</summary>
+    public bool HasNoRoots { get; set; }
+
+    internal override WatchRoot? ReadRoot(string folder) => base.ReadRoot(folder) is { } root ? HasNoRoots ? default(WatchRoot) : folder == ReusedRoot ? new(0, 0, 0, Reused) : root : null;
+
+    internal override HeldFolder? Hold(string folder) => folder == ReusedRoot ? Held = new(folder, base.Hold(folder)) : base.Hold(folder);
+
+    /// <summary><see cref="ReusedRoot"/> 最近一次开着的。</summary>
+    public HeldRoot? Held { get; private set; }
+
+    /// <param name="real">在 FAT32 和 exFAT 上跑的时候，编号真的会一样，那里的还是不是它要靠真的开着的那一个来看。</param>
+    public sealed class HeldRoot(string folder, HeldFolder? real) : HeldFolder
+    {
+        private readonly WatchRoot? _root = WatchRoot.Read(folder);
+        public bool IsReleased { get; private set; }
+        public override string? ReadKey() => IsReleased || _root == null ? null : WatchRoot.Read(folder) is { } now && now == _root && (real == null || real.ReadKey() == now.Key) ? Reused : "win:1:3";
+
+        public override void Dispose()
+        {
+            IsReleased = true;
+            real?.Dispose();
+        }
+    }
 
     /// <summary>改写文件夹第一层有什么，模拟别的电脑放进来的，系统不会通知。</summary>
     public Func<string, IEnumerable<string>, IEnumerable<string>>? AlterEntries { get; set; }
@@ -103,7 +133,13 @@ internal sealed class HungStorage : StorageProbe
             if (isGoneFirst) Delete(from);
             OnRenamed(new(WatcherChangeTypes.Renamed, Path, to, from));
         }
+
+        /// <summary>说监听断了，Windows 上监视的文件夹删掉时就是这样。</summary>
+        public void Fail() => OnError(new(new IOException("拒绝访问。")));
     }
+
+    /// <summary>正要建立监听的时候。</summary>
+    public Action? Subscribing { get; set; }
 
     /// <summary>照 macOS 的样子通知，见 <see cref="LooseWatcher"/>。在 macOS 上默认用真的，要指定它怎样说时也用这个。</summary>
     public bool IsLooseNoticeSimulated { get; set; } = !OperatingSystem.IsMacOS();
@@ -111,8 +147,11 @@ internal sealed class HungStorage : StorageProbe
     /// <summary>现在的这一次监听。</summary>
     public LooseWatcher? Watcher { get; private set; }
 
-    internal override FileSystemWatcher Watch(string folder) => IsSilent ? Silent = new(folder)
-        : HasLooseNotices && IsLooseNoticeSimulated ? Watcher = new LooseWatcher(folder) : base.Watch(folder);
+    internal override FileSystemWatcher Watch(string folder)
+    {
+        Subscribing?.Invoke();
+        return IsSilent ? Silent = new(folder) : HasLooseNotices && IsLooseNoticeSimulated ? Watcher = new LooseWatcher(folder) : base.Watch(folder);
+    }
 
     internal override IEnumerable<string> List(string folder) => AlterEntries?.Invoke(folder, base.List(folder)) ?? base.List(folder);
 

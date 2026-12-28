@@ -145,6 +145,66 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         Directory.Delete(moved);
     }
 
+    /// <summary>
+    /// 移走、删掉之后又建了一个同名的，标识可能一点没有变，这时监听着的那一次也要看得出来：旧的通知说的不是现在这个文件夹，也听不到它里面的变化。只变了创建时间、里面放进来东西的，还是原来那一个，不能重新来过。
+    /// </summary>
+    [Theory]
+    [InlineData("moved")]
+    [InlineData("moved, watched")]
+    [InlineData("moved elsewhere")]
+    [InlineData("deleted")]
+    public void WatchedFolder_ReplacedByAnother_IsNoticedByTheOldWatch(string how)
+    {
+        var (storage, path) = (new StorageProbe(), At("监视"));
+        for (var i = 0; i < 5; i++) // 编号不是每次都会碰上
+        {
+            Directory.CreateDirectory(path);
+            if (how == "deleted" && OperatingSystem.IsLinux() && LinuxStat.Read(path) is { HasBirthTime: false }) return; // 这种存储（FUSE）说不出创建时间，又用同一个 inode 的分不出来，要过一会儿从里面有什么上发现
+            var (held, root) = (storage.Hold(path), storage.ReadRoot(path)!.Value);
+            var watch = new Watch(path, root, new(), storage, held);
+            using var watcher = how == "moved, watched" ? storage.Watch(path) : null;
+            if (watcher != null) watcher.EnableRaisingEvents = true;
+            File.WriteAllText(Path.Combine(path, "01.mp3"), "放进来的");
+            if (!OperatingSystem.IsMacOS()) Directory.SetCreationTimeUtc(path, new DateTime(2020, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+            Assert.True(watch.Check());
+            Assert.True(watch.IsAtPlace());
+            if (how == "deleted")
+            {
+                File.Delete(Path.Combine(path, "01.mp3"));
+                Directory.Delete(path);
+                Assert.False(watch.IsAtPlace());
+                watch.Release(); // 不关掉的话，名字腾不出来
+                Thread.Sleep(20); // 6.13 之前的内核，时间几毫秒才变一次
+            }
+            else Directory.Move(path, At(how == "moved elsewhere" ? Path.Combine(Directory.CreateDirectory(At("别处")).Name, $"{i}") : $"移走的 {i}"));
+            Directory.CreateDirectory(path);
+            output.WriteLine($"{new DriveInfo(_folder.FullName).DriveFormat} {how}: {root.Key} -> {storage.ReadRoot(path)?.Key}，开着的 {held?.ReadKey()}");
+            Assert.False(watch.Check());
+            watch.Release();
+            Directory.Delete(path);
+        }
+    }
+
+    /// <summary>
+    /// 不在磁盘上的（网络盘、FUSE、内存里的），创建时间、编号自己可能会变。监视的文件夹不拿创建时间来比，不然往里放一个文件就当作换过了；识别的时候另外取内容的样本。
+    /// 看的是有没有磁盘设备，不是 .NET 说它是什么：挂载点的名字里有空格的，它说成是外面那一块上的。
+    /// </summary>
+    [Fact]
+    public async Task StorageWithoutADisk_IsNotTrustedForItsIdentities()
+    {
+        const string memory = "/dev/shm";
+        if (!OperatingSystem.IsLinux() || !Directory.Exists(memory)) return;
+        var folder = Directory.CreateDirectory(Path.Combine(memory, $"ninekg-test-{Guid.NewGuid():N}")).FullName;
+        try
+        {
+            output.WriteLine($"{LinuxStat.Read(folder)?.HasBirthTime}");
+            Assert.Equal(0, WatchRoot.Read(folder)!.Value.Born);
+            File.WriteAllText(Path.Combine(folder, "歌.mp3"), "作品");
+            Assert.NotNull((await new StorageProbe().DescribeAsync(Path.Combine(folder, "歌.mp3"), default, takesPrint: true)).Value?.Content?.Print);
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     [Theory]
     [InlineData("win:1:2:a", "win:1:2:b", true)]
     [InlineData("win:1:2:a", "win:1:3:a", false)]

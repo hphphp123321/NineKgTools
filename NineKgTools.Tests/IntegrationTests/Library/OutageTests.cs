@@ -659,8 +659,11 @@ public sealed class OutageTests : LibraryFixture, IDisposable
     [InlineData("linux:1:2:a:b", "linux:3:4:c:d", "甲", "甲 乙 丙", false)] // 上次是没有接上存储的挂载点，里面有一个重名的
     [InlineData("linux:1:2:a:b", null, "甲", "甲 乙 丙", false)]
     [InlineData("linux:1:2:a:b", "linux:3:4:c:d", "", "甲", false)] // 挂载点是空的
-    public void ReattachedFolder_IsRecognizedByItsContents(string? before, string? now, string seen, string entries, bool same) =>
-        Assert.Equal(same, FolderMonitor.IsSameFolder(before, seen.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(), now, entries.Split(' ').ToHashSet()));
+    [InlineData("win:1:2:a", "win:1:2:a", "甲 乙 丙", "甲 乙 丁", true, false)] // exFAT 上移走过，标识一样也可能是新建的另一个，里面大部分还在才是它
+    [InlineData("win:1:2:a", "win:1:2:a", "甲 乙 丙", "丁 戊", false, false)]
+    [InlineData("win:1:2:a", "win:1:2:a", "", "甲", true, false)]
+    public void ReattachedFolder_IsRecognizedByItsContents(string? before, string? now, string seen, string entries, bool same, bool isProof = true) =>
+        Assert.Equal(same, FolderMonitor.IsSameFolder(before, seen.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(), now, entries.Split(' ').ToHashSet(), isProof));
 
     [Theory]
     [InlineData(true, false)] // 刚加进监视列表，还没有重新启动过。整个文件夹换到了新硬盘上

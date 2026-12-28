@@ -14,7 +14,8 @@ on:
       - NineKgTools.Tests/IntegrationTests/Library/SwappedWorkTests.cs
       - NineKgTools.Tests/IntegrationTests/Library/UnnoticedRenameTests.cs
       - NineKgTools.Tests/IntegrationTests/Library/SpellingTests.cs
-      - NineKgTools.Tests/IntegrationTests/Library/OneRecordTests.cs
+      - NineKgTools.Tests/IntegrationTests/Library/OneRecordTests*.cs
+      - NineKgTools.Tests/IntegrationTests/Library/StorageSwitchTests.cs
       - NineKgTools.Core/Core/Services/Source/**
       - NineKgTools.Core/Core/Services/Files/**
       - NineKgTools.Core/Core/DbContexts/MediaDbContextMigrator.cs

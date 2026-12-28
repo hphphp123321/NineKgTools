@@ -96,10 +96,13 @@ public sealed class UnnoticedChangeTests(ITestOutputHelper output) : RenameFixtu
     /// 没有断开过，还是那个文件夹。NFS 没有标识，往 Samba 的文件夹里放东西它的创建时间会变，里面又换了大半，这时也不能认成另一个：
     /// 放进来的两碟专辑会被当成早就在那里的架子，移除过的又会回来。
     /// </summary>
+    /// <param name="identity">nothing 是监视的是哪个文件夹，系统也说不出来。</param>
     [Theory]
     [InlineData("", false)]
     [InlineData("none", false)]
     [InlineData("none", true)]
+    [InlineData("nothing", false)]
+    [InlineData("nothing", true)]
     [InlineData("creation time", false)]
     [InlineData("creation time", true)]
     public async Task FolderWithoutAReliableIdentity_IsStillTheSameOne(string identity, bool isAlmostEmpty)
@@ -112,7 +115,8 @@ public sealed class UnnoticedChangeTests(ITestOutputHelper output) : RenameFixtu
             await Use<SourceService>().RunAsync(s => s.RemoveUnidentifiedAsync(removed.Id));
         }
         var isChanged = false;
-        _storage.Alter = (path, found) => identity == "none" ? found with { Identity = null }
+        _storage.HasNoRoots = identity == "nothing";
+        _storage.Alter = (path, found) => identity is "none" or "nothing" ? found with { Identity = null }
             : identity == "creation time" && isChanged && path == Folder && found.Identity is { } was ? found with { Identity = Shift(was, TimeSpan.FromMinutes(5)) } : found;
         await StartWithoutAsync("两碟专辑");
         isChanged = true;
