@@ -140,7 +140,8 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         var (path, moved) = (_folder.FullName, _folder.FullName + "-moved"); // 移走之后又建了一个同名的，就不是同一个
         Directory.Move(path, moved);
         Directory.CreateDirectory(path);
-        Assert.NotEqual(before, WatchRoot.Read(path));
+        // FAT 和 exFAT 的编号是目录项的位置，新建的可能正好用到刚空出来的那一个，创建时间也沿用刚空出来的名字的，分不出来
+        if (FileIdentity.IsProof(FileIdentity.Read(path))) Assert.NotEqual(before, WatchRoot.Read(path));
         Directory.Delete(moved);
     }
 
