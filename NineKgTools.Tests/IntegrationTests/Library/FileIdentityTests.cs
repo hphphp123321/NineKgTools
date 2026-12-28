@@ -242,6 +242,18 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         Assert.Equal(isSame, new WatchRoot(0, 0, 0, other).IsOnSameStorage(new(0, 0, 0, one)));
     }
 
+    /// <summary>说文件夹的修改时间靠得住的，往里放了东西就一定会变。Windows 上的 FAT32 和 exFAT 不会变，刚列过的里面有什么不能接着用。</summary>
+    [Fact]
+    public void FolderTime_IsOnlyTrustedWhereItChanges()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Equal(new DriveInfo(Path.GetPathRoot(_folder.FullName)!).DriveFormat, FileIdentity.ReadFileSystem(_folder.FullName));
+        var folder = Directory.CreateDirectory(At("文件夹")).FullName;
+        Directory.SetLastWriteTimeUtc(folder, DateTime.UtcNow.AddDays(-1));
+        var before = Directory.GetLastWriteTimeUtc(folder);
+        File.WriteAllText(Path.Combine(folder, "新的.mp3"), "新的");
+        Assert.True(Directory.GetLastWriteTimeUtc(folder) != before || !new StorageProbe().HasFolderTimes(folder));
+    }
+
     [Theory]
     [InlineData(1, 5, true)]
     [InlineData(2, 5, false)]

@@ -62,6 +62,14 @@ internal static class FileIdentity
     public static string? ReadObject(SafeFileHandle handle) =>
         !handle.IsInvalid && GetFileInformationByHandle(handle, out var info) && info is { Volume: not 0, Index: not 0 } ? $"win:{info.Volume:x}:{info.Index:x}" : null;
 
+    /// <summary>放在什么文件系统上，例如 NTFS、exFAT。Samba 说的是 NTFS。只有 Windows 上能用，读不到时为空。</summary>
+    public static string? ReadFileSystem(string path)
+    {
+        using var handle = Hold(path);
+        var name = new char[64];
+        return !handle.IsInvalid && GetVolumeInformationByHandleW(handle, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, name, name.Length) ? new string(name).TrimEnd('\0') : null;
+    }
+
     /// <summary>在哪一个卷上，格式同 <see cref="GetObject"/>。FAT 和 exFAT 的根目录没有编号，只有它知道。只有 Windows 上能用，读不到时为空。</summary>
     public static string? ReadVolume(string path)
     {
@@ -208,6 +216,9 @@ internal static class FileIdentity
 
     [DllImport("kernel32.dll")]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out WinFileInfo info);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern bool GetVolumeInformationByHandleW(SafeFileHandle file, IntPtr label, int labelSize, IntPtr serial, IntPtr maxNameLength, IntPtr flags, [Out] char[] fileSystem, int fileSystemSize);
 
     // Darwin 64 位 inode 版 struct stat，x64 和 arm64 的导出符号不同。
     [StructLayout(LayoutKind.Explicit, Size = 144)]

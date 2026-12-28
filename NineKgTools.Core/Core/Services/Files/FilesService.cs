@@ -308,7 +308,7 @@ public partial class FilesService
         }, ct, patient: true);
         if (!answered) return new Look(StorageProbe.NoAnswer, IsOutage: true);
         // 分开列：文件特别多的时候很慢，列不出来也照样识别
-        return listsNames && !isCertain && look!.File != null && parent != null ? look with { Beside = await _storage.ListNamesAsync(parent, ct) } : look!;
+        return listsNames && !isCertain && look!.File != null && parent != null ? look with { Beside = await _storage.ListNamesAsync(parent, ct, path) } : look!;
     }
 
     private static WatchRoot? ReadFolder(string? folder) => folder != null && WatchRoot.Read(folder) is { } root && root != default ? root : null;
@@ -503,7 +503,7 @@ public partial class FilesService
             var found = entries.Where(entry => sight.Trail.MayLeadTo(entry.Name)).ToArray();
             var isNew = found.Length > 0;
             if ((isNew ? found : entries) is not [var entry]) return default;
-            var now = sight.Trail.Beside == null ? null : await _storage.ListNamesAsync(folder, ct, isFresh: true);
+            var now = sight.Trail.Beside == null ? null : await _storage.ListNamesAsync(folder, ct);
             return await _sourceService.FindHolderAsync(entry.Name, id, sight, now, ct) switch
             {
                 Holder.Another => (entry.Name, true),

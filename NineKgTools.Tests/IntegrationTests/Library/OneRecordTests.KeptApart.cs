@@ -1107,7 +1107,8 @@ public sealed partial class OneRecordTests
     public async Task ManyFilesSubmittedAtOnce_TheFolderIsListedOnlyWhenItHasChanged()
     {
         Mount("none");
-        var files = Enumerable.Range(1, 6).Select(i => Write(At($"{i}.mp3"), $"第 {i} 首")).ToArray();
+        var isKept = _storage.HasFolderTimes(Folder); // Windows 上的 FAT32 和 exFAT 每次都要重新列，少放几个
+        var files = Enumerable.Range(1, isKept ? 6 : 2).Select(i => Write(At($"{i}.mp3"), $"第 {i} 首")).ToArray();
         var (count, wait) = (0, TimeSpan.FromSeconds(1)); // 列完要六秒，比等一次答复的五秒长
         _storage.AlterInfos = (folder, entries) =>
         {
@@ -1115,18 +1116,42 @@ public sealed partial class OneRecordTests
             return entries.Select(entry => { Thread.Sleep(wait); return entry; });
         };
         foreach (var file in files) await SubmitAsync(file);
-        Assert.Equal(1, count);
-        wait = TimeSpan.Zero;
-        var names = await ListAsync();
-        Assert.Equal((1, 6), (count, files.Sum(file => names.CountAlike(file, file))));
-        await _storage.ListNamesAsync(Folder, default, isFresh: true); // 要看现在有哪些的时候，刚列过的不算
-        Assert.Equal(2, count);
-        await Task.Delay(20); // 文件夹的修改时间没有那么细
-        Write(At("后来放的.mp3"), "后来放的");
-        if (!CanProve) return; // Windows 上的 FAT32 和 exFAT，往里放东西，文件夹的修改时间不变
-        Assert.Equal((1, 3), ((await ListAsync()).CountAlike("后来放的.mp3", "后来放的.mp3"), count));
+        Assert.Equal(isKept ? 1 : files.Length, count);
+        (wait, count) = (TimeSpan.Zero, 0);
+        var names = (await _storage.ListNamesAsync(Folder, default))!; // 要看现在有哪些的时候，刚列过的不算
+        Assert.Equal((1, files.Length), (count, files.Sum(file => names.CountAlike(file, file))));
+    }
 
-        async Task<Names> ListAsync() => (await _storage.ListNamesAsync(Folder, default))!;
+    /// <summary>刚列过一遍，里面又有了变化的，不能接着用：以为原来的名字还在的话，就分不清后来才有的是不是它改的名，同一个文件会留下两条。</summary>
+    /// <param name="what">
+    /// added 是又放进来了一个。renamed 是它改了名，文件夹的修改时间却没有变，Windows 上的 FAT32 和 exFAT 就是这样。no times 是这样的存储上，看不出有没有变过。
+    /// </param>
+    [Theory]
+    [InlineData("nothing")]
+    [InlineData("added")]
+    [InlineData("renamed")]
+    [InlineData("no times")]
+    public async Task ListingOfAMomentAgo_IsNotUsedOnceTheFolderMayHaveChanged(string what)
+    {
+        Mount("none");
+        _storage.HasNoFolderTimes = what == "no times";
+        var (song, count) = (Write(At("A.mp3"), "作品"), 0);
+        await _storage.ListNamesAsync(Folder, default, song);
+        _storage.AlterInfos = (folder, entries) =>
+        {
+            if (folder == Folder) count++;
+            return entries;
+        };
+        var time = Directory.GetLastWriteTimeUtc(Folder);
+        await Task.Delay(20); // 修改时间没有那么细
+        if (what == "added") Write(At("后来放的.mp3"), "后来放的");
+        if (what == "renamed")
+        {
+            MoveFolder(At("A.mp3"), song = At("B.mp3"));
+            Directory.SetLastWriteTimeUtc(Folder, time);
+        }
+        var names = (await _storage.ListNamesAsync(Folder, default, song))!;
+        Assert.Equal((what == "nothing" && _storage.HasFolderTimes(Folder) ? 0 : 1, 1), (count, names.CountAlike(song, song)));
     }
 
     /// <summary>再来一个一模一样的。</summary>

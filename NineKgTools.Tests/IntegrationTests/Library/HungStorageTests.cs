@@ -107,6 +107,11 @@ internal sealed class HungStorage : StorageProbe
     /// <summary>改写文件夹第一层有什么，模拟别的电脑放进来的，系统不会通知。</summary>
     public Func<string, IEnumerable<string>, IEnumerable<string>>? AlterEntries { get; set; }
 
+    /// <summary>照 Windows 上 FAT32 和 exFAT 的样子，往里放东西，文件夹的修改时间不变。</summary>
+    public bool HasNoFolderTimes { get; set; }
+
+    internal override bool HasFolderTimes(string folder) => !HasNoFolderTimes && base.HasFolderTimes(folder);
+
     /// <summary>当作网络盘，别的电脑也会改。</summary>
     public bool IsOnNetwork { get; set; }
 

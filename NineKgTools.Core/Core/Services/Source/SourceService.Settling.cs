@@ -167,7 +167,7 @@ public partial class SourceService
         var there = own.Source.FullPath == name ? null : await FindThereAsync();
         var others = _discovery.FindSavedSince(own.Moment, name, identity, own.Source.FileKey).Where(id => id != own.Source.Id && id != there);
         var rows = await ReadRowsAsync([.. others, .. there is { } known ? [known] : Array.Empty<int>()], ct);
-        var now = rows.Count == 0 || own.Source.Sight!.Trail.Beside == null ? null : await _storage.ListNamesAsync(Path.GetDirectoryName(name)!, ct, isFresh: true);
+        var now = rows.Count == 0 || own.Source.Sight!.Trail.Beside == null ? null : await _storage.ListNamesAsync(Path.GetDirectoryName(name)!, ct);
         var twins = new List<Twin>();
         foreach (var row in rows)
         {

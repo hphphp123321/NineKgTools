@@ -120,13 +120,15 @@ public class StorageProbe
 
     private readonly ConcurrentDictionary<string, (Names Names, DateTime Modified, long At, TimeSpan Took)> _names = new(SourceDiscovery.PathComparer);
 
+    /// <summary>往里放了东西、改了名，文件夹的修改时间会变。Windows 上的 FAT32 和 exFAT 不会，别的说不准的也当作不会。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
+    internal virtual bool HasFolderTimes(string folder) => !OperatingSystem.IsWindows() || FileIdentity.ReadFileSystem(folder) is "NTFS" or "ReFS";
+
     /// <summary>
     /// 这个文件夹里有哪些名字，各是什么样。拖进来几千个文件时每一个都要看，所以刚列过、文件夹的修改时间又没有变的不再列，列得慢的隔得久一点。
-    /// 不能只看修改时间：Windows 上的 FAT32 和 exFAT，往里放东西它不变。
     /// </summary>
-    /// <param name="isFresh">要现在的，刚列过也再列一遍。</param>
+    /// <param name="path">正在看里面的哪一个，刚列过的可以接着用。里面没有它的是改名之前列的，不能用。为空时要现在的，再列一遍。</param>
     /// <returns>没有答复、没能列全的为空。</returns>
-    internal async Task<Names?> ListNamesAsync(string folder, CancellationToken ct, bool isFresh = false)
+    internal async Task<Names?> ListNamesAsync(string folder, CancellationToken ct, string? path = null)
     {
         try { return (await ListAsync(folder, ListNames, ct)).Value; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
@@ -134,7 +136,7 @@ public class StorageProbe
         Names ListNames()
         {
             var (modified, startedAt, last) = (FileStamp.ReadTime(new DirectoryInfo(folder)), Stopwatch.GetTimestamp(), _names.GetValueOrDefault(folder));
-            if (!isFresh && last.Names != null && last.Modified == modified && Stopwatch.GetElapsedTime(last.At) < TimeSpan.FromSeconds(2) + last.Took * 20) return last.Names;
+            if (path != null && last.Names?.CountAlike(path, path) > 0 && last.Modified == modified && Stopwatch.GetElapsedTime(last.At) < TimeSpan.FromSeconds(2) + last.Took * 20 && HasFolderTimes(folder)) return last.Names;
             var names = ReadNames(ListEntries(folder));
             _names[folder] = (names, modified, Stopwatch.GetTimestamp(), Stopwatch.GetElapsedTime(startedAt));
             return names;
