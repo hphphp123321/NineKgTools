@@ -252,11 +252,12 @@ public partial class MediaService
                 if (movedCandidate is { } candidate &&
                     await ConfirmMovedAsync(candidate, media, current, cancellationToken) is { Source: { } old } moved)
                 {
+                    var chosen = current is { HasChosenEntry: true, EntryFilePath: not null } ? current : null; // 挪过来之后登记过、又给它选过入口的，用刚选的
                     movedFrom = old.FullPath;
                     old.FileKey = fileKey;
-                    old.EntryFileKey = candidate.Entry == old.EntryFilePath ? old.EntryFileKey ?? entryKey : entryKey; // 选在外面的没有跟着走，还是选的那一个
+                    old.EntryFileKey = chosen != null ? chosen.EntryFileKey : candidate.Entry == old.EntryFilePath ? old.EntryFileKey ?? entryKey : entryKey; // 选在外面的没有跟着走，还是选的那一个
                     moved.Size = size ?? moved.Size;
-                    await _sourceService.RelinkAsync(old, current, source, candidate.Entry, cancellationToken);
+                    await _sourceService.RelinkAsync(old, current, source, chosen?.EntryFilePath ?? candidate.Entry, cancellationToken);
                     saved = moved;
                 }
                 else if (current?.MediaBase == null && (conflict = await FindTitleConflictAsync(media.Title, 0, cancellationToken)) != null)
@@ -557,7 +558,7 @@ public partial class MediaService
         media.Source = dbSource ?? source.Copy();
         if (dbSource == null) media.Source.Id = 0;
         media.Source.FileKey = fileKey;
-        media.Source.EntryFileKey = media.Source.EntryFilePath == source.EntryFilePath ? entryKey : null;
+        if (media.Source.EntryFilePath == source.EntryFilePath) media.Source.EntryFileKey = entryKey; // 刚刚又改选了的，选的时候记下了是哪个文件
         media.Source.MarkImported();
         await UpdateMediaBaseInfoAsync(media);
 

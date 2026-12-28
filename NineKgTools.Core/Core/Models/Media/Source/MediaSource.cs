@@ -159,9 +159,11 @@ public class MediaSource
         else if (PossibleTopCategory == TopCategory.Unknown || IsFolder && found.FileKey != null && PossibleTopCategory == SeenFile.ReadCategory(FileKey)) PossibleTopCategory = found.PossibleTopCategory;
     }
 
+    /// <summary>用户给它选过入口。没有选过的，单个文件的入口就是它自己，文件夹没有。</summary>
+    internal bool HasChosenEntry => EntryFilePath != (IsFolder ? null : FullPath);
+
     /// <summary>用户给它选过入口，或者改过类型。登记的时候，单个文件的入口就是它自己，类型是照扩展名、里面的内容认的。</summary>
-    internal bool HasChoice => EntryFilePath != (IsFolder ? null : FullPath) ||
-        PossibleTopCategory != (IsFolder ? SeenFile.ReadCategory(FileKey) ?? PossibleTopCategory : MediaSourceExtensions.GetMediaTopCategory(FullPath));
+    internal bool HasChoice => HasChosenEntry || PossibleTopCategory != (IsFolder ? SeenFile.ReadCategory(FileKey) ?? PossibleTopCategory : MediaSourceExtensions.GetMediaTopCategory(FullPath));
 
     public void Update(MediaSource target)
     {

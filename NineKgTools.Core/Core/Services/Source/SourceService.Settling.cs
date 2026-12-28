@@ -131,9 +131,9 @@ public partial class SourceService
             return await StayAsync();
         }
 
-        // 用户没有动过的，丢得。他点的识别留下的候选，自己已经入了库的话也用不着了。带着结果的，自己也要有结果才行
+        // 用户没有动过的，丢得。他点的识别留下的候选，自己已经入了库的话也用不着了，给它选过播放器、改过类型的除外。带着结果的，自己也要有结果才行
         bool IsSpare(Twin twin) => twin.Worth == Worth.Blank || own.HasResult &&
-            (twin.Worth == Worth.Automatic || twin.Worth == Worth.Requested && own is { Worth: Worth.Requested, IsImported: true });
+            (twin.Worth == Worth.Automatic || twin is { Worth: Worth.Requested, Row.HasChoice: false } && own is { Worth: Worth.Requested, IsImported: true });
 
         // 用户只丢弃了候选，来源还要留在待识别列表里。他那一条已经给这一条让开了：扫描、监视先把这一条对到了新的名字上
         async Task<bool?> KeepUnidentifiedAsync()
