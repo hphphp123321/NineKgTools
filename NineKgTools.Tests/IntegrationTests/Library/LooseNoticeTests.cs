@@ -66,6 +66,25 @@ public sealed class LooseNoticeTests : RenameFixture
         Assert.NotNull(place.MarkScanned(At("另一部.mp3"), 0)); // 没有提交，不算收下
     }
 
+    /// <summary>
+    /// 下载到一半扫描先收下了，监视还在等它写完，这时存储断开，又改了名。等的那一边回来的时候已经没有这个名字了，什么都没有看到，不能因此忘了它还没有看完：
+    /// 记录跟到新的名字上之后要接着看，不然一直记着写到一半的样子。
+    /// </summary>
+    [Fact]
+    public void FileThatIsGoneWhenItsTurnComes_IsStillLookedAtUnderItsNewName()
+    {
+        var (place, part) = (new WatchedFolder(Folder, _storage), At("电影.mkv.part"));
+        place.Remember(null, [], [], []);
+        Assert.NotNull(place.MarkScanned(part, 0));
+        place.Remember(null, [], [], []); // 重新开始监听
+        place.MarkSeen(part, isTaken: true);
+        Assert.Equal(FileStabilityChecker.Taken.Unseen, place.TakeLost(part));
+
+        place.Remember(null, [part], [part], []); // 又放进来的一个，看到了的才是另一个
+        Assert.True(place.TryTake(part, new(new(IsFolder: false, 1, Count: 1, Modified: 1, IsEmpty: false), "linux:1:2:3:0")));
+        Assert.NotEqual(FileStabilityChecker.Taken.Unseen, place.TakeLost(part));
+    }
+
     /// <summary>通知说它来了，就是换上来了一个。通知不太准的系统上，一直在那里的也会再说一次，要没有了再来的才算。</summary>
     [Theory]
     [InlineData(false)]

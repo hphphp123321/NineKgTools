@@ -170,7 +170,7 @@ internal sealed class WatchedFolder(string path, StorageProbe storage)
             if (!isTaken) return;
             var last = _taken.GetValueOrDefault(entry);
             _taken[entry] = new(++_takes, taken ?? last.As, taken != null || last.IsWatched, IsReleased: false);
-            _lost.Remove(entry); // 以前叫这个名字的是另一个
+            if (taken != null) _lost.Remove(entry); // 以前叫这个名字的是另一个。没有看到的说明不了，可能就是那一个改了名
         }
     }
 
