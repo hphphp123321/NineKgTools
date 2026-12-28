@@ -507,7 +507,7 @@ public sealed partial class OneRecordTests
         if (what == "player") await ChooseAsync(1, Write(Folder + "-播放器.exe", "播放器"));
         var before = (await ReadRowAsync(other), await ReadSourcesAsync(1));
         Write(song, "作品");
-        if (how == "watched") Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = false }));
+        if (how == "watched") await WatchAsync();
         var task = how == "background" ? await SubmitDiscoveredAsync(song) : await SubmitAsync(song, isImported: how == "imported");
         Website.RespondAsync = async (_, _) =>
         {
@@ -1025,7 +1025,7 @@ public sealed partial class OneRecordTests
             File.CreateSymbolicLink(song, away);
         }
         if (isKnown) await IdentifyAsync(other);
-        if (isWatched) Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = false }));
+        if (isWatched) await WatchAsync();
         var isUsers = false;
         Website.RespondAsync = async (_, _) =>
         {

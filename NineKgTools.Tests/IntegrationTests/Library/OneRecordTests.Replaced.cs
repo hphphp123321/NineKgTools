@@ -376,7 +376,7 @@ public sealed partial class OneRecordTests
         if (!CanProve) return;
         var song = Write(At("A.mp3"), "第一首");
         _storage.IsSilent = isWatched;
-        if (isWatched) Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = false }));
+        if (isWatched) await WatchAsync();
         var asked = 0;
         Website.RespondAsync = (_, _) =>
         {

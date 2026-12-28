@@ -39,6 +39,13 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
 
     private async Task IdentifyAsync(string path, bool isScan = false, bool isImported = false) => await Runner.ExecuteTaskAsync(await SubmitAsync(path, isScan, isImported), null);
 
+    /// <summary>开始监视，等登记过的对完第一遍。标识靠不住的存储上，还没有对完就改了名的分不清，记录留在原处。</summary>
+    private async Task WatchAsync()
+    {
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = false }));
+        await Monitor.AlignAsync(Folder, again: false, default);
+    }
+
     private string ReadMessage(string task) => Runner.GetExecutionHistory().Single(item => item.TaskId == task).Message!;
 
     private bool IsSuccessful(string task) => Runner.GetExecutionHistory().Single(item => item.TaskId == task).Success;
@@ -1135,7 +1142,7 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
         if (old == "matched") await StageAsync(first, "有结果的");
         if (old == "changed") await Use<SourceService>().RunAsync(async s => { await s.SetCategoryAsync(await Use<MediaDbContext>().RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync()), TopCategory.Game); return true; });
         if (how != "written") await StageAsync(second, "用户填的");
-        if (how.EndsWith("watched")) Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = false }));
+        if (how.EndsWith("watched")) await WatchAsync();
         if (how == "written")
         {
             Website.RespondAsync = (_, _) =>
@@ -1195,7 +1202,7 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
         await StageAsync(second, "用户填的");
         if (isWatched)
         {
-            Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = false }));
+            await WatchAsync();
             MoveFolder(first, away);
             await UntilRowsAsync("B.mp3 = 用户填的", "临时.mp3 = ");
             MoveFolder(second, first);
@@ -1226,7 +1233,7 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
         Write(At("song.mp3"), "作品");
         await StageAsync(At("song.mp3"), "用户填的");
         Assert.Equal(["Song.mp3 = ", "song.mp3 = 用户填的"], await RowsAsync());
-        if (isWatched) Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = false }));
+        if (isWatched) await WatchAsync();
         File.Move(At("song.mp3"), At("Song.mp3"));
         if (isWatched) await FinishWatchingAsync("Song.mp3 = 用户填的");
         else await ScanAllAsync();
