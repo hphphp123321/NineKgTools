@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
@@ -233,30 +234,46 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>核对过还是那一个，接着读里面有什么的时候换成了另一个。记下的是换上来的那一个的话，编号就用错了，要从头再核对一次。</summary>
+    /// <param name="identities">none 是存储不提供标识，换上来的长度和修改时间又都一样，靠内容的样本分清。</param>
+    /// <param name="isScanned">后台给换上来的那一个识别出了候选。</param>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task FileReplacedWhileItIsBeingRead_TheNumberIsNotUsedForTheNewOne(bool isFolder)
+    [InlineData(false, "none")]
+    [InlineData(false, "none", true)]
+    [InlineData(true, "none")]
+    public async Task FileReplacedWhileItIsBeingRead_TheNumberIsNotUsedForTheNewOne(bool isFolder, string identities = "", bool isScanned = false)
     {
-        if (!CanProve) return;
+        if (identities.Length > 0) Mount(identities);
+        else if (!CanProve) return;
         var (path, song) = isFolder ? (At("专辑"), At("专辑", "01.mp3")) : (At("A.mp3"), At("A.mp3"));
         Write(song, "作品");
         Write(At("说明.txt"), "这里还有别的");
         var task = await SubmitAsync(path, options: PickNumber());
-        var isReplaced = false;
+        var (isReplaced, modified) = (false, File.GetLastWriteTimeUtc(song));
         _storage.AlterListing = found =>
         {
             if (isReplaced) return found;
             isReplaced = true;
             MoveFolder(path, Folder + "-别处");
             Thread.Sleep(20);
-            Write(song, "新放进来的，长得多，长得多");
+            if (identities.Length == 0) Write(song, "新放进来的，长得多，长得多");
+            else File.SetLastWriteTimeUtc(Write(song, "别的"), modified);
             return found;
         };
-        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var before = default((int, string, string?, int?, DateTime?, string?));
+        Website.RespondAsync = async (_, _) =>
+        {
+            if (before != default || !isScanned) return Answer("matched");
+            Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "自动猜的"));
+            await IdentifyAsync(path, isScan: true);
+            before = await ReadRowAsync(path);
+            return Answer("matched");
+        };
         await Runner.ExecuteTaskAsync(task, null);
         Assert.True(isReplaced);
-        Assert.Empty(await RowsAsync());
+        Assert.Equal(before == default ? [] : [$"{Path.GetFileName(path)} = 自动猜的"], await RowsAsync());
+        if (before != default) Assert.Equal(before, await ReadRowAsync(path));
         Assert.False(IsSuccessful(task));
     }
 
@@ -277,6 +294,7 @@ public sealed partial class OneRecordTests
         _storage.AlterListing = null;
         File.Move(song, Folder + "-别处.mp3");
         Write(song, "新放进来的，长得多");
+        await Task.Delay(100); // 提交的时候最多等一秒，要比它再久一点
         isReplaced.Set();
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
         await Runner.ExecuteTaskAsync(task, null);
@@ -324,5 +342,116 @@ public sealed partial class OneRecordTests
         isListed.Set();
         await Task.WhenAll(seeing);
         Assert.Equal(2, most);
+    }
+
+    /// <summary>点了识别之后整理过文件夹：多出来的一层去掉了，或者文件都拿出来，重新建了文件夹再放回去。文件夹是另一个，里面的每一首都还是原来的，照样用他选的编号，结果也照样入库。</summary>
+    /// <param name="isNested">解压出来多了一层，把里面的一层挪了出来。</param>
+    /// <param name="isQueued">还没有轮到的时候整理的，不然是问站点的时候。</param>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task AlbumTidiedMeanwhile_IsStillTheOneTheUserClicked(bool isNested, bool isQueued)
+    {
+        if (!CanProve) return;
+        var (album, outer) = (At("A"), Folder + "-外面的一层");
+        foreach (var name in new[] { "01.mp3", "02.mp3", "03.mp3" }) Write(Path.Combine(isNested ? At("A", "A") : album, name), $"{name}，第一张");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = async (_, _) =>
+        {
+            if (!isQueued) await TidyAsync();
+            return Answer("matched");
+        };
+        var task = await SubmitAsync(album, options: PickNumber(isImported: true));
+        if (isQueued) await TidyAsync();
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Equal(["A = A"], await RowsAsync());
+        Assert.True(IsSuccessful(task));
+        Assert.Equal(1, await CountMediasAsync());
+
+        async Task TidyAsync()
+        {
+            await Task.Delay(20);
+            MoveFolder(album, outer);
+            if (isNested) MoveFolder(Path.Combine(outer, "A"), album);
+            else
+            {
+                Directory.CreateDirectory(album);
+                foreach (var file in Directory.GetFiles(outer)) File.Move(file, Path.Combine(album, Path.GetFileName(file)));
+            }
+        }
+    }
+
+    /// <summary>用户选了编号的专辑，核对过之后、正在列里面的文件的时候，只把里面的换成了另一张，文件夹还是那一个。编号不能用在新的这一张上。</summary>
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("", true)]
+    [InlineData("none", false)]
+    public async Task AlbumRefilledWhileItIsBeingRead_TheNumberIsNotUsedForTheNewOne(string identities, bool isImported)
+    {
+        if (identities.Length > 0) Mount(identities);
+        else if (!CanProve) return;
+        var (album, isReplaced) = (At("专辑"), false);
+        foreach (var name in new[] { "01.mp3", "02.mp3", "03.mp3" }) Write(At("专辑", name), $"{name}，第一张");
+        Write(At("说明.txt"), "这里还有别的");
+        var task = await SubmitAsync(album, options: PickNumber(isImported: isImported));
+        _storage.AlterListing = found =>
+        {
+            if (isReplaced) return found;
+            isReplaced = true;
+            foreach (var file in Directory.GetFiles(album)) File.Move(file, Path.Combine(Directory.CreateDirectory(Folder + "-别处").FullName, Path.GetFileName(file)));
+            Thread.Sleep(20);
+            Write(At("专辑", "11.mp3"), "另一张专辑里的，完全不一样，长得多，长得多");
+            return new MediaSource(album);
+        };
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.True(isReplaced);
+        Assert.Empty(await RowsAsync());
+        Assert.False(IsSuccessful(task));
+    }
+
+    /// <summary>
+    /// 每一首都一样长、时间也一样的专辑，存储不提供标识，光看大小和时间分不清哪首是哪首。换成了另一张同样的专辑，取过样本的那一首对不上，用户选的编号不能用。只是其中一首改过标签、删掉了的，还是原来那一张。
+    /// </summary>
+    /// <param name="how">replaced 是换成了另一张，renamed 也是，叫别的名字，uneven 还有一首特别长，两张都是。retagged、deleted 是第一首改过、删掉了，tagged 是在开头加了标签。</param>
+    /// <param name="count">原来有几首。超过十首的，记下的不是全部。</param>
+    /// <param name="left">现在有几首。</param>
+    [Theory]
+    [InlineData("replaced", "none", 6, 6)]
+    [InlineData("replaced", "none", 6, 5)]
+    [InlineData("replaced", "none", 6, 4)]
+    [InlineData("renamed", "none", 6, 6)]
+    [InlineData("uneven", "none", 2, 2)]
+    [InlineData("retagged", "none", 8, 8)]
+    [InlineData("retagged", "none", 14, 14)]
+    [InlineData("retagged", "", 14, 14)]
+    [InlineData("tagged", "none", 8, 8)]
+    [InlineData("tagged", "none", 14, 14)]
+    [InlineData("deleted", "none", 8, 7)]
+    [InlineData("deleted", "none", 14, 13)]
+    [InlineData("deleted", "", 14, 13)]
+    public async Task AlbumOfEquallyLongTracks_IsToldApartByTheSample(string how, string identities, int count, int left)
+    {
+        if (identities.Length > 0) Mount(identities);
+        else if (!CanProve) return;
+        var (time, first, isAnother) = (DateTime.UtcNow.AddDays(-1), At("专辑", "01.wav"), how is "replaced" or "renamed" or "uneven");
+        string Rest(int i) => how == "uneven" && i == 1 ? "，特别长，比别的加起来都长" : "";
+        for (var i = 1; i <= count; i++) File.SetLastWriteTimeUtc(Write(At("专辑", $"{i:D2}.wav"), $"第 {i:D2} 首，一样长{Rest(i)}"), time);
+        Write(At("说明.txt"), "这里还有别的");
+        var task = await SubmitAsync(At("专辑"), options: PickNumber());
+        if (isAnother)
+        {
+            MoveFolder(At("专辑"), Folder + "-别处");
+            for (var i = 1; i <= left; i++) File.SetLastWriteTimeUtc(Write(At("专辑", $"{(how == "replaced" ? "" : "新 ")}{i:D2}.wav"), $"另 {i:D2} 张，一样长{Rest(i)}"), time);
+        }
+        if (how == "retagged") Retag(first);
+        if (how == "tagged") Write(first, "新的标签，" + File.ReadAllText(first));
+        if (how == "deleted") File.Delete(first);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Equal(isAnother ? [] : ["专辑 = A"], await RowsAsync());
+        Assert.Equal(!isAnother, IsSuccessful(task));
     }
 }

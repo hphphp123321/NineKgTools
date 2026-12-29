@@ -239,7 +239,7 @@ public sealed class GrownContentTests : IDisposable
         {
             looks++;
             return Inspect(path);
-        }));
+        }, isFirm: true));
         Assert.InRange(looks, 1, 50);
     }
 

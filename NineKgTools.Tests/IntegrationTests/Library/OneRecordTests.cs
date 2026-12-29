@@ -41,8 +41,10 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
         : await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(path, options ?? new IdentificationOptions { AutoAddToDatabase = isImported }));
 
     /// <summary>用户选了站点、填了编号，结果先留成候选。</summary>
-    private IdentificationOptions PickNumber(string id = "1")
+    /// <param name="isImported">策略选的是“自动”，匹配上了直接入库。</param>
+    private IdentificationOptions PickNumber(string id = "1", bool isImported = false)
     {
+        if (isImported) return new() { Strategy = IdentificationStrategy.Auto, PreferredWebsite = Website.Definition.Name, WebsiteSpecificId = id, AutoAddToDatabase = true };
         var options = IdentificationOptions.CreateManual(Website.Definition.Name, id);
         options.AutoAddToDatabase = false;
         return options;

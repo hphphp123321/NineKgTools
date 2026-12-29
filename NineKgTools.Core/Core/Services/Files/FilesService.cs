@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Identification;
@@ -406,12 +407,12 @@ public partial class FilesService
 
         path = Path.GetFullPath(path);
         // 用户点的是那时的那一个，要先找到它。排队的时候它改了名、这里换成了别的话，登记的那一条可能已经跟着它走了，也可能归了换上来的这一个，看记录看不出来
-        var (look, lookedAt, isReplaced) = (default(Look), 0L, false);
+        var (look, lookedAt, isStill, isReplaced) = (default(Look), 0L, false, false);
         var asked = trail?.Asked is { } seeing ? await seeing.WaitAsync(cancellationToken) : null;
         if (asked != null)
         {
             await LookNowAsync();
-            (isReplaced, var conclusion) = await FollowAsync(path, look!, asked with { Trail = trail! }, baseline?.SourceId ?? 0, options, cancellationToken);
+            (isStill, isReplaced, var conclusion) = await FollowAsync(path, look!, asked with { Trail = trail! }, baseline?.SourceId ?? 0, options, cancellationToken);
             if (conclusion != null) return conclusion;
         }
         // 先看库里的记录。已经有结论的不用访问磁盘，重扫大库时快得多，网络盘断开时也不受影响。
@@ -469,8 +470,9 @@ public partial class FilesService
         var unread = new IdentificationOutcome.SitesFailed(path, source.Id, [SiteFailure.Storage]) { HadResult = hadResult };
         // 只是更新已入库作品的资料时用不到文件，其余的等存储恢复后再试，和站点没有答复一样处理。
         if (described == null && source.MediaBase == null) return await SkipRenamedAsync(unread);
-        // 看的时候又换掉了，刚才核对的不是这一个，再来一次
-        if (asked != null && described is { Content: { IsPartial: false, MainFiles.Count: > 0 } } && FileIdentity.IsSurelyAnother(look.File?.Identity, SeenFile.ReadIdentity(described.FileKey)))
+        // 看的时候又换掉了，刚才核对的不是这一个，再来一次。标识证明不了的样本、文件夹里面的和点的时候的不一样，要再核对一遍：也可能只是又写进来了一些
+        if (asked != null && described is { Content: { IsPartial: false, MainFiles.Count: > 0 } } && (FileIdentity.IsSurelyAnother(look.File?.Identity, SeenFile.ReadIdentity(described.FileKey)) ||
+            isStill && (asked.FileKey != described.FileKey || ContentPrint.IsSame(asked.Print, described.Content.Print) == false) && await IsStillAsync(path, asked, cancellationToken) == false))
             return new IdentificationOutcome.Renamed(path, new IdentificationOutcome.Unavailable(Replaced));
         if (described != null) _discovery.RecordLook(path, lookedAt);
         source = described ?? source;
@@ -523,29 +525,32 @@ public partial class FilesService
     /// <param name="look">这个位置现在是什么。</param>
     /// <param name="asked">点的时候看到的。</param>
     /// <param name="id">那时登记的是哪一条，没有登记过的为 0。</param>
-    /// <returns>Conclusion 不为空的到此为止：改了名，或者不能识别。IsReplaced 是找不到它，这里现在的多半是另一个，也可能是改标签的软件重新存过。</returns>
-    private async Task<(bool IsReplaced, IdentificationOutcome? Conclusion)> FollowAsync(string path, Look look, Sight asked, int id, IdentificationOptions? options, CancellationToken ct)
+    /// <returns>
+    /// Conclusion 不为空的到此为止：改了名，或者不能识别。IsStill 是核对过，这里的还是它。IsReplaced 是找不到它，这里现在的多半是另一个，也可能是改标签的软件重新存过。
+    /// 两样都不是的，是存储读不到，或者重新存过、原来的留作了备份。
+    /// </returns>
+    private async Task<(bool IsStill, bool IsReplaced, IdentificationOutcome? Conclusion)> FollowAsync(string path, Look look, Sight asked, int id, IdentificationOptions? options, CancellationToken ct)
     {
         var (isThere, place) = (look.File is { State: PathState.Present }, id > 0 ? await _sourceService.FindPathAsync(id, ct) : null);
         if (id > 0 && place == null && _discovery.IsDismissed(id, asked.Trail.Since)) return Stop(SourceGone);
         if (look.IsOutage) return default;
         // 它还在这里，登记的那一条却不在：跟着改过名，它又改了回来，或者和另一条并到了一起
-        if (isThere && await IsStillAsync(path, asked, ct) != false) return id == 0 || place == path ? default : (false, Follow(path));
+        if (isThere && await IsStillAsync(path, asked, ct) != false) return (true, false, id == 0 || place == path ? null : Follow(path));
         // 登记过的记录可能已经跟着它走了，也可能跟到了别的文件夹里
-        if (place != null && place != path && await IsAtAsync(place)) return (true, Follow(place));
+        if (place != null && place != path && await IsAtAsync(place)) return (false, true, Follow(place));
         var isInside = isThere && FileIdentity.IsSurelySame(asked.Look.File?.Identity, look.File!.Identity); // 文件夹还是那一个，换的是里面的
         var (name, isTaken) = isInside ? default : await FindNewNameAsync(path, id, asked, hasResult: true, ct, isReplaced: true);
         if (isTaken) return Stop($"没有识别：排队的时候它改名为“{Path.GetFileName(name)}”，那里登记的是另一个文件，请先核对那一条。");
-        if (name != null) return name == path ? default : (true, Follow(name));
+        if (name != null) return name == path ? default : (false, true, Follow(name));
         // 用户说的是哪一部的，不能用在换上来的这一个上。没有说的，识别现在的这一个。这里也没有了的不识别，之后又放进来的可能是另一个
-        if (isThere) return options?.IsForOneWork == true ? Stop(Replaced) : (true, null);
-        return await asked.Look.IsGoneAsync(path, _storage, ct) ? Stop($"没有识别：{NotFound}。") : (true, null);
+        if (isThere) return options?.IsForOneWork == true ? Stop(Replaced) : (false, true, null);
+        return await asked.Look.IsGoneAsync(path, _storage, ct) ? Stop($"没有识别：{NotFound}。") : (false, true, null);
 
         async Task<bool> IsAtAsync(string place) => (await _storage.ReadAsync(place, () => _storage.Inspect(place).State, ct, patient: true)).Value == PathState.Present && await IsStillAsync(place, asked, ct) != false;
 
         IdentificationOutcome Follow(string name) => new IdentificationOutcome.Renamed(name, new IdentificationOutcome.Unavailable(SourceGone) { Found = new MediaSource { FullPath = path, Sight = asked } });
 
-        static (bool, IdentificationOutcome?) Stop(string reason) => (true, new IdentificationOutcome.Unavailable(reason));
+        static (bool, bool, IdentificationOutcome?) Stop(string reason) => (false, true, new IdentificationOutcome.Unavailable(reason));
     }
 
     /// <summary>见 <see cref="Sight.IsStillAt"/>。没有答复、读不到的也是说不清。</summary>
@@ -608,11 +613,19 @@ public partial class FilesService
                 if (_storage.Inspect(entry) is var now && FileIdentity.IsSurelySame(before, now.Identity)) same.Add(entry);
                 else if (IsAlike(entry, now)) alike.Add((entry, now.Identity != null || before == null));
             (string Name, bool IsClear)[] found = same.Count > 0 ? [.. same.Select(entry => (entry, true))] : [.. alike];
-            // 原来的名字上又有了、它自己换了扩展名的，是改标签的软件留的备份，写好的放回了原来的名字上。早就在旁边的（硬链接、拷出来的一份）不是
-            if (hasOther && (same.Count == 1 && sight.Look.HasOneName ? found : [.. found.Where(entry => sight.Trail.MayLeadTo(entry.Name))]) is [var (backup, _)] &&
-                !Directory.Exists(backup) && !string.Equals(Path.GetExtension(backup), Path.GetExtension(path), StringComparison.OrdinalIgnoreCase)) return ([(path, true)], true);
+            // 原来的名字上又有了、它自己成了 A.mp3.bak、A.bak 的，是改标签的软件留的备份，写好的放回了原来的名字上。早就在旁边的（硬链接、拷出来的一份）不是
+            // 换成别的媒体扩展名的是用户改了名。换成说不清的名字的，不知道他要的是哪一个，当作没有找到，请他核对
+            if (hasOther && (same.Count == 1 && sight.Look.HasOneName ? found : [.. found.Where(entry => sight.Trail.MayLeadTo(entry.Name))]) is [var (backup, _)] && IsSetAside(backup))
+                return IsBackup(backup) ? ([(path, true)], true) : ([], false);
             return (found, same.Count > 0);
         }
+
+        // 不再是媒体文件的名字
+        bool IsSetAside(string name) => !Directory.Exists(name) && MediaSourceExtensions.GetMediaTopCategory(name) == TopCategory.Unknown &&
+            !string.Equals(Path.GetExtension(name), Path.GetExtension(path), StringComparison.OrdinalIgnoreCase);
+
+        bool IsBackup(string name) => Path.GetFileName(name).StartsWith(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(Path.GetFileNameWithoutExtension(name), Path.GetFileNameWithoutExtension(path), StringComparison.OrdinalIgnoreCase) && BackupExtensions.Contains(Path.GetExtension(name));
 
         // 用同一个引擎的游戏，最大的那个文件常常一模一样，所以里面的都要在。没有权限的文件夹（lost+found）不影响找别的
         bool IsAlike(string entry, FoundFile now)
@@ -648,6 +661,8 @@ public partial class FilesService
             _sourceService.RememberUnidentifiedAsync(failed.Path, failed.SourceId, failed.Failures, failed.Found, checkedAt, ct),
         _ => Task.FromResult(0)
     };
+
+    private static readonly HashSet<string> BackupExtensions = new([".bak", ".backup", ".old", ".orig", ".original", ".save", ".tmp"], StringComparer.OrdinalIgnoreCase);
 
     private const string NotFound = "找不到这个文件或文件夹";
     internal const string BeingRenamed = "它可能是登记过的来源改了名，先等原来的记录跟过来，没有另外登记";

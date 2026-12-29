@@ -134,11 +134,11 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
     /// <exception cref="IOException">没能读全里面的内容。</exception>
     public bool? IsStillAt(string path, string? identity, Func<string, FoundFile> inspect)
     {
-        var before = SeenFile.ReadIdentity(FileKey) ?? Look.File?.Identity;
+        var (before, isProof) = (SeenFile.ReadIdentity(FileKey) ?? Look.File?.Identity, FileIdentity.IsProof(identity));
+        // 文件夹看里面的。去掉了多出来的一层、重新建过的，文件夹是另一个，里面的都还是原来那些
+        if (SeenFile.ReadLargest(FileKey) is { Name.Length: > 0 }) return SeenFile.HasStayed(FileKey, Print, identity, path, inspect, Look.IsFirm) ? true : Print == null && !isProof ? null : false;
         if (IsAnother(identity)) return false;
-        if (SeenFile.ReadLargest(FileKey) is not { } largest) return FileIdentity.IsSurelySame(before, identity) ? true : null; // 没有记里面有什么，只认得它自己
-        var isProof = FileIdentity.IsProof(identity);
-        if (largest.Name.Length > 0) return SeenFile.HasStayed(FileKey, Print, identity, path, inspect) ? true : Print == null && !isProof ? null : false;
+        if (SeenFile.ReadLargest(FileKey) == null) return FileIdentity.IsSurelySame(before, identity) ? true : null; // 没有记里面有什么，只认得它自己
         if (FileIdentity.IsSurelySame(before, identity)) return true;
         if (Print == null) return isProof ? SeenFile.IsStill(FileKey, identity, path, inspect) : null; // 后台识别的，没有取样本
         return ContentPrint.IsSame(Print, SeenFile.ReadPrint(FileKey, path)) ?? (SeenFile.HasSameContent(FileKey, path) ? null : false);
@@ -149,8 +149,13 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
     public bool IsSameAs(Sight other, bool isGone) => SeenFile.IsLike(FileKey, Print, other.FileKey, other.Print) && (Trail.MayBeOne(other.Trail) || isGone && ContentPrint.IsSame(Print, other.Print) == true ||
         Look.HasOneName && other.Look.HasOneName && FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), SeenFile.ReadIdentity(other.FileKey)));
 
-    /// <summary>看得出这里现在的是另一个：它挪走了，别的又放了进来，或者互换了名字。标识说不清的，取过样本的单个文件看内容。文件夹里面的随时会变，只看标识。在限时的读取里调用。</summary>
-    public bool IsReplacedAt(string path, FoundFile now, Func<string, FoundFile> inspect) => now.State == PathState.Present && (IsAnother(now.Identity) || Print is { Length: > 0 } && !now.IsFolder && IsStillAt(path, now.Identity, inspect) == false);
+    /// <summary>看得出这里现在的是另一个：它挪走了，别的又放了进来，或者互换了名字。标识说不清的，取过样本的单个文件看内容。文件夹里面的随时会变，标识说了是另一个文件夹才看里面。在限时的读取里调用。</summary>
+    public bool IsReplacedAt(string path, FoundFile now, Func<string, FoundFile> inspect)
+    {
+        if (now.State != PathState.Present || !IsAnother(now.Identity) && (Print is not { Length: > 0 } || now.IsFolder)) return false;
+        try { return IsStillAt(path, now.Identity, inspect) == false; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; } // 里面的读不全
+    }
 
     // 本机的磁盘上，标识不一样的就是另一个。差不多同时创建的两个，创建时间可能一点不差，光看标识说不清
     private bool IsAnother(string? identity) => (SeenFile.ReadIdentity(FileKey) ?? Look.File?.Identity) is var before &&

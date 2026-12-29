@@ -27,7 +27,7 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
         if (source != null && source.Classify(source.MediaBase != null, pending != null) == SourceState.Imported)
         {
             // 入库的是换到这个位置上的另一部，这次识别的那一部没有
-            if (candidate is { CheckedAt: not null, FileKey: not null } && !SeenFile.MayBeSameWork(source.FileKey, discovery.FindSight(source.Id)?.Print, candidate.FileKey, candidate.Sight?.Print)) throw new MediaConflictException(SourceService.FileChanged);
+            if (candidate is { CheckedAt: not null, FileKey: not null } && !SeenFile.MayBeSameWork(source.FileKey, discovery.FindSight(source.Id)?.Print, candidate.FileKey, candidate.Sight?.Print, isFirm: candidate.Sight?.Look.IsFirm == true)) throw new MediaConflictException(SourceService.FileChanged);
             var existing = source.Copy();
             existing.Revision = SourceRevision.Read(source, null);
             return existing;
