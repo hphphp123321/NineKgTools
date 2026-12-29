@@ -16,6 +16,9 @@ public sealed class MediaRemoval
     /// <summary>来源登记在哪里，入口是哪一个。</summary>
     internal (int Id, string FullPath, string? EntryFilePath)? Source { get; }
 
+    /// <summary>最后一次核对之后、写进去之前的那一下，这个位置上换成了另一个：核对的时候在那里的是什么。没有换的为空，见 <see cref="MediaService.FindReplacedAsync"/>。</summary>
+    internal FilesService.Look? Replaced { get; set; }
+
     internal MediaRemoval(MediaBase media, string version) : this(media.Id, media.Title, version, ReadSource(media)) { }
 
     private MediaRemoval(int id, string title, string version, (int, string, string?)? source) => (MediaId, Title, Version, Source) = (id, title, version, source);
@@ -23,7 +26,7 @@ public sealed class MediaRemoval
     internal static (int Id, string FullPath, string? EntryFilePath)? ReadSource(MediaBase media) => media.Source is { } source ? (source.Id, source.FullPath, source.EntryFilePath) : null;
 
     /// <summary>自己刚刚把来源改到了这个名字上，见 <see cref="SavedSource.MoveTo"/>。别的还要和原来一样。</summary>
-    internal MediaRemoval MoveTo(string path) => new(MediaId, Title, Version, Source is var (id, from, entry) ? (id, path, SourcePresence.Rebase(entry, from, path)) : null);
+    internal MediaRemoval MoveTo(string path) => new(MediaId, Title, Version, Source is var (id, from, entry) ? (id, path, SourcePresence.Rebase(entry, from, path)) : null) { Replaced = Replaced };
 }
 
 /// <summary>读取和移除分属两次操作，中间等用户确认。期间有任何会被删除的内容变过，就抛出 <see cref="MediaConflictException"/>，不移除。</summary>

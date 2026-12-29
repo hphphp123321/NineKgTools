@@ -176,6 +176,12 @@ internal sealed record SavedSource(MediaSource Source, MediaRemoval? Removal, bo
 {
     public bool IsImported => Removal != null || Source.InDatabase;
 
+    /// <summary>写进去的是哪一份资料。刚刚入库的，可能要退回成候选。</summary>
+    public MediaDraft? Draft { get; init; }
+
+    /// <summary>入库的说的不是现在在这里的，见 <see cref="MediaRemoval.Replaced"/>。</summary>
+    public bool IsReplaced => Removal is { Replaced: not null };
+
     /// <summary>撤回了也没有可丢的。登记过的，用户可能给它选过入口、改过类型。</summary>
     public bool CanWithdraw => !MustStay && !Source.HasChoice;
 

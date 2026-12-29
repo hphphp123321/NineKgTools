@@ -12,7 +12,7 @@ namespace NineKgTools.Core.Services.Media;
 /// <summary>打开表单时固定来源及待入库版本。取消表单不会新增来源。</summary>
 public sealed class ManualAddTarget
 {
-    private readonly MediaSource _source;
+    private MediaSource _source;
     private MediaDraft? _last; // 上一次提交的
     public MediaSource Source => _source.Copy();
     /// <summary>里面有几个文件。</summary>
@@ -33,6 +33,7 @@ public sealed class ManualAddTarget
         if (ExistingMediaId != null) throw new MediaConflictException("该来源已入库，请打开已有媒体。");
         if (string.IsNullOrWhiteSpace(title)) throw new MediaConflictException("请填写标题。");
         if (rating is < 0 or > 5) throw new MediaConflictException("评分应在 0 到 5 之间。");
+        if (_last is { IsReturned: true, Source: var returned }) (returned.Content, _source) = (_source.Content, returned); // 上一次提交的入库时退回成了候选，接着用那一条
 
         (MediaBase Media, Category Fallback) defaults = top switch
         {

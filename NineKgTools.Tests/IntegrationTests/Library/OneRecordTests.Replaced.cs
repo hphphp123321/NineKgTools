@@ -77,19 +77,52 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>同上，后台没有识别过新的这一首，它和原来的一样长、时间也一样，只看这两样看不出换过。用户开着自动入库，也不能把结果直接记到它头上，留成候选请他核对。</summary>
-    [Fact]
-    public async Task FileReplacedMeanwhile_IsNotImportedWithoutAsking()
+    /// <param name="isWriting">核对完了、正要写进库里的时候换的，写进去之后才看得出来。只撤回刚刚入库的那一部。</param>
+    /// <param name="had">known 是本来就在待识别列表里，player 是还给它选过播放器，来源和他选的都要留着。scan 是后台自己识别的，没有登记过，不留说旧文件的候选，下次扫描识别换上来的这一首。</param>
+    [Theory]
+    [InlineData(false, "")]
+    [InlineData(true, "")]
+    [InlineData(true, "known")]
+    [InlineData(true, "player")]
+    [InlineData(true, "", "none")]
+    [InlineData(true, "", "", true)]
+    [InlineData(true, "", "none", true)]
+    [InlineData(true, "scan")]
+    [InlineData(true, "", "", false, "长得多的另一首")]
+    [InlineData(true, "", "none", false, "长得多的另一首")]
+    [InlineData(true, "", "reused place", false, "长得多的另一首")]
+    [InlineData(true, "scan", "none", false, "长得多的另一首")]
+    [InlineData(true, "scan", "reused place", false, "长得多的另一首")]
+    [InlineData(false, "", "none")]
+    [InlineData(false, "", "none", true)]
+    public async Task FileReplacedMeanwhile_IsNotImportedWithoutAsking(bool isWriting, string had, string identities = "", bool isFolder = false, string? longer = null)
     {
-        if (!CanProve) return;
-        var song = Write(At("A.mp3"), "作品");
+        if (identities.Length > 0) Mount(identities);
+        else if (!CanProve) return;
+        var (path, song) = isFolder ? (At("专辑"), At("专辑", "01.mp3")) : (At("A.mp3"), At("A.mp3"));
+        var player = Write(Folder + "-播放器.exe", "播放器");
+        Write(song, "作品");
+        if (had is "known" or "player") await IdentifyAsync(path);
+        if (had == "player") await ChooseAsync(1, player);
         Website.RespondAsync = (_, _) =>
         {
-            ReplaceWithLookAlike(song);
+            if (isWriting) _beforeWriting = () => { Replace(); return Task.CompletedTask; };
+            else Replace();
             return Task.FromResult(Answer("imported"));
         };
-        await IdentifyAsync(song, isImported: true);
-        Assert.Equal(["A.mp3 = A"], await RowsAsync());
+        var task = await SubmitAsync(path, isScan: had == "scan", isImported: true);
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Null(_beforeWriting);
+        Assert.Equal(had == "scan" ? [] : [$"{Path.GetFileName(path)} = A"], await RowsAsync());
         Assert.Equal(0, await CountMediasAsync());
+        Assert.DoesNotContain("已入库", ReadMessage(task));
+        if (had == "player") Assert.Equal((1, false, player, true), await ReadEntryAsync(path));
+
+        void Replace()
+        {
+            ReplaceWithLookAlike(song);
+            if (longer != null) Write(song, longer);
+        }
     }
 
     /// <summary>
@@ -845,7 +878,10 @@ public sealed partial class OneRecordTests
     [InlineData("B.flac", "queued", true, "none", true)]
     [InlineData("B.flac", "asking")]
     [InlineData("B.flac", "writing")]
-    public async Task AnotherSongPutAtTheOldName_TheResultFollowsTheFirst(string how, string when, bool isKnown = false, string identities = "", bool isManual = false)
+    [InlineData("new", "writing", false, "", false, true)]
+    [InlineData("swapped", "writing", true, "", false, true)]
+    [InlineData("backup", "writing", false, "", false, true)]
+    public async Task AnotherSongPutAtTheOldName_TheResultFollowsTheFirst(string how, string when, bool isKnown = false, string identities = "", bool isManual = false, bool isImported = false)
     {
         if (identities.Length > 0) Mount(identities);
         else if (!CanProve) return; // 标识说不清的，看上去像是改过标签
@@ -861,12 +897,13 @@ public sealed partial class OneRecordTests
             isDone = true;
             return Task.FromResult(Answer("matched"));
         };
-        var task = await SubmitAsync(song, options: isManual ? PickNumber() : null);
+        var task = await SubmitAsync(song, options: isManual ? PickNumber() : null, isImported: isImported);
         if (when == "queued") Change();
         await Runner.ExecuteTaskAsync(task, null);
         Assert.Equal([$"{(how == "backup" ? "A.mp3" : Path.GetFileName(other))} = A"], await RowsAsync());
         var row = await ReadRowAsync(how == "backup" ? song : other);
-        Assert.True(SeenFile.HasSameContent(row.FileKey, row.Path));
+        Assert.True(SeenFile.HasSameContent(row.FileKey, row.Path) || isImported && how == "backup");
+        Assert.Equal(isImported ? 1 : 0, await CountMediasAsync());
 
         void Change()
         {

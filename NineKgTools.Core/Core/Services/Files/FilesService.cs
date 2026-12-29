@@ -716,13 +716,24 @@ public partial class FilesService
         return new IdentificationPreview(outcome);
     }
 
-    /// <summary>用户确认入库。原来没有登记过的，存好之后再看一眼，见 <see cref="SettleAsync"/>。</summary>
+    /// <summary>用户确认入库。原来没有登记过的，存好之后再看一眼，见 <see cref="SettleAsync"/>。正要写进去的那一下换成了另一个的都看，跟不过去的退回成候选，请他核对。</summary>
     public async Task<int> CommitAsync(MediaDraft draft, CancellationToken cancellationToken = default)
     {
         var isNew = draft.Source.Id == 0;
+        draft.Removal = null; // 以前就入了库的，再点一次不会又写一遍，不能动它
         var id = await ImportAsync(draft, cancellationToken);
-        if (isNew) await SettleForUserAsync(new(draft.Source, Removal: null, IsDiscovery: false, HasResult: true, IsNew: true, MustStay: true, draft.Source.Sight?.Moment ?? long.MaxValue));
-        return id;
+        var own = new SavedSource(draft.Source, draft.Removal, IsDiscovery: false, HasResult: true, isNew, MustStay: true, draft.Source.Sight?.Moment ?? long.MaxValue) { IsUsers = true, Draft = draft };
+        if (!own.IsReplaced)
+        {
+            if (isNew) await SettleForUserAsync(own);
+            return id;
+        }
+        // 要等有了结论，才说得清入没入库。跟着原来的那一个去了新名字的、别的窗口刚刚改过的留在库里
+        if ((await SettleAsync(own, CancellationToken.None)).Instead is not IdentificationOutcome.Pending) return draft.Preview.Id;
+        const string notice = "入库的时候，这个位置上换成了另一个，没有入库。请核对还是不是这部作品。";
+        var seen = await _storage.SeeAsync(draft.Source.FullPath, cancellationToken);
+        draft.ReportReplaced(notice, seen);
+        throw new MediaConflictException(notice) { IsFileReplaced = true, FoundFile = seen };
     }
 
     /// <summary>
@@ -757,11 +768,13 @@ public partial class FilesService
         }
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<MediaService>();
+        var isAccepted = draft.AcceptedFile != null;
         MediaBase? saved;
         string? movedFrom;
+        bool isReplaced;
         try
         {
-            (saved, movedFrom, draft.Removal) = await writer.ImportAsync(draft.PrepareImport(), draft.Origin, draft.IsSeparateFrom, draft.AcceptedFile, cancellationToken);
+            (saved, movedFrom, draft.Removal, isReplaced) = await writer.ImportAsync(draft.PrepareImport(), draft.Origin, draft.IsSeparateFrom, draft.AcceptedFile, cancellationToken);
         }
         catch (MediaConflictException ex) when (ex.Existing is { } existing)
         {
@@ -776,6 +789,8 @@ public partial class FilesService
         if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
         if (movedFrom != null) draft.AcceptMoved(saved, movedFrom);
         else draft.Accept(saved.Source, saved.Id);
+        if (draft.Removal is { Replaced: { } look }) draft.LookFor(look, isAccepted, _discovery.Now);
+        if (movedFrom != null && isReplaced) throw new MediaConflictException("原来的作品已经跟到了这个位置，可是这时候这里又换成了另一个。请打开这部作品核对文件。");
         return saved.Id;
     }
 

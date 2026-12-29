@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using Serilog;
 
 namespace NineKgTools.Core.Services.Source;
@@ -286,6 +287,11 @@ public partial class SourceService
         else await _dbContext.MediaSources.Where(s => s.Id == saved.Id).ExecuteDeleteAsync();
         return true;
     }
+
+    /// <summary>刚刚撤回入库的，来源留了下来，资料存成它的候选，在同一个写事务里调用。</summary>
+    /// <param name="isAutomatic">见 <see cref="PendingIdentificationService.WriteAsync"/>。</param>
+    internal async Task<MediaSource> ReturnToPendingAsync(int id, MediaDraft draft, bool? isAutomatic, CancellationToken ct) => await PendingIdentificationService.WriteAsync(_dbContext, _discovery,
+        await _dbContext.MediaSources.SingleAsync(s => s.Id == id, ct), pending: null, draft.PrepareReturn(), draft.Match, draft.Source.Sight, isAutomatic, ct);
 
     /// <summary>来源不再属于库里的那一部，留在待识别列表里，在写事务里调用。</summary>
     internal Task DetachAsync(int id) => _dbContext.MediaSources.Where(s => s.Id == id)

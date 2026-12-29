@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
@@ -47,8 +48,18 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
         // 新来源已从候选复制。已有来源使用事务内读到的分类和入口，避免回写过期值，识别时发现类型变了的除外。
         source.CorrectType(candidate);
         source.FileKey = candidate.FileKey;
-        source.MarkPending();
+        // 用户在界面上填的不记是谁识别的
+        var saved = await WriteAsync(db, discovery, source, pending, media, draft.Match, candidate.Sight, isAutomatic: candidate.CheckedAt == null ? null : !candidate.IsRequested, ct);
+        await transaction.CommitAsync(ct);
+        return saved;
+    }
 
+    /// <summary>把资料存成这条来源的候选，在写事务里调用。</summary>
+    /// <param name="sight">见 <see cref="SourceDiscovery.RecordSaved"/>。</param>
+    /// <param name="isAutomatic">是后台识别的，还是用户点的识别。用户自己填的为空。</param>
+    internal static async Task<MediaSource> WriteAsync(MediaDbContext db, SourceDiscovery discovery, MediaSource source, PendingIdentification? pending, MediaBase media, WorkMatch? match, Sight? sight, bool? isAutomatic, CancellationToken ct)
+    {
+        source.MarkPending();
         if (pending == null)
         {
             pending = new PendingIdentification { MediaSource = source };
@@ -56,14 +67,13 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
         }
         pending.MediaTypeName = media.GetType().Name;
         pending.MediaBaseJson = MediaBaseJsonSerializer.Serialize(media);
-        pending.Match = draft.Match;
+        pending.Match = match;
         var now = DateTime.UtcNow;
         pending.IdentifiedAt = pending.Id != 0 && pending.IdentifiedAt >= now
             ? pending.IdentifiedAt.AddTicks(1) : now;
         await db.SaveChangesAsync(ct);
-        discovery.RecordSaved(source, candidate.Sight);
-        if (candidate.CheckedAt != null) discovery.RecordIdentified(PendingRevision.Read(pending)!, isAutomatic: !candidate.IsRequested); // 用户在界面上填的不记。要在提交之前，不然别处看到的时候当作是他填的
-        await transaction.CommitAsync(ct);
+        discovery.RecordSaved(source, sight);
+        if (isAutomatic is { } isBackground) discovery.RecordIdentified(PendingRevision.Read(pending)!, isBackground); // 要在提交之前，不然别处看到的时候当作是用户填的
         var saved = source.Copy();
         saved.Revision = SourceRevision.Read(source, pending);
         return saved;

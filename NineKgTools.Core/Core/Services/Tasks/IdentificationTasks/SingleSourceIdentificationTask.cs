@@ -142,7 +142,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
                     data["mediaId"] = 0;
                     data["title"] = preview.Title;
                     data["mediaType"] = preview.GetType().Name;
-                    message = $"已保留待确认结果: {preview.Title}";
+                    message = pending.HasLeft ? $"{LeftNotice}: {preview.Title}" : $"已保留待确认结果: {preview.Title}";
                 }
                 else
                 {
@@ -155,6 +155,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
                     data["outcome"] = draft.MovedFrom != null ? "Relinked" : draft.Source.InDatabase ? "Imported" : "Pending";
                     message = draft.MovedFrom != null ? $"来源已移动，原记录已跟随到新路径: {preview.Title}"
                         : draft.Source.InDatabase ? $"已入库: {preview.Title}"
+                        : outcome.HasLeft ? $"{LeftNotice}: {preview.Title}"
                         : draft.Match is { IsCertain: false } match ? $"{match.UncertainReason}，已放进待入库等你确认: {preview.Title}"
                         : $"已暂存待确认: {preview.Title}";
                 }
@@ -209,6 +210,8 @@ public class SingleSourceIdentificationTask : IExecutableTask
             Log.Warning(ex, "挂载识别诊断到 TaskProgress 失败: {TaskId}", TaskId);
         }
     }
+
+    private const string LeftNotice = "识别期间它改过名或者换过，已放进待入库等你核对";
 
     private async Task<IdentificationOutcome> ProcessAsync(IServiceProvider services, IProgressReporter reporter, CancellationToken ct)
     {
@@ -360,8 +363,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
         }
 
         // 库里原来的那一部换了位置过来的，本来就在库里，不能撤回
-        void Remember(MediaSource source, MediaDraft? draft = null) => _saved = new(source, draft?.Removal, IsDiscovery, HasResult: draft != null || outcome.HadResult, IsNew: outcome.Found is { Id: 0 },
-            MustStay: hadUsersResult || draft?.MovedFrom != null, Baseline!.Moment);
+        void Remember(MediaSource source, MediaDraft? draft = null) => _saved = new(source, draft?.Removal, IsDiscovery, HasResult: draft != null || outcome.HadResult, IsNew: outcome.Found is { Id: 0 }, MustStay: hadUsersResult || draft?.MovedFrom != null, Baseline!.Moment) { Draft = draft };
     }
 
     // 只看参数。文件在不在、会不会被过滤要访问磁盘，断开的网络盘可能一直没有答复，由提交前和执行时的限时检查负责。

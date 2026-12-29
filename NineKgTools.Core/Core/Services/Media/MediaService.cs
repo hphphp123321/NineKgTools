@@ -199,7 +199,8 @@ public partial class MediaService
     /// <param name="Media">写入后的媒体。</param>
     /// <param name="MovedFrom">不为空时没有新建记录：库里已有的同一作品从这个旧路径跟随到了新路径。</param>
     /// <param name="Removal">新入库的才有，说的是刚写进去的样子。</param>
-    internal sealed record ImportResult(MediaBase Media, string? MovedFrom, MediaRemoval? Removal = null);
+    /// <param name="IsReplaced">正要写进去的那一下，这个位置上换成了另一个，见 <see cref="FindReplacedAsync"/>。</param>
+    internal sealed record ImportResult(MediaBase Media, string? MovedFrom, MediaRemoval? Removal = null, bool IsReplaced = false);
 
     /// <param name="isSeparate">用户是不是明确要和库里的这一部分开，另存一份。</param>
     /// <param name="acceptedFile">文件在识别之后换过，用户核对过现在的这个还是这部作品。只认他核对的那个，之后又变了就要重新核对。</param>
@@ -207,6 +208,7 @@ public partial class MediaService
         string? acceptedFile, CancellationToken cancellationToken)
     {
         MediaBase saved;
+        CheckedFile? last = null; // 最后一次核对的时候看到的
         MediaRemoval? removal = null; // 新入库的才有
         string? movedFrom = null;
         // 探测文件系统放在写事务之前，而且都有时限。路径可能在响应很慢甚至挂起的网络盘上，
@@ -230,7 +232,7 @@ public partial class MediaService
                 playerKey = await _sourceService.ReadEntryKeyAsync(player, cancellationToken);
             recorded = await _dbContext.MediaSources.AsNoTracking().Where(s => s.FullPath == source.FullPath).Select(s => s.FileKey).SingleOrDefaultAsync(cancellationToken);
             // 确认是不是移动时可能等了很久，开始写之前从头再核对一遍，这期间换掉的不能用原来的资料入库
-            var now = await CheckFileAsync(source, entry, acceptedFile, isManual, isFinal: true, cancellationToken, recorded);
+            var now = last = await CheckFileAsync(source, entry, acceptedFile, isManual, isFinal: true, cancellationToken, recorded);
             // 还是那一个就行，正在往里写的大小会变
             if (now.File with { Stamp = before.File.Stamp } != before.File || now.Entry != (movedCandidate == null ? before.Entry : movedCandidate.EntryFile)) throw new MediaConflictException(JustChanged);
             entryKey = (player == entry ? playerKey : null) ?? now.Entry?.File?.ToString();
@@ -307,17 +309,19 @@ public partial class MediaService
             throw new MediaConflictException(conflict.Describe(location)) { Existing = conflict };
         }
 
+        var replaced = last != null && (removal != null || movedFrom != null) ? await FindReplacedAsync(source, last, acceptedFile == null ? source.Sight : null) : null;
         if (movedFrom != null)
         {
             Log.Information("来源已移动，原记录跟随到新路径，媒体 ID {MediaId}: {OldPath} -> {NewPath}",
                 saved.Id, movedFrom, saved.Source!.FullPath);
-            return new ImportResult(saved, movedFrom);
+            return new ImportResult(saved, movedFrom, IsReplaced: replaced != null);
         }
+        if (removal != null) removal.Replaced = replaced;
 
         // 派生资源失败不能重试已经提交的入库操作。
         await _imageService.StoreDeferredImagesAsync(allowNetwork: !media.CacheOnly);
         if (!media.CacheOnly) await _index.AfterCommitAsync(saved.Id);
-        return new ImportResult(saved, null, removal);
+        return new ImportResult(saved, null, removal, replaced != null);
     }
 
     private const string JustChanged = "要入库的文件刚刚变化过，没有入库。请稍后再试。";
@@ -339,7 +343,47 @@ public partial class MediaService
     /// <param name="Entry">现在看到的入口文件。</param>
     /// <param name="Seen">核对时用的是哪一份记录。较早留下的候选没有记过，是现在看到的。</param>
     /// <param name="Size">用户认定的是换上来的那一份时，它一共多大。</param>
-    private sealed record CheckedFile(FoundFile File, EntryFile? Entry = null, string? Seen = null, long? Size = null);
+    private sealed record CheckedFile(FoundFile File, EntryFile? Entry = null, string? Seen = null, long? Size = null)
+    {
+        /// <summary>最后一次核对的时候在这里的是什么，写进去之后马上再看一眼，和它比。</summary>
+        public FilesService.Look? Look { get; init; }
+
+        /// <summary>同上，代表它的那一个文件：单个文件是它自己，文件夹是里面最大的那个。</summary>
+        public FoundFile? Main { get; init; }
+    }
+
+    private FoundFile? InspectMain(FoundFile found, string path, string? seen) =>
+        !found.IsFolder ? found : SeenFile.ReadLargest(seen) is { Name: { Length: > 0 } name } ? _storage.Inspect(Path.Combine(path, name)) : null;
+
+    /// <summary>
+    /// 最后一次核对之后、写进去之前的那一下换成了另一个的，入库的说的就不是现在在这里的了。写事务一提交就看，封面还没有下载，之后再变的是入了库以后的事。
+    /// 多数时候还是核对时的那一个，看一眼就够了。看上去变过的，照入库之前的办法再核对一遍。不在了的、读不到的不算。
+    /// </summary>
+    /// <param name="asked">点识别、打开表单的时候看到的。标识证明不了的存储上那时取过内容的样本，也和它比，问站点、开着对话框的时候就换掉了的这时才看得出来。用户核对过换上来的这一个的，说的不是它，为空。</param>
+    /// <returns>核对的时候在这里的是什么。没有换的为空。</returns>
+    private async Task<FilesService.Look?> FindReplacedAsync(MediaSource source, CheckedFile last, Sight? asked)
+    {
+        var path = source.FullPath;
+        try
+        {
+            var (answered, now) = await _storage.ReadAsync(path, () => _storage.Inspect(path) is var found && IsLast(found) ? null : found);
+            if (!answered || now is not { State: PathState.Present }) return null;
+            (answered, var isReplaced) = await _storage.ListAsync(path, () => now.IsFolder != source.IsFolder || IsLookAlike() ||
+                SeenFile.FindReplacement(last.Seen, now.Identity, path, _storage.Inspect, isFirm: _storage.IsFirmAt(path, last.Seen, now.Identity)) != null);
+            return answered && isReplaced ? last.Look : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Debug(ex, "入库之后没能再核对一遍: {Path}", path);
+            return null;
+        }
+
+        bool IsLast(FoundFile now) => now.State == PathState.Present && now.IsFolder == source.IsFolder && last.Main is { State: PathState.Present } main && InspectMain(now, path, last.Seen) is { State: PathState.Present } it &&
+            (FileIdentity.IsSurelySame(main.Identity, it.Identity) || it == main && !IsLookAlike());
+
+        // 大小和时间一点没有变，内容却和样本不一样，是碰巧一样长的另一个
+        bool IsLookAlike() => asked is { Print: { Length: > 0 } print, FileKey: var seen } && SeenFile.HasSameContent(seen, path) && ContentPrint.IsSame(print, SeenFile.ReadPrint(seen, path)) == false;
+    }
 
     /// <summary>要入库的还是识别时的那个，或者用户核对过的那个。不是的话说明原因，不入库。</summary>
     /// <param name="isManual">资料是用户自己填的，来源上记着的是打开表单时看到的文件。</param>
@@ -360,19 +404,29 @@ public partial class MediaService
                 if (acceptedFile != null && (acceptedFile == source.FileKey || !SeenFile.IsProven(source.FileKey, found.Identity, source.FullPath, _storage.Inspect)))
                 {
                     if (content is { IsPartial: true }) throw new IOException("没能读全里面的内容");
-                    return (new(found, ReadEntry(source, entry), acceptedFile, content?.Size), SeenFile.IsStill(acceptedFile, found.Identity, source.FullPath, _storage.Inspect) &&
+                    return (Remember(acceptedFile, content?.Size), SeenFile.IsStill(acceptedFile, found.Identity, source.FullPath, _storage.Inspect) &&
                         (content == null || SeenFile.HasSameFiles(acceptedFile, content)) ? null : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。");
                 }
                 var seen = source.FileKey ?? SeenFile.Describe(found.Identity, content);
                 if (recorded != null && source.FileKey != null && recorded != seen && SeenFile.IsProven(recorded, found.Identity, source.FullPath, _storage.Inspect) &&
                     SeenFile.IsMoreAccurate(recorded, seen, new(source.FullPath, source.IsFolder))) seen = recorded;
-                return (new(found, ReadEntry(source, entry), seen), SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect, isManual ? "填写" : "识别", _storage.IsFirmAt(source.FullPath, source.FileKey, found.Identity)) is { } replacement
+                return (Remember(seen), SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect, isManual ? "填写" : "识别", _storage.IsFirmAt(source.FullPath, source.FileKey, found.Identity)) is { } replacement
                     ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。") : null);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Log.Warning(ex, "没能核对要入库的内容: {Path}", source.FullPath);
                 return (new(found with { State = PathState.Unknown }), null);
+            }
+
+            CheckedFile Remember(string? seen, long? size = null)
+            {
+                var it = new CheckedFile(found, ReadEntry(source, entry), seen, size);
+                return !isFinal ? it : it with
+                {
+                    Look = new(null, File: found, HasOneName: FileIdentity.HasOneName(source.FullPath), IsFirm: _storage.IsFirm(source.FullPath, found.Identity)),
+                    Main = InspectMain(found, source.FullPath, seen)
+                };
             }
         }, ct, list: true);
         EnsureFound(source, now.File);

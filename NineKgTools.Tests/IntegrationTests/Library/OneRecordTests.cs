@@ -1170,7 +1170,7 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
         var task = await SubmitAsync(At("A.mp3"), isImported: isImported);
         await Runner.ExecuteTaskAsync(task, null);
         Assert.Equal(["A.mp3 = A", "B.mp3 = 另一部"], await RowsAsync());
-        Assert.Contains("已暂存待确认", ReadMessage(task));
+        Assert.Contains("已放进待入库等你核对", ReadMessage(task));
     }
 
     /// <summary>

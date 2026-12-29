@@ -131,6 +131,33 @@ public sealed class MediaDraft
         Preview.Id = mediaId;
     }
 
+    /// <summary>
+    /// 入库之前的那一下换成了另一个，要去找原来的那一个：照最后一次核对时看到的找。用户核对过换上来的那一个的，识别时看到的已经不算数了。
+    /// </summary>
+    internal void LookFor(Files.FilesService.Look look, bool isAccepted, long now)
+    {
+        _source.Sight = isAccepted || _source.Sight is not { } sight ? new(new(_source.FullPath, null, now), look, _source.FileKey, now)
+            : sight with { Look = look with { Folders = sight.Look.Folders, Beside = sight.Look.Beside }, FileKey = Files.SeenFile.Follow(sight.FileKey, look.File?.Identity) };
+    }
+
+    /// <summary>入了库又撤回，退回成了候选。</summary>
+    internal bool IsReturned { get; private set; }
+
+    /// <summary>撤回之后存成候选的资料，不带刚才入库的编号。</summary>
+    internal MediaBase PrepareReturn()
+    {
+        var media = ForImport(Preview);
+        media.Id = 0;
+        return media;
+    }
+
+    /// <param name="saved">退回之后的来源，带着候选的版本。</param>
+    internal void Return(MediaSource saved)
+    {
+        Accept(saved);
+        (Removal, IsReturned) = (null, true);
+    }
+
     // 原记录的资料（包括用户改过的标题）保持不变，预览只是用来找到它。
     internal void AcceptMoved(MediaBase existing, string movedFrom)
     {
