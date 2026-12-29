@@ -786,7 +786,7 @@ public partial class FilesService
             catch (MediaConflictException ex) when (tries < 5 && draft.Source is { CheckedAt: not null, Sight: not null })
             {
                 var (source, sight) = (draft.Source, draft.Source.Sight!);
-                if (source.Id > 0 && await _sourceService.FindPathAsync(source.Id, ct) is { } place && place != source.FullPath) draft.MoveTo(place);
+                if (source.Id > 0 && await _sourceService.FindPlaceAsync(source.Id, ct) is ({ } place, var recorded) && place != source.FullPath) draft.MoveTo(place, recorded);
                 else if (ex.Unconfirmed == null || await IsStillAsync(source.FullPath, sight, ct) != true || ex.Candidate is { } its && await IsStillAsync(source.FullPath, its, ct) == false) throw;
                 else draft.Confirm(ex.Unconfirmed);
             }

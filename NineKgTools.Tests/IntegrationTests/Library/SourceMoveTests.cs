@@ -160,7 +160,7 @@ public class SourceMoveTests : LibraryFixture
         Assert.True((await IdentifyAsync(path, autoAdd: false)).Success);
         var target = Move("old.mp3", "new.mp3");
         File.AppendAllText(target, "，写完了");
-        var whole = SeenFile.Describe(FileIdentity.Read(target), new MediaSource(target).Content);
+        var whole = SeenFile.Describe(FileIdentity.Read(target), new StorageProbe().DescribeWithIdentity(target).Content);
         var look = new Renaming(path, target).LookNow() with
         {
             IsHere = async () => await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, whole))) == 1

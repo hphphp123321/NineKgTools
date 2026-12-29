@@ -236,7 +236,7 @@ public partial class MediaService
             if (now.File with { Stamp = before.File.Stamp } != before.File || now.Entry != (movedCandidate == null ? before.Entry : movedCandidate.EntryFile)) throw new MediaConflictException(JustChanged);
             entryKey = (player == entry ? playerKey : null) ?? now.Entry?.File?.ToString();
             // 入库之后改名、移动时靠它认出来。用刚刚核对过的那一份，没有记过的用识别时读到的内容。之后不能再读，这时换上来的没有核对过
-            fileKey = SeenFile.Follow(SeenFile.Trust(now.Seen) ?? (source.Content is { } read ? SeenFile.Describe(now.File.Identity, read) : null), now.File.Identity);
+            fileKey = SeenFile.Follow(SeenFile.Trust(now.Seen) ?? (source.Content is { } read ? SeenFile.Describe(now.File.Identity, read) : null), now.Keys);
             size = now.Size ?? SeenFile.ReadSize(fileKey);
             media.Size = size ?? media.Size;
         }
@@ -351,6 +351,9 @@ public partial class MediaService
 
         /// <summary>同上，代表它的那一个文件：单个文件是它自己，文件夹是里面最大的那个。</summary>
         public FoundFile? Main { get; init; }
+
+        /// <summary>同上，入库的时候照它记下。</summary>
+        public PlaceKeys Keys { get; init; }
     }
 
     private FoundFile? InspectMain(FoundFile found, string path, string? seen) =>
@@ -422,7 +425,8 @@ public partial class MediaService
                 return !isFinal ? it : it with
                 {
                     Look = new(null, File: found, HasOneName: FileIdentity.HasOneName(source.FullPath), IsFirm: _storage.IsFirm(source.FullPath, found.Identity)),
-                    Main = InspectMain(found, source.FullPath, seen)
+                    Main = InspectMain(found, source.FullPath, seen),
+                    Keys = _storage.ReadKeys(source.FullPath, seen, found.Identity, source.FullPath, isKnown: true).Keys
                 };
             }
         }, ct, list: true);
@@ -525,7 +529,7 @@ public partial class MediaService
                 var (file, change) = await ReadFileAsync<(FoundFile, string?)>(source, () =>
                 {
                     var found = _storage.Inspect(source.FullPath);
-                    try { return (found, SeenFile.FindReplacement(old.FileKey, found.Identity, source.FullPath, _storage.Inspect, isFirm: false, "入库")); }
+                    try { return (found, _storage.FindReplacement(old.FileKey, found.Identity, source.FullPath, "入库")); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (found with { State = PathState.Unknown }, null); }
                 }, ct, list: true);
                 EnsureFound(source, file);

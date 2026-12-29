@@ -7,7 +7,7 @@ namespace NineKgTools.Tests.Services.Files;
 /// <summary>来源上记着的是哪个文件。它保存在库里，改了名、换了硬盘之后还要拿来比，见 <see cref="SeenFile"/>。</summary>
 public sealed class SeenFileTests
 {
-    private const string Folder = "linux:10:1:60000001:0", Shelf = "linux:10:2:60000002:0";
+    private const string Folder = "linux:10:1:60000001:0", Shelf = "linux:10:2:60000002:0", OtherDisk = "linux:20:1:60000009:0", OtherShelf = "linux:20:2:60000008:0";
     private static readonly DateTime Time = new(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
 
     private static string Song(int i) => $"linux:10:{100 + i:x}:6000000{i}:0";
@@ -34,8 +34,29 @@ public sealed class SeenFileTests
         Assert.Equal(SeenFile.ReadLargest(plain), SeenFile.ReadLargest(seen));
         Assert.Equal(("01, 歌|曲.mp3", new FileMark(Song(1), new FileStamp(209, Time))), SeenFile.ReadLargest(seen));
         Assert.True(SeenFile.HasSameFiles(seen, plain));
-        Assert.Equal(seen, SeenFile.Follow(seen, null));
-        Assert.Equal(seen, SeenFile.Follow(seen, Folder));
+        Assert.Equal(seen, SeenFile.Follow(seen, default));
+        Assert.Equal(seen, SeenFile.Follow(seen, new(Folder, Shelf, Song(1))));
+    }
+
+    /// <summary>改了名、挪了位置的，记下现在的标识和放着它的文件夹。整个库拷到了新硬盘上的，里面的标识也都换了，以前记的不能留着，不然会当成里面都换过了。FAT 上只是文件夹自己的编号变了，里面的没有变。</summary>
+    [Fact]
+    public void FollowedRecord_OnlyKeepsIdentitiesThatStillHold()
+    {
+        var seen = Album("A1");
+        Assert.Equal(seen.Replace(Shelf, OtherShelf), SeenFile.Follow(seen, new(Folder, OtherShelf)));
+        Assert.Equal(seen.Replace(Shelf, OtherShelf), SeenFile.Follow(seen, new(Own: null, OtherShelf))); // 看不出还是不是它，只换放着它的文件夹
+        Assert.Equal(seen.Replace(Folder, OtherDisk), SeenFile.Follow(seen, new(OtherDisk, Main: Song(1)))); // 文件夹重新建过，里面的还是那些
+
+        var copied = SeenFile.Follow(seen, new(OtherDisk, OtherShelf, "linux:20:5:60000005:0"))!;
+        Assert.Equal("linux:20:5:60000005:0", SeenFile.ReadLargest(copied)!.Value.File.Identity);
+        Assert.DoesNotContain("linux:10", copied);
+        Assert.Equal("A1", SeenFile.ReadSample(copied));
+        Assert.True(SeenFile.HasSameFiles(seen, copied));
+
+        const string before = "win:1:20:1dc0a7b20000000", now = "win:1:40:1dc0a7b20000000";
+        Assert.Equal(Album(identity: now), SeenFile.Follow(Album(identity: before), new(now)));
+        Assert.Equal(Folder, SeenFile.Follow(null, new(Folder, Shelf))); // 没有记过里面有什么的，只记下它自己
+        Assert.Null(SeenFile.Follow(null, default));
     }
 
     /// <summary>已经看出换过一次、又没有取到样本的记下来，以后不能只凭大小和时间一样就当作它回来了。取到过样本的不用，核对清楚之后去掉。</summary>

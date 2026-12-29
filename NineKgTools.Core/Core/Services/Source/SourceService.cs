@@ -160,18 +160,18 @@ public partial class SourceService
             {
                 IsFolder = Directory.Exists(place), IsSamePlace = isSamePlace, IsNameTaken = !isSamePlace && Directory.Exists(oldPath), Key = key, RenamedAt = renamedAt,
                 // 等着确认的，识别之后换成了另一个的也跟着走，但是不能记成那里现在的那一个，不然入库时就看不出换过了。已入库的是用户自己换上了更好的版本
-                IsKnown = seen is not { IsImported: false, FileKey: not null } || FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen.FileKey), key) || SeenFile.HasSameContent(seen.FileKey, place)
+                _storage.ReadKeys(place, seen?.FileKey, key, oldPath, isKnown: seen is not { IsImported: false, FileKey: not null }).Keys
             };
         }, ct, patient: true);
         if (!answered || state == PathState.Unknown) look.Unread.Add(look.Path);
         look.IsMissing = answered && state == PathState.Missing;
         if (moved == null) return null;
-        var (isSame, isKnown, newKey) = (isRenamed, moved.IsKnown, moved.Key);
+        var (isSame, newKeys, newKey) = (isRenamed, moved.Keys, moved.Key);
         if (seen != null && (isRenamed || MustProve(seen)))
         {
             var (canTell, isStill) = await IsStillSameAsync(seen, place, isRenamed, look, ct);
             // 只改了大小写的还是那个位置，按原来的写法也找得到。看不出来、说不清的也照新的写法改，但是不能记成那里现在的那一个
-            if (isStill == null && moved.IsSamePlace) (canTell, isStill, isKnown) = (true, true, false);
+            if (isStill == null && moved.IsSamePlace) (canTell, isStill, newKeys) = (true, true, default);
             if (!canTell) return await LookLaterAsync();
             isSame = isStill == true;
         }
@@ -182,7 +182,7 @@ public partial class SourceService
         if (isSame && seen != null && (beside != null ? isReplaced : await _owners.FindOwnerPathAsync(seen.ToKnown(), place, ct) is { } owner && (look.Prepare == null || owner != place))) isSame = false;
         if (seen != null) look.IsAnother = !isSame;
         var record = seen != null && isSame ? seen : beside;
-        if (record != null && record == beside) isKnown = true;
+        if (record != null && record == beside) newKeys = new(newKey, newKeys.Home);
         var (inside, left) = moved.IsFolder ? await FindInsideAsync(oldPath, place, newKey, moved.RenamedAt, look.IsAnother ? false : isSame ? true : null, moved.IsSamePlace, moved.IsNameTaken, record?.FullPath, look, ct) : ([], []);
         if (look.IsHere != null && !await look.IsHere())
         {
@@ -237,7 +237,7 @@ public partial class SourceService
                 givingWay.AddRange(idle.Values);
                 var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
                 Align(source, record);
-                Relocate(source, target, isKnown ? newKey : null, hasPending);
+                Relocate(source, target, newKeys, hasPending);
                 result = source.Classify(source.MediaBase != null, hasPending);
             }
 
@@ -250,14 +250,14 @@ public partial class SourceService
                 var children = await Inside(_dbContext, oldPath).Include(s => s.MediaBase).ToDictionaryAsync(s => s.Id, ct);
                 var taken = await Inside(_dbContext, target).Select(s => s.FullPath).ToHashSetAsync(ct);
                 idle = await FindIdleAsync(_dbContext, Inside(_dbContext, target), ct);
-                foreach (var (before, key) in inside)
+                foreach (var (before, keys) in inside)
                 {
                     var path = target + before.FullPath[oldPath.Length..];
                     if (!children.TryGetValue(before.Id, out var child) || !before.Matches(child, isEntryFree: true)) continue;
                     if (!taken.Add(path) && idle.GetValueOrDefault(path, child.Id) == child.Id) continue; // 照两种写法登记过的，占着的可能就是它自己
                     if (idle.Remove(path, out var other)) givingWay.Add(other);
                     Align(child, before);
-                    Relocate(child, path, key, hasPending: true); // 自己的名字没有变，不用重新猜分类
+                    Relocate(child, path, keys, hasPending: true); // 自己的名字没有变，不用重新猜分类
                     nested++;
                 }
             }
@@ -322,8 +322,8 @@ public partial class SourceService
     }
 
     /// <summary>还是那一个，只是位置变了。入口文件跟着换到新的位置下面。</summary>
-    /// <param name="identity">它现在的标识。看不出还是记着的那一个时为空，记着的不动。</param>
-    internal static void Relocate(MediaSource source, string path, string? identity, bool hasPending)
+    /// <param name="now">它现在的标识。看不出还是记着的那一个时为空，记着的不动，见 <see cref="StorageProbe.ReadKeys"/>。</param>
+    internal static void Relocate(MediaSource source, string path, PlaceKeys now, bool hasPending)
     {
         // 还没识别成功的单个文件：分类是按扩展名猜的，换了扩展名就要重新猜，接下来的识别才会去找对的站点。
         // 用户手动改过分类的（与按旧名字猜的不一致）保持不动。已入库和待确认的来源不改。
@@ -332,7 +332,7 @@ public partial class SourceService
             source.PossibleTopCategory = MediaSourceExtensions.GetMediaTopCategory(path);
         source.EntryFilePath = SourcePresence.Rebase(source.EntryFilePath, source.FullPath, path);
         source.FullPath = path;
-        source.FileKey = SeenFile.Follow(source.FileKey, identity);
+        source.FileKey = SeenFile.Follow(source.FileKey, now);
     }
 
     /// <summary>核对磁盘之前读到的来源。之后写入时要再比较一次，中间可能又被移动、入库或者重新识别过。</summary>
@@ -941,7 +941,7 @@ public partial class SourceService
             var path = folder + record.FullPath[spelling.Length..];
             if (still.GetValueOrDefault(record.Id)?.Matches(record) != true || !taken.Add(path)) continue;
             record.EntryFilePath = SourcePresence.Rebase(record.EntryFilePath, spelling, folder); // 选在来源外面、同一个架子里的也跟着改
-            Relocate(record, path, identity: null, hasPending: true); // 凭据和分类都不动
+            Relocate(record, path, default, hasPending: true); // 凭据和分类都不动
             count++;
         }
         await _dbContext.SaveChangesAsync(ct);
@@ -975,7 +975,7 @@ public partial class SourceService
     /// <param name="isSamePlace">只改了大小写，还是那个位置。</param>
     /// <param name="isNameTaken">原来的名字上又有了另一个文件夹。</param>
     /// <param name="registered">这个文件夹自己登记的写法，可能只有大小写和 <paramref name="oldPath"/> 不一样。没有登记过时为空。</param>
-    private async Task<(List<(SeenSource Source, string? Key)> Moved, IReadOnlyCollection<int> Left)> FindInsideAsync(string oldPath, string folder, string? folderKey,
+    private async Task<(List<(SeenSource Source, PlaceKeys Keys)> Moved, IReadOnlyCollection<int> Left)> FindInsideAsync(string oldPath, string folder, string? folderKey,
         DateTime renamedAt, bool? isSameFolder, bool isSamePlace, bool isNameTaken, string? registered, Renaming.Look look, CancellationToken ct)
     {
         var children = (await ReadSeen(_dbContext, Inside(_dbContext, oldPath)).ToListAsync(ct)).Where(source => look.Renaming.IsLeft(source.Id)).ToList();
@@ -1021,7 +1021,7 @@ public partial class SourceService
             return isRenamed || isSameFolder != false && MustProve(source) ? now : null;
         }
 
-        var found = new FoundFile?[sources.Length];
+        var (found, keys) = (new FoundFile?[sources.Length], new (PlaceKeys Now, bool IsIt)[sources.Length]);
         var (left, unsure) = (new ConcurrentBag<int>(), new ConcurrentBag<int>());
         await Parallel.ForEachAsync(Enumerable.Range(0, sources.Length), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (i, token) =>
         {
@@ -1032,7 +1032,7 @@ public partial class SourceService
                 (answered, found[i]) = await _storage.ReadAsync(place, () =>
                 {
                     var now = LookAt(source, place, isBeside, out state, out isRenamed);
-                    if (now != null && !FileIdentity.IsSurelySame(SeenFile.ReadIdentity(source.FileKey), now.Identity) && !SeenFile.HasSameContent(source.FileKey, place)) unsure.Add(i);
+                    if (now != null && !(keys[i] = _storage.ReadKeys(place, source.FileKey, now.Identity, from: place)).IsIt) unsure.Add(i); // 放着它的文件夹一起搬了过来，看现在的就行
                     return now;
                 }, token, patient: true);
             }
@@ -1059,10 +1059,7 @@ public partial class SourceService
             }
             if (others * 2 >= sample.Length) foreach (var i in unsure) found[i] = null;
         }
-        // 认不出来的跟过去之后，不能记成那里现在的那一个。不然换过的就再也看不出来了
-        var unknown = unsure.ToHashSet();
-        return (sources.Select((s, i) => (s.Source, File: found[i], IsKnown: !unknown.Contains(i))).Where(s => s.File != null)
-            .Select(s => (s.Source, s.IsKnown ? s.File!.Identity : null)).ToList(), left);
+        return (sources.Select((s, i) => (s.Source, File: found[i], keys[i].Now)).Where(s => s.File != null).Select(s => (s.Source, s.Now)).ToList(), left);
     }
 
     /// <summary>

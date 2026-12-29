@@ -52,9 +52,11 @@ public sealed class MediaDraft
     internal void Confirm(string recorded) => _source.Sight = _source.Sight! with { Confirmed = recorded };
 
     /// <summary>等着写的时候改了名，登记的那一条已经跟着到了那里。</summary>
-    internal void MoveTo(string path)
+    /// <param name="recorded">那一条上现在记着的，见 <see cref="MediaSource.FileKey"/>。可能挪到了别的文件夹里，放着它的是哪一个以它为准。</param>
+    internal void MoveTo(string path, string? recorded)
     {
         (_source.EntryFilePath, _source.FullPath) = (Files.SourcePresence.Rebase(_source.EntryFilePath, _source.FullPath, path), path);
+        Remember(Files.SeenFile.Follow(_source.FileKey, new(Own: null, Files.SeenFile.ReadHome(recorded))));
         _source.Sight = _source.Sight! with { Trail = _source.Sight.Trail.To(path) };
     }
 

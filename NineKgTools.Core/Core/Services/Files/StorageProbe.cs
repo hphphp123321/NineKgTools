@@ -210,16 +210,46 @@ public class StorageProbe
         !IsShared(folder) && HasFixedNumbers(folder) && !(OperatingSystem.IsLinux() && LinuxStat.Read(path) is { IsOnDisk: false });
 
     /// <summary>
-    /// 标识不一样的就是换上来的另一个：标识自己不会变，放着它的又还是登记时的那个文件夹。整个库拷到新硬盘之后标识全都会变，那时放着它的文件夹也不是原来的那一个。要访问磁盘。
+    /// 标识不一样的就是换上来的另一个：标识自己不会变，记着的又是在这一块磁盘上看到的，放着它的还是登记时的那个文件夹，或者它自己就是文件夹、还是那一个。
+    /// 整个库拷到新硬盘之后标识全都会变，那时两样都不是原来的那一个。要访问磁盘。
     /// </summary>
     /// <param name="seen">登记的时候看到的，见 <see cref="SeenFile"/>。</param>
     /// <param name="identity">来源现在的标识。</param>
-    internal bool IsFirmAt(string path, string? seen, string? identity) =>
-        Path.GetDirectoryName(path) is { } folder && IsFirm(path, identity) && SeenFile.IsInSameFolder(seen, identity, Identify(folder)) == true;
+    /// <param name="from">登记在哪里，刚刚从那里挪到了 <paramref name="path"/>。没有挪过的为空。</param>
+    internal bool IsFirmAt(string path, string? seen, string? identity, string? from = null) => IsFirm(path, identity) &&
+        (SeenFile.ReadLargest(seen) is { Name.Length: > 0 } && FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen), identity) ||
+            SeenFile.IsInSameFolder(seen, identity, IdentifyHome(from ?? path, identity)) == true);
+
+    /// <summary>放着它的那个文件夹的标识，见 <see cref="SeenFile.GetHome"/>。读不到的不影响它自己，为空。要访问磁盘。</summary>
+    /// <param name="identity">它自己现在的标识。</param>
+    internal string? IdentifyHome(string path, string? identity)
+    {
+        try { return Path.GetDirectoryName(path) is { } folder ? SeenFile.GetHome(identity, Identify(folder)) : null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
 
     /// <summary>见 <see cref="SeenFile.FindReplacement"/>。在限时的读取里调用。</summary>
     internal string? FindReplacement(string? seen, string? identity, string path, string moment = "识别", bool isQuick = false) =>
         SeenFile.FindReplacement(seen, identity, path, Inspect, IsFirmAt(path, seen, identity), moment, isQuick);
+
+    /// <summary>
+    /// 记录要跟到这里来，照什么标识记下。单个文件大小和时间都没有变、标识和取过的样本也没有说是另一个的，文件夹里最大的那个是这样的，才当作还是它。
+    /// 不是的不能记成现在的这一个，不然换过的就再也看不出来了：记着的标识不动。这时放着它的文件夹还要记下来，之后才知道记着的靠不靠得住。在限时的读取里调用。
+    /// </summary>
+    /// <param name="seen">登记的时候看到的，见 <see cref="SeenFile"/>。</param>
+    /// <param name="identity">它现在的标识。</param>
+    /// <param name="from">登记在哪里。</param>
+    /// <param name="isKnown">已经知道就是它。</param>
+    internal (PlaceKeys Keys, bool IsIt) ReadKeys(string path, string? seen, string? identity, string from, bool isKnown = false)
+    {
+        isKnown |= FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen), identity);
+        // 取过样本的，样本也要一样才算。现在读不到的说不清，不能照现在的记。标识证明不了的记成哪一个都不要紧，以后总要看样本，架子改名时里面的可能有很多，不用一个个读
+        var isUnchanged = SeenFile.HasSameStamp(seen, path) && (isKnown || !FileIdentity.IsProof(identity) || (SeenFile.HasSameSample(seen, path) ?? SeenFile.ReadSample(seen) == null));
+        var keys = new PlaceKeys(identity, IdentifyHome(path, identity), isUnchanged && SeenFile.ReadLargest(seen) is { Name: { Length: > 0 } name } ? Inspect(Path.Combine(path, name)).Identity : null);
+        if (isKnown) return (keys, true);
+        var isFirm = IsFirmAt(path, seen, identity, from);
+        return isUnchanged && !(isFirm && SeenFile.IsAnother(seen, keys)) ? (keys, true) : (new(Own: null, isFirm ? keys.Home : null), false);
+    }
 
     /// <summary>文件编号不会自己变。Linux 和 macOS 上的 FAT32、exFAT 没有固定的编号，过一会儿再看常常就换了一个，Windows 上的从编号就看得出来，见 <see cref="FileIdentity.IsProof"/>。测试用它模拟。</summary>
     internal virtual bool HasFixedNumbers(string folder)

@@ -968,14 +968,20 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
 
     [Theory]
     [InlineData("replaced")] // 音轨都换成了完全不同的另一张
+    [InlineData("alike")] // 同上，另一张的每一首都叫一样的名字，大小和时间也碰巧一样，只有标识说得清是另外几首
+    [InlineData("alike", true)]
+    [InlineData("alike, accepted")]
+    [InlineData("alike, accepted", true)]
     [InlineData("accepted")] // 同上，用户核对之后说还是这部作品
     [InlineData("unreadable")] // 换没换过，这时看不出来
     [InlineData("cover added")]
     [InlineData("most kept")] // 最大的那首删掉了，其余的都在
-    public async Task AlbumMovedAndChangedBeforeItWasFoundAgain_OnlyFollowsWhenItIsStillTheSame(string kind)
+    [InlineData("cover added", true)]
+    public async Task AlbumMovedAndChangedBeforeItWasFoundAgain_OnlyFollowsWhenItIsStillTheSame(string kind, bool isSameFolder = false)
     {
-        // 文件夹移到新位置，换掉里面的音轨，再识别出来。新的候选说的就是换上来的这些，要和库里记着的比，收藏才不会不声不响地跟过去
-        var (original, moved, away) = (Path.Combine(Nas, "专辑"), Path.Combine(Folder, "专辑"), Path.Combine(Folder, "移走的"));
+        // 文件夹移到新位置，或者就在原处改了名（isSameFolder），换掉里面的音轨，再识别出来。新的候选说的就是换上来的这些，要和库里记着的比，收藏才不会不声不响地跟过去
+        var (original, moved, away, isAlike) = (Path.Combine(isSameFolder ? Folder : Nas, "专辑"), Path.Combine(Folder, isSameFolder ? "改了名的专辑" : "专辑"), Path.Combine(Folder, "移走的"), kind.StartsWith("alike"));
+        if (isAlike && !FileIdentity.IsProof(FileIdentity.Read(Folder))) return; // FAT32 和 exFAT 上标识说不清
         Directory.CreateDirectory(original);
         for (var i = 1; i <= 3; i++) await File.WriteAllTextAsync(Path.Combine(original, $"0{i}.mp3"), new string('歌', 40 - i));
         var draft = await StageAsync(original, "作品", Page);
@@ -999,7 +1005,14 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         {
             Directory.CreateDirectory(away);
             foreach (var track in Directory.GetFiles(moved)) File.Move(track, Path.Combine(away, Path.GetFileName(track)));
-            await File.WriteAllTextAsync(Path.Combine(moved, "B.mp3"), "完全不同的另一张专辑");
+            await Task.Delay(20); // 创建时间没有那么细，再快的话标识说不清是不是同一个
+            if (!isAlike) await File.WriteAllTextAsync(Path.Combine(moved, "B.mp3"), "完全不同的另一张专辑");
+            else foreach (var track in Directory.GetFiles(away))
+                {
+                    var other = Path.Combine(moved, Path.GetFileName(track));
+                    await File.WriteAllTextAsync(other, (await File.ReadAllTextAsync(track)).Replace('歌', '曲'));
+                    File.SetLastWriteTimeUtc(other, File.GetLastWriteTimeUtc(track));
+                }
         }
         draft = await StageAsync(moved, "作品", Page);
         if (kind == "unreadable") _storage.Alter = (at, found) => at == Path.Combine(moved, "01.mp3") ? found with { State = PathState.Unknown } : found;
@@ -1012,12 +1025,12 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         }
 
         // 两边都留着，由用户核对
-        const string reason = "库里的“作品”移到了这里，但是文件夹里的“01.mp3”在入库之后不见了，没有入库。请核对还是不是这部作品，是的话原来的记录会跟过来。";
+        var reason = $"库里的“作品”移到了这里，但是文件夹里的“01.mp3”{(isAlike ? "和入库时不一样了" : "在入库之后不见了")}，没有入库。请核对还是不是这部作品，是的话原来的记录会跟过来。";
         Assert.Equal((false, kind == "unreadable" ? "暂时读不到要入库的文件，没有入库。请检查它所在的存储有没有接上、有没有访问权限，再重试。"
             : reason), (result.Success, result.Message));
         Assert.Equal(before, await RowAsync());
         Assert.Equal(moved, Assert.Single((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts).Source.FullPath);
-        if (kind == "accepted")
+        if (kind.EndsWith("accepted"))
         {
             // 重新打开核对。库里有同名的，但是要问的是里面换过了，不能只说同名
             var review = new DraftReview((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts.Single(), Use<FilesService>(), Use<MediaService>(), Use<SourceService>());
@@ -1027,14 +1040,14 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
             Assert.Equal((reason, "还是这部作品，入库"), (review.Error, review.ImportText));
             await Task.Delay(1100);
             Assert.True(await ConfirmAsync(), review.Error);
-            Assert.Equal(new FileInfo(Path.Combine(moved, "B.mp3")).Length, await Database.RunAsync(db => db.Medias.Select(m => m.Size).SingleAsync()));
+            Assert.Equal(new DirectoryInfo(moved).GetFiles().Sum(file => file.Length), await Database.RunAsync(db => db.Medias.Select(m => m.Size).SingleAsync()));
         }
         else
         {
             // 原来的音轨放回去，重新识别之后照常跟过去
             _storage.Alter = null;
             File.Delete(Path.Combine(moved, "B.mp3"));
-            foreach (var track in Directory.GetFiles(away)) File.Move(track, Path.Combine(moved, Path.GetFileName(track)));
+            foreach (var track in Directory.GetFiles(away)) File.Move(track, Path.Combine(moved, Path.GetFileName(track)), overwrite: true);
             await Pending.RunAsync(s => s.DiscardAsync(draft));
             Assert.Equal(1, (await Batch.ApproveAsync([await StageAsync(moved, "作品", Page)])).Succeeded);
         }

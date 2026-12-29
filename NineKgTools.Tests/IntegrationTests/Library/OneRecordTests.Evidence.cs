@@ -10,7 +10,8 @@ using NineKgTools.Core.Services.Source;
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
 /// <summary>
-/// 登记的时候看到的是哪个文件，要一直跟着记录走：刷新了页面、重新启动之后，换上来的另一个就算名字、大小和时间都一样，也认得出来。
+/// 登记的时候看到的是哪个文件，要一直跟着记录走：改了名、挪了位置、刷新了页面、重新启动之后，换上来的另一个就算名字、大小和时间都一样，也认得出来。
+/// 反过来，标识自己变了的（整个库拷到新硬盘上）不能当成换过。
 /// </summary>
 public sealed partial class OneRecordTests
 {
@@ -36,6 +37,133 @@ public sealed partial class OneRecordTests
         foreach (var file in Directory.GetFiles(album)) File.Delete(file);
         foreach (var file in Directory.GetFiles(away)) File.Move(file, Path.Combine(album, Path.GetFileName(file)));
         Directory.Delete(away);
+    }
+
+    /// <summary>等着入库的改了名、挪到了别的文件夹里，记录跟了过去。在这之前或者之后换成了另一个，名字、长度和时间都一样，标识说得清不是原来那一个。入库的时候照样要先核对，原来的放回来就好了。</summary>
+    /// <param name="name">改成什么名字。专辑/ 开头的，改名的是放着它的文件夹，它自己单独登记过。</param>
+    /// <param name="isFirst">先换掉，再改的名。</param>
+    /// <param name="isNoticed">改名的时候收到了通知，不然是之后核对的时候才对过来的。</param>
+    /// <param name="isShared">网络盘上标识自己也会变，靠内容的样本分清。文件夹连同里面的整个换掉。</param>
+    [Theory]
+    [InlineData("B", false, false, true, true)]
+    [InlineData("B", false, true, true, true)]
+    [InlineData("B", false, false, false, true)]
+    [InlineData("子/B", true, false, true, true)]
+    [InlineData("B", true, true, true, true)]
+    [InlineData("专辑/A", false, true, true, true)]
+    [InlineData("B", false, false, true)]
+    [InlineData("B", false, true, true)]
+    [InlineData("子/B", false, false, true)]
+    [InlineData("子/B", false, true, true)]
+    [InlineData("B", false, false, false)]
+    [InlineData("B", true, false, false)]
+    [InlineData("B", true, false, true)]
+    [InlineData("B", true, true, true)]
+    [InlineData("子/B", true, false, true)]
+    [InlineData("子/B", true, true, true)]
+    [InlineData("专辑/A", false, false, true)]
+    [InlineData("专辑/A", false, true, true)]
+    [InlineData("专辑/A", true, false, true)]
+    public async Task LookAlikeThatTookThePlaceOfACandidateThatMoved_HasToBeChecked(string name, bool isFolder, bool isFirst, bool isNoticed, bool isShared = false)
+    {
+        if (!CanProve) return;
+        _storage.IsOnNetwork = isShared;
+        var isInside = name.StartsWith("专辑/");
+        string[] from = isInside ? ["旧名字", "A"] : ["A"], to = name.Split('/');
+        var (path, moved) = isFolder ? (At(from), At(to)) : (At(from) + ".mp3", At(to) + ".mp3");
+        if (isFolder) foreach (var song in new[] { "01.mp3", "02.mp3", "03.mp3" }) Write(Path.Combine(path, song), $"{song}，第一张");
+        else Write(path, "作品");
+        Write(At("子", "说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await IdentifyAsync(path);
+        var away = isFirst ? await ReplaceAsync(path) : "";
+        if (isInside) await RenameAndFollowAsync(At("旧名字"), At("专辑"));
+        else if (isNoticed) await RenameAndFollowAsync(path, moved);
+        else
+        {
+            MoveFolder(path, moved);
+            await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default));
+        }
+        var row = Path.GetRelativePath(Folder, moved).Replace('\\', '/') + " = A";
+        Assert.Equal([row], await RowsAsync());
+        if (!isFirst) away = await ReplaceAsync(moved);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(moved)));
+        Assert.Equal([row], await RowsAsync());
+        Assert.Equal(0, await CountMediasAsync());
+
+        if (isFolder && isShared)
+        {
+            DeleteFolder(moved);
+            MoveFolder(away, moved);
+        }
+        else if (isFolder) PutBack(moved, away);
+        else File.Move(away, moved, overwrite: true);
+        Assert.Null(await CommitAsync(await LoadAsync(moved)));
+        Assert.Equal(1, await CountMediasAsync());
+
+        async Task<string> ReplaceAsync(string place)
+        {
+            if (!isFolder) return ReplaceWithLookAlike(place);
+            var album = await RefillWithLookAlikesAsync(place);
+            if (!isShared) return album;
+            // 原来的放回原来的文件夹里，换上来的放进新的
+            var (other, original) = (Folder + "-另一张", Folder + "-原来的那一张");
+            MoveFolder(place, original);
+            foreach (var file in Directory.GetFiles(original)) File.SetLastWriteTimeUtc(Write(Path.Combine(other, Path.GetFileName(file)), File.ReadAllText(file)), File.GetLastWriteTimeUtc(file));
+            PutBack(original, album);
+            MoveFolder(other, place);
+            return original;
+        }
+    }
+
+    /// <summary>网络盘上，等着入库的换成了另一首，又改了名，记录跟过去的时候别的程序正占着它，读不了内容，说不清是不是原来那一首。不能记成它，不然以后就再也看不出来了。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LookAlikeThatIsInUseWhileTheRecordFollows_IsStillChecked(bool isInUse)
+    {
+        if (!CanProve) return;
+        _storage.IsOnNetwork = true;
+        PretendTheyAreOld();
+        var (song, other) = (Write(At("A.mp3"), "作品"), At("B.mp3"));
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await IdentifyAsync(song);
+        var away = ReplaceWithLookAlike(song);
+        MoveFolder(song, other);
+        using (isInUse ? new FileStream(other, FileMode.Open, FileAccess.Read, FileShare.None) : null) await Use<SourceService>().RunAsync(s => s.MoveAsync(song, other, default));
+        Assert.Equal(["B.mp3 = A"], await RowsAsync());
+        Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(other)));
+        File.Move(away, other, overwrite: true);
+        Assert.Null(await CommitAsync(await LoadAsync(other)));
+    }
+
+    /// <summary>
+    /// 等着入库的挪到了别的文件夹里，原来的文件夹删掉了。问站点的时候才挪的，写进去的是问之前看到的，也要记下它现在在哪个文件夹里，不然之后换成了另一首就看不出来。
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CandidateMovedToAnotherFolderWhileAsking_IsStillChecked(bool isWhileAsking)
+    {
+        if (!CanProve) return;
+        var (song, moved) = (Write(At("旧", "A.mp3"), "作品"), At("新", "B.mp3"));
+        Write(At("新", "说明.txt"), "这里也有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await IdentifyAsync(song);
+        Website.RespondAsync = (_, _) =>
+        {
+            if (isWhileAsking) _beforeWriting = () => RenameAndFollowAsync(song, moved);
+            return Task.FromResult(Answer("matched"));
+        };
+        await IdentifyAsync(song);
+        if (!isWhileAsking) await RenameAndFollowAsync(song, moved);
+        Directory.Delete(At("旧"));
+        Assert.Equal(["新/B.mp3 = A"], await RowsAsync());
+        var away = ReplaceWithLookAlike(moved);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(moved)));
+        File.Move(away, moved, overwrite: true);
+        Assert.Null(await CommitAsync(await LoadAsync(moved)));
     }
 
     /// <summary>链接到另一块磁盘上的，放着它的文件夹说明不了那一块磁盘换过没有。那一块上的标识也靠得住，但是以后看不出来，所以取内容的样本，一样长的另一首认得出来。</summary>
@@ -64,6 +192,59 @@ public sealed partial class OneRecordTests
         Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(path)));
         File.Move(away, song, overwrite: true);
         Assert.Null(await CommitAsync(await LoadAsync(path)));
+    }
+
+    /// <summary>没有在运行的时候，库里的一张专辑改了名，里面又换成了另一张，每一首的名字、长度和时间都一样。文件夹还是那一个，收藏也不能不声不响地跟到另一张上。原来的放回来之后照常跟过去。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AlbumRenamedAndRefilledWithLookAlikesWhileNotRunning_IsNotFollowed(bool isImported)
+    {
+        if (!CanProve) return;
+        var (album, moved) = (At("A"), At("B"));
+        foreach (var song in new[] { "01.mp3", "02.mp3", "03.mp3" }) Write(Path.Combine(album, song), $"{song}，第一张");
+        Write(At("说明.txt"), "这里还有别的");
+        if (isImported) await ImportAsync(album, "第一张");
+        else await StageAsync(album, "第一张");
+        await FavoriteAllAsync();
+        var before = await ReadSourcesAsync(1);
+        MoveFolder(album, moved);
+        var away = await RefillWithLookAlikesAsync(moved);
+        await FollowAsync();
+        Assert.Equal(before, await ReadSourcesAsync(1));
+
+        PutBack(moved, away);
+        await FollowAsync();
+        Assert.Equal(["B = 第一张"], await RowsAsync());
+
+        Task FollowAsync() => Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default));
+    }
+
+    /// <summary>整个库拷到了新硬盘上，接在原来的位置，标识全都变了。之后专辑改过名、记录跟了过去，没在运行的时候又改了一次。里面的标识和以前记的都对不上，那是换了硬盘，不能当成里面都换过了。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AlbumRenamedAfterTheLibraryWasCopiedToANewDisk_IsStillFollowed(bool isImported)
+    {
+        if (!CanProve) return;
+        PretendTheyAreOld(); // 刚拷出来的和改名之后才放进去的分不清
+        foreach (var song in new[] { "01.mp3", "02.mp3", "03.mp3" }) Write(At("A", song), $"{song}，第一张");
+        Write(At("说明.txt"), "这里还有别的");
+        if (isImported) await ImportAsync(At("A"), "第一张");
+        else await StageAsync(At("A"), "第一张");
+        await CopyToANewDiskAsync();
+        await RenameAndFollowAsync(At("A"), At("B"));
+        Assert.Equal(["B = 第一张"], await RowsAsync());
+        MoveFolder(At("B"), At("C"));
+        await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default));
+        Assert.Equal(["C = 第一张"], await RowsAsync());
+        if (isImported) return;
+        // 跟过去的时候只记下了最大的那一首现在的标识，它是另一首的话，别的一样长也说明不了什么
+        var away = await RefillWithLookAlikesAsync(At("C"));
+        Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(At("C"))));
+        PutBack(At("C"), away);
+        Assert.Null(await CommitAsync(await LoadAsync(At("C"))));
+        Assert.Equal(1, await CountMediasAsync());
     }
 
     /// <summary>
@@ -234,6 +415,26 @@ public sealed partial class OneRecordTests
         PutBack(At("专辑"), away);
         Write(At("专辑", "01.wav"), "新的标签，" + File.ReadAllText(At("专辑", "01.wav")));
         Assert.Null(await CommitAsync(await LoadAsync(At("专辑")), how));
+    }
+
+    /// <summary>存储不提供标识，等着入库的都取过样本。给放着它们的文件夹改名、打开入了库的，都不用读内容：没有标识可以记，挂载的云盘上一首首都读一遍要很久。</summary>
+    [Theory]
+    [InlineData("rename")]
+    [InlineData("open")]
+    public async Task ShelfWithoutIdentities_IsRenamedAndOpenedWithoutReadingItsFiles(string what)
+    {
+        if (!OperatingSystem.IsLinux()) return; // 从访问时间看得出读过哪些，别的系统上不更新
+        Mount("none");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        foreach (var name in new[] { "01.mp3", "02.mp3", "03.mp3" }) await IdentifyAsync(Write(At("架子", name), $"{name}，第一张"), isImported: what == "open" && name == "01.mp3");
+        Write(At("架子", "说明.txt"), "这里还有别的");
+        var old = DateTime.UtcNow.AddDays(-30);
+        foreach (var file in Directory.GetFiles(At("架子"))) File.SetLastAccessTimeUtc(file, old);
+        if (what == "rename") await RenameAndFollowAsync(At("架子"), At("新架子"));
+        else await CheckEntryAsync(1);
+        var shelf = what == "rename" ? "新架子" : "架子";
+        Assert.Equal(new[] { "01", "02", "03" }.Select(name => $"{shelf}/{name}.mp3 = A"), await RowsAsync());
+        Assert.DoesNotContain(Directory.GetFiles(At(shelf)), file => File.GetLastAccessTimeUtc(file) > old.AddDays(1));
     }
 
     /// <summary>每一首都一样长、时间也一样的有几十首，第一首删掉了。别的名字都没有变，不用把它们一首首读一遍，看是不是它改了名：挂载的云盘上读一次就要一两秒。</summary>

@@ -80,6 +80,10 @@ public partial class SourceService
     /// <summary>这一条现在登记在哪里，已经移除了的为空。</summary>
     internal Task<string?> FindPathAsync(int id, CancellationToken ct) => _dbContext.MediaSources.Where(s => s.Id == id).Select(s => s.FullPath).SingleOrDefaultAsync(ct);
 
+    /// <summary>同上，连同那一条上记着的，见 <see cref="MediaSource.FileKey"/>。</summary>
+    internal async Task<(string Path, string? FileKey)?> FindPlaceAsync(int id, CancellationToken ct) =>
+        await _dbContext.MediaSources.Where(s => s.Id == id).Select(s => new { s.FullPath, s.FileKey }).SingleOrDefaultAsync(ct) is { } source ? (source.FullPath, source.FileKey) : null;
+
     /// <summary>这一条还有候选，或者入了库。</summary>
     internal Task<bool> HasResultAsync(int id, CancellationToken ct) => _dbContext.MediaSources.AnyAsync(s => s.Id == id && (s.MediaBase != null || _dbContext.PendingIdentifications.Any(p => p.MediaSourceId == id)), ct);
 

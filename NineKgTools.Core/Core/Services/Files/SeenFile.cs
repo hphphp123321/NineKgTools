@@ -104,11 +104,27 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// </summary>
     public static string? Distrust(string? seen) => Parse(seen) is { Extra: not { Print.Length: > 0 } } before ? (before with { Extra = new(Evidence.Lost, 0, []) }).ToString() : seen;
 
+    /// <summary>登记的时候放着它的那个文件夹，见 <see cref="GetHome"/>。不知道时为空。</summary>
+    public static string? ReadHome(string? seen) => Parse(seen)?.Home is { Length: > 0 } home ? home : null;
+
     /// <summary>核对过，就是它，不用再记着换过。见 <see cref="Distrust"/>。</summary>
     public static string? Trust(string? seen) => Parse(seen) is { Extra.Print: Evidence.Lost } before ? (before with { Extra = null }).ToString() : seen;
 
-    /// <summary>还是那个文件，只是改了名或者刚入库，记下它现在的标识。</summary>
-    public static string? Follow(string? seen, string? identity) => identity == null ? seen : seen?.IndexOf('|') is >= 0 and var i ? identity + seen[i..] : identity;
+    /// <summary>还是那个文件，只是改了名、挪了位置，或者刚入库，记下它现在的标识。</summary>
+    /// <param name="now">不知道的为空，记着的不动。</param>
+    public static string? Follow(string? seen, PlaceKeys now)
+    {
+        if (Parse(seen) is not { } before) return now.Own ?? seen;
+        var isInsideKept = now.Own == null || !FileIdentity.IsProof(now.Own) || FileIdentity.IsSame(before.Identity, now.Own) || FileIdentity.IsSurelySame(before.MainIdentity, now.Main);
+        return (before with
+        {
+            Identity = now.Own ?? before.Identity,
+            Home = now.Home ?? before.Home,
+            // 整个库拷到了新硬盘上的，里面的标识也都换了。以前记的再也对不上，留着的话会当成里面都换过了
+            MainIdentity = isInsideKept ? before.MainIdentity : now.Main ?? "",
+            Identities = isInsideKept ? before.Identities : new string?[before.Files.Length]
+        }).ToString();
+    }
 
     /// <summary>
     /// 登记的时候放着它的，还是现在这个文件夹。是的话，里面叫这个名字的换过内容也还是它。存储断开时露出来的挂载点、同一个位置上轮流接的另一块盘，都是另一个文件夹，同名的不是一回事。
@@ -322,7 +338,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         var left = SourceContent.List(path).Select(file => (Path: Path.GetRelativePath(path, file.FullName), File: SourceContent.Follow(file)))
             .Select(file => new MainFile(file.Path, FileStamp.Read(file.File))).OrderByDescending(file => file.Stamp.Size).ToList();
         var identities = new Dictionary<string, string?>();
-        var gone = Files.Select((stamp, i) => (Stamp: stamp, Identity: GetIdentity(i), Name: Extra?.Names.ElementAtOrDefault(i), IsSampled: i == 0 && Extra != null)).ToList();
+        var gone = Files.Select((stamp, i) => (Stamp: stamp, Identity: GetIdentity(i), Name: Extra?.Names.ElementAtOrDefault(i), IsMain: i == 0, IsSampled: i == 0 && Extra != null)).ToList();
         var alike = left.Where(now => Files[0].Matches(now.Stamp)).ToArray(); // 和最大的那个一样长、时间也一样的，现在有这些
         var (there, isReplaced) = (alike.FirstOrDefault(now => now.Path == Name), false);
         // 取过样本的那一个，大小和时间一样还不够，样本也要一样。先看原来的名字上的，又写长了的也在那里，现在读不到内容的说不清，不算变过。标识能证明的不用读
@@ -340,6 +356,8 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
             isSampleGone = IsSampleGone();
             isReplaced = isSampleGone && Extra!.Print.Length > 0 && !hasFewer;
         }
+        // 没有取过样本、标识靠得住的也是，名字上的是另一个，别的没有记过标识的就说明不了什么
+        else isReplaced = isFirm && there != null && gone.Exists(file => file.IsMain) && IsFirmlyAnother(MainIdentity, Identify(there), identity);
         if (!isReplaced) MatchRest();
         // 变过的要逐个看标识，里面可能有几千个，所以大部分都在的就不看了
         if (!IsMostlyLeft([.. gone.Select(file => file.Stamp)], spare)) gone.RemoveAll(file => FileIdentity.IsProof(file.Identity) && (Use(now => now.Stamp.Size >= file.Stamp.Size && IsIt(file.Identity, now)) || isAsked && Use(now => IsIt(file.Identity, now))));
@@ -415,6 +433,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
     /// <summary>少了的不到几分之一。</summary>
     private bool IsMostlyLeft(List<FileStamp> gone, int spare) => SizeOf(gone) * spare <= SizeOf(Files);
+
+    /// <summary>标识靠得住的存储上（<see cref="StorageProbe.IsFirmAt"/>），大小和时间一样的其实是另一个：单个文件看它自己，文件夹看里面最大的那个文件。</summary>
+    public static bool IsAnother(string? seen, PlaceKeys now) => Parse(seen) is { } before && (before.Name.Length == 0 ? IsFirmlyAnother(before.Identity, now.Own, now.Own) : IsFirmlyAnother(before.MainIdentity, now.Main, now.Own));
 
     // 标识自己不会变的磁盘上，两次都有、又不一样的就是另一个。文件夹里链接到别的存储上的，那里的标识可能会变。设备号重新启动之后会变，所以和来源现在的（home）比
     private static bool IsFirmlyAnother(string? then, string? now, string? home) => then is { Length: > 0 } && now is { Length: > 0 } && !FileIdentity.IsSame(then, now) && !FileIdentity.IsOnAnotherDevice(home, now);
@@ -580,6 +601,12 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     private bool HasRenamedLargest(string path, IReadOnlyList<MainFile> now, Func<string, FoundFile> inspect) =>
         now.Any(file => FileIdentity.IsSurelySame(MainIdentity, inspect(Path.Combine(path, file.Path)).Identity));
 }
+
+/// <summary>一个位置上现在的标识，记录跟过来的时候照它记下，见 <see cref="SeenFile.Follow"/>。</summary>
+/// <param name="Own">来源自己的。看不出还是不是记着的那一个的为空。</param>
+/// <param name="Home">放着它的那个文件夹的，见 <see cref="SeenFile.GetHome"/>。</param>
+/// <param name="Main">里面最大的那个文件的。来源就是单个文件的、大小和时间变过的为空。</param>
+internal readonly record struct PlaceKeys(string? Own, string? Home = null, string? Main = null);
 
 /// <summary>登记时看到的，和一个位置上现在的。</summary>
 internal enum Match
