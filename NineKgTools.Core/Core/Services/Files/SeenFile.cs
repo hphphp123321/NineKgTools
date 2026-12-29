@@ -96,23 +96,26 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <param name="seen">识别时的记录。没有记录时看不出来，不算换过。</param>
     /// <param name="identity">来源现在的标识。</param>
     /// <param name="moment">是什么时候记下的，写在说明里。</param>
+    /// <param name="isFirm">见 <see cref="StorageProbe.IsFirmAt"/>。这时大小和时间碰巧都一样、标识却不一样的，是换上来的另一个。</param>
     /// <returns>换过时说明换了什么，没有换过时为空。</returns>
     /// <exception cref="IOException">里面的内容现在读不到，看不出来。</exception>
-    public static string? FindReplacement(string? seen, string? identity, string path, Func<string, FoundFile> inspect, string moment = "识别")
+    public static string? FindReplacement(string? seen, string? identity, string path, Func<string, FoundFile> inspect, string moment = "识别", bool isFirm = false)
     {
         if (Parse(seen) is not { } before) return null;
-        if (before.Name.Length == 0)
-            return FileIdentity.IsSurelySame(before.Identity, identity) || before.HasLargest(path) ? null : $"这个位置的文件和{moment}时不一样了";
+        if (before.Name.Length == 0) return IsIt(before.Identity, identity) ? null : $"这个位置的文件和{moment}时不一样了";
 
         var file = Path.Combine(path, before.Name);
         var found = inspect(file);
-        if (found.State == PathState.Present && (FileIdentity.IsSurelySame(before.MainIdentity, found.Identity) || before.HasLargest(path))) return null;
+        if (found.State == PathState.Present && IsIt(before.MainIdentity, found.Identity)) return null;
 
         var now = SourceContent.Read(path, isFolder: true, before.Category);
         if (found.State == PathState.Unknown || now.IsPartial) throw new IOException($"读不到识别时看到的文件: {file}");
-        if (before.HasMostOf(now.MainFiles, now.MainFiles) || before.HasRenamedLargest(path, now.MainFiles, inspect)) return null;
+        var added = isFirm ? before.Pair(path, identity, inspect, spare: 2, isAsked: false, print: null, isFirm).Added : [];
+        if (before.HasMostOf([.. now.MainFiles.Where(it => !added.Exists(other => other.Path == it.Path))], now.MainFiles) || before.HasRenamedLargest(path, now.MainFiles, inspect)) return null;
         if (found.State == PathState.Present) return $"文件夹里的“{before.Name}”和{moment}时不一样了";
         return SourcePresence.IsDisconnected(file, path, FileIdentity.IsOnAnotherDevice(before.Identity, before.MainIdentity), inspect) ? throw new IOException($"识别时看到的文件所在的存储没有接上: {file}") : $"文件夹里的“{before.Name}”在{moment}之后不见了";
+
+        bool IsIt(string? then, string? now) => FileIdentity.IsSurelySame(then, now) || before.HasLargest(path) && !(isFirm && IsFirmlyAnother(then, now, identity));
     }
 
     /// <summary>

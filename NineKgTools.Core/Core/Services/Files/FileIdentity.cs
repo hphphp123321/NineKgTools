@@ -288,3 +288,26 @@ internal struct LinuxStat
     private static extern int Statx(int dirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
         int flags, uint mask, out LinuxStat info);
 }
+
+/// <summary>Linux 上放在什么文件系统上，编号见 linux/magic.h。<see cref="DriveInfo"/> 认不出名字里有空格的挂载点（移动硬盘常见的 My Passport），说成是外面那一块上的。</summary>
+[StructLayout(LayoutKind.Explicit, Size = 256)]
+internal struct LinuxVolume
+{
+    [FieldOffset(0)] private uint _type; // f_type 在 64 位的系统上占 8 个字节，编号只用低的 4 个
+
+    /// <returns>读不到时为空。</returns>
+    public static uint? ReadType(string path)
+    {
+        try { return Statfs(path, out var info) == 0 ? info._type : null; }
+        catch (EntryPointNotFoundException) { return null; }
+    }
+
+    /// <summary>FAT32 和 exFAT。</summary>
+    public static bool IsFat(uint type) => type is 0x4d44 or 0x2011bab0;
+
+    /// <summary>NFS、Samba、AFS、Coda、9P（虚拟机共享的文件夹、WSL 里的 Windows 磁盘）和 Ceph。</summary>
+    public static bool IsNetwork(uint type) => type is 0x6969 or 0x517b or 0xff534d42 or 0xfe534d42 or 0x5346414f or 0x73757245 or 0x01021997 or 0x00c36400;
+
+    [DllImport("libc", EntryPoint = "statfs")]
+    private static extern int Statfs([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out LinuxVolume info);
+}

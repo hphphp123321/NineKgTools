@@ -108,6 +108,7 @@ public class StorageProbe
     /// <summary>别的电脑也会改这里，而且系统不会通知：挂载在 Linux 和 macOS 上的网络盘。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     internal virtual bool IsShared(string folder)
     {
+        if (OperatingSystem.IsLinux() && LinuxVolume.ReadType(folder) is { } type && LinuxVolume.IsNetwork(type)) return true;
         try { return !OperatingSystem.IsWindows() && new DriveInfo(folder).DriveType == DriveType.Network; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
     }
@@ -202,11 +203,19 @@ public class StorageProbe
     internal bool IsFirm(string path, string? identity) => FileIdentity.IsProof(identity) && (Path.GetDirectoryName(path) ?? path) is var folder &&
         !IsShared(folder) && HasFixedNumbers(folder) && !(OperatingSystem.IsLinux() && LinuxStat.Read(path) is { IsOnDisk: false });
 
+    /// <summary>
+    /// 标识不一样的就是换上来的另一个：标识自己不会变，放着它的又还是登记时的那个文件夹。整个库拷到新硬盘之后标识全都会变，那时放着它的文件夹也不是原来的那一个。要访问磁盘。
+    /// </summary>
+    /// <param name="seen">登记的时候看到的，见 <see cref="SeenFile"/>。</param>
+    /// <param name="identity">来源现在的标识。</param>
+    internal bool IsFirmAt(string path, string? seen, string? identity) =>
+        Path.GetDirectoryName(path) is { } folder && IsFirm(path, identity) && SeenFile.IsInSameFolder(seen, identity, Identify(folder)) == true;
+
     /// <summary>文件编号不会自己变。Linux 和 macOS 上的 FAT32、exFAT 没有固定的编号，过一会儿再看常常就换了一个，Windows 上的从编号就看得出来，见 <see cref="FileIdentity.IsProof"/>。测试用它模拟。</summary>
     internal virtual bool HasFixedNumbers(string folder)
     {
-        // Linux 上的 exFAT，.NET 没有给它起名字，报出来的是它的编号（0x2011BAB0）
-        try { return OperatingSystem.IsWindows() || new DriveInfo(folder).DriveFormat is not ("msdos" or "vfat" or "exfat" or "538032816"); }
+        if (OperatingSystem.IsLinux()) return LinuxVolume.ReadType(folder) is { } type && !LinuxVolume.IsFat(type);
+        try { return OperatingSystem.IsWindows() || new DriveInfo(folder).DriveFormat is not ("msdos" or "exfat"); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
     }
 

@@ -280,6 +280,7 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         var path = folder ? Path.Combine(Folder, "专辑") : Path.Combine(Folder, "作品.mp3");
         var file = Write(folder ? Path.Combine(path, "01.mp3") : path, 10);
         var isPlayed = false;
+        _storage.IsOnNetwork = true;
         _storage.Alter = (at, found) => at == file && isPlayed && found.Identity is { } identity ? found with { Identity = CreatedAt(identity, File.GetLastWriteTimeUtc(file)) } : found;
         Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork("改选的作品", query.ExternalId));
         var review = Review(await StageAsync(path));

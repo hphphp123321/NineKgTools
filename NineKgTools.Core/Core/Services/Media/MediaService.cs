@@ -366,7 +366,7 @@ public partial class MediaService
                 var seen = source.FileKey ?? SeenFile.Describe(found.Identity, content);
                 if (recorded != null && source.FileKey != null && recorded != seen && SeenFile.IsProven(recorded, found.Identity, source.FullPath, _storage.Inspect) &&
                     SeenFile.IsMoreAccurate(recorded, seen, new(source.FullPath, source.IsFolder))) seen = recorded;
-                return (new(found, ReadEntry(source, entry), seen), SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect, isManual ? "填写" : "识别") is { } replacement
+                return (new(found, ReadEntry(source, entry), seen), SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect, isManual ? "填写" : "识别", _storage.IsFirmAt(source.FullPath, source.FileKey, found.Identity)) is { } replacement
                     ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。") : null);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

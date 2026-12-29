@@ -26,6 +26,18 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         foreach (var (from, to) in names) Directory.Move(At(from), At(to));
     }
 
+    /// <summary>Linux 上直接问系统放在什么文件系统上。.NET 的 DriveInfo 认不出名字里有空格的挂载点，移动硬盘常常就是，会把 exFAT 说成外面那一块的 ext4，以为文件的编号不会变。</summary>
+    [Fact]
+    public void LinuxVolume_IsAskedFromTheSystem()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        Assert.Equal(0x9fa0u, LinuxVolume.ReadType("/proc"));
+        Assert.Null(LinuxVolume.ReadType("/没有 这个"));
+        Assert.All(new uint[] { 0x4d44, 0x2011bab0 }, type => Assert.True(LinuxVolume.IsFat(type) && !LinuxVolume.IsNetwork(type))); // vfat、exfat
+        Assert.All(new uint[] { 0x6969, 0xff534d42, 0xfe534d42, 0x01021997 }, type => Assert.True(LinuxVolume.IsNetwork(type) && !LinuxVolume.IsFat(type))); // nfs、cifs、smb2、9p
+        Assert.All(new uint[] { 0xef53, 0x58465342, 0x9123683e, 0x01021994 }, type => Assert.False(LinuxVolume.IsNetwork(type) || LinuxVolume.IsFat(type))); // ext4、xfs、btrfs、tmpfs
+    }
+
     private void Report(string what, string? before, string? now) => output.WriteLine($"{new DriveInfo(_folder.FullName).DriveFormat} {what}: {before} -> {now}");
 
     [Theory]
