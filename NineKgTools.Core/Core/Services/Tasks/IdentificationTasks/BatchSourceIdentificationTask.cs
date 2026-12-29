@@ -120,7 +120,7 @@ public class BatchSourceIdentificationTask : IParentTask
                 IsUnchecked = it.IsUnchecked,
                 SkipKnownUnmatched = SkipKnownUnmatched,
                 RequestedAt = requestedAt,
-                Trail = it.Beside == null ? null : new(path, it.Beside)
+                Trail = it.Beside == null ? null : new(path, it.Beside, requestedAt)
             };
 
             childTasks.Add(childTask);

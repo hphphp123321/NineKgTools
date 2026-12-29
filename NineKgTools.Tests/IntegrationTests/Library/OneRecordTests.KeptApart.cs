@@ -1171,7 +1171,7 @@ public sealed partial class OneRecordTests
     [InlineData("A", "B:", "B", "B", "B", false)] // 没有列到它自己，不知道一样不一样
     public void NamesBesideIt_TellARenameFromAnotherFile(string places, string beside, string itsPlaces, string itsBeside, string now, bool expected)
     {
-        Trail Read(string names, string all) => new([.. names.Split(' ').Select(Place)], List(all));
+        Trail Read(string names, string all) => new([.. names.Split(' ').Select(Place)], List(all), 0);
         Assert.Equal(expected, Read(places, beside).IsOne(Read(itsPlaces, itsBeside), List(now)));
         Assert.Equal(expected, Read(itsPlaces, itsBeside).IsOne(Read(places, beside), List(now)));
 

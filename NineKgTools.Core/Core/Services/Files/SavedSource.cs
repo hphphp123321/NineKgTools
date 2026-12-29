@@ -61,9 +61,10 @@ internal sealed class Names
 /// </summary>
 /// <param name="Places">第一个是请求的时候给的，最后一个是现在的。</param>
 /// <param name="Beside">请求的时候，同一个文件夹里有什么。那时就有、和它一样的是另一个，那时还没有的、不是那个样子的（旧版本，后来换掉了）才可能是它改的名。没有看、没能列出来的为空，说不清的都当作另一个。</param>
-internal sealed record Trail(IReadOnlyList<string> Places, Names? Beside)
+/// <param name="Since">什么时候请求的，见 <see cref="SourceDiscovery.Tick"/>。从那时起一直到写进库里，在它用过的名字上移除、丢弃过的，结果都不能再存。</param>
+internal sealed record Trail(IReadOnlyList<string> Places, Names? Beside, long Since)
 {
-    public Trail(string place, Names? beside) : this([place], beside) { }
+    public Trail(string place, Names? beside, long since) : this([place], beside, since) { }
 
     /// <summary>用户点的时候在那里看到的。轮到的时候那里换成了另一个的，跟着这一个走。后台的没有，那里现在是什么就识别什么。</summary>
     public FilesService.Look? Asked { get; init; }
@@ -143,6 +144,11 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
         return ContentPrint.IsSame(Print, SeenFile.ReadPrint(FileKey, path)) ?? (SeenFile.HasSameContent(FileKey, path) ? null : false);
     }
 
+    /// <summary>看到的是同一个文件，只是那时叫别的名字：标识能证明，或者内容一样，两边的名字又没有同时在过，见 <see cref="Trail.MayBeOne"/>。标识能证明、都只有一个名字的不用看名字。</summary>
+    /// <param name="isGone">它原来的位置上、那个文件夹里都没有它了。样本也一样的就当作是它挪过去的，拷过去再删掉的也一样。</param>
+    public bool IsSameAs(Sight other, bool isGone) => SeenFile.IsLike(FileKey, Print, other.FileKey, other.Print) && (Trail.MayBeOne(other.Trail) || isGone && ContentPrint.IsSame(Print, other.Print) == true ||
+        Look.HasOneName && other.Look.HasOneName && FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), SeenFile.ReadIdentity(other.FileKey)));
+
     /// <summary>看得出这里现在的是另一个：它挪走了，别的又放了进来，或者互换了名字。标识说不清的，取过样本的单个文件看内容。文件夹里面的随时会变，只看标识。在限时的读取里调用。</summary>
     public bool IsReplacedAt(string path, FoundFile now, Func<string, FoundFile> inspect) => now.State == PathState.Present && (IsAnother(now.Identity) || Print is { Length: > 0 } && !now.IsFolder && IsStillAt(path, now.Identity, inspect) == false);
 
@@ -167,6 +173,12 @@ internal sealed record SavedSource(MediaSource Source, MediaRemoval? Removal, bo
 
     /// <summary>撤回了也没有可丢的。登记过的，用户可能给它选过入口、改过类型。</summary>
     public bool CanWithdraw => !MustStay && !Source.HasChoice;
+
+    /// <summary>里面的结果是用户的：请求之前就有的，或者写进去之后他又改过的。什么都不能撤。</summary>
+    public bool IsUsers { get; init; }
+
+    /// <summary>整条撤不得的，也能只撤回这次的结果，来源和用户选的都留着：候选，或者刚刚直接入库新建的那一部。本来就在库里的不算。</summary>
+    public bool CanWithdrawResult => HasResult && !IsUsers && (Removal != null || !Source.InDatabase);
 
     /// <summary>和同一个文件的另外几条比，有多要紧。</summary>
     public Worth Worth => !HasResult ? Worth.Blank : IsDiscovery ? Worth.Automatic : Worth.Requested;

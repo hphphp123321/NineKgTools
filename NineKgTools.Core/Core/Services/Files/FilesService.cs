@@ -221,7 +221,7 @@ public partial class FilesService
             IsDiscovery = isDiscovery,
             RequestedAt = foundAt,
             Baseline = baseline,
-            Trail = look == null ? null : new(path, look.Beside) { Asked = look }
+            Trail = look == null ? null : new(path, look.Beside, baseline.Moment) { Asked = look }
         };
 
         // SubmitTaskAsync 返回 Hangfire JobId（仅 Hangfire 内部用），调用方需要的是
@@ -249,7 +249,7 @@ public partial class FilesService
         source = look.IsOutage || await DescribeAsync(source, look, takesPrint: true, cancellationToken) is not { } described
             ? throw new MediaConflictException($"不能手动添加：{StorageProbe.NoAnswer}。") : described;
         _discovery.RecordLook(path, lookedAt);
-        source.Sight = new(new(path, look.Beside), look, source.FileKey, lookedAt, source.Content?.Print);
+        source.Sight = new(new(path, look.Beside, lookedAt), look, source.FileKey, lookedAt, source.Content?.Print);
         if (source.Id == 0) source.Distinct = await _sourceService.EnsureNotKnownAsync(path, cancellationToken);
         // 资料是用户对着现在的这个文件填的，提交时要核对还是不是它
         return new ManualAddTarget(source);
@@ -424,7 +424,7 @@ public partial class FilesService
         if (!preservePending) _discovery.RecordRequest(path);
         var (hadResult, lookedAt) = (pending != null || source.MediaBase != null, _discovery.Tick());
         var look = await LookAsync(path, options?.Strategy != IdentificationStrategy.Manual, mustExist, cancellationToken, listsNames: trail == null);
-        trail = trail?.To(path) ?? new(path, look.Beside);
+        trail = trail?.To(path) ?? new(path, look.Beside, baseline?.Moment ?? lookedAt);
         var isThere = look.File is { State: PathState.Present };
         // 排队的时候就改了名的，用户点的是那时的那一个。找不到它的，多半是改标签的软件重新存过，识别现在的这一个
         if (trail.Asked is { File.Identity: { } identity } asked && !look.IsOutage && (look.File == null || FileIdentity.IsSurelyAnother(identity, look.File.Identity)))
@@ -481,6 +481,8 @@ public partial class FilesService
             var (name, isTaken) = await FindNewNameAsync(path, source.Id, sight, found is IdentificationOutcome.Matched, cancellationToken);
             if (isTaken) return found with { HasLeft = true };
             if (name != null) return new IdentificationOutcome.Renamed(name, found);
+            // 挪到了别处，用户在那里移除、丢弃过的不留
+            if (isGone && _discovery.FindDismissedElsewhere(sight, source.Id, isGone) != null) return new IdentificationOutcome.Unavailable(SourceGone);
             // 用户自己点的，结果照样留下：可能只是暂时移走了。换上了另一个的不能自动入库，请他核对。后台的重新识别换上来的这一个，刚刚找的时候才放进来的也是
             if (!preservePending) return isGone ? found : found with { HasLeft = true };
             return isGone && await look.IsGoneAsync(path, _storage, cancellationToken) ? NotRegistered(path) : new IdentificationOutcome.Renamed(path, found);

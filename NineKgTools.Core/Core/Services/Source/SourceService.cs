@@ -579,14 +579,14 @@ public partial class SourceService
 
     /// <summary>
     /// 同上，也不能是用户刚刚移除的。轮到写进库里之前可能等了一会儿，别的窗口登记了它，用户又移除了，库里已经看不出来。移除的那一边在提交之前就记下了，所以这时看得到。
-    /// 只丢弃了候选的，来源还留在待识别列表里，看上去和没有匹配上一样，也要看。用原来的名字丢弃之后又改了名的也一样。
+    /// 只丢弃了候选的，来源还留在待识别列表里，看上去和没有匹配上一样，也要看。用原来的名字丢弃之后又改了名的也一样，改名之后原来的名字没有人再看，所以从请求的时候算起。
     /// </summary>
     /// <param name="isKnown">来源还在库里。移除的是只有大小写不一样的另一条时，说的不是它，所以只看写法一样的。</param>
     /// <exception cref="MediaConflictException">看过之后又移除、丢弃过，见 <see cref="MediaSource.CheckedAt"/>。</exception>
     internal static void EnsureNotDismissed(SourceDiscovery discovery, MediaSource source, bool isKnown)
     {
         if (source.CheckedAt is { } moment && ((isKnown ? discovery.IsDismissedSince(source.FullPath, moment) : discovery.IsDismissedAgain(source.FullPath, moment, SeenFile.ReadIdentity(source.FileKey))) ||
-            source.Sight is { } sight && discovery.IsDismissedAsBefore(sight, moment)))
+            source.Sight is { } sight && discovery.FindDismissedElsewhere(sight) != null))
             throw new MediaConflictException(FilesService.SourceGone);
     }
 
@@ -1276,14 +1276,16 @@ public partial class SourceService
     }
 
     /// <summary>
-    /// 识别期间改成了这个名字的，从什么时候起用户在这里移除、丢弃的才算数。移除的是原来叫这个名字的另一个时，说的不是它，到那时为止的都不算。标识说不清的照样算。
+    /// 识别期间改成了这个名字的，从什么时候起用户在这里移除、丢弃的才算数。移除的是原来叫这个名字的另一个时，说的不是它，到那时为止的都不算。说不清的照样算。
     /// </summary>
     /// <param name="moment">什么时候请求的识别，见 <see cref="SourceBaseline.Moment"/>。</param>
     internal async Task<long> FindSinceAsync(string name, long moment, CancellationToken ct)
     {
         if (_discovery.FindDismissed(name) is not { } removed || removed.Moment <= moment) return moment;
-        try { return (await _storage.ReadAsync(name, () => FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(removed.Source.FileKey), _storage.Identify(name)), ct)).Value ? removed.Moment : moment; }
+        try { return (await _storage.ReadAsync(name, () => IsAnother(_storage.Inspect(name)), ct)).Value ? removed.Moment : moment; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return moment; }
+
+        bool IsAnother(FoundFile now) => FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(removed.Source.FileKey), now.Identity) || removed.Sight?.IsReplacedAt(name, now, _storage.Inspect) == true;
     }
 
     /// <summary>因为站点没能答复，或者所在的存储读不到，而留在待识别列表里的来源。</summary>

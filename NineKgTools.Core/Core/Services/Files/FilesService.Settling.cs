@@ -25,16 +25,16 @@ public partial class FilesService
             hasMoved |= place != first;
             var isGone = await sight.Look.IsGoneAsync(place, _storage, ct);
             var (name, isTaken) = isGone || await IsReplacedAsync(place, sight, ct) ? await FindAsync(place, sight) : (place, false);
-            if (isTaken) return (place, null); // 现在的名字上登记的是另一个，过不去，两条都留着
-            if (name == null)
+            if (isTaken || name == null)
             {
-                // 用户自己点的、本来就登记着的照样留下，可能只是暂时移走了，换上了另一个的入库时会请他核对
-                if (own is not { IsDiscovery: true, IsNew: true, CanWithdraw: true }) return (place, null);
+                // 现在的名字上登记的是另一个，过不去的，两条都留着。用户自己点的、本来就登记着的找不到了也留下，可能只是暂时移走了，换上了另一个的入库时会请他核对。在别的名字、别的文件夹里移除或者丢弃过的不留
+                var isDismissed = isGone && (own.CanWithdraw || own.CanWithdrawResult) && _discovery.FindDismissedElsewhere(name == null ? sight : sight with { Trail = sight.Trail.To(name) }, own.Source.Id, isGone) != null;
+                if (!isDismissed && (isTaken || own is not { IsDiscovery: true, IsNew: true, CanWithdraw: true })) return (place, null);
                 var withdrawn = await _sourceService.WithdrawAsync(() => WithdrawAsync(own), ct);
                 if (withdrawn == null) continue; // 刚刚又被对到了别处
                 if (withdrawn == false) return (place, null);
                 await ForgetAsync(own);
-                return (place, NotRegistered(place));
+                return (place, isDismissed ? new IdentificationOutcome.Unavailable(SourceGone) : NotRegistered(place));
             }
             if (isGone && name == place) continue; // 又改了回来
             Task<Settlement> SettleOnceAsync() => _sourceService.SettleAsync(own, name, isNewThere: hasMoved || name != first, () => WithdrawAsync(own), ct);
@@ -47,7 +47,7 @@ public partial class FilesService
                     var (known, _) = await _sourceService.ReadForIdentificationAsync(name, ct);
                     return (name, known.MediaBase is { } media ? new IdentificationOutcome.Existing(media.Id, media.Title, media.GetType().Name)
                         : settlement == Settlement.Dismissed ? new IdentificationOutcome.Unavailable(SourceGone) : GiveWay(ResultChanged));
-                case Settlement.Changed: own = own with { MustStay = true }; break; // 用户刚刚改过
+                case Settlement.Changed: own = own with { MustStay = true, IsUsers = true }; break; // 用户刚刚改过
             }
         }
         return (own.Source.FullPath, null);
@@ -73,8 +73,10 @@ public partial class FilesService
         if (found.Found?.Sight is not { } sight || await _sourceService.FindPathAsync(id, ct) is not { } path) return null;
         var (source, _) = await _sourceService.ReadForIdentificationAsync(path, ct);
         source.Sight = sight;
-        return source.Id == id && !FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(source.FileKey), SeenFile.ReadIdentity(sight.FileKey))
-            ? new(source, Removal: null, isDiscovery, HasResult: source.Revision!.Pending != null, IsNew: false, MustStay: HasUsersResult(source) || !isDiscovery && found is IdentificationOutcome.Matched, moment) : null;
+        var isUsers = HasUsersResult(source);
+        var isAnother = FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(source.FileKey), SeenFile.ReadIdentity(sight.FileKey));
+        return source.Id == id && !isAnother
+            ? new(source, Removal: null, isDiscovery, HasResult: source.Revision!.Pending != null, IsNew: false, MustStay: isUsers || !isDiscovery && found is IdentificationOutcome.Matched, moment) { IsUsers = isUsers } : null;
     }
 
     /// <summary>读到的时候就有结果，不是后台自动识别的候选。换掉了、撤回了，用户的就没有了。</summary>
@@ -95,8 +97,8 @@ public partial class FilesService
         await Task.WhenAny(settling, Task.Delay(TimeSpan.FromSeconds(2)));
     }
 
-    /// <summary>撤回这次识别刚写进去的，在写事务里调用。来源不能一起去掉的，只去掉候选。别的窗口改过的为 false，不在原来的名字上了、移除了的为空，都没有动。</summary>
-    private Task<bool?> WithdrawAsync(SavedSource own) => own.Removal is { } removal ? _mediaService.WithdrawAsync(removal) : _sourceService.WithdrawAsync(own.Source, keepsSource: !own.CanWithdraw);
+    /// <summary>撤回这次识别刚写进去的，在写事务里调用。来源不能一起去掉的，只去掉候选、刚刚入库的那一部。别的窗口改过的为 false，不在原来的名字上了、移除了的为空，都没有动。</summary>
+    private Task<bool?> WithdrawAsync(SavedSource own) => own.Removal is { } removal ? _mediaService.WithdrawAsync(removal, keepsSource: !own.CanWithdraw) : _sourceService.WithdrawAsync(own.Source, keepsSource: !own.CanWithdraw);
 
     /// <summary>撤回已经提交了。</summary>
     private Task ForgetAsync(SavedSource own) => own.Removal is { } removal ? _mediaService.AfterWithdrawnAsync(removal.MediaId) : Task.CompletedTask;

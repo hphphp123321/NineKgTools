@@ -94,11 +94,12 @@ public partial class SourceService
         try
         {
             var identity = (await _storage.ReadAsync(name, () => _storage.Identify(name), ct, patient: true)).Value;
-            if (await FindTwinsAsync(own, name, identity, ct) is not { } twins) return await StayAsync(); // 这个名字上登记的是另一个文件，没有让开
+            var twins = await FindTwinsAsync(own, name, identity, ct);
+            // 选过播放器、改过类型的，还有他原来就有候选的，只去掉这次的结果。最后那一次只是丢弃了候选的，来源还在待识别列表里
+            if ((own.CanWithdraw || own.CanWithdrawResult) && await FindDismissedAsync(isHere: isNewThere && twins != null) is (true, var isDiscard))
+                return await WithdrawAsync(own.CanWithdraw && twins is { Count: 0 } && isDiscard ? KeepUnidentifiedAsync : withdraw, ct) switch { true => Settlement.Dismissed, false => Settlement.Changed, _ => Settlement.Again };
+            if (twins == null) return await StayAsync(); // 这个名字上登记的是另一个文件，没有让开
             var there = twins.Find(twin => twin.IsThere);
-            // 选过播放器、改过类型的，还有他原来就有候选的，只去掉这次的候选
-            if (isNewThere && (own.CanWithdraw || own is { HasResult: true, IsImported: false }) && await IsDismissedSinceAsync(name, await FindSinceAsync(name, own.Moment, ct), ct))
-                return await WithdrawAsync(own.CanWithdraw && twins.Count == 0 && _discovery.FindDismissed(name) is { IsDiscard: true } ? KeepUnidentifiedAsync : withdraw, ct) switch { true => Settlement.Dismissed, false => Settlement.Changed, _ => Settlement.Again };
             // 现在的名字上那一条丢不得的，别的都过不去，只和它比。用户自己连着点了两次的，先存好的那一次算，已经入了库的不让
             var best = there != null && !IsSpare(there) ? there : twins.MaxBy(twin => (twin.Worth, twin.IsThere));
             var isYielding = own.CanWithdraw && (best?.Worth > own.Worth || best?.Worth == Worth.Requested && own is { Worth: Worth.Requested, IsImported: false } || best is { IsSure: false, Worth: not Worth.Blank });
@@ -133,6 +134,15 @@ public partial class SourceService
         {
             Log.Information(ex, "刚登记的改了名，新的名字现在读不到: {Path} -> {NewPath}", own.Source.FullPath, name);
             return await StayAsync();
+        }
+
+        // 用户移除、丢弃过它：在识别期间用过的别的名字上，或者就在现在的名字上（isHere）。是移除还是只丢弃了候选，看最后那一次
+        async Task<(bool IsDismissed, bool IsDiscard)> FindDismissedAsync(bool isHere)
+        {
+            var elsewhere = _discovery.FindDismissedElsewhere(own.Source.Sight! with { Trail = own.Source.Sight.Trail.To(name) }, own.Source.Id);
+            if (isHere && await FindSinceAsync(name, own.Moment, ct) is var since && await IsDismissedSinceAsync(name, since, ct))
+                return (true, _discovery.FindDismissed(name) is { } here && here.Moment > since && (elsewhere?.Moment > here.Moment ? elsewhere : here).IsDiscard); // 照另一种大小写移除的找不到，当作移除
+            return (elsewhere != null, elsewhere?.IsDiscard == true);
         }
 
         // 用户没有动过的，丢得。他点的识别留下的候选，自己已经入了库的话也用不着了，给它选过播放器、改过类型的除外。带着结果的，自己也要有结果才行
@@ -276,6 +286,10 @@ public partial class SourceService
         else await _dbContext.MediaSources.Where(s => s.Id == saved.Id).ExecuteDeleteAsync();
         return true;
     }
+
+    /// <summary>来源不再属于库里的那一部，留在待识别列表里，在写事务里调用。</summary>
+    internal Task DetachAsync(int id) => _dbContext.MediaSources.Where(s => s.Id == id)
+        .ExecuteUpdateAsync(set => set.SetProperty(s => EF.Property<int?>(s, "MediaBaseId"), (int?)null).SetProperty(s => s.InDatabase, false).SetProperty(s => s.Identified, false));
 
     /// <summary>
     /// 标识证明登记的就是现在在这里的这一个，正在识别的那时和现在又都只有一个名字：不用知道中间改成过什么，一定是同一个。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。

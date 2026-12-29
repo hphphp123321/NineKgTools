@@ -47,12 +47,14 @@ public partial class MediaService
     }
 
     /// <summary>撤回刚刚入库的，在写事务里调用，提交之后再调用 <see cref="AfterWithdrawnAsync"/>。不是用户移除的，以后照样可以再加回来。</summary>
-    /// <returns>见 <see cref="SourceService.WithdrawAsync(Models.Media.Source.MediaSource)"/>。</returns>
-    internal async Task<bool?> WithdrawAsync(MediaRemoval added)
+    /// <param name="keepsSource">只去掉这一部作品，来源留在待识别列表里，用户选的播放器、改的类型都还在。</param>
+    /// <returns>见 <see cref="SourceService.WithdrawAsync(Models.Media.Source.MediaSource, bool)"/>。</returns>
+    internal async Task<bool?> WithdrawAsync(MediaRemoval added, bool keepsSource)
     {
         if (await GetMediaAsync(added.MediaId) is not { } media || MediaRemoval.ReadSource(media)?.FullPath != added.Source?.FullPath) return null;
         if (MediaRemoval.ReadSource(media) != added.Source || added.Version != await ReadRemovalVersionAsync(media)) return false;
         _dbContext.ChangeTracker.Clear();
+        if (keepsSource) await _sourceService.DetachAsync(added.Source!.Value.Id); // 不然跟着作品一起删掉
         await DeleteAsync(added.MediaId);
         return true;
     }

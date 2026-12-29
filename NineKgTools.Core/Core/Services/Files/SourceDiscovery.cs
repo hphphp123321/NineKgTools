@@ -38,6 +38,9 @@ public sealed class SourceDiscovery
     {
         /// <summary>只丢弃了候选，来源留在待识别列表里。</summary>
         public bool IsDiscard => Source is { HasPending: true, IsImported: false };
+
+        /// <summary>登记它之前看到的是什么。不知道时为空，见 <see cref="FindSight"/>。</summary>
+        public Sight? Sight { get; init; }
     }
 
     /// <summary>在这个时刻之后，用户在这个位置上移除过来源、移除过作品，或者丢弃过候选。只看写法一样的，别的写法见 <see cref="SourceService.IsDismissedSinceAsync"/>。</summary>
@@ -57,9 +60,20 @@ public sealed class SourceDiscovery
     internal bool IsDismissedAgain(string path, long moment, string? identity) => Normalize(path) is var key && _dismissals.GetValueOrDefault(key, [])
         .Any(removed => removed.Moment > moment && (removed.Path == key || !FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(removed.Source.FileKey), identity)));
 
-    /// <summary>在这个时刻之后，用户在它这次识别里用过的别的名字上移除、丢弃过它。丢弃之后才改名的，照新的名字找不到。那里后来又放进来过另一个的，说的不是它。</summary>
-    internal bool IsDismissedAsBefore(Sight sight, long moment) => sight.Trail.Places.SkipLast(1).Any(place => FindDismissed(place) is { } removed && removed.Moment > moment &&
-        (removed.Source.FileKey is not { } seen || SeenFile.IsLike(seen, null, sight.FileKey, null)));
+    /// <summary>
+    /// 请求识别之后，用户移除、丢弃过它，那时它叫别的名字，照现在的名字找不到：这次识别用过的名字上的，还有认得出就是它的，识别的时候可能改过几次名。
+    /// 用过的名字上后来又放进来过另一个的，说的不是它。请求之前就登记在别处的也不算：那里早就没有它了，用户清理的是一条旧的，或者是从另一个位置看到的同一个文件。
+    /// </summary>
+    /// <param name="own">刚写进去的是哪一条，它自己的不算。</param>
+    /// <param name="isGone">见 <see cref="Sight.IsSameAs"/>。</param>
+    /// <returns>最后的那一次，没有时为空。</returns>
+    internal Dismissal? FindDismissedElsewhere(Sight sight, int own = 0, bool isGone = false)
+    {
+        var (since, now) = (sight.Trail.Since, Normalize(sight.Place));
+        return sight.Trail.Places.SkipLast(1).Select(FindDismissed).OfType<Dismissal>().Where(removed => removed.Source.FileKey is not { } seen || SeenFile.IsLike(seen, removed.Sight?.Print, sight.FileKey, sight.Print))
+            .Concat(_dismissals.Values.SelectMany(others => others).Where(removed => removed.Path != now && removed.Sight is { } its && its.Moment > since && its.IsSameAs(sight, isGone)))
+            .Where(removed => removed.Moment > since && removed.Source.Id != own).MaxBy(removed => removed.Moment);
+    }
 
     private readonly ConcurrentDictionary<int, Saved> _saved = new();
 
@@ -136,7 +150,7 @@ public sealed class SourceDiscovery
     internal void RecordDismissal(SourceService.SeenSource source)
     {
         var key = Normalize(source.FullPath);
-        var removed = new Dismissal(key, source, Tick(), _looks.GetValueOrDefault(key));
+        var removed = new Dismissal(key, source, Tick(), _looks.GetValueOrDefault(key)) { Sight = FindSight(source.Id) };
         _dismissals.AddOrUpdate(key, [removed], (_, others) => [.. others.Where(other => other.Path != key), removed]);
     }
 

@@ -168,9 +168,10 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
     [InlineData("B; C; D fill", "D.mp3 = 用户填的 1", "imported")] // 自己跟过去过一次，还认得出来是刚入库的那一条
     [InlineData("B; fill remove", "", "matched")] // 正要跟过去的时候才移除的
     [InlineData("B; fill remove", "", "imported")]
-    [InlineData("B fill remove; align", "", "matched")] // 被对到了移除过的名字上
-    [InlineData("B fill remove; align", "", "unmatched")]
-    [InlineData("B fill remove; align", "", "imported")]
+    [InlineData("B; fill remove align", "", "matched")] // 被对到了移除过的名字上
+    [InlineData("B; fill remove align", "", "unmatched")]
+    [InlineData("B; fill remove align", "", "imported")]
+    [InlineData("B; fill remove; edit", "B.mp3 = 用户填的 2", "matched")] // 正要撤回，用户刚好改过它
     [InlineData("B; align remove", "", "matched")] // 刚登记好，正要核对就在别的窗口里移除了
     [InlineData("B; align remove", "", "unmatched")]
     [InlineData("B; align remove", "", "imported")]
@@ -186,7 +187,13 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
     [InlineData("B fill C", "C.mp3 = 用户填的 1", "imported", true)]
     [InlineData("B fill A", "A.mp3 = 用户填的 1", "matched")]
     [InlineData("B fill A", "A.mp3 = 用户填的 1", "imported")]
-    [InlineData("B fill remove C", "C.mp3 = A", "matched")] // 移除记在名字上，改成没有移除过的名字照样登记
+    [InlineData("B fill remove C", "", "matched")] // 移除的是这个文件，再改成没有移除过的名字也不能又加回来
+    [InlineData("B fill remove C", "", "imported", true)]
+    [InlineData("B fill remove C", "", "unmatched")]
+    [InlineData("B fill remove C", "", "matched", false, "none")]
+    [InlineData("B; fill remove C", "", "matched")] // 写进去之后、跟过去之前才移除的
+    [InlineData("B; fill remove C", "", "imported")]
+    [InlineData("B fill remove A", "", "matched")]
     [InlineData("B import C", "C.mp3 = 用户填的 1", "imported")]
     [InlineData("B; C import", "C.mp3 = 用户填的 1", "imported")]
     [InlineData("B; import", "B.mp3 = 用户填的 1", "matched")]
@@ -1049,6 +1056,11 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
+    [InlineData(false, false, "none")]
+    [InlineData(true, false, "none")]
+    [InlineData(false, false, "none", true)]
+    [InlineData(true, false, "none", true)]
+    [InlineData(false, true, "none")]
     public async Task WorkRenamedToTheNameOfARemovedOne_IsStillRegistered(bool isWriting, bool isScan, string identities = "", bool isKnown = false)
     {
         if (identities.Length > 0) Mount(identities);

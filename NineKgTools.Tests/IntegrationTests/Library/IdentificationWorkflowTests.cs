@@ -255,7 +255,7 @@ public class IdentificationWorkflowTests : LibraryFixture
         var added = await Database.RunAsync(db => db.Medias.Include(m => m.Tags).Include(m => m.RelatedMedias).Include(m => m.Pictures).SingleAsync(m => m.Id == draft.Removal!.MediaId));
         Assert.Equal((2, 1, 2), (added.Tags.Count, added.RelatedMedias.Count, added.Pictures.Count));
 
-        Assert.True(await Use<MediaService>().RunAsync(s => s.WithdrawAsync(draft.Removal!)));
+        Assert.True(await Use<MediaService>().RunAsync(s => s.WithdrawAsync(draft.Removal!, keepsSource: false)));
         Assert.Equal("相关的一部", await Database.RunAsync(db => db.Medias.Select(m => m.Title).SingleAsync()));
         Assert.False(await Database.RunAsync(db => db.MediaSources.AnyAsync(s => s.FullPath == path)));
         Assert.False(Root.GetRequiredService<SourceDiscovery>().IsDismissedSince(path, 0)); // 不是用户移除的
