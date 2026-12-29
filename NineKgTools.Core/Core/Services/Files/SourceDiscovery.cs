@@ -73,7 +73,7 @@ public sealed class SourceDiscovery
     internal Dismissal? FindDismissedElsewhere(Sight sight, int own = 0, bool isGone = false)
     {
         var (since, now) = (sight.Trail.Since, Normalize(sight.Place));
-        return sight.Trail.Places.SkipLast(1).Select(FindDismissed).OfType<Dismissal>().Where(removed => removed.Source.FileKey is not { } seen || SeenFile.IsLike(seen, removed.Sight?.Print, sight.FileKey, sight.Print))
+        return sight.Trail.Places.SkipLast(1).Select(FindDismissed).OfType<Dismissal>().Where(removed => removed.Source.FileKey is not { } seen || SeenFile.IsLike(seen, sight.FileKey))
             .Concat(_dismissals.Values.SelectMany(others => others).Where(removed => removed.Path != now && removed.Sight is { } its && its.Moment > since && its.IsSameAs(sight, isGone)))
             .Where(removed => removed.Moment > since && removed.Source.Id != own).MaxBy(removed => removed.Moment);
     }

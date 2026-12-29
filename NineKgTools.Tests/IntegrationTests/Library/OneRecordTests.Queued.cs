@@ -415,7 +415,7 @@ public sealed partial class OneRecordTests
     /// <summary>
     /// 每一首都一样长、时间也一样的专辑，存储不提供标识，光看大小和时间分不清哪首是哪首。换成了另一张同样的专辑，取过样本的那一首对不上，用户选的编号不能用。只是其中一首改过标签、删掉了的，还是原来那一张。
     /// </summary>
-    /// <param name="how">replaced 是换成了另一张，renamed 也是，叫别的名字，uneven 还有一首特别长，两张都是。retagged、deleted 是第一首改过、删掉了，tagged 是在开头加了标签。</param>
+    /// <param name="how">replaced 是换成了另一张，renamed 也是，叫别的名字，lead 是只有第一首叫别的名字，uneven 还有一首特别长，两张都是。retagged、deleted 是第一首改过、删掉了，tagged 是在开头加了标签。reversed 是次序倒了过来，每一首都叫别的曲子用过的名字。tidied 是每一首都换了个整齐的名字。</param>
     /// <param name="count">原来有几首。超过十首的，记下的不是全部。</param>
     /// <param name="left">现在有几首。</param>
     [Theory]
@@ -423,20 +423,31 @@ public sealed partial class OneRecordTests
     [InlineData("replaced", "none", 6, 5)]
     [InlineData("replaced", "none", 6, 4)]
     [InlineData("renamed", "none", 6, 6)]
+    [InlineData("renamed", "none", 6, 4)]
+    [InlineData("lead", "none", 6, 6)]
+    [InlineData("lead", "none", 14, 14)]
+    [InlineData("renamed", "none", 10, 10)]
+    [InlineData("renamed", "none", 14, 14)]
+    [InlineData("renamed", "none", 14, 12)]
+    [InlineData("replaced", "none", 14, 14)]
     [InlineData("uneven", "none", 2, 2)]
     [InlineData("retagged", "none", 8, 8)]
     [InlineData("retagged", "none", 14, 14)]
     [InlineData("retagged", "", 14, 14)]
     [InlineData("tagged", "none", 8, 8)]
     [InlineData("tagged", "none", 14, 14)]
+    [InlineData("tidied", "none", 14, 14)]
+    [InlineData("reversed", "none", 14, 14)]
+    [InlineData("reversed", "none", 8, 8)]
     [InlineData("deleted", "none", 8, 7)]
+    [InlineData("deleted", "none", 10, 9)]
     [InlineData("deleted", "none", 14, 13)]
     [InlineData("deleted", "", 14, 13)]
     public async Task AlbumOfEquallyLongTracks_IsToldApartByTheSample(string how, string identities, int count, int left)
     {
         if (identities.Length > 0) Mount(identities);
         else if (!CanProve) return;
-        var (time, first, isAnother) = (DateTime.UtcNow.AddDays(-1), At("专辑", "01.wav"), how is "replaced" or "renamed" or "uneven");
+        var (time, first, isAnother) = (DateTime.UtcNow.AddDays(-1), At("专辑", "01.wav"), how is "replaced" or "renamed" or "uneven" or "lead");
         string Rest(int i) => how == "uneven" && i == 1 ? "，特别长，比别的加起来都长" : "";
         for (var i = 1; i <= count; i++) File.SetLastWriteTimeUtc(Write(At("专辑", $"{i:D2}.wav"), $"第 {i:D2} 首，一样长{Rest(i)}"), time);
         Write(At("说明.txt"), "这里还有别的");
@@ -444,11 +455,13 @@ public sealed partial class OneRecordTests
         if (isAnother)
         {
             MoveFolder(At("专辑"), Folder + "-别处");
-            for (var i = 1; i <= left; i++) File.SetLastWriteTimeUtc(Write(At("专辑", $"{(how == "replaced" ? "" : "新 ")}{i:D2}.wav"), $"另 {i:D2} 张，一样长{Rest(i)}"), time);
+            for (var i = 1; i <= left; i++) File.SetLastWriteTimeUtc(Write(At("专辑", $"{(how == "replaced" || how == "lead" && i > 1 ? "" : "新 ")}{i:D2}.wav"), $"另 {i:D2} 张，一样长{Rest(i)}"), time);
         }
         if (how == "retagged") Retag(first);
         if (how == "tagged") Write(first, "新的标签，" + File.ReadAllText(first));
         if (how == "deleted") File.Delete(first);
+        if (how == "tidied") for (var i = 1; i <= count; i++) File.Move(At("专辑", $"{i:D2}.wav"), At("专辑", $"第一张 - {i:D2}.wav"));
+        if (how == "reversed") for (var i = 1; i <= count / 2; i++) Swap(At("专辑", $"{i:D2}.wav"), At("专辑", $"{count + 1 - i:D2}.wav"));
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
         await Runner.ExecuteTaskAsync(task, null);
         Assert.Equal(isAnother ? [] : ["专辑 = A"], await RowsAsync());

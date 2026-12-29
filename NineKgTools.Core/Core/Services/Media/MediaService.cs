@@ -236,7 +236,7 @@ public partial class MediaService
             if (now.File with { Stamp = before.File.Stamp } != before.File || now.Entry != (movedCandidate == null ? before.Entry : movedCandidate.EntryFile)) throw new MediaConflictException(JustChanged);
             entryKey = (player == entry ? playerKey : null) ?? now.Entry?.File?.ToString();
             // 入库之后改名、移动时靠它认出来。用刚刚核对过的那一份，没有记过的用识别时读到的内容。之后不能再读，这时换上来的没有核对过
-            fileKey = SeenFile.Follow(now.Seen ?? (source.Content is { } read ? SeenFile.Describe(now.File.Identity, read) : null), now.File.Identity);
+            fileKey = SeenFile.Follow(SeenFile.Trust(now.Seen) ?? (source.Content is { } read ? SeenFile.Describe(now.File.Identity, read) : null), now.File.Identity);
             size = now.Size ?? SeenFile.ReadSize(fileKey);
             media.Size = size ?? media.Size;
         }
@@ -310,7 +310,7 @@ public partial class MediaService
             throw new MediaConflictException(conflict.Describe(location)) { Existing = conflict };
         }
 
-        var replaced = last != null && (removal != null || followed != null) ? await FindReplacedAsync(source, last, acceptedFile == null ? source.Sight : null) : null;
+        var replaced = last != null && (removal != null || followed != null) ? await FindReplacedAsync(source, last) : null;
         if (followed != null)
         {
             Log.Information("来源已移动，原记录跟随到新路径，媒体 ID {MediaId}: {OldPath} -> {NewPath}",
@@ -360,17 +360,15 @@ public partial class MediaService
     /// 最后一次核对之后、写进去之前的那一下换成了另一个的，入库的说的就不是现在在这里的了。写事务一提交就看，封面还没有下载，之后再变的是入了库以后的事。
     /// 多数时候还是核对时的那一个，看一眼就够了。看上去变过的，照入库之前的办法再核对一遍。不在了的、读不到的不算。
     /// </summary>
-    /// <param name="asked">点识别、打开表单的时候看到的。标识证明不了的存储上那时取过内容的样本，也和它比，问站点、开着对话框的时候就换掉了的这时才看得出来。用户核对过换上来的这一个的，说的不是它，为空。</param>
     /// <returns>核对的时候在这里的是什么。没有换的为空。</returns>
-    private async Task<FilesService.Look?> FindReplacedAsync(MediaSource source, CheckedFile last, Sight? asked)
+    private async Task<FilesService.Look?> FindReplacedAsync(MediaSource source, CheckedFile last)
     {
         var path = source.FullPath;
         try
         {
             var (answered, now) = await _storage.ReadAsync(path, () => _storage.Inspect(path) is var found && IsLast(found) ? null : found);
             if (!answered || now is not { State: PathState.Present }) return null;
-            (answered, var isReplaced) = await _storage.ListAsync(path, () => now.IsFolder != source.IsFolder || IsLookAlike() ||
-                SeenFile.FindReplacement(last.Seen, now.Identity, path, _storage.Inspect, isFirm: _storage.IsFirmAt(path, last.Seen, now.Identity)) != null);
+            (answered, var isReplaced) = await _storage.ListAsync(path, () => now.IsFolder != source.IsFolder || _storage.FindReplacement(last.Seen, now.Identity, path) != null);
             return answered && isReplaced ? last.Look : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -379,11 +377,9 @@ public partial class MediaService
             return null;
         }
 
+        // 取过样本的，大小和时间一点没有变也可能是碰巧一样长的另一个，要再读一遍才知道，不能算在这一眼里：挂载的云盘可能要好几秒
         bool IsLast(FoundFile now) => now.State == PathState.Present && now.IsFolder == source.IsFolder && last.Main is { State: PathState.Present } main && InspectMain(now, path, last.Seen) is { State: PathState.Present } it &&
-            (FileIdentity.IsSurelySame(main.Identity, it.Identity) || it == main && !IsLookAlike());
-
-        // 大小和时间一点没有变，内容却和样本不一样，是碰巧一样长的另一个
-        bool IsLookAlike() => asked is { Print: { Length: > 0 } print, FileKey: var seen } && SeenFile.HasSameContent(seen, path) && ContentPrint.IsSame(print, SeenFile.ReadPrint(seen, path)) == false;
+            (FileIdentity.IsSurelySame(main.Identity, it.Identity) || it == main && SeenFile.ReadSample(last.Seen) is null or "");
     }
 
     /// <summary>要入库的还是识别时的那个，或者用户核对过的那个。不是的话说明原因，不入库。</summary>
@@ -411,7 +407,7 @@ public partial class MediaService
                 var seen = source.FileKey ?? SeenFile.Describe(found.Identity, content);
                 if (recorded != null && source.FileKey != null && recorded != seen && SeenFile.IsProven(recorded, found.Identity, source.FullPath, _storage.Inspect) &&
                     SeenFile.IsMoreAccurate(recorded, seen, new(source.FullPath, source.IsFolder))) seen = recorded;
-                return (Remember(seen), SeenFile.FindReplacement(source.FileKey, found.Identity, source.FullPath, _storage.Inspect, isManual ? "填写" : "识别", _storage.IsFirmAt(source.FullPath, source.FileKey, found.Identity)) is { } replacement
+                return (Remember(seen), _storage.FindReplacement(source.FileKey, found.Identity, source.FullPath, isManual ? "填写" : "识别", isQuick: !isFinal) is { } replacement
                     ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。") : null);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -503,7 +499,7 @@ public partial class MediaService
                 {
                     (false, true) => before != null && inside != null && before == _storage.Inspect(inside).Identity && (FileIdentity.IsProof(before) || SeenFile.HasSameContent(old.FileKey, inside)),
                     (true, false) => (isOutside ? SeenFile.ReadOnlyFile(old.FileKey) : FileMark.Parse(old.EntryFileKey)) is { } launcher && launcher.Identity == identity && (isProof || IsStill(launcher)),
-                    _ => isProof && before == identity || FileIdentity.IsSame(before, identity) && SeenFile.HasSameContent(old.FileKey, source.FullPath)
+                    _ => isProof && before == identity || FileIdentity.IsSame(before, identity) && SeenFile.HasSameStamp(old.FileKey, source.FullPath) // 样本不一样的，下面另外问用户
                 });
 
                 bool IsStill(FileMark launcher)
@@ -523,13 +519,13 @@ public partial class MediaService
                 throw new MediaConflictException(existing.DescribeSameFile(media.Title)) { Existing = existing };
             }
             if (location != SourceLocation.Missing) continue;
-            // 文件夹还是那一个，里面的可能都换过了。收藏不能不说一声就跟到新的内容上
-            if (old.IsFolder && source.IsFolder && !isAccepted)
+            // 文件夹还是那一个，里面的可能都换过了。FAT 上单个文件的标识、大小和时间都一样的，内容也可能和取过的样本不一样。收藏不能不说一声就跟到新的内容上
+            if (old.IsFolder == source.IsFolder && !isAccepted)
             {
                 var (file, change) = await ReadFileAsync<(FoundFile, string?)>(source, () =>
                 {
                     var found = _storage.Inspect(source.FullPath);
-                    try { return (found, SeenFile.FindReplacement(old.FileKey, found.Identity, source.FullPath, _storage.Inspect, "入库")); }
+                    try { return (found, SeenFile.FindReplacement(old.FileKey, found.Identity, source.FullPath, _storage.Inspect, isFirm: false, "入库")); }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (found with { State = PathState.Unknown }, null); }
                 }, ct, list: true);
                 EnsureFound(source, file);

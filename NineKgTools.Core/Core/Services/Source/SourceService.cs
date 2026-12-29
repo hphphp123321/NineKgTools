@@ -98,11 +98,9 @@ public partial class SourceService
             // 没有匹配上的，版本不会变，看是不是别的任务后来又看过。用户在界面上保存的不管，换过的入库时另外请他核对。登记的时候存储没有答复、又没有候选的，记着的只有一个名字，没有可以盖掉的
             var its = current == null ? null : discovery.FindSight(current.Id);
             var isChanged = expected != version || snapshot.CheckedAt != null && its?.Moment > snapshot.Sight?.Moment;
-            if (isChanged && current is { } now && (now.FileKey, pending) is not (null, null) && !SeenFile.IsSame(snapshot.FileKey, now.FileKey) && !HasSameContent(now) && snapshot.Sight?.Confirmed != (now.FileKey ?? ""))
-                throw new MediaConflictException(FileChanged) { Unconfirmed = now.FileKey ?? "", Candidate = pending == null || its == null ? null : its with { FileKey = now.FileKey ?? its.FileKey } };
-
             // 标识证明不了的，两边看到的大小、时间和内容的样本都一样，也是同一个。之后它可能又改了名、改过标签，到磁盘上就核对不出来了
-            bool HasSameContent(MediaSource now) => ContentPrint.IsSame(snapshot.Sight?.Print, its?.Print) == true && SeenFile.HasSameFiles(snapshot.FileKey, now.FileKey);
+            if (isChanged && current is { } now && (now.FileKey, pending) is not (null, null) && !SeenFile.IsSame(snapshot.FileKey, now.FileKey) && snapshot.Sight?.Confirmed != (now.FileKey ?? ""))
+                throw new MediaConflictException(FileChanged) { Unconfirmed = now.FileKey ?? "", Candidate = pending == null || its == null ? null : its with { FileKey = now.FileKey ?? its.FileKey } };
         }
         else if (pending != null)
             throw new MediaConflictException("已有待入库结果，请刷新后重新确认。");
@@ -392,7 +390,7 @@ public partial class SourceService
             if (Path.GetFileName(place) == Path.GetFileName(FullPath) && SeenFile.IsInSameFolder(FileKey, identity, storage.Identify(Path.GetDirectoryName(place)!)) == true) return true;
             if (isInKnownShelf && SeenFile.Compare(FileKey, new(place, IsFolder)) != Match.None) return true;
             // 用同一个引擎的游戏，最大的那个文件常常一模一样，标识说了是另一个的，里面的都要在
-            return FileIdentity.IsSurelyAnother(before, identity) ? SeenFile.HasWholeContent(FileKey, place, IsFolder) : SeenFile.FindReplacement(FileKey, identity, place, storage.Inspect) == null;
+            return FileIdentity.IsSurelyAnother(before, identity) ? SeenFile.HasWholeContent(FileKey, place, IsFolder) : storage.FindReplacement(FileKey, identity, place) == null;
         }
 
         /// <summary>那里的能证明就是它：标识是同一个，或者内容没有变，里面的一个不少。自己的名字没有变，放着它的又证明是登记时的那个文件夹的，换过内容也是。</summary>
@@ -474,11 +472,14 @@ public partial class SourceService
     {
         // 没有标识可以比较时，改名的那一个相信系统的通知。里面的要么那时已经在那里，要么内容没有变，不然可能是之后换上去的
         if (SeenFile.ReadIdentity(source.FileKey) is not { } before || identity == null)
-            return isCertain && (wasThere || !isInside) || SeenFile.HasSameContent(source.FileKey, path);
-        if (FileIdentity.IsSame(before, identity) && (isCertain || FileIdentity.IsProof(identity) || SeenFile.HasSameContent(source.FileKey, path))) return true;
+            return isCertain && (wasThere || !isInside) || IsUnchanged();
+        if (FileIdentity.IsSame(before, identity) && (isCertain || FileIdentity.IsProof(identity) || IsUnchanged())) return true;
         // 断开过、不确定是不是它，但是标识只变了一半（重新挂载之后常常这样），改名时已经在那里，或者在认得出来的那个文件夹里，内容也没有变的，还是它
-        if ((wasThere || isInside && isCertain) && FileIdentity.IsUnclear(before, identity) && !FileIdentity.IsCopy(before, identity) && SeenFile.HasSameContent(source.FileKey, path)) return true;
-        return isCertain && (wasThere || !source.IsImported && SeenFile.HasSameContent(source.FileKey, path));
+        if ((wasThere || isInside && isCertain) && FileIdentity.IsUnclear(before, identity) && !FileIdentity.IsCopy(before, identity) && IsUnchanged()) return true;
+        return isCertain && (wasThere || !source.IsImported && SeenFile.HasSameStamp(source.FileKey, path)); // 样本不一样的也跟过去，入库的时候再问用户
+
+        // 里面的可能有很多，不一个个读内容的样本
+        bool IsUnchanged() => isInside ? SeenFile.HasSameStamp(source.FileKey, path) : SeenFile.HasSameContent(source.FileKey, path);
     }
 
     /// <summary>
@@ -624,7 +625,7 @@ public partial class SourceService
         async Task<bool> IsReplacedAsync()
         {
             if (seen == null) return false;
-            try { return (await storage.ListAsync(path, () => storage.Inspect(path) is { State: PathState.Present } now && SeenFile.FindReplacement(seen, now.Identity, path, storage.Inspect) != null, ct)).Value; }
+            try { return (await storage.ListAsync(path, () => storage.Inspect(path) is { State: PathState.Present } now && storage.FindReplacement(seen, now.Identity, path) != null, ct)).Value; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
         }
     }
@@ -1516,7 +1517,10 @@ public partial class SourceService
             if (state == PathState.Unknown) throw new IOException("现在读不到");
             if (state == PathState.Missing || isFolder != source.IsFolder) return null;
             var file = _storage.DescribeWithIdentity(path);
-            if (file.Content is not { IsPartial: false }) throw new IOException("没能读全里面的内容");
+            if (file.Content is not { IsPartial: false } content) throw new IOException("没能读全里面的内容");
+            // 以前取过内容的样本的，也换成写完之后的。别的程序正占着、读不了的过一会儿再来，不能把原来的弄丢了
+            var sample = SeenFile.ReadSample(source.FileKey);
+            if (sample != null && (file.Content = _storage.TakePrint(path, identity, content)).Print == "" && sample.Length > 0) throw new IOException("现在读不到内容");
             file.FileKey = SeenFile.Describe(identity, file.Content);
             return file.FileKey == null ? null : (file, ReadEntry(source));
         }

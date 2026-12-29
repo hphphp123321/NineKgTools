@@ -217,13 +217,13 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     {
         var (own, before) = (place.Own, SeenFile.ReadIdentity(place.FileKey));
         var (isPresent, now, isUnchanged, size) = (await storage.ReadAsync(place.Path, () => (place.IsFolder ? Directory.Exists(place.Path) : File.Exists(place.Path),
-            storage.Identify(place.Path), SeenFile.HasSameContent(place.FileKey, place.Path), place.IsFolder ? null : FileStamp.Read(place.Path)), ct, patient: true)).Value;
+            storage.Identify(place.Path), SeenFile.HasSameStamp(place.FileKey, place.Path), place.IsFolder ? null : FileStamp.Read(place.Path)), ct, patient: true)).Value;
         if (!isPresent) return default; // 没有答复的也一样
         var (recorded, key, here) = (FileIdentity.GetKey(before), FileIdentity.GetKey(now), new PresentFiles(place.Path, place.IsFolder));
         if (key != null && key == recorded && (isUnchanged || FileIdentity.IsProof(now))) return (true, true, null);
         if (key != null)
             foreach (var other in (await FindByIdentityAsync(own, key, ct)).Where(other => other.IsFolder == place.IsFolder && other.Key == key))
-                if (!FileIdentity.IsProof(now) && !(await storage.ReadAsync(place.Path, () => SeenFile.HasSameContent(other.FileKey, place.Path), ct)).Value) continue; // 标识说不准的，内容也要没有变
+                if (!FileIdentity.IsProof(now) && !(await storage.ReadAsync(place.Path, () => SeenFile.HasSameStamp(other.FileKey, place.Path), ct)).Value) continue; // 标识说不准的，内容也要没有变
                 else if (Paths.Equals(other.FullPath, place.Path) || await HasReplacedAsync(other) || await LookAtHomeAsync(other.FullPath, place.Path, place.IsFolder, () => IsItselfAt(other) ? Home.Kept : IsMineAt(other) ? Home.Swapped : Home.Replaced, ct) is var home &&
                     (home == Home.Swapped || home != Home.Kept && other.Title != null)) return (true, false, other);
 
@@ -584,7 +584,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
 
     /// <summary>从标识看得出这里的就是登记的那一个，之后改过也算。标识说不准的，内容也要没有变。在限时的读取里调用。</summary>
     private bool IsSameAt(string? seen, string path) => SeenFile.ReadIdentity(seen) is { } before && storage.Identify(path) is var now && FileIdentity.IsSame(before, now) &&
-        (FileIdentity.IsProof(now) || SeenFile.HasSameContent(seen, path));
+        (FileIdentity.IsProof(now) || SeenFile.HasSameStamp(seen, path));
 
     /// <summary>这里现在的，和一条来源登记的是不是同一份。只看大小和修改时间。</summary>
     private static Match Compare(Known source, PresentFiles now) => source.FileKey != null ? SeenFile.Compare(source.FileKey, now)

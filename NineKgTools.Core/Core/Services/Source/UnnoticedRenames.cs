@@ -294,7 +294,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         var strangers = new ConcurrentBag<string>();
         await Parallel.ForEachAsync(doubtful, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (row, token) =>
         {
-            try { if (row.FileKey != null && (await storage.ListAsync(row.Path, () => SeenFile.HasSameContent(row.FileKey, row.Path), token)).Value) return; }
+            try { if (row.FileKey != null && (await storage.ListAsync(row.Path, () => SeenFile.HasSameStamp(row.FileKey, row.Path), token)).Value) return; } // 可能有几千条，不看样本
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对来源: {Path}", row.Path); }
             strangers.Add(row.Path);
         });
@@ -381,7 +381,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             return file.State == PathState.Present && file.IsFolder == source.IsFolder &&
                 (source.Key.Length == 0 ? SourcePresence.Exists(source.Path) && known.GetValueOrDefault(source.Id)?.IsStillAt(place, file.Identity, storage) != false : FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.FileKey, place, file.IsFolder)
                         : file.IsFolder && !FileIdentity.IsProof(file.Identity) && SeenFile.IsMovedTo(source.FileKey, place, storage.Inspect)
-                    : file.IsFolder ? SeenFile.FindReplacement(source.FileKey, file.Identity, place, storage.Inspect) == null
+                    : file.IsFolder ? SeenFile.FindReplacement(source.FileKey, file.Identity, place, storage.Inspect, isFirm: false) == null
                     : FileIdentity.IsProof(file.Identity) || SeenFile.HasSameContent(source.FileKey, place)) ? file : null;
         }
 

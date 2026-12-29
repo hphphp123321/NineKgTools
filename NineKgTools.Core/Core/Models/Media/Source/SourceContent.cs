@@ -24,6 +24,11 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// <summary>最大的那个文件的内容样本，见 <see cref="ContentPrint.ReadBrief"/>。用户点的识别才取，标识就能证明是哪一个的也不取。没有取的为空，没能读到的是空的文字。</summary>
     internal string? Print { get; init; }
 
+    /// <summary>
+    /// 和最大的那个一样大、修改时间也一样的一共有几个，连它自己。取过样本的那一个不见了的时候，靠它分清是删掉了，还是整个换成了碰巧一样长的另一部。
+    /// </summary>
+    internal int Alike { get; init; }
+
     /// <summary>每种扩展名取几个。</summary>
     internal const int Kept = 10;
 
@@ -75,11 +80,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         }
         var content = new SourceContent(size, files);
         var chosen = category ?? content.Category;
-        return content with
-        {
-            MainFiles = LargestFirst(found.Where(f => chosen is TopCategory.Game or TopCategory.Unknown || f.Kind == chosen).Select(f => f.File)
-                .GroupBy(f => Path.GetExtension(f.Path), StringComparer.OrdinalIgnoreCase).SelectMany(kind => LargestFirst(kind).Take(Kept))).Take(30).ToArray()
-        };
+        var main = LargestFirst(found.Where(f => chosen is TopCategory.Game or TopCategory.Unknown || f.Kind == chosen).Select(f => f.File)
+            .GroupBy(f => Path.GetExtension(f.Path), StringComparer.OrdinalIgnoreCase).SelectMany(kind => LargestFirst(kind).Take(Kept))).Take(30).ToArray();
+        return content with { MainFiles = main, Alike = main is [var largest, ..] ? found.Count(f => largest.Stamp.Matches(f.File.Stamp)) : 0 };
     }
 
     /// <summary>代表作品的文件换成刚刚又看过一遍的。</summary>

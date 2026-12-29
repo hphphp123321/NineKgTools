@@ -235,7 +235,7 @@ public sealed class GrownContentTests : IDisposable
         Put("缩略图.png", 10, 1001);
         var (seen, looks) = (Remember(), 0);
         Put("缩略图.png", 12, 1002);
-        Assert.True(SeenFile.HasStayed(seen, print: null, _place, _folder.FullName, path =>
+        Assert.True(SeenFile.HasStayed(seen, _place, _folder.FullName, path =>
         {
             looks++;
             return Inspect(path);

@@ -97,9 +97,11 @@ internal sealed record Trail(IReadOnlyList<string> Places, Names? Beside, long S
 /// <summary>登记之前最后看到的是什么。存好之后再看一眼时和它比，见 <see cref="FilesService.SettleAsync"/>。跟着来源走，不保存。</summary>
 /// <param name="FileKey">是哪个文件，见 <see cref="SeenFile"/>。</param>
 /// <param name="Moment">什么时候看的，见 <see cref="SourceDiscovery.Tick"/>。</param>
-/// <param name="Print">见 <see cref="SourceContent.Print"/>。没有取的为空，只比大小和修改时间。没能取到的是空的文字，变过之后就认不出来了。</param>
-internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKey, long Moment, string? Print = null)
+internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKey, long Moment)
 {
+    /// <summary>见 <see cref="SourceContent.Print"/>。没有取的为空，只比大小和修改时间。没能取到的是空的文字，变过之后就认不出来了。</summary>
+    public string? Print => SeenFile.ReadSample(FileKey);
+
     /// <summary>在哪里看到的。</summary>
     public string Place => Trail.Places[^1];
 
@@ -136,17 +138,17 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
     {
         var (before, isProof) = (SeenFile.ReadIdentity(FileKey) ?? Look.File?.Identity, FileIdentity.IsProof(identity));
         // 文件夹看里面的。去掉了多出来的一层、重新建过的，文件夹是另一个，里面的都还是原来那些
-        if (SeenFile.ReadLargest(FileKey) is { Name.Length: > 0 }) return SeenFile.HasStayed(FileKey, Print, identity, path, inspect, Look.IsFirm) ? true : Print == null && !isProof ? null : false;
+        if (SeenFile.ReadLargest(FileKey) is { Name.Length: > 0 }) return SeenFile.HasStayed(FileKey, identity, path, inspect, Look.IsFirm) ? true : Print == null && !isProof ? null : false;
         if (IsAnother(identity)) return false;
         if (SeenFile.ReadLargest(FileKey) == null) return FileIdentity.IsSurelySame(before, identity) ? true : null; // 没有记里面有什么，只认得它自己
         if (FileIdentity.IsSurelySame(before, identity)) return true;
         if (Print == null) return isProof ? SeenFile.IsStill(FileKey, identity, path, inspect) : null; // 后台识别的，没有取样本
-        return ContentPrint.IsSame(Print, SeenFile.ReadPrint(FileKey, path)) ?? (SeenFile.HasSameContent(FileKey, path) ? null : false);
+        return SeenFile.HasSameSample(FileKey, path) ?? (SeenFile.HasSameStamp(FileKey, path) ? null : false);
     }
 
     /// <summary>看到的是同一个文件，只是那时叫别的名字：标识能证明，或者内容一样，两边的名字又没有同时在过，见 <see cref="Trail.MayBeOne"/>。标识能证明、都只有一个名字的不用看名字。</summary>
     /// <param name="isGone">它原来的位置上、那个文件夹里都没有它了。样本也一样的就当作是它挪过去的，拷过去再删掉的也一样。</param>
-    public bool IsSameAs(Sight other, bool isGone) => SeenFile.IsLike(FileKey, Print, other.FileKey, other.Print) && (Trail.MayBeOne(other.Trail) || isGone && ContentPrint.IsSame(Print, other.Print) == true ||
+    public bool IsSameAs(Sight other, bool isGone) => SeenFile.IsLike(FileKey, other.FileKey) && (Trail.MayBeOne(other.Trail) || isGone && ContentPrint.IsSame(Print, other.Print) == true ||
         Look.HasOneName && other.Look.HasOneName && FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), SeenFile.ReadIdentity(other.FileKey)));
 
     /// <summary>看得出这里现在的是另一个：它挪走了，别的又放了进来，或者互换了名字。标识说不清的，取过样本的单个文件看内容。文件夹里面的随时会变，标识说了是另一个文件夹才看里面。在限时的读取里调用。</summary>
@@ -161,7 +163,7 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
     private bool IsAnother(string? identity) => (SeenFile.ReadIdentity(FileKey) ?? Look.File?.Identity) is var before &&
         (FileIdentity.IsSurelyAnother(before, identity) || Look.IsFirm && before != null && identity != null && !FileIdentity.IsSame(before, identity));
 
-    private bool HasSamePrint(string path) => Print == null || ContentPrint.IsSame(Print, SeenFile.ReadPrint(FileKey, path)) == true;
+    private bool HasSamePrint(string path) => Print == null || SeenFile.HasSameSample(FileKey, path) == true;
 }
 
 /// <summary>刚刚写进库里的一条，见 <see cref="FilesService.SettleAsync"/>。</summary>

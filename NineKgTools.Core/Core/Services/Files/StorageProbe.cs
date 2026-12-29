@@ -160,9 +160,9 @@ public class StorageProbe
     internal async Task<(bool Answered, MediaSource? Value)> DescribeAsync(string path, CancellationToken ct, bool takesPrint = false) =>
         await ListAsync(path, () => See(path, takesPrint), ct) is (true, { } source) ? (true, source) : (false, null);
 
-    /// <summary>这个位置现在是什么，记下来以后核对，见 <see cref="SeenFile"/>。没有答复、不在了、没能读全，或者一直在换的为空。</summary>
+    /// <summary>这个位置现在是什么，用户看着它填资料、核对，记下来以后比，见 <see cref="SeenFile"/>。没有答复、不在了、没能读全，或者一直在换的为空。</summary>
     internal async Task<string?> SeeAsync(string path, CancellationToken ct) =>
-        (await ListAsync(path, () => Inspect(path).State == PathState.Present ? See(path, takesPrint: false)?.FileKey : null, ct)).Value;
+        (await ListAsync(path, () => Inspect(path).State == PathState.Present ? See(path, takesPrint: true)?.FileKey : null, ct)).Value;
 
     /// <summary>
     /// 标识和内容是分开读的，中间可能换成了另一个，不能把两个文件的拼在一起记下来。前后两次的标识一样才算，不一样的重新看，最多看三遍。
@@ -175,12 +175,11 @@ public class StorageProbe
     {
         var isFolder = Directory.Exists(path);
         var (before, last) = (Look(), default(SourceContent));
-        takesPrint = takesPrint && !IsFirm(path, before.Identity);
         for (var tries = 1; tries <= 3; tries++)
         {
             var source = DescribeWithIdentity(path);
             // 在后一次看标识之前读：读的时候换了的不算数，读过之后 Samba 给的创建时间可能也变了
-            if (takesPrint && source.Content is { MainFiles: [var largest, ..] } content) source.Content = content with { Print = ContentPrint.ReadBrief(Path.Combine(path, largest.Path), largest.Stamp.Size) ?? "" };
+            if (takesPrint && source.Content is { } content) source.Content = TakePrint(path, before.Identity, content);
             var now = Look();
             var isUnchanged = now.Identity == before.Identity;
             var hasSameContent = isFolder ? last != null && source.Content?.HasSameFiles(last) == true : source.Content?.MainFiles is [var file] && file.Stamp == now.Stamp;
@@ -199,6 +198,13 @@ public class StorageProbe
         FoundFile Look() => isFolder ? new(PathState.Present, IsFolder: true, Identify(path)) : Inspect(path);
     }
 
+    /// <summary>
+    /// 取内容的样本，见 <see cref="SourceContent.Print"/>。标识就能证明是哪一个的不用。链接到另一块磁盘上的，放着它的文件夹说明不了那一块换过没有，标识靠不靠得住以后看不出来，也要取。在限时的读取里调用。
+    /// </summary>
+    internal SourceContent TakePrint(string path, string? identity, SourceContent content) =>
+        content.MainFiles is not [var largest, ..] || IsFirm(path, identity) && SeenFile.GetHome(identity, content.Home) != null ? content
+            : content with { Print = ContentPrint.ReadBrief(Path.Combine(path, largest.Path), largest.Stamp.Size) ?? "" };
+
     /// <summary>标识证明得了是哪一个，自己也不会变：标识不一样的一定是另一个。网络盘上的会变，Linux 上别的不在磁盘上的也可能会。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     internal bool IsFirm(string path, string? identity) => FileIdentity.IsProof(identity) && (Path.GetDirectoryName(path) ?? path) is var folder &&
         !IsShared(folder) && HasFixedNumbers(folder) && !(OperatingSystem.IsLinux() && LinuxStat.Read(path) is { IsOnDisk: false });
@@ -210,6 +216,10 @@ public class StorageProbe
     /// <param name="identity">来源现在的标识。</param>
     internal bool IsFirmAt(string path, string? seen, string? identity) =>
         Path.GetDirectoryName(path) is { } folder && IsFirm(path, identity) && SeenFile.IsInSameFolder(seen, identity, Identify(folder)) == true;
+
+    /// <summary>见 <see cref="SeenFile.FindReplacement"/>。在限时的读取里调用。</summary>
+    internal string? FindReplacement(string? seen, string? identity, string path, string moment = "识别", bool isQuick = false) =>
+        SeenFile.FindReplacement(seen, identity, path, Inspect, IsFirmAt(path, seen, identity), moment, isQuick);
 
     /// <summary>文件编号不会自己变。Linux 和 macOS 上的 FAT32、exFAT 没有固定的编号，过一会儿再看常常就换了一个，Windows 上的从编号就看得出来，见 <see cref="FileIdentity.IsProof"/>。测试用它模拟。</summary>
     internal virtual bool HasFixedNumbers(string folder)

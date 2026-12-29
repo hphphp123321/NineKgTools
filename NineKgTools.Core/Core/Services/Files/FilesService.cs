@@ -254,9 +254,9 @@ public partial class FilesService
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "提交识别的时候没能看清里面有什么: {Path}", path); }
         finally { _discovery.Looking.Release(); }
         // 隔了好一会儿才看清、大小和时间又变过的，标识证明不了的话，看到的不一定是用户点的那一个，只认得点的那一下的样子
-        if (look.File is { Stamp: { } then } clicked && now != then && !FileIdentity.IsProof(clicked.Identity)) return new Sight(trail, look, SeenFile.Describe(new FileMark(clicked.Identity, then)), trail.Since, Print: "");
+        if (look.File is { Stamp: { } then } clicked && now != then && !FileIdentity.IsProof(clicked.Identity)) return new Sight(trail, look, SeenFile.Describe(new FileMark(clicked.Identity, then), isUnread: true), trail.Since);
         if (FileIdentity.IsSurelyAnother(look.File?.Identity, SeenFile.ReadIdentity(found?.FileKey))) found = null;
-        return new Sight(trail, look, found?.FileKey ?? look.File?.Identity, trail.Since, found?.Content?.Print);
+        return new Sight(trail, look, found?.FileKey ?? look.File?.Identity, trail.Since);
     }
 
     public async Task<ManualAddTarget> BeginManualAddAsync(string path, int? expectedUnidentifiedId = null,
@@ -275,7 +275,7 @@ public partial class FilesService
         source = look.IsOutage || await DescribeAsync(source, look, takesPrint: true, cancellationToken) is not { } described
             ? throw new MediaConflictException($"不能手动添加：{StorageProbe.NoAnswer}。") : described;
         _discovery.RecordLook(path, lookedAt);
-        source.Sight = new(new(path, look.Beside, lookedAt), look, source.FileKey, lookedAt, source.Content?.Print);
+        source.Sight = new(new(path, look.Beside, lookedAt), look, source.FileKey, lookedAt);
         if (source.Id == 0) source.Distinct = await _sourceService.EnsureNotKnownAsync(path, cancellationToken);
         // 资料是用户对着现在的这个文件填的，提交时要核对还是不是它
         return new ManualAddTarget(source);
@@ -472,11 +472,11 @@ public partial class FilesService
         if (described == null && source.MediaBase == null) return await SkipRenamedAsync(unread);
         // 看的时候又换掉了，刚才核对的不是这一个，再来一次。标识证明不了的样本、文件夹里面的和点的时候的不一样，要再核对一遍：也可能只是又写进来了一些
         if (asked != null && described is { Content: { IsPartial: false, MainFiles.Count: > 0 } } && (FileIdentity.IsSurelyAnother(look.File?.Identity, SeenFile.ReadIdentity(described.FileKey)) ||
-            isStill && (asked.FileKey != described.FileKey || ContentPrint.IsSame(asked.Print, described.Content.Print) == false) && await IsStillAsync(path, asked, cancellationToken) == false))
+            isStill && asked.FileKey != described.FileKey && await IsStillAsync(path, asked, cancellationToken) == false))
             return new IdentificationOutcome.Renamed(path, new IdentificationOutcome.Unavailable(Replaced));
         if (described != null) _discovery.RecordLook(path, lookedAt);
         source = described ?? source;
-        source.Sight = new(trail, look, described?.FileKey, lookedAt, described?.Content?.Print);
+        source.Sight = new(trail, look, described?.FileKey, lookedAt);
         // 存储刚刚断开，现在读不到的，以用户点的时候看到的为准。保存的时候再看就晚了，那时在这里的可能是另一个
         if (!isThere && asked is { FileKey: not null }) (source.FileKey, source.Sight) = (asked.FileKey, asked with { Trail = trail, Moment = lookedAt });
         // 登记过只有大小写不一样的，趁现在看好是不是同一个。问完站点再看，存储可能已经断开了，看不出来，结果就留不下来
@@ -762,14 +762,14 @@ public partial class FilesService
         }
     }
 
-    /// <summary>上一次没能退回去的，现在不用再退了：原来的放了回来，或者记录已经跟着它走了。</summary>
+    /// <summary>上一次没能退回去的，现在不用再退了：原来的放了回来，或者记录已经跟着它走了。已经看出换过一次，没有样本的不能只看大小和时间，见 <see cref="SeenFile.Distrust"/>。</summary>
     /// <param name="place">登记在哪里。</param>
     private async Task<bool> IsItsOwnAsync(SavedSource own, string place, CancellationToken ct)
     {
         try
         {
             return (await _storage.ListAsync(place, () => _storage.Inspect(place) is { State: PathState.Present } now && now.IsFolder == own.Source.IsFolder &&
-                SeenFile.FindReplacement(own.Source.FileKey, now.Identity, place, _storage.Inspect, isFirm: _storage.IsFirmAt(place, own.Source.FileKey, now.Identity)) == null, ct)).Value;
+                _storage.FindReplacement(SeenFile.Distrust(own.Source.FileKey), now.Identity, place) == null, ct)).Value;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }

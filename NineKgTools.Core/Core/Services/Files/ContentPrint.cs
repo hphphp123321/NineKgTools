@@ -33,6 +33,13 @@ internal static class ContentPrint
         return mine.Length != its.Length ? false : both.Length == 0 ? null : Array.TrueForAll(both, part => part.First == part.Second);
     }
 
+    /// <summary>
+    /// 同上，大小和时间也都没有变的时候用。改标签的软件可以保留修改时间，标签在开头和结尾，所以中间的两段都没有变就还是它，换成另一首的话一定不一样。
+    /// 中间两段自己就一模一样的说明不了什么，扫描的图片里可能都是空白，这时每一段都要一样。
+    /// </summary>
+    public static bool? IsStill(string? then, string? now) => IsSame(then, now) is not false and var isSame ? isSame
+        : then!.Split('-') is [_, { Length: > 0 } one, { Length: > 0 } other, _] && one != other && now!.Split('-') is [_, var its, var another, _] && (one, other) == (its, another);
+
     private static byte[]? ReadParts(string path, long? length, int parts)
     {
         try

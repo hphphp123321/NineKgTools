@@ -126,6 +126,55 @@ public sealed partial class OneRecordTests
         }
         Assert.Null(await CommitAsync(draft));
         Assert.Equal(1, await CountMediasAsync());
+        Assert.DoesNotContain("#", (await ReadSourcesAsync(1)).Single().Rest); // 核对清楚了，不用再记着换过
+    }
+
+    /// <summary>
+    /// 入库的时候看出换成了另一个，退回来的候选刷新页面、重新启动之后，还是要先核对。存储不提供标识，换上来的一样长、时间也一样，只有内容的样本分得清，它要跟着候选一起保存。
+    /// 单独一部、选了一批都一样，同一批别的照常入库。原来的放了回来，或者他核对过现在的这一个，才入库。
+    /// </summary>
+    /// <param name="how">见 <see cref="CandidateWhoseFileWasReplaced_IsImportedOnlyAfterItIsChecked"/>。</param>
+    /// <param name="identities">reused place 是换上来的那一个用了空出来的编号和创建时间，标识看上去一点没有变。</param>
+    [Theory]
+    [InlineData("single", false)]
+    [InlineData("single", true)]
+    [InlineData("batch", false)]
+    [InlineData("batch", true)]
+    [InlineData("accepted", false)]
+    [InlineData("accepted", true)]
+    [InlineData("accepted", false, "reused place")]
+    [InlineData("accepted", true, "reused place")]
+    [InlineData("returned", false)]
+    [InlineData("returned", true)]
+    [InlineData("returned", false, "reused place")]
+    [InlineData("returned", true, "reused place")]
+    public async Task ReturnedCandidate_StillHasToBeCheckedAfterItIsReloaded(string how, bool isFolder, string identities = "none")
+    {
+        Mount(identities);
+        var (path, song, other, away) = (isFolder ? At("专辑") : At("A.mp3"), isFolder ? At("专辑", "01.mp3") : At("A.mp3"), At("后面.mp3"), "");
+        Write(song, "作品");
+        await ImportWhileAsync("task", path, () => { away = ReplaceWithLookAlike(song); return Task.CompletedTask; });
+        await StageAsync(Write(other, "同一批里的另一首"), "另一首");
+        var before = await ReadRowAsync(path);
+        for (var tries = 0; tries < 2; tries++)
+        {
+            var draft = await LoadAsync(path);
+            if (how != "batch") Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+            else if (tries == 0) Assert.Equal([false, true], (await Root.GetRequiredService<PendingBatchService>().ApproveAsync([draft, await LoadAsync(other)])).Items.Select(item => item.Success));
+            Assert.Equal(before, await ReadRowAsync(path));
+            Assert.Equal(how == "batch" ? 1 : 0, await CountMediasAsync());
+            if (how == "accepted")
+            {
+                draft.IsFileAccepted = true;
+                Assert.Null(await CommitAsync(draft));
+                Assert.Equal(1, await CountMediasAsync());
+                return;
+            }
+        }
+        if (how != "returned") return;
+        File.Move(away, song, overwrite: true);
+        Assert.Null(await CommitAsync(await LoadAsync(path)));
+        Assert.Equal(1, await CountMediasAsync());
     }
 
     /// <summary>重新启动、换了一个 USB 口之后，整块盘的设备号变了，文件的编号和创建时间没有变。换上来的另一首照样看得出来，没有换的照常入库。</summary>
@@ -158,6 +207,14 @@ public sealed partial class OneRecordTests
         Write(isFolder ? At("专辑", "01.mp3") : path, "作品");
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
         await IdentifyAsync(path);
+        await CopyToANewDiskAsync();
+        Assert.Null(await CommitAsync(await LoadAsync(path)));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>整个库拷到新硬盘上，接在原来的位置。标识全都变了，修改时间没有变。</summary>
+    private async Task CopyToANewDiskAsync()
+    {
         await Task.Delay(20);
         var (disk, old) = (Folder + "-新硬盘", Folder + "-旧硬盘");
         foreach (var file in Directory.GetFiles(Folder, "*", SearchOption.AllDirectories))
@@ -169,8 +226,6 @@ public sealed partial class OneRecordTests
         }
         MoveFolder(Folder, old);
         MoveFolder(disk, Folder);
-        Assert.Null(await CommitAsync(await LoadAsync(path)));
-        Assert.Equal(1, await CountMediasAsync());
     }
 
     /// <summary>识别的时候存储不提供标识，后来有了：拷到了本机的磁盘上，或者系统升级过。没有东西可以比，不能说它换过，不用请用户核对。</summary>

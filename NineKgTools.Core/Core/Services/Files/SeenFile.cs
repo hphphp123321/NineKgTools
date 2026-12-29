@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media.Source;
 
@@ -24,13 +27,34 @@ namespace NineKgTools.Core.Services.Files;
 /// <param name="Name">最大的那个文件的相对路径，来源就是单个文件时为空字符串。</param>
 internal sealed record SeenFile(string Identity, string MainIdentity, TopCategory Category, long Size, FileStamp[] Files, string?[] Identities, string Home, string Name)
 {
+    /// <summary>标识证明不了的存储上，用户点的识别还记下内容的样本，别的为空。</summary>
+    public Evidence? Extra { get; init; }
+
+    /// <summary>大小和时间碰巧都一样的另一部，标识又说不清的，靠它们分得清。</summary>
+    /// <param name="Print">最大的那个文件的样本，见 <see cref="SourceContent.Print"/>。没能取到的是空的文字，<see cref="Lost"/> 和什么都对不上。</param>
+    /// <param name="Alike">和它一样大、时间也一样的一共有几个，见 <see cref="SourceContent.Alike"/>。</param>
+    /// <param name="Names">代表作品的文件各自的名字，只留散列，次序和 <see cref="Files"/> 一样。</param>
+    internal sealed record Evidence(string Print, int Alike, string[] Names)
+    {
+        /// <summary>已经看出换过一次，那时又没有取到样本的，见 <see cref="Distrust"/>。</summary>
+        public const string Lost = "?";
+    }
+
     // 里面的文件名。Windows 上只改了大小写的还算那一个
     private static readonly StringComparer Names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
+    // 取过样本的，类别后面接着 # 和样本，再接着一样长的有几个、各个文件名字的散列，都用 ~ 隔开
     private static SeenFile? Parse(string? seen) => seen?.Split('|', 7) is [var identity, var main, var category, var size, var files, var home, var name] &&
-        Enum.TryParse<TopCategory>(category, out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
+        category.Split('#', 2) is [var type, .. var extra] && Enum.TryParse<TopCategory>(type, out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
         files.Split(',').Select(file => file.Split('@', 2)).Select(file => (Stamp: FileStamp.Parse(file[0]), Identity: file.ElementAtOrDefault(1))).ToArray() is { Length: > 0 } parts && parts.All(file => file.Stamp != null)
-            ? new SeenFile(identity, main, kind, length, parts.Select(file => file.Stamp!.Value).ToArray(), parts.Select(file => file.Identity).ToArray(), home, name) : null;
+            ? new SeenFile(identity, main, kind, length, parts.Select(file => file.Stamp!.Value).ToArray(), parts.Select(file => file.Identity).ToArray(), home, name)
+            {
+                Extra = extra is [var text] && text.Split('~') is [var print, var alike, .. var names] && int.TryParse(alike, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var count) ? new(print, count, names) : null
+            } : null;
+
+    /// <summary>保存的样子，和 <see cref="Parse"/> 对应。</summary>
+    public override string ToString() => string.Join('|', Identity, MainIdentity, Extra == null ? $"{Category}" : $"{Category}#{string.Join('~', [Extra.Print, $"{Extra.Alike:x}", .. Extra.Names])}", $"{Size:x}",
+        string.Join(',', Files.Select((stamp, i) => Identities[i] == null ? $"{stamp}" : $"{stamp}@{Identities[i]}")), Home, Name);
 
     /// <summary>来源就是单个文件时，看到的是哪个文件。</summary>
     public static FileMark? ReadFile(string? seen) => ReadIdentity(seen) is var identity && Parse(seen) is { Name.Length: 0 } before ? new(identity, before.Files[0]) : identity == null ? null : new(identity, null);
@@ -53,11 +77,35 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
     /// <returns>没能读全内容时为空。</returns>
     public static string? Describe(string? identity, SourceContent? content) => content?.MainFiles is not [var largest, ..] files ? null
-        : string.Join('|', identity, largest.Identity, content.Category, $"{content.Size:x}", string.Join(',', files.Select(file => file == largest || file.Identity == null ? $"{file.Stamp}" : $"{file.Stamp}@{file.Identity}")),
-            GetHome(identity, content.Home), largest.Path);
+        : new SeenFile(identity ?? "", largest.Identity ?? "", content.Category, content.Size, [.. files.Select(file => file.Stamp)], [.. files.Select(file => file == largest ? null : file.Identity)],
+            GetHome(identity, content.Home) ?? "", largest.Path)
+        {
+            Extra = content.Print == null ? null : new(content.Print, content.Alike, largest.Path.Length == 0 ? [] : [.. files.Select(file => HashName(file.Path))])
+        }.ToString();
 
     /// <summary>单个文件的记录。</summary>
-    public static string? Describe(FileMark? file) => file == null ? null : file.Stamp is { } stamp ? $"{file.Identity}||{TopCategory.Unknown}|{stamp.Size:x}|{stamp}||" : file.Identity;
+    /// <param name="isUnread">想取内容的样本，没能取到。</param>
+    public static string? Describe(FileMark? file, bool isUnread = false) => file == null ? null : file.Stamp is not { } stamp ? file.Identity
+        : new SeenFile(file.Identity ?? "", "", TopCategory.Unknown, stamp.Size, [stamp], [null], "", "") { Extra = isUnread ? new("", 1, []) : null }.ToString();
+
+    // 名字可能很长，里面什么字符都可能有。挪进了子文件夹的也算没有变，Windows 上只改了大小写的也是
+    private static string HashName(string path)
+    {
+        var name = Path.GetFileName(path);
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(OperatingSystem.IsWindows() ? name.ToUpperInvariant() : name)), 0, 4);
+    }
+
+    /// <summary>取过的样本，见 <see cref="SourceContent.Print"/>。没有取过的为空，没能取到的是空的文字。</summary>
+    public static string? ReadSample(string? seen) => Parse(seen)?.Extra?.Print is var print && print == Evidence.Lost ? "" : print;
+
+    /// <summary>
+    /// 这个位置上已经看出换过一次了。取过样本的、标识靠得住的，原来的放回来时认得出来，换上来的也认得出来。
+    /// 没有样本的，以后就算大小和时间又一样了，也说不清是不是它，要用户核对过才算。
+    /// </summary>
+    public static string? Distrust(string? seen) => Parse(seen) is { Extra: not { Print.Length: > 0 } } before ? (before with { Extra = new(Evidence.Lost, 0, []) }).ToString() : seen;
+
+    /// <summary>核对过，就是它，不用再记着换过。见 <see cref="Distrust"/>。</summary>
+    public static string? Trust(string? seen) => Parse(seen) is { Extra.Print: Evidence.Lost } before ? (before with { Extra = null }).ToString() : seen;
 
     /// <summary>还是那个文件，只是改了名或者刚入库，记下它现在的标识。</summary>
     public static string? Follow(string? seen, string? identity) => identity == null ? seen : seen?.IndexOf('|') is >= 0 and var i ? identity + seen[i..] : identity;
@@ -76,8 +124,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     public static bool? IsInSameFolder(string? seen, string? identity, string? home) => Parse(seen)?.Home is { Length: > 0 } then && GetHome(identity, home) is { } now
         ? FileIdentity.IsSame(then, now) || !FileIdentity.IsProof(now) && FileIdentity.IsUnclear(then, now) && FileIdentity.IsOnSameVolume(then, now) : null;
 
-    // 它自己就是一个挂载点的，外面的文件夹说明不了挂上来的是哪一个
-    private static string? GetHome(string? identity, string? folder) => FileIdentity.IsOnAnotherDevice(identity, folder) ? null : folder;
+    /// <summary>放着它的那个文件夹的标识，记下来以后比。它自己就是一个挂载点的，外面的文件夹说明不了挂上来的是哪一个，为空。</summary>
+    /// <param name="identity">来源的标识。</param>
+    public static string? GetHome(string? identity, string? folder) => FileIdentity.IsOnAnotherDevice(identity, folder) ? null : folder;
 
     /// <summary>一个位置上现在的，<paramref name="seen"/> 比 <paramref name="other"/> 记得准：一点不差的，其次是还在的更多的，再其次是一共的大小更接近的。</summary>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
@@ -96,10 +145,11 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <param name="seen">识别时的记录。没有记录时看不出来，不算换过。</param>
     /// <param name="identity">来源现在的标识。</param>
     /// <param name="moment">是什么时候记下的，写在说明里。</param>
-    /// <param name="isFirm">见 <see cref="StorageProbe.IsFirmAt"/>。这时大小和时间碰巧都一样、标识却不一样的，是换上来的另一个。</param>
+    /// <param name="isFirm">见 <see cref="StorageProbe.IsFirmAt"/>。这时大小和时间碰巧都一样、标识却不一样的，是换上来的另一个。标识说不清的，取过内容的样本就看样本。</param>
+    /// <param name="isQuick">先不看样本，之后还要再核对一遍。</param>
     /// <returns>换过时说明换了什么，没有换过时为空。</returns>
     /// <exception cref="IOException">里面的内容现在读不到，看不出来。</exception>
-    public static string? FindReplacement(string? seen, string? identity, string path, Func<string, FoundFile> inspect, string moment = "识别", bool isFirm = false)
+    public static string? FindReplacement(string? seen, string? identity, string path, Func<string, FoundFile> inspect, bool isFirm, string moment = "识别", bool isQuick = false)
     {
         if (Parse(seen) is not { } before) return null;
         if (before.Name.Length == 0) return IsIt(before.Identity, identity) ? null : $"这个位置的文件和{moment}时不一样了";
@@ -110,24 +160,41 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
         var now = SourceContent.Read(path, isFolder: true, before.Category);
         if (found.State == PathState.Unknown || now.IsPartial) throw new IOException($"读不到识别时看到的文件: {file}");
-        var added = isFirm ? before.Pair(path, identity, inspect, spare: 2, isAsked: false, print: null, isFirm).Added : [];
-        if (before.HasMostOf([.. now.MainFiles.Where(it => !added.Exists(other => other.Path == it.Path))], now.MainFiles) || before.HasRenamedLargest(path, now.MainFiles, inspect)) return null;
+        // 标识靠得住的、取过样本的要一对一地对，不能只看大小和时间
+        var isLoose = !isFirm && (isQuick || before.Extra == null);
+        if (isLoose && before.HasMostOf(now.MainFiles) || before.HasRenamedLargest(path, now.MainFiles, inspect)) return null;
+        if ((isFirm || before.Extra != null) && before.IsMost(SizeOf(before.Files) - SizeOf(before.Pair(path, identity, inspect, spare: 2, isAsked: false, isFirm, isImport: true).Gone), now.MainFiles)) return null;
         if (found.State == PathState.Present) return $"文件夹里的“{before.Name}”和{moment}时不一样了";
         return SourcePresence.IsDisconnected(file, path, FileIdentity.IsOnAnotherDevice(before.Identity, before.MainIdentity), inspect) ? throw new IOException($"识别时看到的文件所在的存储没有接上: {file}") : $"文件夹里的“{before.Name}”在{moment}之后不见了";
 
-        bool IsIt(string? then, string? now) => FileIdentity.IsSurelySame(then, now) || before.HasLargest(path) && !(isFirm && IsFirmlyAnother(then, now, identity));
+        bool IsIt(string? then, string? now) => FileIdentity.IsSurelySame(then, now) || before.HasLargest(path) && !(isFirm && IsFirmlyAnother(then, now, identity)) &&
+            (isQuick || before.Extra is not { Print.Length: > 0 } || (before.HasSameSample(path) ?? throw new IOException($"读不到内容，看不出还是不是它: {Path.Combine(path, before.Name)}")));
     }
 
+    // 取到了样本，可以比
+    private bool HasSample => Extra is { Print.Length: > 0 } and not { Print: Evidence.Lost };
+
+    // 这个文件里，最大的那个那时就有的那么长还和取过的样本一样。没有取过、没能取到的，现在读不到的说不清，为空。那时有内容、现在全是 0 的不一样
+    private bool? IsSampleOf(string file) => Extra?.Print switch
+    {
+        null or "" => null,
+        Evidence.Lost => false,
+        var print => ContentPrint.ReadBrief(file, Files[0].Size) is var now && now == "" ? false : ContentPrint.IsStill(print, now)
+    };
+
+    private bool? HasSameSample(string path) => IsSampleOf(Path.Combine(path, Name));
+
     /// <summary>
-    /// 还是用户核对时看着的那一个。他点头的只是那一个，所以比 <see cref="FindReplacement"/> 严：大小和修改时间都一样，标识却明确不同的，是换上来的另一个。
+    /// 还是用户核对时看着的那一个。他点头的只是那一个，所以比 <see cref="FindReplacement"/> 严：大小和修改时间都一样，标识或者样本却明确不同的，是换上来的另一个。
     /// </summary>
     /// <param name="identity">来源现在的标识。</param>
     public static bool IsStill(string? seen, string? identity, string path, Func<string, FoundFile> inspect)
     {
         if (Parse(seen) is not { } before || !before.HasLargest(path)) return false;
+        var main = before.Name.Length == 0 ? identity : inspect(Path.Combine(path, before.Name)).Identity;
+        if (!FileIdentity.IsSurelySame(before.Name.Length == 0 ? before.Identity : before.MainIdentity, main) && before.HasSameSample(path) == false) return false;
         // 往文件夹里放张封面，Samba 报出来的创建时间就变了，所以里面最大的那个认得出来时只看它
-        if (before is { Name.Length: > 0, MainIdentity.Length: > 0 } && inspect(Path.Combine(path, before.Name)).Identity is { } main)
-            return !FileIdentity.IsAnother(before.MainIdentity, main, before.Files[0].Modified);
+        if (before is { Name.Length: > 0, MainIdentity.Length: > 0 } && main != null) return !FileIdentity.IsAnother(before.MainIdentity, main, before.Files[0].Modified);
         return !FileIdentity.IsAnother(before.Identity, identity, before.Files[0].Modified);
     }
 
@@ -135,30 +202,46 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     public static bool HasSameFiles(string? seen, SourceContent now) => Parse(seen) is { } before &&
         before.Category == now.Category && before.Files.Length == now.MainFiles.Count && before.GetKept(now.MainFiles) == before.Files.Sum(file => file.Size);
 
-    /// <summary>能证明就是看到的那一个，换掉之后又放了回来：标识一样，内容也没有变。文件系统不提供标识时证明不了。</summary>
-    public static bool IsProven(string? seen, string? identity, string path, Func<string, FoundFile> inspect) =>
-        Parse(seen) is { } before && before.HasLargest(path) && (before.Name.Length == 0 ? FileIdentity.IsSame(before.Identity, identity)
-            : FileIdentity.IsSame(before.MainIdentity, inspect(Path.Combine(path, before.Name)).Identity));
+    /// <summary>
+    /// 能证明就是看到的那一个，换掉之后又放了回来：标识一样，内容也没有变。标识证明不了的，取过样本的看样本，exFAT 上空出来的编号可能给了另一个。文件系统不提供标识、又没有取过样本时证明不了。
+    /// </summary>
+    public static bool IsProven(string? seen, string? identity, string path, Func<string, FoundFile> inspect)
+    {
+        if (Parse(seen) is not { } before || !before.HasLargest(path)) return false;
+        var (then, now) = before.Name.Length == 0 ? (before.Identity, identity) : (before.MainIdentity, inspect(Path.Combine(path, before.Name)).Identity);
+        return FileIdentity.IsSurelySame(then, now) || (before.HasSameSample(path) ?? FileIdentity.IsSame(then, now));
+    }
 
     /// <summary>两次看到的内容一样：代表作品的文件一个不多，一个不少，大小和修改时间都没有变。</summary>
     public static bool HasSameFiles(string? one, string? other) => Parse(one) is { } mine && Parse(other) is { } its && mine.Files.Length == its.Files.Length && Except(mine.Files, its.Files).Length == 0;
 
-    /// <summary>两次在同一个位置上看到的，光看记下的就能确认是同一个：标识能证明，文件夹里面的也没有变。别的要到磁盘上核对，见 <see cref="Sight.IsStillAt"/>。</summary>
-    public static bool IsSame(string? one, string? other) => FileIdentity.IsSurelySame(ReadIdentity(one), ReadIdentity(other)) && (Parse(one) is not { Name.Length: > 0 } || HasSameFiles(one, other));
+    /// <summary>
+    /// 两次在同一个位置上看到的，光看记下的就能确认是同一个：标识能证明，或者大小、时间和样本都一样。
+    /// 文件夹里面的也要没有变：还是那一个文件夹，里面也可能换成了另一张专辑，碰巧每一首的大小和时间都一样。各自的标识、样本对不上的说不清，要到磁盘上核对，见 <see cref="Sight.IsStillAt"/>。
+    /// </summary>
+    public static bool IsSame(string? one, string? other)
+    {
+        var (isSure, hasSameSample) = (FileIdentity.IsSurelySame(ReadIdentity(one), ReadIdentity(other)), ContentPrint.IsSame(ReadSample(one), ReadSample(other)));
+        if (Parse(one) is not { Name.Length: > 0 } mine || Parse(other) is not { Name.Length: > 0 } its) return isSure || hasSameSample == true && HasSameFiles(one, other);
+        if (hasSameSample == false || !isSure && hasSameSample == null || mine.Files.Length != its.Files.Length) return false;
+        var rest = its.Files.Select((stamp, i) => (Stamp: stamp, Identity: its.GetIdentity(i))).ToList();
+        return mine.Files.Select((stamp, i) => (Stamp: stamp, Identity: mine.GetIdentity(i)))
+            .All(file => rest.FindIndex(it => it.Stamp.Matches(file.Stamp) && (file.Identity is not { Length: > 0 } || it.Identity is not { Length: > 0 } || FileIdentity.IsSame(file.Identity, it.Identity))) is >= 0 and var at && rest.Remove(rest[at]));
+    }
 
     /// <summary>在两个位置上看到的可能是同一个：标识能证明，或者内容一样。</summary>
-    public static bool IsLike(string? one, string? print, string? other, string? otherPrint)
+    public static bool IsLike(string? one, string? other)
     {
         var (mine, its) = (ReadIdentity(one), ReadIdentity(other));
-        return FileIdentity.IsSurelySame(mine, its) || !FileIdentity.IsCopy(mine, its) && HasSameFiles(one, other) && ContentPrint.IsSame(print, otherPrint) != false;
+        return FileIdentity.IsSurelySame(mine, its) || !FileIdentity.IsCopy(mine, its) && HasSameFiles(one, other) && ContentPrint.IsSame(ReadSample(one), ReadSample(other)) != false;
     }
 
     /// <summary>两次在同一个位置上看到的可能是同一部。文件夹没有换，里面的也可能换成了另一部，所以大部分都一样才算。大小和时间碰巧都一样的，标识靠得住时看标识，靠不住时最大的那个还要样本一样。</summary>
     /// <param name="isFirm">见 <see cref="StorageProbe.IsFirm"/>。</param>
-    public static bool MayBeSameWork(string? one, string? print, string? other, string? otherPrint, bool isFirm)
+    public static bool MayBeSameWork(string? one, string? other, bool isFirm)
     {
-        if (Parse(one) is not { Name.Length: > 0 } mine || Parse(other) is not { Name.Length: > 0 } its) return IsLike(one, print, other, otherPrint);
-        if (mine.Files[0].Matches(its.Files[0]) && ContentPrint.IsSame(print, otherPrint) == false) return false;
+        if (Parse(one) is not { Name.Length: > 0 } mine || Parse(other) is not { Name.Length: > 0 } its) return IsLike(one, other);
+        if (mine.Files[0].Matches(its.Files[0]) && ContentPrint.IsSame(ReadSample(one), ReadSample(other)) == false) return false;
         var rest = its.Files.Select((stamp, i) => (Stamp: stamp, Identity: its.GetIdentity(i))).ToList();
         var shared = mine.Files.Where((stamp, i) => rest.FindIndex(file => file.Stamp.Matches(stamp) && !(isFirm && IsFirmlyAnother(mine.GetIdentity(i), file.Identity, its.Identity))) is >= 0 and var at && rest.Remove(rest[at])).Sum(stamp => stamp.Size);
         return shared * 2 >= SizeOf(mine.Files) || shared * 2 >= SizeOf(its.Files);
@@ -166,18 +249,21 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
     private string? GetIdentity(int i) => i == 0 ? MainIdentity : Identities[i];
 
-    /// <summary>最大的那个文件里，那时就有的那么长现在的样本，见 <see cref="ContentPrint.ReadBrief"/>。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
-    /// <returns>没有记过，读不到，或者变短了时为空。</returns>
-    public static string? ReadPrint(string? seen, string path) => Parse(seen) is { } before ? ContentPrint.ReadBrief(Path.Combine(path, before.Name), before.Files[0].Size) : null;
+    /// <summary>最大的那个文件里，那时就有的那么长还和取过的样本一样。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
+    /// <returns>没有取过，现在读不到，或者变短了时为空。</returns>
+    public static bool? HasSameSample(string? seen, string path) => Parse(seen)?.HasSameSample(path);
 
     /// <summary>看到的最大的那个文件还在原来的相对位置上，大小和修改时间都没有变。</summary>
-    public static bool HasSameContent(string? seen, string path) => Parse(seen) is { } before && before.HasLargest(path);
+    public static bool HasSameStamp(string? seen, string path) => Parse(seen) is { } before && before.HasLargest(path);
+
+    /// <summary>同上，取过样本的样本也一样。现在读不到内容的不算变过。</summary>
+    public static bool HasSameContent(string? seen, string path) => Parse(seen) is { } before && before.HasLargest(path) && before.HasSameSample(path) != false;
 
     /// <summary>
     /// 看到的那个文件夹现在在这里：里面最大的还是那一个，标识和内容都没有变，其余的一个不少。文件夹自己的标识说不准时用它，见 <see cref="FileIdentity.IsProof"/>。
     /// </summary>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
-    public static bool IsMovedTo(string? seen, string path, Func<string, FoundFile> inspect) => Parse(seen) is { Name.Length: > 0 } before && before.HasLargest(path) &&
+    public static bool IsMovedTo(string? seen, string path, Func<string, FoundFile> inspect) => Parse(seen) is { Name.Length: > 0 } before && HasSameContent(seen, path) &&
         FileIdentity.IsSame(before.MainIdentity, inspect(Path.Combine(path, before.Name)).Identity) && HasAll(seen, new PresentFiles(path, isFolder: true));
 
     /// <summary>内容和看到的完全一样：最大的那个大小和修改时间都没有变，其余的一个不少。</summary>
@@ -194,68 +280,121 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <exception cref="IOException">没能读全里面的内容。</exception>
     public static bool HasOnlyGrown(string? seen, string? identity, string path, Func<string, FoundFile> inspect) => Parse(seen) is { } before &&
         (before.Name.Length == 0 ? FileIdentity.IsSurelySame(before.Identity, identity) && FileStamp.Read(path)?.Size >= before.Files[0].Size
-            : !FileIdentity.IsCopy(before.Identity, identity) && before.IsMostlyLeft(before.Pair(path, identity, inspect, spare: 100, isAsked: false, print: null, isFirm: false).Gone, spare: 100));
+            : !FileIdentity.IsCopy(before.Identity, identity) && before.IsMostlyLeft(before.Pair(path, identity, inspect, spare: 100, isAsked: false, isFirm: false).Gone, spare: 100));
 
     /// <summary>
     /// 用户点了识别的那个文件夹里，还是那时看到的那一部：大部分都还在，又写长了、改过标签的也算。
     /// 文件夹能证明还是那一个的，现在有的大部分是那时就有的（删掉了不要的版本），或者名字和大小都差不多（每一首都重新存过）的也是。证明不了的可能是换成了另一部，现在有的要全都是那时就有的才算。
     /// </summary>
     /// <param name="identity">来源现在的标识。</param>
-    /// <param name="print">最大的那个文件那时的样本，见 <see cref="ReadPrint"/>。没有取过的为空。</param>
     /// <param name="isFirm">见 <see cref="StorageProbe.IsFirm"/>。这时标识不一样的就是另一个，大小和时间碰巧一样也不算还在。</param>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
-    public static bool HasStayed(string? seen, string? print, string? identity, string path, Func<string, FoundFile> inspect, bool isFirm)
+    public static bool HasStayed(string? seen, string? identity, string path, Func<string, FoundFile> inspect, bool isFirm)
     {
         if (Parse(seen) is not { Name.Length: > 0 } before) return false;
-        // 大小和时间一点没有变，内容却不一样，是另一部里碰巧一样长的。别的几个也可能只是碰巧一样
-        if (print is { Length: > 0 } && before.HasLargest(path) && ContentPrint.IsSame(print, ReadPrint(seen, path)) == false) return false;
-        var (gone, added) = before.Pair(path, identity, inspect, spare: 2, isAsked: true, print, isFirm);
-        var here = new PresentFiles(path, isFolder: true);
-        if (print is { Length: > 0 } && before.IsSampleOutnumbered(here, gone)) return false;
+        var (gone, added, isSampleGone) = before.Pair(path, identity, inspect, spare: 2, isAsked: true, isFirm);
         if (before.IsMostlyLeft(gone, spare: 2)) return true;
         var isSame = FileIdentity.IsSurelySame(before.Identity, identity);
+        var here = new PresentFiles(path, isFolder: true);
         var now = here.Of(before.Category);
-        if (!isFirm) return isSame ? before.HasMostOf(now, now) || Compare(seen, here) != Match.None : now.Count > 1 && before.HasOnlyGrownOrShrunk(now);
+        if (!isFirm && !isSampleGone) return isSame ? before.HasMostOf(now) || Compare(seen, here) != Match.None : now.Count > 1 && before.HasOnlyGrownOrShrunk(now);
         var others = now.Where(file => added.Exists(it => it.Path == file.Path)).ToArray();
         if (!isSame) return now.Count > 1 && others.Length == 0;
-        // 重新存过的，名字没有变，大小差不多，时间不一样。大小和时间一点没有变、标识却是另一个的不算
+        // 重新存过的，名字没有变，大小差不多，时间不一样。大小和时间一点没有变、标识或者样本却说是另一个的不算
         var resaved = now.Where(file => !others.Contains(file) || !gone.Exists(it => it.Matches(file.Stamp))).ToArray();
         return others.Length < now.Count && SizeOf(others) * 2 <= SizeOf(now) || IsLike(before.Files, resaved) && before.HasLargestOfAboutTheSameSize(resaved);
     }
 
-    // 取过样本的那一个没有了，和它一样大、时间也一样的却没有少：换成了另一部里碰巧一样长的几首，叫别的名字。记着的不是全部时说不清
-    private bool IsSampleOutnumbered(PresentFiles here, List<FileStamp> gone) => gone.Exists(file => file.Equals(Files[0])) && Files.Count(Files[0].Matches) is var then && then < SourceContent.Kept &&
-        here.Of(Category).Count(file => Files[0].Matches(file.Stamp)) >= then;
-
     /// <summary>
     /// 看到的那些和现在里面的一对一地对，一个只能抵一个。大小和时间没有变的算，标识明确是另一个的除外；变过的要标识能证明还是它。
+    /// 取过样本的那一个没有了的，可能是整个换成了另一部，碰巧每一个都一样长：别的只有大小和时间一样还不够，名字也要没有变，或者那样的只有它一个，见 <see cref="Evidence"/>。
+    /// 它没有了，和它一样长的却没有少，或者它的名字上正是碰巧一样长的另一个，就是换过了，别的名字一样也说明不了什么。它也可能只是改了名、和别的换了名字，所以要先去找它。
     /// </summary>
     /// <param name="identity">来源现在的标识。</param>
     /// <param name="spare">少了的不到几分之一就够了，变过的不再逐个看标识。</param>
     /// <param name="isAsked">用户点了识别的，见 <see cref="HasStayed"/>：变短了的也算。</param>
     /// <param name="isFirm">见 <see cref="StorageProbe.IsFirm"/>，这时标识不一样的就是另一个。里面链接到别的存储上的不算。</param>
-    /// <returns>看到的里面现在没有了的，现在的里面那时没有的。</returns>
-    private (List<FileStamp> Gone, List<MainFile> Added) Pair(string path, string? identity, Func<string, FoundFile> inspect, int spare, bool isAsked, string? print, bool isFirm)
+    /// <param name="isImport">入库之前核对的，见 <see cref="FindReplacement"/>。又写长了的要用户核对。标识靠不住的，不一样也不算变过：网络盘重新挂载之后可能全都变了，exFAT 上改了名、挪进了子文件夹编号就变。文件夹自己的一点没有变的，里面的也没有重新编过，不一样的还是另一个。</param>
+    /// <returns>看到的里面现在没有了的，现在的里面那时没有的。IsSampleGone 是取过样本的那一个没有了，或者那时就没能取到、现在又不在原来的名字上了。</returns>
+    /// <exception cref="IOException">没能读全里面的内容，或者读不到样本，看不出来。</exception>
+    private (List<FileStamp> Gone, List<MainFile> Added, bool IsSampleGone) Pair(string path, string? identity, Func<string, FoundFile> inspect, int spare, bool isAsked, bool isFirm, bool isImport = false)
     {
         var left = SourceContent.List(path).Select(file => (Path: Path.GetRelativePath(path, file.FullName), File: SourceContent.Follow(file)))
             .Select(file => new MainFile(file.Path, FileStamp.Read(file.File))).OrderByDescending(file => file.Stamp.Size).ToList();
         var identities = new Dictionary<string, string?>();
-        var isSampled = print is { Length: > 0 };
-        var gone = Files.Select((stamp, i) => (Stamp: stamp, Identity: GetIdentity(i), IsSampled: i == 0 && isSampled)).ToList();
-        // 取过样本的，大小和时间一样还不够，样本也要一样，在文件夹里改了名的也认得出来。现在读不到内容的说不清，不算变过
-        gone.RemoveAll(file => file.IsSampled && (Use(now => now.Path == Name && (IsSampleOf(now) ?? file.Stamp.Matches(now.Stamp))) || Use(now => file.Stamp.Matches(now.Stamp) && IsSampleOf(now) == true)));
+        var gone = Files.Select((stamp, i) => (Stamp: stamp, Identity: GetIdentity(i), Name: Extra?.Names.ElementAtOrDefault(i), IsSampled: i == 0 && Extra != null)).ToList();
+        var alike = left.Where(now => Files[0].Matches(now.Stamp)).ToArray(); // 和最大的那个一样长、时间也一样的，现在有这些
+        var (there, isReplaced) = (alike.FirstOrDefault(now => now.Path == Name), false);
+        // 取过样本的那一个，大小和时间一样还不够，样本也要一样。先看原来的名字上的，又写长了的也在那里，现在读不到内容的说不清，不算变过。标识能证明的不用读
+        Match(isImport ? there : left.Find(now => now.Path == Name), now => HasItsSample(now) ?? Files[0].Matches(now.Stamp));
+        Match(Array.Find(alike, now => FileIdentity.IsProof(MainIdentity) && IsIt(MainIdentity, now)));
         // 标识证明就是它的先对上，几首一样长、时间也一样时才不会对错
-        gone.RemoveAll(file => FileIdentity.IsProof(file.Identity) && Use(now => file.Stamp.Matches(now.Stamp) && IsIt(file.Identity, now)));
-        gone.RemoveAll(file =>
+        gone.RemoveAll(file => !file.IsSampled && FileIdentity.IsProof(file.Identity) && Use(now => file.Stamp.Matches(now.Stamp) && IsIt(file.Identity, now)));
+        var isSampleGone = IsSampleGone();
+        if (isSampleGone)
         {
-            bool IsAnother(MainFile now) => isFirm ? IsFirmlyAnother(file.Identity, Identify(now), identity) : FileIdentity.IsAnother(file.Identity, Identify(now), file.Stamp.Modified);
-            return !file.IsSampled && (Use(now => file.Stamp.Equals(now.Stamp) && !IsAnother(now)) || Use(now => file.Stamp.Matches(now.Stamp) && !IsAnother(now)));
-        });
+            // 一样长的少了，多半是它删掉了、改过标签，别的名字没有变就够了，不用去找。不够的，或者一个都没有少的，才看它在文件夹里改成了什么名字
+            var hasFewer = there == null && alike.Length < Extra!.Alike;
+            if (hasFewer) MatchRest();
+            if (!hasFewer || !IsMostlyLeft([.. gone.Select(file => file.Stamp)], spare)) Match(FindRenamed());
+            isSampleGone = IsSampleGone();
+            isReplaced = isSampleGone && Extra!.Print.Length > 0 && !hasFewer;
+        }
+        if (!isReplaced) MatchRest();
         // 变过的要逐个看标识，里面可能有几千个，所以大部分都在的就不看了
         if (!IsMostlyLeft([.. gone.Select(file => file.Stamp)], spare)) gone.RemoveAll(file => FileIdentity.IsProof(file.Identity) && (Use(now => now.Stamp.Size >= file.Stamp.Size && IsIt(file.Identity, now)) || isAsked && Use(now => IsIt(file.Identity, now))));
-        return ([.. gone.Select(file => file.Stamp)], left);
+        return ([.. gone.Select(file => file.Stamp)], left, isSampleGone);
 
-        bool? IsSampleOf(MainFile now) => ContentPrint.IsSame(print, ContentPrint.ReadBrief(Path.Combine(path, now.Path), Files[0].Size));
+        bool IsSampleGone() => gone.Exists(file => file.IsSampled);
+
+        void Match(MainFile? now, Func<MainFile, bool>? isIt = null)
+        {
+            if (now != null && IsSampleGone() && isIt?.Invoke(now) != false && left.Remove(now)) gone.RemoveAll(file => file.IsSampled);
+        }
+
+        // 别的几个，大小和时间没有变的
+        void MatchRest()
+        {
+            var isNumbered = !isImport && !isSampleGone || FileIdentity.IsSurelySame(Identity, identity);
+            gone.RemoveAll(file =>
+            {
+                // 删掉了最大的那一首、后面的重新编过号的，各首的长度都不一样，不看名字也认得出来
+                var isOnly = Files.Count(file.Stamp.Matches) == 1 && left.Count(now => file.Stamp.Matches(now.Stamp)) == 1;
+                bool MayBeIt(MainFile now) => (!isSampleGone || isOnly || file.Name == HashName(now.Path)) &&
+                    !(isFirm ? IsFirmlyAnother(file.Identity, Identify(now), identity) : isNumbered && FileIdentity.IsAnother(file.Identity, Identify(now), file.Stamp.Modified));
+                return !file.IsSampled && (Use(now => file.Stamp.Equals(now.Stamp) && MayBeIt(now)) || Use(now => file.Stamp.Matches(now.Stamp) && MayBeIt(now)));
+            });
+        }
+
+        // 取过样本的那一个改成了什么名字，名字像的先读。一样长的可能有很多，云盘上读一次就要一两秒，读了十秒还没有找到就算了，请用户核对
+        MainFile? FindRenamed()
+        {
+            if (!HasSample) return null;
+            var (startedAt, isUnread) = (Stopwatch.GetTimestamp(), false);
+            foreach (var now in alike.Where(now => now != there).OrderBy(now => Rank(now.Path)).ThenBy(now => now.Path, StringComparer.Ordinal)) // 记下的是名字排在最前面的那一个，见 SourceContent.Read
+            {
+                if (Stopwatch.GetElapsedTime(startedAt) > TimeSpan.FromSeconds(10)) return null;
+                switch (HasItsSample(now))
+                {
+                    case true: return now;
+                    case null: isUnread = true; break;
+                }
+            }
+            return isUnread ? throw new IOException($"读不到内容，看不出还是不是它: {Path.Combine(path, Name)}") : null;
+        }
+
+        bool? HasItsSample(MainFile now)
+        {
+            StorageProbe.Report();
+            return IsSampleOf(Path.Combine(path, now.Path));
+        }
+
+        // 只是挪进了子文件夹的，前后多了几个字、少了几个字的，多半就是它
+        int Rank(string name)
+        {
+            var (mine, its) = (Path.GetFileNameWithoutExtension(Name), Path.GetFileNameWithoutExtension(name));
+            return mine == its ? 0 : its.Contains(mine) || mine.Contains(its) ? 1 : 2;
+        }
 
         bool IsIt(string? identity, MainFile now) => FileIdentity.IsSurelySame(identity, Identify(now));
 
@@ -414,11 +553,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     private bool HasLargest(string path) => FileStamp.Read(Path.Combine(path, Name)) is { } now && now.Matches(Files[0]);
 
     // 删掉了不要的版本、添了别的版本、重新保存过其中几个，大部分都还在。封面和扫描图不在比较的范围里。
-    private bool HasMostOf(IReadOnlyList<MainFile> same, IReadOnlyList<MainFile> now)
-    {
-        var kept = GetKept(same);
-        return kept > 0 && (kept * 2 >= SizeOf(Files) || kept * 2 >= SizeOf(now));
-    }
+    private bool HasMostOf(IReadOnlyList<MainFile> now) => IsMost(GetKept(now), now);
+
+    private bool IsMost(long kept, IReadOnlyList<MainFile> now) => kept > 0 && (kept * 2 >= SizeOf(Files) || kept * 2 >= SizeOf(now));
 
     /// <summary>看到的那些文件，现在还在的一共多大。</summary>
     private long GetKept(IReadOnlyList<MainFile> now) => GetKept(Files, now);

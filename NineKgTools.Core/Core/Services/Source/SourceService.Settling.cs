@@ -217,7 +217,7 @@ public partial class SourceService
         }
 
         // 文件夹还是那一个，里面的也可能都换过了
-        bool IsReplaced(SeenSource source) => source.FileKey == null ? source.IsAt(name, _storage.Inspect) == false : SeenFile.FindReplacement(source.FileKey, identity, name, _storage.Inspect) != null;
+        bool IsReplaced(SeenSource source) => source.FileKey == null ? source.IsAt(name, _storage.Inspect) == false : _storage.FindReplacement(source.FileKey, identity, name) != null;
 
         // 大小和时间碰巧一样的，标识说得清是另一个文件
         bool IsAnother(SeenSource source) => !source.IsFolder && FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(source.FileKey), identity);
@@ -290,7 +290,7 @@ public partial class SourceService
 
     /// <summary>
     /// 刚刚撤回入库的，来源留了下来，资料存成它的候选，在同一个写事务里调用。库里原来的那一部放了回去的，这里照原来的样子重新登记。
-    /// 记的是入库之前最后一次核对的那一个：换上来的这期间又改了名的，监视已经把来源上的换成了它。
+    /// 换过一次的事要记下来，刷新页面、重新启动之后也不能不核对就入库，见 <see cref="SeenFile.Distrust"/>。记的是入库之前最后一次核对的那一个：换上来的这期间又改了名的，监视已经把来源上的换成了它。
     /// </summary>
     /// <param name="isAutomatic">见 <see cref="PendingIdentificationService.WriteAsync"/>。</param>
     /// <returns>要重新登记的位置上，换上来的那一个已经自己登记了的为空。</returns>
@@ -305,7 +305,7 @@ public partial class SourceService
             (source.Id, source.EntryFilePath, source.FullPath, source.FileKey) = (0, SourcePresence.Rebase(source.EntryFilePath, source.FullPath, place), place, own.Source.FileKey);
             _dbContext.MediaSources.Add(source);
         }
-        source.FileKey = own.Source.FileKey ?? source.FileKey;
+        source.FileKey = SeenFile.Distrust(own.Source.FileKey ?? source.FileKey);
         return await PendingIdentificationService.WriteAsync(_dbContext, _discovery, source, pending: null, draft.PrepareReturn(), draft.Match, draft.Source.Sight, isAutomatic, ct);
     }
 
@@ -326,7 +326,7 @@ public partial class SourceService
 
     /// <summary>在这个时刻之后又登记过，说的是另一个文件：它挪走了，这个位置上换成了另一个，用户把那一个的资料填在了这一条上。</summary>
     internal bool IsAboutAnother(int id, Sight sight, long moment) =>
-        _discovery.IsSavedSince(id, moment) && _discovery.FindSight(id) is { } its && its.Moment > sight.Moment && !SeenFile.IsLike(its.FileKey, its.Print, sight.FileKey, sight.Print);
+        _discovery.IsSavedSince(id, moment) && _discovery.FindSight(id) is { } its && its.Moment > sight.Moment && !SeenFile.IsLike(its.FileKey, sight.FileKey);
 
     /// <summary>
     /// 正在识别的现在叫这个名字，这个名字上登记的是不是它。登记的是另一个的，它的候选、入了库的、选过的播放器都不能给这一个用。
@@ -341,7 +341,7 @@ public partial class SourceService
         var its = _discovery.FindSight(source.Id);
         if ((its?.FileKey ?? source.FileKey) is not { } seen) return Holder.Unclear;
         if ((await _storage.ReadAsync(name, () => IsCertainly(sight, its, seen, name, _storage.Identify(name)), ct, patient: true)).Value) return Holder.None;
-        if (!SeenFile.IsLike(seen, its?.Print, sight.FileKey, sight.Print)) return Holder.Another;
+        if (!SeenFile.IsLike(seen, sight.FileKey)) return Holder.Another;
         if (its == null || !sight.Trail.IsOne(its.Trail.To(name), now)) return Holder.Unclear;
         // 后台识别的没有取样本，说不准是不是它。登记的确实是现在在这里的，可以跟过去，到时候让给它，见 SettleAsync
         return IsSure(sight, its, name) || sight.Print is not { Length: > 0 } && (await _storage.ListAsync(name, () => its.IsSurelyAt(name, _storage.Identify(name), source.IsFolder), ct)).Value ? Holder.None : Holder.Unclear;

@@ -386,13 +386,24 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>文件夹还是那一个，里面暂时换成了另一张专辑，后台识别了，用户的又放了回来。候选说的是另一张，只看文件夹是不是那一个会认错。</summary>
+    /// <param name="isAlike">另一张的每一首都叫一样的名字，长度和时间也碰巧一样，只看这些也会认错。</param>
+    /// <param name="identities">none 是存储不提供标识，network 是网络盘，标识证明得了，也取内容的样本。</param>
     [Theory]
     [InlineData("queued")]
     [InlineData("asking")]
     [InlineData("writing")]
-    public async Task AnotherAlbumPutInTheFolderForAWhile_KeepsItsCandidate(string when)
+    [InlineData("queued", true)]
+    [InlineData("asking", true)]
+    [InlineData("writing", true)]
+    [InlineData("asking", true, "none")]
+    [InlineData("writing", true, "none")]
+    [InlineData("asking", true, "network")]
+    [InlineData("writing", true, "network")]
+    public async Task AnotherAlbumPutInTheFolderForAWhile_KeepsItsCandidate(string when, bool isAlike = false, string identities = "")
     {
-        if (!CanProve) return;
+        _storage.IsOnNetwork = identities == "network";
+        if (identities == "none") Mount(identities);
+        else if (!CanProve) return;
         var (album, away) = (At("专辑"), Folder + "-第一张");
         foreach (var name in new[] { "01.mp3", "02.mp3" }) Write(At("专辑", name), $"{name}，第一张");
         Write(At("说明.txt"), "这里还有别的");
@@ -413,7 +424,9 @@ public sealed partial class OneRecordTests
         async Task ElsewhereAsync()
         {
             MoveInside(album, away);
-            foreach (var name in new[] { "11.mp3", "12.mp3" }) Write(At("专辑", name), $"{name}，第二张里的，完全不一样，长得多");
+            await Task.Delay(20); // 创建时间没有那么细，再快的话标识说不清是不是同一个
+            if (isAlike) foreach (var file in Directory.GetFiles(away)) File.SetLastWriteTimeUtc(Write(At("专辑", Path.GetFileName(file)), File.ReadAllText(file).Replace("第一张", "第二张")), File.GetLastWriteTimeUtc(file));
+            else foreach (var name in new[] { "11.mp3", "12.mp3" }) Write(At("专辑", name), $"{name}，第二张里的，完全不一样，长得多");
             var respond = Website.RespondAsync;
             Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("第二张", "2"));
             await IdentifyAsync(album, isScan: true);

@@ -61,6 +61,9 @@ public sealed class MediaDraft
     /// <summary>记下这份草稿说的是哪个文件，之后发现换成了另一个就不能直接用它入库。</summary>
     internal void Remember(string? fileKey) => _source.FileKey = fileKey;
 
+    /// <summary>见 <see cref="Files.SeenFile.Distrust"/>。</summary>
+    internal void Distrust() => Remember(Files.SeenFile.Distrust(_source.FileKey));
+
     /// <summary>文件在识别之后换过，因此没有入库时的说明。用户核对之后可以认定还是这部作品。</summary>
     internal string? ReplacedNotice { get; private set; }
     private string? _replacement;
@@ -147,11 +150,13 @@ public sealed class MediaDraft
 
     /// <summary>
     /// 入库之前的那一下换成了另一个，要去找原来的那一个：照最后一次核对时看到的找。用户核对过换上来的那一个的，识别时看到的已经不算数了。
+    /// 没有样本的，只有大小和时间一样说明不了是它，见 <see cref="Files.SeenFile.Distrust"/>。
     /// </summary>
     internal void LookFor(Files.FilesService.Look look, bool isAccepted, long now)
     {
-        _source.Sight = isAccepted || _source.Sight is not { } sight ? new(new(_source.FullPath, null, now), look, _source.FileKey, now)
-            : sight with { Look = look with { Folders = sight.Look.Folders, Beside = sight.Look.Beside }, FileKey = Files.SeenFile.Follow(sight.FileKey, look.File?.Identity) };
+        var seen = Files.SeenFile.Distrust(_source.FileKey);
+        _source.Sight = isAccepted || _source.Sight is not { } sight ? new(new(_source.FullPath, null, now), look, seen, now)
+            : sight with { Look = look with { Folders = sight.Look.Folders, Beside = sight.Look.Beside }, FileKey = seen };
     }
 
     /// <summary>入了库又撤回，退回成了候选。</summary>
