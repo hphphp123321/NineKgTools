@@ -1367,14 +1367,26 @@ public partial class SourceService
     public async Task<string> SetEntryFileAsync(MediaSource snapshot, string path)
     {
         path = await AlignEntryAsync(_storage, snapshot.FullPath, path);
-        // 存储没有答复时照样保存用户的选择，只是以后认不出这个文件换过没有。来源就是这个文件时，来源上已经记着
-        var entryKey = SourceDiscovery.PathComparer.Equals(path, snapshot.FullPath) ? null : (await _storage.ReadAsync(path, () => FileMark.Read(path, _storage.Inspect)?.TakePrint(path))).Value?.ToString();
+        // 来源就是这个文件时，来源上已经记着
+        var entryKey = SourceDiscovery.PathComparer.Equals(path, snapshot.FullPath) ? null : await ReadEntryKeyAsync(path, CancellationToken.None);
         var changed = await _dbContext.MediaSources
             .Where(s => s.Id == snapshot.Id && s.FullPath == snapshot.FullPath && s.EntryFilePath == snapshot.EntryFilePath)
             .ExecuteUpdateAsync(set => set.SetProperty(s => s.EntryFilePath, path)
                 .SetProperty(s => s.EntryFileKey, entryKey));
         if (changed != 1) throw new MediaConflictException("来源入口已变更，请刷新后重试。");
         return path;
+    }
+
+    /// <summary>入口现在是哪一个文件，见 <see cref="MediaSource.EntryFileKey"/>。</summary>
+    /// <returns>存储没有答复、读不到时为空，照样保存用户的选择，只是以后认不出这个文件换过没有。</returns>
+    internal async Task<string?> ReadEntryKeyAsync(string path, CancellationToken ct)
+    {
+        try { return (await _storage.ReadAsync(path, () => FileMark.Read(path, _storage.Inspect)?.TakePrint(path), ct)).Value?.ToString(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Debug(ex, "记不下入口是哪一个文件: {Path}", path);
+            return null;
+        }
     }
 
     /// <summary>

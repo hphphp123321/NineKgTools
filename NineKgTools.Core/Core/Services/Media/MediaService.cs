@@ -214,6 +214,7 @@ public partial class MediaService
         var source = media.Source ?? throw new ArgumentException("媒体缺少来源", nameof(media));
         MovedCandidate? movedCandidate = null;
         string? fileKey = null, entryKey = null, recorded = null;
+        string? player = null, playerKey = null;
         long? size = null;
         // 已入库的作品只补资料，不用文件，存储没接上时也可以更新。
         if (source.Revision?.MediaId == null)
@@ -221,12 +222,18 @@ public partial class MediaService
             var isManual = origin == ImportOrigin.Manual;
             var before = await CheckFileAsync(source, source.EntryFilePath, acceptedFile, isManual, isFinal: false, cancellationToken);
             movedCandidate = await FindMovedCandidateAsync(media, isSeparate, before.File.Identity, acceptedFile != null, cancellationToken);
+            var entry = movedCandidate == null ? source.EntryFilePath : movedCandidate.Entry;
+            // 选在外面的（播放器），选的时候没能记下是哪个文件的现在记，挪过来之后又选过的用刚选的。它可能在另一块没有接上的存储上，读不到也照样入库
+            var here = await _dbContext.MediaSources.AsNoTracking().SingleOrDefaultAsync(s => s.FullPath == source.FullPath, cancellationToken);
+            player = movedCandidate != null && here is { HasChosenEntry: true, EntryFilePath: not null } ? here.EntryFilePath : entry;
+            if (!string.IsNullOrEmpty(player) && !SourcePresence.IsInside(source.FullPath, player) && !new[] { here, movedCandidate?.Original }.Any(known => known?.EntryFilePath == player && known.EntryFileKey != null))
+                playerKey = await _sourceService.ReadEntryKeyAsync(player, cancellationToken);
             recorded = await _dbContext.MediaSources.AsNoTracking().Where(s => s.FullPath == source.FullPath).Select(s => s.FileKey).SingleOrDefaultAsync(cancellationToken);
             // 确认是不是移动时可能等了很久，开始写之前从头再核对一遍，这期间换掉的不能用原来的资料入库
-            var now = await CheckFileAsync(source, movedCandidate == null ? source.EntryFilePath : movedCandidate.Entry, acceptedFile, isManual, isFinal: true, cancellationToken, recorded);
+            var now = await CheckFileAsync(source, entry, acceptedFile, isManual, isFinal: true, cancellationToken, recorded);
             // 还是那一个就行，正在往里写的大小会变
             if (now.File with { Stamp = before.File.Stamp } != before.File || now.Entry != (movedCandidate == null ? before.Entry : movedCandidate.EntryFile)) throw new MediaConflictException(JustChanged);
-            entryKey = now.Entry?.File?.ToString();
+            entryKey = (player == entry ? playerKey : null) ?? now.Entry?.File?.ToString();
             // 入库之后改名、移动时靠它认出来。用刚刚核对过的那一份，没有记过的用识别时读到的内容。之后不能再读，这时换上来的没有核对过
             fileKey = SeenFile.Follow(now.Seen ?? (source.Content is { } read ? SeenFile.Describe(now.File.Identity, read) : null), now.File.Identity);
             size = now.Size ?? SeenFile.ReadSize(fileKey);
@@ -255,7 +262,8 @@ public partial class MediaService
                     var chosen = current is { HasChosenEntry: true, EntryFilePath: not null } ? current : null; // 挪过来之后登记过、又给它选过入口的，用刚选的
                     movedFrom = old.FullPath;
                     old.FileKey = fileKey;
-                    old.EntryFileKey = chosen != null ? chosen.EntryFileKey : candidate.Entry == old.EntryFilePath ? old.EntryFileKey ?? entryKey : entryKey; // 选在外面的没有跟着走，还是选的那一个
+                    old.EntryFileKey = chosen != null ? chosen.EntryFileKey ?? (chosen.EntryFilePath == player ? playerKey : null)
+                        : candidate.Entry == old.EntryFilePath ? old.EntryFileKey ?? entryKey : entryKey; // 选在外面的没有跟着走，还是选的那一个
                     moved.Size = size ?? moved.Size;
                     await _sourceService.RelinkAsync(old, current, source, chosen?.EntryFilePath ?? candidate.Entry, cancellationToken);
                     saved = moved;
@@ -318,10 +326,14 @@ public partial class MediaService
     /// <param name="EntryFile">核对时看到的是哪个文件，见 <see cref="ReadEntry"/>。</param>
     private sealed record MovedCandidate(int MediaId, MediaSource Original, string? Entry, EntryFile? EntryFile);
 
-    /// <summary>文件夹里的入口文件，不在了时 File 为空。单个文件的来源就是它自己，不另外记。</summary>
+    /// <summary>文件夹里的入口文件，不在了时 File 为空。单个文件的来源就是它自己，不另外记。选在外面的见 <see cref="SourceService.ReadEntryKeyAsync"/>。</summary>
     private sealed record EntryFile(FileMark? File);
 
-    private EntryFile? ReadEntry(MediaSource source, string? path) => source.IsFolder && path is { Length: > 0 } ? new(FileMark.Read(path, _storage.Inspect)?.TakePrint(path)) : null;
+    private EntryFile? ReadEntry(MediaSource source, string? path) =>
+        source.IsFolder && path is { Length: > 0 } && SourcePresence.IsInside(source.FullPath, path) ? new(FileMark.Read(path, _storage.Inspect)?.TakePrint(path)) : null;
+
+    /// <summary>入库的时候入口记成哪一个。还是选的那一个的，记现在的样子。换过的、现在读不到的照选的时候记下的，以后才看得出来它不是选的那一个。</summary>
+    private static string? FollowEntry(string? recorded, string? now) => FileMark.Parse(recorded) is { } chosen && FileMark.Parse(now)?.IsSame(chosen) != true ? recorded : now;
 
     /// <param name="File">现在看到的来源。</param>
     /// <param name="Entry">现在看到的入口文件。</param>
@@ -558,7 +570,7 @@ public partial class MediaService
         media.Source = dbSource ?? source.Copy();
         if (dbSource == null) media.Source.Id = 0;
         media.Source.FileKey = fileKey;
-        if (media.Source.EntryFilePath == source.EntryFilePath) media.Source.EntryFileKey = entryKey; // 刚刚又改选了的，选的时候记下了是哪个文件
+        if (media.Source.EntryFilePath == source.EntryFilePath) media.Source.EntryFileKey = FollowEntry(media.Source.EntryFileKey, entryKey); // 刚刚又改选了的，选的时候记下了是哪个文件
         media.Source.MarkImported();
         await UpdateMediaBaseInfoAsync(media);
 
