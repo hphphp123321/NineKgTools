@@ -175,16 +175,17 @@ public partial class SourceService
             var isThere = source.Id == there;
             if (!isThere && (its == null || Path.GetDirectoryName(source.FullPath) != Path.GetDirectoryName(its.Place) || !await its.Look.IsGoneAsync(source.FullPath, _storage, ct))) continue;
             // 只剩一个名字的，说的是谁都让开
-            if (isThere && worth == Worth.Blank || (await _storage.ListAsync(name, () => IsIt(source, its, isThere), ct)).Value) twins.Add(new Twin(row, worth, isThere));
+            if (isThere && worth == Worth.Blank || (await _storage.ListAsync(name, () => IsIt(source, its, worth, isThere), ct)).Value) twins.Add(new Twin(row, worth, isThere));
             else if (isThere) return null;
         }
         return twins;
 
-        bool IsIt(SeenSource source, Sight? its, bool isThere)
+        bool IsIt(SeenSource source, Sight? its, Worth worth, bool isThere)
         {
             var sight = own.Source.Sight!;
             if (IsReplaced(source)) return false;
-            if (IsCertainly(sight, its?.FileKey ?? source.FileKey, name, identity)) return true;
+            // 没有匹配上的丢了也没有什么，是另一个硬链接、已经删掉了的也不用留着
+            if (IsCertainly(sight, worth == Worth.Blank ? null : its, its?.FileKey ?? source.FileKey, name, identity)) return true;
             if (isThere && own.Worth == Worth.Blank && !IsAnother(source)) return true;
             if (its?.IsAt(name, identity, source.IsFolder) != true) return false;
             // 后台识别的没有取样本，标识又证明不了的，另一首也可能碰巧一样长，再挪走。看到过它叫那个名字才算
@@ -274,13 +275,14 @@ public partial class SourceService
 
     /// <summary>
     /// 标识证明登记的就是现在在这里的这一个，正在识别的那时和现在又都只有一个名字：不用知道中间改成过什么，一定是同一个。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。
-    /// 那时就有几个硬链接的不算：正在识别的删掉了，剩下的那一个有它自己的记录。
+    /// 那时就有几个硬链接的不算：正在识别的删掉了，剩下的那一个有它自己的记录。登记的那一条看的时候有几个的也不算：那是后来才建的，两个同时在过，之后又拷到别处、删掉了。
     /// </summary>
     /// <param name="sight">正在识别的，那时看到的。</param>
+    /// <param name="its">登记的那一条，那时看到的。不知道时为空。</param>
     /// <param name="seen">登记的是哪个文件。</param>
     /// <param name="identity">现在在这里的标识。</param>
-    private static bool IsCertainly(Sight sight, string? seen, string path, string? identity) =>
-        sight.Look.HasOneName && FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen), identity) && FileIdentity.HasOneName(path);
+    private static bool IsCertainly(Sight sight, Sight? its, string? seen, string path, string? identity) =>
+        sight.Look.HasOneName && its?.Look.HasOneName != false && FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen), identity) && FileIdentity.HasOneName(path);
 
     /// <summary>
     /// 正在识别的现在叫这个名字，这个名字上登记的是不是它。登记的是另一个的，它的候选、入了库的、选过的播放器都不能给这一个用。
@@ -294,7 +296,7 @@ public partial class SourceService
         if (await ReadRowsAsync(await _dbContext.MediaSources.Where(s => s.FullPath == name && s.Id != own).Select(s => s.Id).ToArrayAsync(ct), ct) is not [{ IsIdle: false, Source: var source }]) return Holder.None;
         var its = _discovery.FindSight(source.Id);
         if ((its?.FileKey ?? source.FileKey) is not { } seen) return Holder.Unclear;
-        if ((await _storage.ReadAsync(name, () => IsCertainly(sight, seen, name, _storage.Identify(name)), ct, patient: true)).Value) return Holder.None;
+        if ((await _storage.ReadAsync(name, () => IsCertainly(sight, its, seen, name, _storage.Identify(name)), ct, patient: true)).Value) return Holder.None;
         if (!SeenFile.IsLike(seen, its?.Print, sight.FileKey, sight.Print)) return Holder.Another;
         return its != null && sight.Trail.IsOne(its.Trail.To(name), now) ? Holder.None : Holder.Unclear;
     }
@@ -311,7 +313,7 @@ public partial class SourceService
                 if (await FindPathAsync(id, ct) is not { } place) continue;
                 var (sight, its) = (own.Source.Sight!, _discovery.FindSight(id));
                 var isOne = its != null && sight.Trail.IsOne(its.Trail.To(place), now: null);
-                if ((await _storage.ReadAsync(place, () => _storage.Identify(place) is var now && (isOne ? FileIdentity.IsSurelySame(identity, now) : IsCertainly(sight, seen, place, now)), ct)).Value) return place;
+                if ((await _storage.ReadAsync(place, () => _storage.Identify(place) is var now && (isOne ? FileIdentity.IsSurelySame(identity, now) : IsCertainly(sight, its, seen, place, now)), ct)).Value) return place;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "看不出是不是移到了别处: {Path}", path); }
         return null;

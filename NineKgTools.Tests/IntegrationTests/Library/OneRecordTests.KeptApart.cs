@@ -708,8 +708,11 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>看的时候只有一个名字，之后才建的硬链接，后台识别了，又暂时挪走了。两个同时在过，它的候选留着。</summary>
-    [Fact]
-    public async Task LinkMadeMeanwhile_KeepsItsCandidateWhenItIsMovedAway()
+    /// <param name="isCopied">挪到了另一块盘上：拷过去，再删掉这个链接，剩下的又只有一个名字了。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LinkMadeMeanwhile_KeepsItsCandidateWhenItIsMovedAway(bool isCopied)
     {
         var (song, other) = (Write(At("A.mp3"), "作品"), At("B.mp3"));
         Write(At("说明.txt"), "这里还有别的");
@@ -723,7 +726,9 @@ public sealed partial class OneRecordTests
                 Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "B"));
                 await IdentifyAsync(other, isScan: true);
                 before = await ReadRowAsync(other);
-                File.Move(other, Folder + "-别处.mp3");
+                if (isCopied) File.Copy(other, Folder + "-别处.mp3");
+                if (isCopied) File.Delete(other);
+                else File.Move(other, Folder + "-别处.mp3");
             };
             return Task.FromResult(Answer("matched"));
         };
