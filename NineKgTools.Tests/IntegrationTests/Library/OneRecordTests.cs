@@ -586,14 +586,20 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
 
     /// <summary>
     /// 后台识别过的改了名，用户照新的名字点了识别，正要写进去的时候又改了回去。看得出是同一个，记在原来的名字上，不留两条。
-    /// 存储不提供标识，后台识别的那时又没有取内容的样本的，说不准登记在那里的是不是它，可能是碰巧一样长的另一首，两条都留着。
+    /// 标识证明不了的（不提供标识的，FAT32 和 exFAT 也是），后台识别的那时又没有取内容的样本的，说不准登记在那里的是不是它，可能是碰巧一样长的另一首，两条都留着。
     /// </summary>
+    /// <param name="isSampled">后台识别之前，用户刚刚识别过同一个文件夹里的另一首，所以也取了样本，两边的一样。</param>
     [Theory]
-    [InlineData("")]
-    [InlineData("none")]
-    public async Task WorkRenamedBackToTheNameTheScanFoundItBy_IsRegisteredOnce(string identities)
+    [InlineData("", false)]
+    [InlineData("", true)]
+    [InlineData("none", false)]
+    [InlineData("none", true)]
+    [InlineData("reused name", false)]
+    [InlineData("reused name", true)]
+    public async Task WorkRenamedBackToTheNameTheScanFoundItBy_IsRegisteredOnce(string identities, bool isSampled)
     {
         if (identities.Length > 0) Mount(identities);
+        if (isSampled) await IdentifyAsync(Write(At("说明.txt"), "用户刚刚识别过的另一个"));
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "自动猜的"));
         await IdentifyAsync(Write(At("B.mp3"), "作品"), isScan: true);
         MoveFolder(At("B.mp3"), At("A.mp3"));
@@ -607,7 +613,7 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
             return Task.FromResult(Answer("matched", "用户选的"));
         };
         await IdentifyAsync(At("A.mp3"));
-        Assert.Equal(identities.Length > 0 ? ["A.mp3 = 用户选的", "B.mp3 = 自动猜的"] : ["B.mp3 = 用户选的"], await RowsAsync());
+        Assert.Equal(!isSampled && (identities.Length > 0 || !CanProve) ? ["A.mp3 = 用户选的", "B.mp3 = 自动猜的"] : ["B.mp3 = 用户选的"], await WorksAsync());
     }
 
     /// <summary>没有改名，问站点的时候后台也识别了同一个，先写了进去。用户自己在别的窗口里填的、丢弃的不能盖掉。</summary>
