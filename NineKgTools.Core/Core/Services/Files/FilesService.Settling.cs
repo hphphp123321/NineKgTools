@@ -64,7 +64,9 @@ public partial class FilesService
         IdentificationOutcome GiveWay(string reason) => own.IsDiscovery ? new IdentificationOutcome.Skipped("识别期间它已经处理过了，保留现在的结果") : new IdentificationOutcome.Unavailable(reason);
     }
 
-    /// <summary>登记过的一条，照库里现在的样子。它已经不在了的，识别时没能看清的，看到的是另一个文件的（原来的删掉了，又放进来一个只有大小写不一样的）为空。</summary>
+    /// <summary>
+    /// 登记过的一条，照库里现在的样子。它已经不在了的，识别时没能看清的，看到的是另一个文件的（原来的删掉了，又放进来一个只有大小写不一样的）为空。
+    /// </summary>
     /// <param name="found">刚才识别的结果，还没有存。是用户点的，就不能让给后台的，存好了再比。</param>
     internal async Task<SavedSource?> ReadKnownAsync(int id, IdentificationOutcome found, bool isDiscovery, long moment, CancellationToken ct)
     {

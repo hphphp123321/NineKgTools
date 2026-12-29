@@ -227,6 +227,22 @@ public sealed class GrownContentTests : IDisposable
         })));
     }
 
+    /// <summary>用户点了识别的文件夹里换了一个小文件，大部分都还在就够了。里面可能有几千个，不能一个个去看，网络盘上要好几分钟。</summary>
+    [Fact]
+    public void BigFolder_IsNotLookedAtOneByOneWhenMostOfItIsStillThere()
+    {
+        for (var i = 1; i <= 1000; i++) Put($"{i}.jpg", 3000 + i % 100, i);
+        Put("缩略图.png", 10, 1001);
+        var (seen, looks) = (Remember(), 0);
+        Put("缩略图.png", 12, 1002);
+        Assert.True(SeenFile.HasStayed(seen, print: null, _place, _folder.FullName, path =>
+        {
+            looks++;
+            return Inspect(path);
+        }));
+        Assert.InRange(looks, 1, 50);
+    }
+
     [Theory]
     [InlineData(1500, 1, true)]
     [InlineData(1000, 1, true)]

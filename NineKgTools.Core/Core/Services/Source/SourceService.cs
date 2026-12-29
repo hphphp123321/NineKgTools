@@ -98,8 +98,11 @@ public partial class SourceService
             // 没有匹配上的，版本不会变，看是不是别的任务后来又看过。用户在界面上保存的不管，换过的入库时另外请他核对。登记的时候存储没有答复、又没有候选的，记着的只有一个名字，没有可以盖掉的
             var its = current == null ? null : discovery.FindSight(current.Id);
             var isChanged = expected != version || snapshot.CheckedAt != null && its?.Moment > snapshot.Sight?.Moment;
-            if (isChanged && current is { } now && (now.FileKey, pending) is not (null, null) && !SeenFile.IsSame(snapshot.FileKey, now.FileKey) && snapshot.Sight?.Confirmed != (now.FileKey ?? ""))
-                throw new MediaConflictException(FileChanged) { Unconfirmed = now.FileKey ?? "" };
+            if (isChanged && current is { } now && (now.FileKey, pending) is not (null, null) && !SeenFile.IsSame(snapshot.FileKey, now.FileKey) && !HasSameContent(now) && snapshot.Sight?.Confirmed != (now.FileKey ?? ""))
+                throw new MediaConflictException(FileChanged) { Unconfirmed = now.FileKey ?? "", Candidate = pending == null || its == null ? null : its with { FileKey = now.FileKey ?? its.FileKey } };
+
+            // 标识证明不了的，两边看到的大小、时间和内容的样本都一样，也是同一个。之后它可能又改了名、改过标签，到磁盘上就核对不出来了
+            bool HasSameContent(MediaSource now) => ContentPrint.IsSame(snapshot.Sight?.Print, its?.Print) == true && SeenFile.HasSameFiles(snapshot.FileKey, now.FileKey);
         }
         else if (pending != null)
             throw new MediaConflictException("已有待入库结果，请刷新后重新确认。");
@@ -177,8 +180,8 @@ public partial class SourceService
         // 登记在通知说的这种写法上的可能已经不是它了，它自己照另一种写法登记着
         var (isClear, beside, isReplaced) = look.IsConcluded ? (true, null, false) : await FindBesideAsync(oldPath, place, newKey, isSame ? seen : null, ct);
         if (!isClear) return await LookLaterAsync();
-        // 以前互换过名字、没能对过来的，用户照说明把名字改了回来。改了名的是另一部作品的文件，记录跟着走的话又错开了，留在原处正好对上
-        if (isSame && seen != null && (beside != null ? isReplaced : await _owners.FindOwnerPathAsync(seen.ToKnown(), place, ct) != null)) isSame = false;
+        // 以前互换过名字、没能对过来的，用户照说明把名字改了回来。改了名的是另一部作品的文件，记录跟着走的话又错开了，留在原处正好对上。就登记在新的名字上、等一下要去掉的那一条不算
+        if (isSame && seen != null && (beside != null ? isReplaced : await _owners.FindOwnerPathAsync(seen.ToKnown(), place, ct) is { } owner && (look.Prepare == null || owner != place))) isSame = false;
         if (seen != null) look.IsAnother = !isSame;
         var record = seen != null && isSame ? seen : beside;
         if (record != null && record == beside) isKnown = true;

@@ -33,9 +33,20 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
     /// <summary>系统给的标识能证明是哪一个文件。FAT32 和 exFAT 上不能，改名之后编号会变，也会给别的文件用。那里分不清的照规则留在原处、不登记，和能证明的不一样。</summary>
     private bool CanProve => FileIdentity.IsProof(FileIdentity.Read(Folder));
 
+    /// <summary>标识是 Windows 的那一种，编号变了就是另一个文件。</summary>
+    private bool HasWindowsIdentities => FileIdentity.Read(Folder)?.StartsWith("win:") == true;
+
     /// <summary>用户点的识别，或者扫描时发现的。还没有轮到。</summary>
     private async Task<string> SubmitAsync(string path, bool isScan = false, bool isImported = false, IdentificationOptions? options = null) => isScan ? await ScanOnceAsync(path, isImported: isImported)
         : await Use<FilesService>().RunAsync(s => s.IdentifySingleMedia(path, options ?? new IdentificationOptions { AutoAddToDatabase = isImported }));
+
+    /// <summary>用户选了站点、填了编号，结果先留成候选。</summary>
+    private IdentificationOptions PickNumber(string id = "1")
+    {
+        var options = IdentificationOptions.CreateManual(Website.Definition.Name, id);
+        options.AutoAddToDatabase = false;
+        return options;
+    }
 
     private async Task IdentifyAsync(string path, bool isScan = false, bool isImported = false) => await Runner.ExecuteTaskAsync(await SubmitAsync(path, isScan, isImported), null);
 
@@ -430,11 +441,16 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
     }
 
     /// <summary>用户照编号选了一部，结果正等着写进去、还在问站点的时候改了名，后台先识别了新的名字。自动识别的候选不能盖过用户选的。</summary>
+    /// <param name="identities">reused place 是 exFAT 的样子，改名之后编号会变：新的名字上的文件已经登记在后台的那一条上，也不能当成是另一部的。</param>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task WorkTheUserPicked_IsNotLostToAnAutomaticCandidate(bool isWriting)
+    [InlineData(true, "none")]
+    [InlineData(true, "reused place")]
+    [InlineData(false, "reused place")]
+    public async Task WorkTheUserPicked_IsNotLostToAnAutomaticCandidate(bool isWriting, string identities = "")
     {
+        if (identities.Length > 0) Mount(identities);
         Write(At("A.mp3"), "作品");
         var isElsewhere = false;
         Website.RespondAsync = async (_, _) =>
@@ -464,8 +480,11 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task WorkIdentifiedAgainWhileItIsImported_LeavesOneRecord(bool isScan)
+    [InlineData(true, "reused place")]
+    [InlineData(false, "reused place")]
+    public async Task WorkIdentifiedAgainWhileItIsImported_LeavesOneRecord(bool isScan, string identities = "")
     {
+        if (identities.Length > 0) Mount(identities);
         Write(At("A.mp3"), "作品");
         var isElsewhere = false;
         Website.RespondAsync = (_, _) =>
@@ -531,7 +550,10 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
         Assert.Equal((1, player), await Use<MediaDbContext>().RunAsync(async db => await db.MediaSources.SingleAsync() is var source ? (source.Id, source.EntryFilePath) : default));
     }
 
-    /// <summary>后台识别过的改了名，用户照新的名字点了识别，正要写进去的时候又改了回去。看得出是同一个，记在原来的名字上，不留两条。</summary>
+    /// <summary>
+    /// 后台识别过的改了名，用户照新的名字点了识别，正要写进去的时候又改了回去。看得出是同一个，记在原来的名字上，不留两条。
+    /// 存储不提供标识，后台识别的那时又没有取内容的样本的，说不准登记在那里的是不是它，可能是碰巧一样长的另一首，两条都留着。
+    /// </summary>
     [Theory]
     [InlineData("")]
     [InlineData("none")]
@@ -551,7 +573,7 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
             return Task.FromResult(Answer("matched", "用户选的"));
         };
         await IdentifyAsync(At("A.mp3"));
-        Assert.Equal(["B.mp3 = 用户选的"], await RowsAsync());
+        Assert.Equal(identities.Length > 0 ? ["A.mp3 = 用户选的", "B.mp3 = 自动猜的"] : ["B.mp3 = 用户选的"], await RowsAsync());
     }
 
     /// <summary>没有改名，问站点的时候后台也识别了同一个，先写了进去。用户自己在别的窗口里填的、丢弃的不能盖掉。</summary>
@@ -1020,17 +1042,22 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
 
     /// <summary>用户移除、删掉的是原来叫这个名字的另一个，再把正在识别的改成它的名字。说的不是这一个，结果要留下。</summary>
     /// <param name="isWriting">已经问完了站点，正要写进库里。</param>
+    /// <param name="identities">none 是存储不提供标识，两部的长度和修改时间又都一样，靠内容的样本分清。</param>
+    /// <param name="isKnown">正在识别的本来就在待识别列表里，移除另一个的时候它的那一条不能也没有了。</param>
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
-    public async Task WorkRenamedToTheNameOfARemovedOne_IsStillRegistered(bool isWriting, bool isScan)
+    public async Task WorkRenamedToTheNameOfARemovedOne_IsStillRegistered(bool isWriting, bool isScan, string identities = "", bool isKnown = false)
     {
-        var old = Write(At("B.mp3"), "另一部，早就在这里了");
-        if (!FileIdentity.IsProof(FileIdentity.Read(old))) return; // 标识证明不了的，看不出移除的是另一个，等下次扫描
+        if (identities.Length > 0) Mount(identities);
+        else if (!CanProve) return;
+        var old = Write(At("B.mp3"), "旧作");
+        await Task.Delay(20);
+        File.SetLastWriteTimeUtc(Write(At("A.mp3"), "作品"), File.GetLastWriteTimeUtc(old));
+        if (isKnown) await IdentifyAsync(At("A.mp3"));
         await StageAsync(old, "旧的");
-        Write(At("A.mp3"), "作品");
         var task = await SubmitAsync(At("A.mp3"), isScan);
         Website.RespondAsync = async (_, _) =>
         {
@@ -1041,6 +1068,7 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
         await Runner.ExecuteTaskAsync(task, null);
         Assert.Equal(["B.mp3 = A"], await RowsAsync());
         Assert.True(Runner.GetExecutionHistory().Single(item => item.TaskId == task).Success);
+        if (isKnown) Assert.Equal(1, (await ReadRowAsync(old)).Id);
 
         async Task ReplaceAsync()
         {

@@ -117,6 +117,11 @@ internal sealed class HungStorage : StorageProbe
 
     internal override bool IsShared(string folder) => IsOnNetwork;
 
+    /// <summary>编号过一会儿就会变，见 <see cref="StorageProbe.HasFixedNumbers"/>。</summary>
+    public bool IsRenumbering { get; set; }
+
+    internal override bool HasFixedNumbers(string folder) => !IsRenumbering && base.HasFixedNumbers(folder);
+
     /// <summary>系统什么都不通知，别的电脑放进网络盘里的就是这样。要说什么由测试来说，见 <see cref="Silent"/>。</summary>
     public bool IsSilent { get; set; }
 

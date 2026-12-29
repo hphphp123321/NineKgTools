@@ -70,7 +70,8 @@ public partial class SourceService
     }
 
     /// <param name="IsThere">就登记在文件现在的名字上。不是的话，它的名字上已经没有东西了。</param>
-    private sealed record Twin(Row Row, Worth Worth, bool IsThere)
+    /// <param name="IsSure">刚写进去的那一条说的也是它。不确定的是刚写进去的那一条：后台识别的没有取样本，两个可能只是碰巧一样长，这时只能让给它。</param>
+    private sealed record Twin(Row Row, Worth Worth, bool IsThere, bool IsSure)
     {
         public string Path => Row.Source.FullPath;
     }
@@ -100,7 +101,7 @@ public partial class SourceService
                 return await WithdrawAsync(own.CanWithdraw && twins.Count == 0 && _discovery.FindDismissed(name) is { IsDiscard: true } ? KeepUnidentifiedAsync : withdraw, ct) switch { true => Settlement.Dismissed, false => Settlement.Changed, _ => Settlement.Again };
             // 现在的名字上那一条丢不得的，别的都过不去，只和它比。用户自己连着点了两次的，先存好的那一次算，已经入了库的不让
             var best = there != null && !IsSpare(there) ? there : twins.MaxBy(twin => (twin.Worth, twin.IsThere));
-            var isYielding = own.CanWithdraw && (best?.Worth > own.Worth || best?.Worth == Worth.Requested && own is { Worth: Worth.Requested, IsImported: false });
+            var isYielding = own.CanWithdraw && (best?.Worth > own.Worth || best?.Worth == Worth.Requested && own is { Worth: Worth.Requested, IsImported: false } || best is { IsSure: false, Worth: not Worth.Blank });
             var spare = twins.Where(twin => IsSpare(twin) && !(isYielding && twin == best)).ToArray();
             if (isYielding)
             {
@@ -118,8 +119,11 @@ public partial class SourceService
                 await WriteAsync(TakeAsync, ct);
                 return Settlement.Again;
             }
-            if (there != null && !IsSpare(there)) return Settlement.Kept; // 两条都丢不得
-            var look = LookNow(own.Source.FullPath, TakeAsync) with { HasLeft = FileIdentity.IsSurelySame(SeenFile.ReadIdentity(own.Source.Sight!.FileKey), identity) };
+            if (twins.Exists(twin => !IsSpare(twin) && (twin.IsThere || !twin.IsSure))) return Settlement.Kept; // 两条都丢不得，或者那个名字是另一条的
+            // 原来的名字上又有了东西的，要看得出那里的是另一个
+            var (sight, from) = (own.Source.Sight!, own.Source.FullPath);
+            var hasLeft = FileIdentity.IsSurelySame(SeenFile.ReadIdentity(sight.FileKey), identity) || (await _storage.ReadAsync(from, () => sight.IsReplacedAt(from, _storage.Inspect(from), _storage.Inspect), ct, patient: true)).Value;
+            var look = LookNow(from, TakeAsync) with { HasLeft = hasLeft };
             if (await MoveAsync(own.Source.FullPath, name, ct, look) != null) return Settlement.Again;
             // 又改了名的、有了别的一条的再看一遍，不然看几遍都一样
             return look.IsMissing || IsDismissedAgain() || await FindPathAsync(own.Source.Id, ct) != own.Source.FullPath || !await AreUnchangedAsync(twins, ct) ||
@@ -132,7 +136,7 @@ public partial class SourceService
         }
 
         // 用户没有动过的，丢得。他点的识别留下的候选，自己已经入了库的话也用不着了，给它选过播放器、改过类型的除外。带着结果的，自己也要有结果才行
-        bool IsSpare(Twin twin) => twin.Worth == Worth.Blank || own.HasResult &&
+        bool IsSpare(Twin twin) => twin.Worth == Worth.Blank || own.HasResult && twin.IsSure &&
             (twin.Worth == Worth.Automatic || twin is { Worth: Worth.Requested, Row.HasChoice: false } && own is { Worth: Worth.Requested, IsImported: true });
 
         // 用户只丢弃了候选，来源还要留在待识别列表里。他那一条已经给这一条让开了：扫描、监视先把这一条对到了新的名字上
@@ -155,7 +159,7 @@ public partial class SourceService
     /// <summary>
     /// 同一个文件的另外几条：登记在它现在的名字上的，还有请求识别之后才写进库里、登记在别的位置上、那里已经没有了的（用户改成那个名字、登记过，又改了名，或者从那里搬了过来）。
     /// 以前就登记在别处的不在这里管：扫描、开始监视的时候会自己对上，入库的时候也会，那里核对得更细，见 <see cref="UnnoticedRenames"/>。
-    /// 看上去一样的可能是另一个：硬链接、拷出来的一份，没有标识时碰巧一样长的一首。带着结果的要看得出是同一个：标识一样、又只有这一个名字，或者看得出是改了名，见 <see cref="Trail.IsOne"/>。
+    /// 看上去一样的可能是另一个：硬链接、拷出来的一份，没有标识时碰巧一样长的一首。带着结果的要看得出是同一个：标识一样、又只有这一个名字，或者看得出是改了名，见 <see cref="IsSure"/> 和 <see cref="Trail.IsOne"/>。
     /// 它原来的位置也要核对过、确实已经没有了，不然各留各的：那一个可能只是暂时移走，存储也可能只是没有接上。
     /// </summary>
     /// <param name="identity">它现在的标识。</param>
@@ -175,22 +179,22 @@ public partial class SourceService
             var isThere = source.Id == there;
             if (!isThere && (its == null || Path.GetDirectoryName(source.FullPath) != Path.GetDirectoryName(its.Place) || !await its.Look.IsGoneAsync(source.FullPath, _storage, ct))) continue;
             // 只剩一个名字的，说的是谁都让开
-            if (isThere && worth == Worth.Blank || (await _storage.ListAsync(name, () => IsIt(source, its, worth, isThere), ct)).Value) twins.Add(new Twin(row, worth, isThere));
+            var (isIt, isSure) = isThere && worth == Worth.Blank ? (true, true) : (await _storage.ListAsync(name, () => Judge(source, its, worth, isThere), ct)).Value;
+            if (isIt) twins.Add(new Twin(row, worth, isThere, isSure));
             else if (isThere) return null;
         }
         return twins;
 
-        bool IsIt(SeenSource source, Sight? its, Worth worth, bool isThere)
+        // 说的都是现在在这里的这一个
+        (bool IsIt, bool IsSure) Judge(SeenSource source, Sight? its, Worth worth, bool isThere)
         {
             var sight = own.Source.Sight!;
-            if (IsReplaced(source)) return false;
+            if (IsReplaced(source)) return default;
             // 没有匹配上的丢了也没有什么，是另一个硬链接、已经删掉了的也不用留着
-            if (IsCertainly(sight, worth == Worth.Blank ? null : its, its?.FileKey ?? source.FileKey, name, identity)) return true;
-            if (isThere && own.Worth == Worth.Blank && !IsAnother(source)) return true;
-            if (its?.IsAt(name, identity, source.IsFolder) != true) return false;
-            // 后台识别的没有取样本，标识又证明不了的，另一首也可能碰巧一样长，再挪走。看到过它叫那个名字才算
-            var isSure = isThere || its.Print != null || FileIdentity.IsSurelySame(SeenFile.ReadIdentity(its.FileKey), identity) || sight.Trail.Places.Contains(source.FullPath);
-            return isSure && sight.Trail.IsOne(its.Trail.To(source.FullPath), now);
+            if (IsCertainly(sight, worth == Worth.Blank ? null : its, its?.FileKey ?? source.FileKey, name, identity) || isThere && own.Worth == Worth.Blank && !IsAnother(source)) return (true, true);
+            // 看那一个的时候，旁边已经有了现在这个名字的，是改名之后才拷的一份
+            if (its?.IsAt(name, identity, source.IsFolder) != true || its.Trail.To(source.FullPath) is var trail && (trail.Saw(name) || !sight.Trail.IsOne(trail, now))) return default;
+            return IsSure(sight, its, source.FullPath) ? (true, true) : (its.IsSurelyAt(name, identity, source.IsFolder), false);
         }
 
         // 只有大小写不一样的，可能是同一个位置
@@ -298,8 +302,17 @@ public partial class SourceService
         if ((its?.FileKey ?? source.FileKey) is not { } seen) return Holder.Unclear;
         if ((await _storage.ReadAsync(name, () => IsCertainly(sight, its, seen, name, _storage.Identify(name)), ct, patient: true)).Value) return Holder.None;
         if (!SeenFile.IsLike(seen, its?.Print, sight.FileKey, sight.Print)) return Holder.Another;
-        return its != null && sight.Trail.IsOne(its.Trail.To(name), now) ? Holder.None : Holder.Unclear;
+        if (its == null || !sight.Trail.IsOne(its.Trail.To(name), now)) return Holder.Unclear;
+        // 后台识别的没有取样本，说不准是不是它。登记的确实是现在在这里的，可以跟过去，到时候让给它，见 SettleAsync
+        return IsSure(sight, its, name) || sight.Print is not { Length: > 0 } && (await _storage.ListAsync(name, () => its.IsSurelyAt(name, _storage.Identify(name), source.IsFolder), ct)).Value ? Holder.None : Holder.Unclear;
     }
+
+    /// <summary>
+    /// 两边看上去一样，不会是碰巧。标识证明不了的，光是大小和修改时间一样还不够，两首歌可能一样长：两边都要取过内容的样本，或者看到过它叫对方用的名字，那是收到了改名的通知。
+    /// </summary>
+    /// <param name="registered">另一条登记在哪里。</param>
+    private static bool IsSure(Sight own, Sight its, string registered) => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(its.FileKey), SeenFile.ReadIdentity(own.FileKey)) ||
+        own.Print is { Length: > 0 } && its.Print is { Length: > 0 } || its.Trail.To(registered).Places.Any(own.Trail.Places.Contains);
 
     /// <summary>在原来的文件夹里找不到了，用户移到别处之后照那里的位置登记过。只有标识能证明的才算，还要看得出是从那里移过去的，不是另一个硬链接。</summary>
     internal async Task<string?> FindElsewhereAsync(SavedSource own, CancellationToken ct)

@@ -147,10 +147,10 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     public static bool IsLike(string? one, string? print, string? other, string? otherPrint)
     {
         var (mine, its) = (ReadIdentity(one), ReadIdentity(other));
-        return FileIdentity.IsSurelySame(mine, its) || !FileIdentity.IsCopy(mine, its) && HasSameFiles(one, other) && (print == null || otherPrint == null || print == otherPrint);
+        return FileIdentity.IsSurelySame(mine, its) || !FileIdentity.IsCopy(mine, its) && HasSameFiles(one, other) && ContentPrint.IsSame(print, otherPrint) != false;
     }
 
-    /// <summary>最大的那个文件里，那时就有的那一段现在的样本，见 <see cref="ContentPrint.ReadBrief"/>。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
+    /// <summary>最大的那个文件里，那时就有的那么长现在的样本，见 <see cref="ContentPrint.ReadBrief"/>。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     /// <returns>没有记过，读不到，或者变短了时为空。</returns>
     public static string? ReadPrint(string? seen, string path) => Parse(seen) is { } before ? ContentPrint.ReadBrief(Path.Combine(path, before.Name), before.Files[0].Size) : null;
 
@@ -171,35 +171,61 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
     /// <summary>
     /// 看到的那些都还是原来的，有的又写长了，其余的是后来放进来的。登记的时候还没有写完、写完之后再看就是这样。
-    /// 变过的要标识能证明还是它，而且没有变短，写完之后改了名字的也算。标识对不上的、不在了的都不算。标识证明不了的，分不清是写完了还是换成了别的，最大的那一个取过样本才看得出来。
+    /// 变过的要标识能证明还是它，而且没有变短，写完之后改了名字的也算。标识对不上的、不在了的都不算，标识证明不了的，分不清是写完了还是换成了别的。
     /// 比全部的百分之一还小的不管：下载工具会在旁边放一个记着进度的文件，写完了自己删掉。
     /// </summary>
     /// <param name="identity">来源现在的标识。</param>
-    /// <param name="print">最大的那个文件那时的样本，没有取过的为空，见 <see cref="ReadPrint"/>。</param>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
-    public static bool HasOnlyGrown(string? seen, string? identity, string path, Func<string, FoundFile> inspect, string? print = null)
+    public static bool HasOnlyGrown(string? seen, string? identity, string path, Func<string, FoundFile> inspect) => Parse(seen) is { } before &&
+        (before.Name.Length == 0 ? FileIdentity.IsSurelySame(before.Identity, identity) && FileStamp.Read(path)?.Size >= before.Files[0].Size
+            : !FileIdentity.IsCopy(before.Identity, identity) && before.HasMostly(path, inspect, spare: 100, isAsked: false, print: null));
+
+    /// <summary>
+    /// 用户点了识别的那个文件夹里，还是那时看到的那一部：大部分都还在，又写长了、改过标签的也算。
+    /// 文件夹能证明还是那一个的，现在有的大部分是那时就有的（删掉了不要的版本），或者名字和大小都差不多（每一首都重新存过）的也是。证明不了的可能是换成了另一部，现在有的要全都是那时就有的才算。
+    /// </summary>
+    /// <param name="identity">来源现在的标识。</param>
+    /// <param name="print">最大的那个文件那时的样本，见 <see cref="ReadPrint"/>。没有取过的为空。</param>
+    /// <exception cref="IOException">没能读全里面的内容。</exception>
+    public static bool HasStayed(string? seen, string? print, string? identity, string path, Func<string, FoundFile> inspect)
     {
-        if (Parse(seen) is not { } before) return false;
-        var hasSamePrint = print != null && ReadPrint(seen, path) == print;
-        if (before.Name.Length == 0) return (hasSamePrint || FileIdentity.IsSurelySame(before.Identity, identity)) && FileStamp.Read(path)?.Size >= before.Files[0].Size;
-        if (FileIdentity.IsCopy(before.Identity, identity)) return false;
+        if (Parse(seen) is not { Name.Length: > 0 } before) return false;
+        // 大小和时间一点没有变，内容却不一样，是另一部里碰巧一样长的。别的几个也可能只是碰巧一样
+        if (print is { Length: > 0 } && before.HasLargest(path) && ContentPrint.IsSame(print, ReadPrint(seen, path)) == false) return false;
+        if (before.HasMostly(path, inspect, spare: 2, isAsked: true, print)) return true;
+        var here = new PresentFiles(path, isFolder: true);
+        var now = here.Of(before.Category);
+        return FileIdentity.IsSurelySame(before.Identity, identity) ? before.HasMostOf(now) || Compare(seen, here) != Match.None : now.Count > 1 && before.HasOnlyGrownOrShrunk(now);
+    }
+
+    /// <summary>看到的那些大部分都在里面，一个只能抵一个。大小和时间没有变的算，标识明确是另一个的除外；变过的要标识能证明还是它。</summary>
+    /// <param name="spare">可以少几分之一。</param>
+    /// <param name="isAsked">用户点了识别的，见 <see cref="HasStayed"/>：变短了的也算。</param>
+    private bool HasMostly(string path, Func<string, FoundFile> inspect, int spare, bool isAsked, string? print)
+    {
         var left = SourceContent.List(path).Select(file => (Path: Path.GetRelativePath(path, file.FullName), File: SourceContent.Follow(file)))
             .Select(file => new MainFile(file.Path, FileStamp.Read(file.File))).OrderByDescending(file => file.Stamp.Size).ToList();
         var identities = new Dictionary<string, string?>();
-        var gone = before.Files.Select((stamp, i) => (Stamp: stamp, Identity: i == 0 ? before.MainIdentity : before.Identities[i])).ToList();
-        // 一个只能抵一个。标识证明就是它的先对上，几首一样长、时间也一样时才不会对错。其余的看大小和时间都没有变的，标识明确是另一个的不算
-        gone.RemoveAll(file =>
-        {
-            bool IsIt(MainFile now) => FileIdentity.IsSurelySame(file.Identity, Identify(now));
-            if (hasSamePrint && file.Stamp == before.Files[0] && Use(now => now.Path == before.Name)) return true;
-            return FileIdentity.IsProof(file.Identity) && (Use(now => file.Stamp.Matches(now.Stamp) && IsIt(now)) || Use(now => now.Stamp.Size >= file.Stamp.Size && IsIt(now)));
-        });
+        var isSampled = print is { Length: > 0 };
+        var gone = Files.Select((stamp, i) => (Stamp: stamp, Identity: i == 0 ? MainIdentity : Identities[i], IsSampled: i == 0 && isSampled)).ToList();
+        // 取过样本的，大小和时间一样还不够，样本也要一样，在文件夹里改了名的也认得出来。现在读不到内容的说不清，不算变过
+        gone.RemoveAll(file => file.IsSampled && (Use(now => now.Path == Name && (IsSampleOf(now) ?? file.Stamp.Matches(now.Stamp))) || Use(now => file.Stamp.Matches(now.Stamp) && IsSampleOf(now) == true)));
+        // 标识证明就是它的先对上，几首一样长、时间也一样时才不会对错
+        gone.RemoveAll(file => FileIdentity.IsProof(file.Identity) && Use(now => file.Stamp.Matches(now.Stamp) && IsIt(file.Identity, now)));
         gone.RemoveAll(file =>
         {
             bool IsAnother(MainFile now) => FileIdentity.IsAnother(file.Identity, Identify(now), file.Stamp.Modified);
-            return Use(now => file.Stamp.Equals(now.Stamp) && !IsAnother(now)) || Use(now => file.Stamp.Matches(now.Stamp) && !IsAnother(now));
+            return !file.IsSampled && (Use(now => file.Stamp.Equals(now.Stamp) && !IsAnother(now)) || Use(now => file.Stamp.Matches(now.Stamp) && !IsAnother(now)));
         });
-        return SizeOf(gone.Select(file => file.Stamp)) * 100 <= SizeOf(before.Files);
+        // 变过的要逐个看标识，里面可能有几千个，所以大部分都在的就不看了
+        if (!IsEnough()) gone.RemoveAll(file => FileIdentity.IsProof(file.Identity) && (Use(now => now.Stamp.Size >= file.Stamp.Size && IsIt(file.Identity, now)) || isAsked && Use(now => IsIt(file.Identity, now))));
+        return IsEnough();
+
+        bool IsEnough() => SizeOf(gone.Select(file => file.Stamp)) * spare <= SizeOf(Files);
+
+        bool? IsSampleOf(MainFile now) => ContentPrint.IsSame(print, ContentPrint.ReadBrief(Path.Combine(path, now.Path), Files[0].Size));
+
+        bool IsIt(string? identity, MainFile now) => FileIdentity.IsSurelySame(identity, Identify(now));
 
         bool Use(Predicate<MainFile> isIt)
         {

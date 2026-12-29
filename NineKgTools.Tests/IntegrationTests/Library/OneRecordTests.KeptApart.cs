@@ -527,10 +527,14 @@ public sealed partial class OneRecordTests
     /// <summary>同上，旁边那一首是请求识别之后才放进来的，后台识别了，又挪走了。那时还没有这个名字，说明不了它是这一首改的名，要看是不是同一个文件。</summary>
     /// <param name="identities">none 是存储不提供标识，两首一样长，时间也一样。后台识别的没有取内容的样本，分不清的两条都留着。</param>
     /// <param name="isRenamed">这一首改成了它的名字，不然是暂时挪走了又挪回来。</param>
+    /// <param name="isAsking">是问站点的时候发生的，还没有要写。</param>
     [Theory]
     [InlineData("", true)]
     [InlineData("none", false)]
-    public async Task AnotherSongPutBesideItMeanwhile_KeepsItsCandidate(string identities, bool isRenamed)
+    [InlineData("none", true)]
+    [InlineData("none", true, true)]
+    [InlineData("reused place", true, true)]
+    public async Task AnotherSongPutBesideItMeanwhile_KeepsItsCandidate(string identities, bool isRenamed, bool isAsking = false)
     {
         if (identities.Length > 0) Mount(identities);
         else if (!CanProve) return;
@@ -538,9 +542,13 @@ public sealed partial class OneRecordTests
         Write(At("说明.txt"), "这里还有别的");
         Directory.CreateDirectory(away);
         var before = default((int, string, string?, int?, DateTime?, string?));
-        Website.RespondAsync = (_, _) =>
+        Website.RespondAsync = async (_, _) =>
         {
-            _beforeWriting = async () =>
+            if (isAsking) await ElsewhereAsync();
+            else _beforeWriting = ElsewhereAsync;
+            return Answer("matched");
+
+            async Task ElsewhereAsync()
             {
                 File.Move(song, Path.Combine(away, "A.mp3"));
                 Write(other, "别的");
@@ -550,8 +558,8 @@ public sealed partial class OneRecordTests
                 before = await ReadRowAsync(other);
                 File.Move(other, Path.Combine(away, "B.mp3"));
                 File.Move(Path.Combine(away, "A.mp3"), isRenamed ? other : song);
-            };
-            return Task.FromResult(Answer("matched"));
+                Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+            }
         };
         await IdentifyAsync(song);
         Assert.Equal(["A.mp3 = A", "B.mp3 = B"], await RowsAsync());
@@ -579,6 +587,73 @@ public sealed partial class OneRecordTests
         };
         await IdentifyAsync(song, isImported: true);
         Assert.Equal(["A.mp3 = A", "B.mp3 = B"], await RowsAsync());
+    }
+
+    /// <summary>
+    /// 没有标识的存储上，正要写进去的时候改了名，照新的名字拷出来一份，时间也一样。那一份另外识别过、填好过，又拷到了别的盘上。看那一份的时候，改了名的就在旁边，明明是两个，它的候选留着。
+    /// </summary>
+    /// <param name="who">那一份是谁识别的：scan 是后台，user 是用户点的，filled in 是他填好的。</param>
+    [Theory]
+    [InlineData("none", "scan", "matched")]
+    [InlineData("none", "user", "imported")]
+    [InlineData("none", "filled in", "matched")]
+    [InlineData("reused place", "scan", "matched")]
+    [InlineData("none", "scan", "unmatched")]
+    public async Task CopyMadeAfterTheRename_KeepsItsCandidateWhenItIsMovedAway(string identities, string who, string answer)
+    {
+        Mount(identities);
+        var (song, copy) = (Write(At("A.mp3"), "作品"), At("C.mp3"));
+        Write(At("说明.txt"), "这里还有别的");
+        var before = default((int, string, string?, int?, DateTime?, string?));
+        Website.RespondAsync = (_, _) =>
+        {
+            _beforeWriting = async () =>
+            {
+                MoveFolder(song, At("B.mp3"));
+                File.Copy(At("B.mp3"), copy);
+                File.SetLastWriteTimeUtc(copy, File.GetLastWriteTimeUtc(At("B.mp3")));
+                Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "拷贝的"));
+                if (who == "filled in") await StageAsync(copy, "拷贝的");
+                else await Runner.ExecuteTaskAsync(who == "scan" ? await SubmitDiscoveredAsync(copy) : await SubmitAsync(copy), null);
+                before = await ReadRowAsync(copy);
+                File.Move(copy, Folder + "-另一块盘.mp3");
+            };
+            return Task.FromResult(Answer(answer));
+        };
+        await IdentifyAsync(song, isImported: answer == "imported");
+        Assert.Equal([answer == "unmatched" ? "B.mp3 = " : "B.mp3 = A", "C.mp3 = 拷贝的"], await RowsAsync());
+        Assert.Equal(before, await ReadRowAsync(copy));
+    }
+
+    /// <summary>
+    /// 没有标识的存储上，后台识别了两次，中间改过两次名。后一次的时候旁边有用户刚点过的，取了内容的样本，确定现在的就是它。先识别的那一次没有取，说不准，让给它，不留两条。
+    /// </summary>
+    /// <param name="hasPlayer">先识别的那一条选过播放器，去掉不得，也不能跟到现在的名字上：那个名字是另一条的。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScanThatTookNoSample_GivesWayToTheOneThatDid(bool hasPlayer)
+    {
+        Mount("none");
+        var song = Write(At("A.mp3"), "作品");
+        if (hasPlayer) await IdentifyAsync(song, isScan: true);
+        if (hasPlayer) await ChooseAsync(1, Write(Folder + "-播放器.exe", "播放器"));
+        Write(At("D.mp3"), "旁边的一首，长一些");
+        Website.RespondAsync = (_, _) =>
+        {
+            _beforeWriting = async () =>
+            {
+                MoveFolder(song, At("B.mp3"));
+                Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "旁边的"));
+                await IdentifyAsync(At("D.mp3"));
+                Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "后一次的"));
+                await IdentifyAsync(At("B.mp3"), isScan: true);
+                MoveFolder(At("B.mp3"), At("C.mp3"));
+            };
+            return Task.FromResult(Answer("matched"));
+        };
+        await IdentifyAsync(song, isScan: true);
+        Assert.Equal(hasPlayer ? ["A.mp3 = A", "B.mp3 = 后一次的", "D.mp3 = 旁边的"] : ["C.mp3 = 后一次的", "D.mp3 = 旁边的"], await RowsAsync());
     }
 
     /// <summary>两个链接一直都在同一个文件夹里，正在识别的改了名，之后后台才识别另一个。请求的时候就在旁边的那一个不是它改的名，它的候选不动；这次的结果跟到真正的新名字上。</summary>

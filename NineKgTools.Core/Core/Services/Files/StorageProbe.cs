@@ -198,9 +198,17 @@ public class StorageProbe
         FoundFile Look() => isFolder ? new(PathState.Present, IsFolder: true, Identify(path)) : Inspect(path);
     }
 
-    /// <summary>标识证明得了是哪一个，自己也不会变。网络盘上的会，Linux 上别的不在磁盘上的也可能会。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
-    internal bool IsFirm(string path, string? identity) =>
-        FileIdentity.IsProof(identity) && !IsShared(Path.GetDirectoryName(path) ?? path) && !(OperatingSystem.IsLinux() && LinuxStat.Read(path) is { IsOnDisk: false });
+    /// <summary>标识证明得了是哪一个，自己也不会变：标识不一样的一定是另一个。网络盘上的会变，Linux 上别的不在磁盘上的也可能会。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
+    internal bool IsFirm(string path, string? identity) => FileIdentity.IsProof(identity) && (Path.GetDirectoryName(path) ?? path) is var folder &&
+        !IsShared(folder) && HasFixedNumbers(folder) && !(OperatingSystem.IsLinux() && LinuxStat.Read(path) is { IsOnDisk: false });
+
+    /// <summary>文件编号不会自己变。Linux 和 macOS 上的 FAT32、exFAT 没有固定的编号，过一会儿再看常常就换了一个，Windows 上的从编号就看得出来，见 <see cref="FileIdentity.IsProof"/>。测试用它模拟。</summary>
+    internal virtual bool HasFixedNumbers(string folder)
+    {
+        // Linux 上的 exFAT，.NET 没有给它起名字，报出来的是它的编号（0x2011BAB0）
+        try { return OperatingSystem.IsWindows() || new DriveInfo(folder).DriveFormat is not ("msdos" or "vfat" or "exfat" or "538032816"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
 
     /// <summary>同 <see cref="SourcePresence.AreListedApart"/>，限时看。没有答复的也是 false。</summary>
     public async Task<bool> AreListedApartAsync(string one, string other, CancellationToken ct) =>

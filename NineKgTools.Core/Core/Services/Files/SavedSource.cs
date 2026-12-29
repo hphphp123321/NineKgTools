@@ -76,8 +76,10 @@ internal sealed record Trail(IReadOnlyList<string> Places, Names? Beside)
 
     /// <summary>两边看到的一样时，看得出是同一个：两边的名字没有同时在过，又看到过对方用的名字，或者知道请求的时候还没有那个名字、也不会是旁边的另一个改的。</summary>
     /// <param name="now">这个文件夹里现在有什么。</param>
-    public bool IsOne(Trail other, Names? now) => !other.Places.Any(Saw) && !Places.Any(other.Saw) &&
-        (other.Places.Any(Places.Contains) || (other.Places.Any(Knows) || Places.Any(other.Knows)) && AreOthersIn(now) && other.AreOthersIn(now));
+    public bool IsOne(Trail other, Names? now) => MayBeOne(other) && (other.Places.Any(Places.Contains) || AreOthersIn(now) && other.AreOthersIn(now));
+
+    /// <summary>同上，没有看旁边的另一个是不是也改了名。</summary>
+    public bool MayBeOne(Trail other) => !other.Places.Any(Saw) && !Places.Any(other.Saw) && (other.Places.Any(Places.Contains) || other.Places.Any(Knows) || Places.Any(other.Knows));
 
     /// <summary>
     /// 请求的时候旁边和它一样的（硬链接、拷出来的一份、一样长的另一首），现在都还在原来的名字上。有一个不在了的，后来才有的名字也可能是那一个改的。不知道旁边有什么的也说不清。
@@ -86,15 +88,15 @@ internal sealed record Trail(IReadOnlyList<string> Places, Names? Beside)
 
     private bool Knows(string place) => Beside != null && Path.GetDirectoryName(place) == Path.GetDirectoryName(Places[0]);
 
-    // 请求的时候旁边就有，和它一样。只有大小写不一样的，它自己也算在里面
-    private bool Saw(string place) => !Places.Contains(place) && Knows(place) &&
+    /// <summary>请求的时候旁边就有，和它一样。只有大小写不一样的，它自己也算在里面。</summary>
+    public bool Saw(string place) => !Places.Contains(place) && Knows(place) &&
         Beside!.CountAlike(place, Places[0]) > (string.Equals(Path.GetFileName(place), Path.GetFileName(Places[0]), StringComparison.OrdinalIgnoreCase) ? 1 : 0);
 }
 
 /// <summary>登记之前最后看到的是什么。存好之后再看一眼时和它比，见 <see cref="FilesService.SettleAsync"/>。跟着来源走，不保存。</summary>
 /// <param name="FileKey">是哪个文件，见 <see cref="SeenFile"/>。</param>
 /// <param name="Moment">什么时候看的，见 <see cref="SourceDiscovery.Tick"/>。</param>
-/// <param name="Print">见 <see cref="SourceContent.Print"/>。没有取的为空，只比大小和修改时间。</param>
+/// <param name="Print">见 <see cref="SourceContent.Print"/>。没有取的为空，只比大小和修改时间。没能取到的是空的文字，变过之后就认不出来了。</param>
 internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKey, long Moment, string? Print = null)
 {
     /// <summary>在哪里看到的。</summary>
@@ -117,18 +119,38 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
     /// <param name="identity">这里现在的标识。</param>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
     public bool IsAt(string path, string? identity, bool isFolder) => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity) ||
-        !FileIdentity.IsCopy(SeenFile.ReadIdentity(FileKey), identity) && SeenFile.HasWholeContent(FileKey, path, isFolder) && HasSamePrint(path);
+        !FileIdentity.IsCopy(SeenFile.ReadIdentity(FileKey), identity) && !IsAnother(identity) && SeenFile.HasWholeContent(FileKey, path, isFolder) && HasSamePrint(path);
 
-    /// <summary>同一个位置上现在的还是它，没有换过。正在往里拷的，写长了、又放进来了别的也算。在限时的读取里调用。</summary>
+    /// <summary>同上，而且不会是碰巧一样长的另一个：标识能证明，或者内容的样本也一样。</summary>
+    public bool IsSurelyAt(string path, string? identity, bool isFolder) => IsAt(path, identity, isFolder) && (Print is { Length: > 0 } || FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity));
+
+    /// <summary>
+    /// 同一个位置上现在的还是它，没有换过。正在往里拷的，写长了、又放进来了别的，改过标签的也算。大小和时间都一样，标识却说得清是另一个的不算。
+    /// 要在这个位置上写结果时用它，所以比入库时核对的严，见 <see cref="SeenFile.FindReplacement"/>：用同一个引擎的游戏，最大的那个文件常常一模一样。在限时的读取里调用。
+    /// </summary>
     /// <param name="inspect">见 <see cref="StorageProbe.Inspect"/>。</param>
+    /// <returns>说不清的为空：标识证明不了，又没有取过内容的样本；或者大小和时间都没有变，只是现在读不到内容，别的程序占着。</returns>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
-    public bool IsStillAt(string path, string? identity, Func<string, FoundFile> inspect) => FileKey != null &&
-        (SeenFile.FindReplacement(FileKey, identity, path, inspect) == null && HasSamePrint(path) || SeenFile.HasOnlyGrown(FileKey, identity, path, inspect, Print));
+    public bool? IsStillAt(string path, string? identity, Func<string, FoundFile> inspect)
+    {
+        var before = SeenFile.ReadIdentity(FileKey) ?? Look.File?.Identity;
+        if (IsAnother(identity)) return false;
+        if (SeenFile.ReadLargest(FileKey) is not { } largest) return FileIdentity.IsSurelySame(before, identity) ? true : null; // 没有记里面有什么，只认得它自己
+        var isProof = FileIdentity.IsProof(identity);
+        if (largest.Name.Length > 0) return SeenFile.HasStayed(FileKey, Print, identity, path, inspect) ? true : Print == null && !isProof ? null : false;
+        if (FileIdentity.IsSurelySame(before, identity)) return true;
+        if (Print == null) return isProof ? SeenFile.IsStill(FileKey, identity, path, inspect) : null; // 后台识别的，没有取样本
+        return ContentPrint.IsSame(Print, SeenFile.ReadPrint(FileKey, path)) ?? (SeenFile.HasSameContent(FileKey, path) ? null : false);
+    }
 
-    /// <summary>标识说得清，这里现在的是另一个：它挪走了，别的又放了进来，或者互换了名字。</summary>
-    public bool IsReplacedBy(FoundFile now) => now.State == PathState.Present && FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(FileKey), now.Identity);
+    /// <summary>看得出这里现在的是另一个：它挪走了，别的又放了进来，或者互换了名字。标识说不清的，取过样本的单个文件看内容。文件夹里面的随时会变，只看标识。在限时的读取里调用。</summary>
+    public bool IsReplacedAt(string path, FoundFile now, Func<string, FoundFile> inspect) => now.State == PathState.Present && (IsAnother(now.Identity) || Print is { Length: > 0 } && !now.IsFolder && IsStillAt(path, now.Identity, inspect) == false);
 
-    private bool HasSamePrint(string path) => Print == null || SeenFile.ReadPrint(FileKey, path) == Print;
+    // 本机的磁盘上，标识不一样的就是另一个。差不多同时创建的两个，创建时间可能一点不差，光看标识说不清
+    private bool IsAnother(string? identity) => (SeenFile.ReadIdentity(FileKey) ?? Look.File?.Identity) is var before &&
+        (FileIdentity.IsSurelyAnother(before, identity) || Look.IsFirm && before != null && identity != null && !FileIdentity.IsSame(before, identity));
+
+    private bool HasSamePrint(string path) => Print == null || ContentPrint.IsSame(Print, SeenFile.ReadPrint(FileKey, path)) == true;
 }
 
 /// <summary>刚刚写进库里的一条，见 <see cref="FilesService.SettleAsync"/>。</summary>

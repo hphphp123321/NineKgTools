@@ -114,6 +114,17 @@ public sealed class SourceDiscovery
     /// <summary>在这个时刻之后去看过，见 <see cref="RecordLook"/>。</summary>
     internal bool IsLookedAtSince(string path, long moment) => _looks.GetValueOrDefault(Normalize(path)) > moment;
 
+    private readonly ConcurrentDictionary<string, long> _requests = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>用户点了识别、打开了手动添加，见 <see cref="IsRequestedBeside"/>。</summary>
+    internal void RecordRequest(string path) => _requests[Path.GetDirectoryName(Normalize(path)) ?? ""] = Environment.TickCount64;
+
+    /// <summary>
+    /// 用户刚刚识别过同一个文件夹里的。这时后台识别的也取内容的样本：存储不提供标识的时候，他的那一个改了名，别的放到了它的位置上，要靠样本才分得清，两首歌可能碰巧一样长。
+    /// 平时不取，扫描一遍有几千部，见 <see cref="ContentPrint.ReadBrief"/>。
+    /// </summary>
+    internal bool IsRequestedBeside(string path) => _requests.TryGetValue(Path.GetDirectoryName(Normalize(path)) ?? "", out var at) && Environment.TickCount64 - at < 10 * 60 * 1000;
+
     /// <summary>用户移除、丢弃的那一个，没有移除过的为空。</summary>
     internal Dismissal? FindDismissed(string path)
     {

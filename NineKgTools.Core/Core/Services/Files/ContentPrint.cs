@@ -12,16 +12,28 @@ internal static class ContentPrint
 
     /// <summary>要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     /// <returns>读不到时为空。</returns>
-    public static string? Read(string path) => Read(path, length: null, Parts);
+    public static string? Read(string path) => ReadParts(path, length: null, Parts) is { } sample ? Convert.ToHexString(SHA256.HashData(sample), 0, 8) : null;
 
     /// <summary>
-    /// 只在开头 <paramref name="length"/> 这么长里取四段。用户点了识别的时候取，写进库里之前靠它认出还是那一个：只拷了一半的，之后写长了也认得出来。
+    /// 只在开头 <paramref name="length"/> 这么长里取四段，各算各的。用户点了识别的时候取，写进库里之前靠它认出还是那一个：只拷了一半的，之后写长了也认得出来。
+    /// 往网络盘上拷的时候常常先占好全部的地方，再一段一段写进去，还没有写到的地方读出来都是 0，所以全是 0 的一段不记。
     /// 挂载的云盘上取一段就要好几百毫秒，所以比入口的少。
     /// </summary>
-    /// <returns>读不到、没有这么长时为空。</returns>
-    public static string? ReadBrief(string path, long length) => Read(path, length, 4);
+    /// <returns>读不到、没有这么长时为空，哪一段都没有写到的是空的文字。比较见 <see cref="IsSame"/>。</returns>
+    public static string? ReadBrief(string path, long length) => ReadParts(path, length, 4) is not { } sample ? null
+        : string.Join('-', sample.Chunk(PartSize).Select(part => part.AsSpan().ContainsAnyExcept((byte)0) ? Convert.ToHexString(SHA256.HashData(part), 0, 6) : "")) is var parts && parts.Trim('-').Length > 0 ? parts : "";
 
-    private static string? Read(string path, long? length, int parts)
+    /// <summary>两次用 <see cref="ReadBrief"/> 取的样本，说的是不是同一份内容。只比两次都写到了的那几段。</summary>
+    /// <returns>有一次没有取、没能取到的，没有一段可以比的，说不清，为空。</returns>
+    public static bool? IsSame(string? one, string? other)
+    {
+        if (one is null or "" || other is null or "") return null;
+        var (mine, its) = (one.Split('-'), other.Split('-'));
+        var both = mine.Zip(its).Where(part => part is { First.Length: > 0, Second.Length: > 0 }).ToArray();
+        return mine.Length != its.Length ? false : both.Length == 0 ? null : Array.TrueForAll(both, part => part.First == part.Second);
+    }
+
+    private static byte[]? ReadParts(string path, long? length, int parts)
     {
         try
         {
@@ -35,7 +47,7 @@ internal static class ContentPrint
                     file.Position = (size - PartSize) / (parts - 1) * i;
                     file.ReadExactly(sample, i * PartSize, PartSize);
                 }
-            return Convert.ToHexString(SHA256.HashData(sample), 0, 8);
+            return sample;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { return null; }
     }
