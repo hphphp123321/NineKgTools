@@ -45,6 +45,13 @@ public sealed class MediaDraft
     /// <summary>见 <see cref="Files.Sight.Confirmed"/>。</summary>
     internal void Confirm(string recorded) => _source.Sight = _source.Sight! with { Confirmed = recorded };
 
+    /// <summary>等着写的时候改了名，登记的那一条已经跟着到了那里。</summary>
+    internal void MoveTo(string path)
+    {
+        (_source.EntryFilePath, _source.FullPath) = (Files.SourcePresence.Rebase(_source.EntryFilePath, _source.FullPath, path), path);
+        _source.Sight = _source.Sight! with { Trail = _source.Sight.Trail.To(path) };
+    }
+
     /// <summary>记下这份草稿说的是哪个文件，之后发现换成了另一个就不能直接用它入库。</summary>
     internal void Remember(string? fileKey) => _source.FileKey = fileKey;
 

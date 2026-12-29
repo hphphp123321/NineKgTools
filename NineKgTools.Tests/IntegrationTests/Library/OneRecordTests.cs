@@ -143,6 +143,31 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
         }
     }
 
+    /// <summary>登记过的一条，结果正等着写的时候文件改了名，监视、扫描先把记录对到了新的名字上。结果写到那里，不能因为原来的名字上没有了就丢掉。</summary>
+    /// <param name="had">unmatched 是在待识别列表里，automatic 是有后台识别出来的候选。</param>
+    [Theory]
+    [InlineData("unmatched", false)]
+    [InlineData("unmatched", true)]
+    [InlineData("automatic", false)]
+    public async Task RecordFollowsWhileTheResultWaits_TheResultIsWrittenThere(string had, bool isImported)
+    {
+        if (!CanProve) return;
+        Write(At("A.mp3"), "作品");
+        Website.RespondAsync = (_, _) => Task.FromResult(had == "automatic" ? Answer("matched", "自动猜的") : null);
+        await IdentifyAsync(At("A.mp3"), isScan: true);
+        Website.RespondAsync = (_, _) =>
+        {
+            _beforeWriting = () => RenameAndFollowAsync(At("A.mp3"), At("B.mp3"));
+            return Task.FromResult(Answer("matched"));
+        };
+        var task = await SubmitAsync(At("A.mp3"), isImported: isImported);
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Null(_beforeWriting);
+        Assert.Equal(["B.mp3 = A"], await RowsAsync());
+        Assert.Equal((1, isImported ? 1 : 0), ((await ReadRowAsync(At("B.mp3"))).Id, await CountMediasAsync()));
+        Assert.True(IsSuccessful(task));
+    }
+
     /// <summary>同上，每一次写库之前都可能又有变化。</summary>
     /// <param name="steps">
     /// 每次写库之前做什么，用分号隔开：fill 是照现在的名字填好候选，import 是在对话框里填好、入库，look 是在对话框里识别、没有匹配上，edit 是改过这次识别出来的候选，refine 是打开自己填好的又改了一次，remove 是移除它，

@@ -46,6 +46,9 @@ public sealed class SourceDiscovery
     /// <summary>在这个时刻之后，用户在这个位置上移除过来源、移除过作品，或者丢弃过候选。只看写法一样的，别的写法见 <see cref="SourceService.IsDismissedSinceAsync"/>。</summary>
     internal bool IsDismissedSince(string path, long moment) => FindDismissed(path)?.Moment > moment;
 
+    /// <summary>在这个时刻之后，用户移除、丢弃过这一条，不管那时它叫什么。</summary>
+    internal bool IsDismissed(int sourceId, long moment) => _dismissals.Values.Any(others => others.Any(removed => removed.Source.Id == sourceId && removed.Moment > moment));
+
     /// <summary>在这个时刻之后移除过的里面，只有大小写和它不一样的。可能是同一个位置，也可能是旁边的另一个。</summary>
     internal IEnumerable<Dismissal> FindOtherDismissals(string path, long moment)
     {
@@ -127,6 +130,9 @@ public sealed class SourceDiscovery
 
     /// <summary>在这个时刻之后去看过，见 <see cref="RecordLook"/>。</summary>
     internal bool IsLookedAtSince(string path, long moment) => _looks.GetValueOrDefault(Normalize(path)) > moment;
+
+    /// <summary>用户点了识别，在后台看那时那里是什么，同时最多看两个：一次点了很多个的，不能把慢的存储占满。</summary>
+    internal SemaphoreSlim Looking { get; } = new(2);
 
     private readonly ConcurrentDictionary<string, long> _requests = new(StringComparer.OrdinalIgnoreCase);
 

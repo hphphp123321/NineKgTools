@@ -85,6 +85,39 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 还在排队的时候就换了，原来的那一首不在这个文件夹里了。用户选的编号说的不是新放进来的这一首，不能用在它上面，后台给它识别出来的候选也不能盖掉。请用户核对之后再识别一次。
+    /// </summary>
+    /// <param name="identities">none 是存储不提供标识，reused place 是 exFAT 的样子，标识说不清，大小变了的也不能当作还是那一首。</param>
+    /// <param name="isManual">用户指定了编号。没有指定的照名字找，新的这一首还没有识别过的话，就识别它。</param>
+    /// <param name="isScanned">后台已经识别了新的这一首。</param>
+    [Theory]
+    [InlineData("", true, true)]
+    [InlineData("", true, false)]
+    [InlineData("", false, true)]
+    [InlineData("", false, false)]
+    [InlineData("none", true, true)]
+    [InlineData("reused place", true, true)]
+    [InlineData("reused place", true, false)]
+    public async Task FileReplacedWhileQueued_TheNumberIsNotUsedForTheNewOne(string identities, bool isManual, bool isScanned)
+    {
+        if (identities.Length > 0) Mount(identities);
+        var song = Write(At("A.mp3"), "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        var task = await SubmitAsync(song, options: isManual ? PickNumber() : null);
+        File.Move(song, Folder + "-别处.mp3");
+        await Task.Delay(20); // 创建时间没有那么细，再快的话标识说不清是不是同一个
+        Write(song, "新放进来的，长得多");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("新放进来的", "2"));
+        if (isScanned) await IdentifyAsync(song, isScan: true);
+        var before = isScanned ? await ReadRowAsync(song) : default;
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("用户选的", "1"));
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Equal(isScanned ? ["A.mp3 = 新放进来的"] : isManual ? [] : ["A.mp3 = 用户选的"], await RowsAsync());
+        if (isScanned) Assert.Equal(before, await ReadRowAsync(song));
+        Assert.Equal(!isManual && !isScanned, IsSuccessful(task));
+    }
+
+    /// <summary>
     /// 用户点了识别的那一首暂时挪走，原来的位置上放进来过另一首，后台识别了。那一首又挪走，用户的放了回来。候选说的是那一首，不能换成用户的，请他核对之后再识别一次。
     /// </summary>
     /// <param name="when">queued 是还没有轮到的时候，asking 是问站点的时候，writing 是正要写进去的时候。</param>
@@ -174,6 +207,88 @@ public sealed partial class OneRecordTests
         Assert.Equal(["专辑 = 第二张"], await RowsAsync());
         Assert.Equal(before, await ReadRowAsync(album));
         Assert.False(IsSuccessful(task));
+    }
+
+    /// <summary>轮到的时候那一首不在了，问站点的时候又放进来另一首，后台识别了。用户选的编号说的不是它，不能盖掉它的候选。</summary>
+    /// <param name="isDisconnected">那一首所在的盘断开了，之后接上的是另一块，同样的位置上有另一首。不知道它是不是真的不在了，照样识别，结果不能记到另一首头上。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FileMissingWhenItsTurnComes_TheNumberIsNotUsedForWhatIsPutThereLater(bool isDisconnected)
+    {
+        if (!CanProve) return;
+        var (song, disk) = (Write(At("盘", "A.mp3"), "作品"), At("盘"));
+        Write(At("盘", "说明.txt"), "这里还有别的");
+        var task = await SubmitAsync(song, options: PickNumber());
+        if (isDisconnected)
+        {
+            MoveFolder(disk, Folder + "-断开的盘");
+            Directory.CreateDirectory(disk);
+        }
+        else File.Move(song, Folder + "-别处.mp3");
+        var (isAsked, before) = (false, default((int, string, string?, int?, DateTime?, string?)));
+        Website.RespondAsync = async (_, _) =>
+        {
+            if (isAsked) return AudioWork("另一首", "2");
+            isAsked = true;
+            Write(song, "另一块盘上的");
+            await Runner.ExecuteTaskAsync(await ScanOnceAsync(song, folder: disk), null);
+            before = await ReadRowAsync(song);
+            return AudioWork("用户选的", "1");
+        };
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Equal(isDisconnected, isAsked);
+        Assert.Equal(isDisconnected ? ["盘/A.mp3 = 另一首"] : [], await RowsAsync());
+        if (isDisconnected) Assert.Equal(before, await ReadRowAsync(song));
+        Assert.False(IsSuccessful(task));
+    }
+
+    /// <summary>还在排队的时候，文件夹换成了另一张专辑，或者里面换了。用户选的编号说的是原来那一张，不能用。里面只是又放进来几首、改过标签的照样算。</summary>
+    /// <param name="how">folder 是文件夹整个换掉了，alike 也是，里面的文件大小和时间还碰巧都一样。refilled 是只换了里面的，retagged 是重新保存过一首，patched 是换掉了不是最大的一首，grown 是又放进来一首。</param>
+    /// <param name="isScanned">后台已经识别了现在的这一张。</param>
+    [Theory]
+    [InlineData("folder", "", false)]
+    [InlineData("folder", "", true)]
+    [InlineData("folder", "none", false)]
+    [InlineData("folder", "none", true)]
+    [InlineData("folder", "reused place", false)]
+    [InlineData("alike", "none", false)]
+    [InlineData("alike", "none", true)]
+    [InlineData("alike", "reused place", true)]
+    [InlineData("refilled", "", false)]
+    [InlineData("refilled", "", true)]
+    [InlineData("refilled", "none", false)]
+    [InlineData("retagged", "", false)]
+    [InlineData("retagged", "", true)]
+    [InlineData("retagged", "none", false)]
+    [InlineData("patched", "none", false)]
+    [InlineData("grown", "", true)]
+    [InlineData("grown", "none", true)]
+    public async Task AlbumChangedWhileQueued_TheNumberIsUsedOnlyIfItIsStillTheSame(string how, string identities, bool isScanned)
+    {
+        if (identities.Length > 0) Mount(identities);
+        else if (!CanProve) return;
+        var (album, away, isReplaced) = (At("专辑"), Folder + "-别处", how is "folder" or "alike" or "refilled");
+        foreach (var name in new[] { "01.mp3", "02.mp3", "03.mp3" }) Write(At("专辑", name), $"{name}，第一张");
+        Write(At("说明.txt"), "这里还有别的");
+        var task = await SubmitAsync(album, options: PickNumber());
+        if (how is "folder" or "alike") MoveFolder(album, away);
+        if (how == "refilled") foreach (var file in Directory.GetFiles(album)) File.Move(file, Path.Combine(Directory.CreateDirectory(away).FullName, Path.GetFileName(file)));
+        await Task.Delay(20);
+        if (how == "alike")
+            foreach (var file in Directory.GetFiles(away)) File.SetLastWriteTimeUtc(Write(At("专辑", Path.GetFileName(file)), $"{Path.GetFileName(file)}，第二张"), File.GetLastWriteTimeUtc(file));
+        else if (isReplaced) Write(At("专辑", "01.mp3"), "另一张，只有这一首，长得多，长得多");
+        if (how == "retagged") Retag(At("专辑", "01.mp3"));
+        if (how == "patched") Write(At("专辑", "03.mp3"), "音质更好的一首");
+        if (how == "grown") Write(At("专辑", "04.mp3"), "后来放进来的一首，长一些");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("自动猜的", "2"));
+        if (isScanned) await IdentifyAsync(album, isScan: true);
+        var before = isScanned ? await ReadRowAsync(album) : default;
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("用户选的", "1"));
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Equal(!isReplaced ? ["专辑 = 用户选的"] : isScanned ? ["专辑 = 自动猜的"] : [], await RowsAsync());
+        if (isReplaced && isScanned) Assert.Equal(before, await ReadRowAsync(album));
+        Assert.Equal(!isReplaced, IsSuccessful(task));
     }
 
     /// <summary>里面改了一大半，还是那一部：每一首都重新存过，或者 WAV、MP3 两种都有的，删掉了大的那一种。用户选的照样算。</summary>
@@ -341,6 +456,80 @@ public sealed partial class OneRecordTests
         await Runner.ExecuteTaskAsync(task, null);
         Assert.Equal([$"{(how == "retagged" ? "A.mp3" : isFolder ? "B" : "B.mp3")} = 用户选的"], await RowsAsync());
         Assert.True(IsSuccessful(task));
+    }
+
+    /// <summary>问站点的时候两首互换了名字，用户把换上来的那一首入了库，用的就是原来登记的那一条。旧任务的结果说的不是它，不能说成“已入库”。能找到点的那一首的，照新的名字记。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true, "none")]
+    public async Task AnotherSongImportedOnTheSameRecord_IsNotReportedAsTheResult(bool isThere, string identities = "")
+    {
+        if (identities.Length > 0) Mount(identities);
+        else if (!CanProve) return;
+        var (song, other) = (Write(At("A.mp3"), "第一首"), At("B.mp3"));
+        Write(At("说明.txt"), "这里还有别的");
+        await Task.Delay(20);
+        Write(other, "第二首，早就在这里了");
+        await IdentifyAsync(song);
+        Website.RespondAsync = async (_, _) =>
+        {
+            if (File.ReadAllText(song) == "第一首")
+            {
+                Swap(song, other);
+                await ImportAsync(song, "第二首");
+                if (!isThere) File.Move(other, Folder + "-别处.mp3");
+            }
+            return Answer("matched", "用户选的");
+        };
+        var task = await SubmitAsync(song);
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Equal(isThere ? ["A.mp3 = 第二首", "B.mp3 = 用户选的"] : ["A.mp3 = 第二首"], await RowsAsync());
+        Assert.Equal(isThere, IsSuccessful(task));
+    }
+
+    /// <summary>同上，文件夹没有换，里面换成了另一张，用户把那一张入了库。只看文件夹是不是那一个的话，会以为入库的就是这次识别的。</summary>
+    [Fact]
+    public async Task AnotherAlbumImportedInTheSameFolder_IsNotReportedAsTheResult()
+    {
+        if (!CanProve) return;
+        foreach (var name in new[] { "01.mp3", "02.mp3" }) Write(At("专辑", name), $"{name}，第一张");
+        Website.RespondAsync = async (_, _) =>
+        {
+            foreach (var file in Directory.GetFiles(At("专辑"))) File.Delete(file);
+            Write(At("专辑", "11.mp3"), "第二张里的，完全不一样，长得多");
+            await ImportAsync(At("专辑"), "第二张");
+            return Answer("matched", "用户选的");
+        };
+        var task = await SubmitAsync(At("专辑"));
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Equal(["专辑 = 第二张"], await RowsAsync());
+        Assert.False(IsSuccessful(task));
+    }
+
+    /// <summary>里面文件特别多的，提交的时候等不到列完，在后台接着看。轮到的时候照样和那时看到的比，里面换过的不能用他选的编号。</summary>
+    [Fact]
+    public async Task AlbumThatTakesLongToList_IsStillComparedWithWhatTheUserClicked()
+    {
+        foreach (var name in new[] { "01.mp3", "02.mp3" }) Write(At("专辑", name), $"{name}，第一张");
+        using var isListed = new ManualResetEventSlim();
+        _storage.AlterListing = source =>
+        {
+            isListed.Wait(TimeSpan.FromSeconds(30));
+            return source;
+        };
+        var task = await SubmitAsync(At("专辑"), options: IdentificationOptions.CreateManual(Website.Definition.Name, "1")).WaitAsync(TimeSpan.FromSeconds(20)); // 没有等它列完
+        var seeing = Assert.IsType<SingleSourceIdentificationTask>(Root.GetRequiredService<TaskMetadataStore>().Find(task)!.Task).Trail!.Asked!;
+        Assert.False(seeing.IsCompleted);
+        isListed.Set();
+        await seeing;
+        _storage.AlterListing = null;
+        foreach (var file in Directory.GetFiles(At("专辑"))) File.Delete(file);
+        Write(At("专辑", "01.mp3"), "另一张，只有这一首，长得多，长得多");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Empty(await RowsAsync());
+        Assert.False(IsSuccessful(task));
     }
 
     /// <summary>同上，后台识别新的这一首没有匹配上，看上去和以前一样，还是待识别列表里的那一条。旧任务的结果说的也不是它，记着的文件也还是新的这一首。</summary>
@@ -605,7 +794,10 @@ public sealed partial class OneRecordTests
     [InlineData("backup", "queued")]
     [InlineData("renamed", "queued")]
     [InlineData("renamed", "queued", true)]
+    [InlineData("new", "queued", false, "none")]
+    [InlineData("swapped", "queued", false, "none")]
     [InlineData("backup", "queued", false, "none")]
+    [InlineData("renamed", "queued", false, "none")]
     [InlineData("new", "asking", false, "none")]
     [InlineData("new", "writing", true, "none")]
     [InlineData("swapped", "asking", true, "none")]
@@ -615,6 +807,8 @@ public sealed partial class OneRecordTests
     [InlineData("swapped", "queued", true, "", true)]
     [InlineData("backup", "queued", false, "", true)]
     [InlineData("backup", "queued", false, "none", true)]
+    [InlineData("renamed", "queued", true, "", true)]
+    [InlineData("renamed", "queued", false, "none", true)]
     public async Task AnotherSongPutAtTheOldName_TheResultFollowsTheFirst(string how, string when, bool isKnown = false, string identities = "", bool isManual = false)
     {
         if (identities.Length > 0) Mount(identities);
@@ -648,6 +842,26 @@ public sealed partial class OneRecordTests
                 Write(song, how == "new" ? "第二首，后来放进来的" : "改过标签的第一首"); // 标签在开头
             }
         }
+    }
+
+    /// <summary>旁边早就有一份扩展名不一样的硬链接、拷出来的一份，不是改标签的软件留的备份。原来的名字上换成了另一首，用户选的编号不能用在它上面，记在一模一样的那一份上。</summary>
+    [Theory]
+    [InlineData("link", "")]
+    [InlineData("copy", "none")]
+    public async Task CopyThatWasAlwaysBesideIt_IsNotTakenForABackup(string kind, string identities)
+    {
+        if (identities.Length > 0) Mount(identities);
+        else if (!CanProve) return;
+        var (song, other) = (Write(At("A.mp3"), "第一首"), At("A.old"));
+        if (kind == "link" && !HardLink(song, other)) return;
+        if (kind == "copy") File.Copy(song, other);
+        File.SetLastWriteTimeUtc(other, File.GetLastWriteTimeUtc(song));
+        var task = await SubmitAsync(song, options: IdentificationOptions.CreateManual(Website.Definition.Name, "1"));
+        File.Move(song, Folder + "-别处.mp3");
+        Write(song, "第二首，后来放进来的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Equal(["A.old = A"], await RowsAsync());
     }
 
     /// <summary>改标签的软件把原来的留作备份，写好的放了回来，旁边又早就有一份一模一样的。备份不是它改的名，结果留在写好的那一个上。</summary>
@@ -686,6 +900,7 @@ public sealed partial class OneRecordTests
     /// 本机的磁盘上，差不多同时创建的两首，创建时间可能一点不差，标识只有编号不一样。大小和修改时间也碰巧都一样，互换了名字还是分得清：编号自己不会变。
     /// </summary>
     [Theory]
+    [InlineData("queued")]
     [InlineData("asking")]
     [InlineData("writing")]
     public async Task SongsCreatedAtTheSameMoment_AreStillTwo(string when)

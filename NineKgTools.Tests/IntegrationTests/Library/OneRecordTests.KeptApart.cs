@@ -626,6 +626,26 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 待识别列表里的一首，排队的时候和另一首互换了名字，两首的大小和时间都一样，存储又不提供标识。记录正要跟过去的那一下，用户给换到原来名字上的那一首填好了资料，用的就是这一条。
+    /// 填的是那一首的，不能跟着这一首挪走。
+    /// </summary>
+    [Fact]
+    public async Task DataFilledInForTheOneAtTheOldName_DoesNotFollowTheRename()
+    {
+        Mount("none");
+        var (song, other) = (Write(At("A.mp3"), "作品"), Write(At("B.mp3"), "别的"));
+        File.SetLastWriteTimeUtc(other, File.GetLastWriteTimeUtc(song));
+        await IdentifyAsync(song);
+        var task = await SubmitAsync(song, options: PickNumber());
+        Swap(song, other);
+        _beforeWriting = () => StageAsync(song, "用户填的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "用户选的"));
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Null(_beforeWriting);
+        Assert.Equal(["A.mp3 = 用户填的", "B.mp3 = 用户选的"], await RowsAsync());
+    }
+
+    /// <summary>
     /// 没有标识的存储上，后台识别了两次，中间改过两次名。后一次的时候旁边有用户刚点过的，取了内容的样本，确定现在的就是它。先识别的那一次没有取，说不准，让给它，不留两条。
     /// </summary>
     /// <param name="hasPlayer">先识别的那一条选过播放器，去掉不得，也不能跟到现在的名字上：那个名字是另一条的。</param>

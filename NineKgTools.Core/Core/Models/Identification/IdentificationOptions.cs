@@ -129,6 +129,9 @@ public class IdentificationOptions
                (WebsiteIds != null && WebsiteIds.Count > 0);
     }
     
+    /// <summary>说的是哪一部作品：填了编号，或者要搜的名称，不管是哪种策略都会用上。文件换成了另一个的，不能用在它上面。</summary>
+    internal bool IsForOneWork => Strategy == IdentificationStrategy.Manual || HasManualIdentification() || !string.IsNullOrWhiteSpace(CustomIdentificationName);
+
     /// <summary>
     /// 获取指定网站的ID
     /// </summary>

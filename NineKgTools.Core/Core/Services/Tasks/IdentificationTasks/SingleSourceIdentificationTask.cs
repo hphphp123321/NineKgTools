@@ -215,18 +215,26 @@ public class SingleSourceIdentificationTask : IExecutableTask
         await reporter.StartAsync($"识别媒体: {Path.GetFileName(_filePath)}", 1);
         var files = services.GetRequiredService<FilesService>();
         var discovery = services.GetRequiredService<SourceDiscovery>();
-        var outcome = await IdentifyWhenKnownAsync(isAlone: IsDiscovery); // 用户自己点的不用等后台正在识别的
-        if (outcome is not IdentificationOutcome.Renamed(var name, var before)) return outcome;
+        var sources = services.GetRequiredService<SourceService>();
+        // 识别期间改了名的，按新的名字再识别一次，又改了的就不再跟了。排队的时候改的名，那时还没有识别过，不算一次
+        for (var (times, asked) = (0, 0); ; times++)
+        {
+            var outcome = await IdentifyWhenKnownAsync(isAlone: IsDiscovery || times > 0); // 用户自己点的不用等后台正在识别的
+            if (outcome is not IdentificationOutcome.Renamed(var name, var before)) return outcome;
+            if (before is not IdentificationOutcome.Unavailable) asked++;
+            if (asked > 1 || times > 5) return new IdentificationOutcome.Unavailable("识别期间它又改了名，没有登记。请等它不再变化之后再试一次。");
+            if (name == _filePath) await reporter.InfoAsync("识别期间它变过，再识别一次", 0, name); // 刚才没有了，去找新名字的时候又有了
+            if ((name != _filePath || before is IdentificationOutcome.Unavailable { Found: not null }) && await FollowAsync(name, before) is { } conclusion) return conclusion; // 名字没有变的，是登记的那一条不在这里了
+        }
 
         // 只扫描一次的，没有谁会来识别新的名字。登记过的记录先对过去，再从头识别一次。用户又扫描了一遍的，那边已经有任务了。
         // 用户自己点的，监视可能也收到了新的名字，可是选了哪个站点、哪个编号只有这里知道，那一边轮到时看得出已经有了结果
-        if (name == _filePath) await reporter.InfoAsync("识别期间它变过，再识别一次", 0, name); // 刚才没有了，去找新名字的时候又有了
-        else
+        async Task<IdentificationOutcome?> FollowAsync(string name, IdentificationOutcome before)
         {
             // 移除过的不能又加回来，所以时刻还是提交的时候。移除的是原来叫这个名字的另一个的除外，给那一个排的任务也不会再识别了
-            var moment = await services.GetRequiredService<SourceService>().FindSinceAsync(name, Baseline!.Moment, ct);
+            var moment = await sources.FindSinceAsync(name, Baseline!.Moment, ct);
             if (IsDiscovery && moment == Baseline.Moment && MonitorService.FindQueued(services).Contains(name)) return new IdentificationOutcome.Skipped($"识别期间它改名为“{Path.GetFileName(name)}”，由另一个任务识别");
-            await reporter.InfoAsync($"识别期间它改名为“{Path.GetFileName(name)}”，按新的名字再识别一次", 0, name);
+            if (name != _filePath) await reporter.InfoAsync($"识别期间它改名为“{Path.GetFileName(name)}”，按新的名字再识别一次", 0, name);
             await services.GetRequiredService<MonitorService>().AlignAsync(Path.GetDirectoryName(name)!, again: true, ct);
             // 改名之前就丢弃了的，不用再照新的名字识别
             if (before.Found?.Sight is { } sight)
@@ -234,21 +242,23 @@ public class SingleSourceIdentificationTask : IExecutableTask
                 Trail = sight.Trail.To(name);
                 if (discovery.FindDismissedElsewhere(sight with { Trail = Trail }) != null) return new IdentificationOutcome.Unavailable(FilesService.SourceGone);
             }
-            // 登记过的记录没有跟过去，多半是那里另外登记了一条，先对到一起
-            if (Baseline.SourceId > 0 && await files.ReadKnownAsync(Baseline.SourceId, before, IsDiscovery, Baseline.Moment, ct) is { } known && await SettleAsync(known) is { } settled) return settled;
+            // 登记过的记录没有跟过去，多半是那里另外登记了一条，先对到一起。排队的时候改了名的还没有识别过，没有匹配上的那一条就算让给了后台识别的，用户选的也还要识别
+            var isQueued = before is IdentificationOutcome.Unavailable;
+            var known = Baseline.SourceId > 0 ? await files.ReadKnownAsync(Baseline.SourceId, before, IsDiscovery, Baseline.Moment, ct) : null;
+            if (known != null && await SettleAsync(known) is { } settled && !isQueued) return settled;
             // 还是跟不过去：新的名字上登记的是另一个，或者里面换过了。用户自己点的，结果记在它自己那一条上，不另外登记。里面换过的，记的就是现在的了，再对一次就跟得过去
-            if (!IsDiscovery && Baseline.SourceId > 0 && _filePath != name)
+            if (!IsDiscovery && !isQueued && known != null && _filePath != name)
             {
-                outcome = await SaveAsync(files, before, reporter, ct, canImport: false);
+                var outcome = await SaveAsync(files, before, reporter, ct, canImport: false);
                 return Interlocked.Exchange(ref _saved, null) is { } replaced && await SettleAsync(replaced) is { } instead ? instead : outcome;
             }
-            // 后台的重新看它现在的样子，已经有了结果的会保留。用户点的还和提交的时候比，那之后在新的名字上填好的不能盖掉
+            // 后台的重新看它现在的样子，已经有了结果的会保留。用户点的还和提交的时候比，那之后在新的名字上填好的不能盖掉。原来那一条没有跟过来、现在说的是另一个文件的，和没有登记过的一样
             if (IsDiscovery) (Baseline, ExpectedUnidentifiedId) = (await files.ReadBaselineAsync(name, ct), null);
+            else if (Baseline.SourceId > 0 && await sources.FindPathAsync(Baseline.SourceId, ct) != name) (Baseline, ExpectedUnidentifiedId) = (Baseline with { SourceId = 0, Pending = null }, null);
             Baseline = Baseline with { Moment = moment };
             _filePath = name;
+            return null;
         }
-        outcome = await IdentifyWhenKnownAsync(isAlone: true);
-        return outcome is IdentificationOutcome.Renamed ? new IdentificationOutcome.Unavailable("识别期间它又改了名，没有登记。请等它不再变化之后再试一次。") : outcome;
 
         // 识别的时候才收到改名的通知，要核对完才知道有没有记录跟过来，在那之前结果留不下来。后台的不用等，有了结论之后监视会再来识别。
         // 用户自己点的只有这里知道，等一等再识别一次。核对要占着这个位置，所以先让出来
@@ -266,7 +276,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
                 failure?.Throw();
                 if (!canWait || found is not IdentificationOutcome.Skipped) return found!;
                 await reporter.InfoAsync("收到了改名的通知，核对完之后再识别一次", 0, _filePath);
-                if (!await services.GetRequiredService<SourceService>().WaitUntilFollowedAsync(_filePath, ct)) return found;
+                if (!await sources.WaitUntilFollowedAsync(_filePath, ct)) return found;
             }
         }
 

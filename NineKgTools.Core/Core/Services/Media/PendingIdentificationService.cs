@@ -26,6 +26,8 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
         // 网络请求期间可能已有另一窗口批准。绝不能把正式记录降回待入库。
         if (source != null && source.Classify(source.MediaBase != null, pending != null) == SourceState.Imported)
         {
+            // 入库的是换到这个位置上的另一部，这次识别的那一部没有
+            if (candidate is { CheckedAt: not null, FileKey: not null } && !SeenFile.MayBeSameWork(source.FileKey, discovery.FindSight(source.Id)?.Print, candidate.FileKey, candidate.Sight?.Print)) throw new MediaConflictException(SourceService.FileChanged);
             var existing = source.Copy();
             existing.Revision = SourceRevision.Read(source, null);
             return existing;

@@ -66,8 +66,8 @@ internal sealed record Trail(IReadOnlyList<string> Places, Names? Beside, long S
 {
     public Trail(string place, Names? beside, long since) : this([place], beside, since) { }
 
-    /// <summary>用户点的时候在那里看到的。轮到的时候那里换成了另一个的，跟着这一个走。后台的没有，那里现在是什么就识别什么。</summary>
-    public FilesService.Look? Asked { get; init; }
+    /// <summary>用户点的时候在那里看到的。轮到的时候那里换成了另一个的，跟着这一个走，找不到它的，他选的编号也不能用在换上来的那一个上。后台的没有，那里现在是什么就识别什么。里面文件特别多的，提交之后还在接着看。</summary>
+    public Task<Sight>? Asked { get; init; }
 
     /// <summary>它现在叫这个名字。</summary>
     public Trail To(string place) => Places[^1] == place ? this : this with { Places = [.. Places.Where(other => other != place), place] };

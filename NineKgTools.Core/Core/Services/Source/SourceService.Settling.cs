@@ -111,7 +111,7 @@ public partial class SourceService
                 if (best!.IsThere ? await WriteAsync(YieldAsync, ct) : await MoveAsync(best.Path, name, ct, LookNow(best.Path, YieldAsync)) != null) return Settlement.Yielded;
                 return withdrawn == false ? Settlement.Changed : Settlement.Again;
             }
-            async Task<bool> TakeAsync() => !IsDismissedAgain() && await FindPathAsync(own.Source.Id, ct) == own.Source.FullPath && (!own.HasResult || await HasResultAsync(own.Source.Id, ct)) &&
+            async Task<bool> TakeAsync() => !IsDismissedAgain() && !IsAboutAnother(own.Source.Id, own.Source.Sight!, own.Moment) && await FindPathAsync(own.Source.Id, ct) == own.Source.FullPath && (!own.HasResult || await HasResultAsync(own.Source.Id, ct)) &&
                 await AreUnchangedAsync(spare, ct) && await DropAsync(spare, ct);
             bool IsDismissedAgain() => isNewThere && own.CanWithdraw && _discovery.IsDismissedAgain(name, checkedAt, identity); // 用户可能刚刚才移除、丢弃的
             if (isAt)
@@ -301,6 +301,10 @@ public partial class SourceService
     /// <param name="identity">现在在这里的标识。</param>
     private static bool IsCertainly(Sight sight, Sight? its, string? seen, string path, string? identity) =>
         sight.Look.HasOneName && its?.Look.HasOneName != false && FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen), identity) && FileIdentity.HasOneName(path);
+
+    /// <summary>在这个时刻之后又登记过，说的是另一个文件：它挪走了，这个位置上换成了另一个，用户把那一个的资料填在了这一条上。</summary>
+    internal bool IsAboutAnother(int id, Sight sight, long moment) =>
+        _discovery.IsSavedSince(id, moment) && _discovery.FindSight(id) is { } its && its.Moment > sight.Moment && !SeenFile.IsLike(its.FileKey, its.Print, sight.FileKey, sight.Print);
 
     /// <summary>
     /// 正在识别的现在叫这个名字，这个名字上登记的是不是它。登记的是另一个的，它的候选、入了库的、选过的播放器都不能给这一个用。

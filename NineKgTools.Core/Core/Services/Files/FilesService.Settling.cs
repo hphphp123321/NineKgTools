@@ -65,7 +65,7 @@ public partial class FilesService
     }
 
     /// <summary>
-    /// 登记过的一条，照库里现在的样子。它已经不在了的，识别时没能看清的，看到的是另一个文件的（原来的删掉了，又放进来一个只有大小写不一样的）为空。
+    /// 登记过的一条，照库里现在的样子。它已经不在了的，识别时没能看清的，说的是另一个文件的为空：原来的删掉了、又放进来一个只有大小写不一样的，或者请求之后这个位置上换成了另一个，用户把那一个登记在了它上面。
     /// </summary>
     /// <param name="found">刚才识别的结果，还没有存。是用户点的，就不能让给后台的，存好了再比。</param>
     internal async Task<SavedSource?> ReadKnownAsync(int id, IdentificationOutcome found, bool isDiscovery, long moment, CancellationToken ct)
@@ -74,7 +74,7 @@ public partial class FilesService
         var (source, _) = await _sourceService.ReadForIdentificationAsync(path, ct);
         source.Sight = sight;
         var isUsers = HasUsersResult(source);
-        var isAnother = FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(source.FileKey), SeenFile.ReadIdentity(sight.FileKey));
+        var isAnother = FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(source.FileKey), SeenFile.ReadIdentity(sight.FileKey)) || _sourceService.IsAboutAnother(id, sight, moment);
         return source.Id == id && !isAnother
             ? new(source, Removal: null, isDiscovery, HasResult: source.Revision!.Pending != null, IsNew: false, MustStay: isUsers || !isDiscovery && found is IdentificationOutcome.Matched, moment) { IsUsers = isUsers } : null;
     }

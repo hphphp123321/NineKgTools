@@ -150,6 +150,10 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         return FileIdentity.IsSurelySame(mine, its) || !FileIdentity.IsCopy(mine, its) && HasSameFiles(one, other) && ContentPrint.IsSame(print, otherPrint) != false;
     }
 
+    /// <summary>两次在同一个位置上看到的可能是同一部。文件夹没有换，里面的也可能换成了另一部，所以大部分都一样才算。</summary>
+    public static bool MayBeSameWork(string? one, string? print, string? other, string? otherPrint) => Parse(one) is { Name.Length: > 0 } mine && Parse(other) is { Name.Length: > 0 } its
+        ? SizeOf(mine.Files) - SizeOf(Except(mine.Files, its.Files)) is var shared && (shared * 2 >= SizeOf(mine.Files) || shared * 2 >= SizeOf(its.Files)) : IsLike(one, print, other, otherPrint);
+
     /// <summary>最大的那个文件里，那时就有的那么长现在的样本，见 <see cref="ContentPrint.ReadBrief"/>。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     /// <returns>没有记过，读不到，或者变短了时为空。</returns>
     public static string? ReadPrint(string? seen, string path) => Parse(seen) is { } before ? ContentPrint.ReadBrief(Path.Combine(path, before.Name), before.Files[0].Size) : null;
