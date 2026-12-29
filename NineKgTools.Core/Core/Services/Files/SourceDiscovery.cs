@@ -92,6 +92,9 @@ public sealed class SourceDiscovery
     internal void RecordSaved(MediaSource source, Sight? sight) => _saved[source.Id] =
         Describe(Tick(), source.FullPath, SeenFile.ReadIdentity(source.FileKey), source.FileKey) with { Sight = sight?.Trim() ?? FindSight(source.Id) };
 
+    /// <summary>刚刚登记的又放了回去，和这次运行之前就有的一样。</summary>
+    internal void ForgetSaved(int sourceId) => _saved.TryRemove(sourceId, out _);
+
     /// <summary>登记这一条之前看到的是什么。不知道时为空。</summary>
     internal Sight? FindSight(int sourceId) => _saved.GetValueOrDefault(sourceId)?.Sight;
 

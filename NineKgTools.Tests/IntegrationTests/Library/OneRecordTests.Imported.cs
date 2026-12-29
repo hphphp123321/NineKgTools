@@ -475,20 +475,45 @@ public sealed partial class OneRecordTests
         Assert.Equal(1, await CountMediasAsync());
     }
 
-    /// <summary>库里原来的那一部换了位置，在新的位置上又识别了一次，收藏和资料正要跟过来的那一下，这里换成了另一首。原来的记录不能撤回，要告诉用户去核对，不能说成已经跟过来了。</summary>
-    [Fact]
-    public async Task FormerWorkWhoseNewPlaceIsTakenWhileItFollows_IsNotReportedAsMoved()
+    /// <summary>
+    /// 库里原来的那一部换了位置，在新的位置上又识别了一次，收藏和资料正要跟过来的那一下，这里换成了另一首。不能留在换上来的这一首上：放回原来的位置，新的位置上留成候选请用户核对。
+    /// 没有核对之前再点几次也不能说成入了库。原来的那一首放回来之后，照常跟过来。
+    /// </summary>
+    /// <param name="isBack">原来的那一首又改回了原来的名字，不然是移到了别处。</param>
+    [Theory]
+    [InlineData("dialog", false)]
+    [InlineData("dialog", true)]
+    [InlineData("list", false)]
+    [InlineData("list", true)]
+    [InlineData("batch", false)]
+    [InlineData("batch", true)]
+    public async Task FormerWorkWhoseNewPlaceIsTakenWhileItFollows_StaysWhereItWas(string how, bool isBack)
     {
         if (!CanProve) return;
-        var (song, other) = (Write(At("A.mp3"), "作品"), At("B.mp3"));
+        var (song, other, away) = (Write(At("A.mp3"), "作品"), At("B.mp3"), Folder + "-别处.mp3");
         Write(At("说明.txt"), "这里还有别的");
         Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("A", "1") with { Links = [new Uri("https://example.com/work/1")] });
         await IdentifyAsync(song, isImported: true);
+        await FavoriteAllAsync();
+        var before = (await ReadSourcesAsync(1)).Single();
         MoveFolder(song, other);
-        var draft = await OpenAsync("dialog", other);
-        _beforeWriting = () => { ReplaceWithLookAlike(other); return Task.CompletedTask; };
-        Assert.Contains("请打开这部作品核对文件", await CommitAsync(draft));
+        var draft = await OpenAsync(how, other);
+        _beforeWriting = () =>
+        {
+            ReplaceWithLookAlike(other);
+            if (isBack) File.Move(away, song);
+            return Task.CompletedTask;
+        };
+        for (var tries = 0; tries < 3; tries++) Assert.Contains("没有入库", await CommitAsync(draft, how));
+        Assert.Contains("没有入库", await CommitAsync(await LoadAsync(other), how));
+        Assert.Equal(before, (await ReadSourcesAsync(1)).Single());
+        Assert.Equal(["A.mp3 = A", "B.mp3 = A"], await RowsAsync());
+        Assert.Equal(1, await CountMediasAsync());
+
+        File.Move(isBack ? song : away, other, overwrite: true);
+        Assert.Null(await CommitAsync(draft, how));
         Assert.Equal(["B.mp3 = A"], await RowsAsync());
+        Assert.Equal(["A #1 B.mp3"], await LinksAsync());
         Assert.Equal(1, await CountMediasAsync());
     }
 

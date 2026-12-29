@@ -23,9 +23,13 @@ public partial class FilesService
         catch (Exception ex) when (ex is not (MediaConflictException or OutOfMemoryException))
         {
             Log.Error(ex, "入库的时候这个位置上换成了另一个，没能退回去: {Path}", own.Source.FullPath);
-            throw new MediaConflictException("已经入库了，可是入库的时候这个位置上换成了另一个，没能退回待入库。请打开这部作品核对文件，不是它的就移除。");
+            throw new MediaConflictException(DescribeUnsettled(own));
         }
     }
+
+    /// <summary>退不回去的留在库里，说的却不是现在在那里的，不能说成入了库。</summary>
+    private static string DescribeUnsettled(SavedSource own) => own.Moved != null ? "库里原来的那一部已经跟到了这个位置，可是这时候这里换成了另一个，没能放回去。请打开这部作品核对文件。"
+        : "已经入库了，可是入库的时候这个位置上换成了另一个，没能退回待入库。请打开这部作品核对文件，不是它的就移除。";
 
     private async Task<(string Path, IdentificationOutcome? Instead)> SettleOnceAsync(SavedSource own, CancellationToken ct)
     {
@@ -38,8 +42,9 @@ public partial class FilesService
             hasMoved |= place != first;
             var isGone = await sight.Look.IsGoneAsync(place, _storage, ct);
             var (name, isTaken) = isGone || own.IsReplaced || await IsReplacedAsync(place, sight, ct) ? await FindAsync(place, sight) : (place, false);
-            // 文件夹还是那一个的，换的是里面的。记录已经跟到了别的名字上的，看是跟着原来那一个去的，还是换上来的那一个又改了名
-            if (own.IsReplaced && (isTaken || name == null || name == place && own.Source.IsFolder && !(hasMoved && await IsStillAsync(place, sight, ct) == true)))
+            // 文件夹还是那一个的，换的是里面的。记录已经跟到了别的名字上的，看是跟着原来那一个去的，还是换上来的那一个又改了名。库里原来的那一部，文件又回到了原来的位置上，放回去正好
+            var isBack = own.Moved is { From.FullPath: var from } && SourceDiscovery.PathComparer.Equals(name, from);
+            if (own.IsReplaced && (isTaken || name == null || isBack || name == place && own.Source.IsFolder && !(hasMoved && await IsStillAsync(place, sight, ct) == true)))
             {
                 if (await TakeBackAsync() is not { } outcome) continue;
                 return (place, outcome.Instead);
@@ -73,21 +78,23 @@ public partial class FilesService
                 case Settlement.Changed: own = own with { MustStay = true, IsUsers = true }; break; // 用户刚刚改过
             }
         }
-        return (own.Source.FullPath, own.IsReplaced && await TakeBackAsync() is { } last ? last.Instead : null); // 几次都没有对上，它还在变
+        // 几次都没有对上，它还在变
+        return (own.Source.FullPath, !own.IsReplaced ? null : await TakeBackAsync() is { } last ? last.Instead : new IdentificationOutcome.Unavailable(DescribeUnsettled(own)));
 
-        // 入库的说的不是现在在这里的。后台自己新发现的整个撤回，重新识别现在的这一个，别的退回成候选请用户核对。别的窗口改过的留着，这时又变了的为空，再看一遍
+        // 入库的说的不是现在在这里的。后台自己新发现的整个撤回，重新识别现在的这一个，别的退回成候选请用户核对。别的窗口改过的留着，请他核对。这时又变了的为空，再看一遍
         async Task<(bool, IdentificationOutcome? Instead)?> TakeBackAsync()
         {
-            var isDiscovered = own is { IsDiscovery: true, IsNew: true, CanWithdraw: true };
-            MediaSource? saved = null;
+            var isDiscovered = own is { IsDiscovery: true, IsNew: true } && (own.CanWithdraw || own.Moved != null);
+            var (saved, isTaken) = (default(MediaSource), false);
             var isWithdrawn = await _sourceService.WithdrawAsync(async () =>
             {
-                var isDone = await _mediaService.WithdrawAsync(own.Removal!, keepsSource: !isDiscovered);
-                if (isDone == true && !isDiscovered) saved = await _sourceService.ReturnToPendingAsync(own.Source.Id, own.Draft!, isAutomatic: own.IsUsers ? null : own.IsDiscovery, ct);
+                var isDone = own.Moved is { } moved ? await _mediaService.MoveBackAsync(moved, ct) : await _mediaService.WithdrawAsync(own.Removal!, keepsSource: !isDiscovered);
+                if (isDone == true && !isDiscovered) isTaken = (saved = await _sourceService.ReturnToPendingAsync(own, isAutomatic: own.IsUsers ? null : own.IsDiscovery, ct)) == null;
                 return isDone;
             }, ct);
-            if (isWithdrawn != true) return isWithdrawn == null ? null : (true, null);
+            if (isWithdrawn != true) return isWithdrawn == null ? null : (true, new IdentificationOutcome.Unavailable(DescribeUnsettled(own)));
             await ForgetAsync(own);
+            if (isTaken) return (true, new IdentificationOutcome.Unavailable("入库的时候，这个位置上换成了另一个，已经另外登记了，没有入库。库里原来的那一部还在原来的位置上。"));
             if (saved == null) return (true, new IdentificationOutcome.Renamed(own.Source.FullPath, new IdentificationOutcome.NoMatch(own.Source.FullPath)));
             own.Draft!.Return(saved);
             return (true, new IdentificationOutcome.Pending(own.Draft.Preview) { HasLeft = true });
@@ -142,7 +149,11 @@ public partial class FilesService
     private Task<bool?> WithdrawAsync(SavedSource own) => own.Removal is { } removal ? _mediaService.WithdrawAsync(removal, keepsSource: !own.CanWithdraw) : _sourceService.WithdrawAsync(own.Source, keepsSource: !own.CanWithdraw);
 
     /// <summary>撤回已经提交了。</summary>
-    private Task ForgetAsync(SavedSource own) => own.Removal is { } removal ? _mediaService.AfterWithdrawnAsync(removal.MediaId) : Task.CompletedTask;
+    private async Task ForgetAsync(SavedSource own)
+    {
+        if (own.Removal is { } removal) await _mediaService.AfterWithdrawnAsync(removal.MediaId);
+        if (own.Moved is { } moved) _discovery.ForgetSaved(moved.SourceId);
+    }
 
     private bool IsListening(string path) => _monitorService.IsListening(Path.GetDirectoryName(path)!);
 

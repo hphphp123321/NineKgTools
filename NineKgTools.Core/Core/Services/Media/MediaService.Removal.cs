@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 
@@ -27,6 +28,25 @@ public sealed class MediaRemoval
 
     /// <summary>自己刚刚把来源改到了这个名字上，见 <see cref="SavedSource.MoveTo"/>。别的还要和原来一样。</summary>
     internal MediaRemoval MoveTo(string path) => new(MediaId, Title, Version, Source is var (id, from, entry) ? (id, path, SourcePresence.Rebase(entry, from, path)) : null) { Replaced = Replaced };
+}
+
+/// <summary>作品的来源登记在哪里、是哪个文件，还有作品记着多大。</summary>
+internal sealed record SourcePlace(string FullPath, bool IsFolder, string? EntryFilePath, string? EntryFileKey, string? FileKey, long Size)
+{
+    public static SourcePlace Of(MediaSource source, MediaBase media) => new(source.FullPath, source.IsFolder, source.EntryFilePath, source.EntryFileKey, source.FileKey, media.Size);
+}
+
+/// <summary>库里原来的那一部跟到了新的位置上，见 <see cref="MediaService.FindMovedCandidateAsync"/>。写进去的那一下新的位置上换成了另一个的，照它放回去。</summary>
+/// <param name="From">跟过来之前是什么样。</param>
+/// <param name="To">跟过来之后是什么样。</param>
+/// <param name="Candidate">新的位置上原来登记着的那一条，让开了。没有登记过的，是这次识别的样子。</param>
+internal sealed record MovedWork(int SourceId, int MediaId, SourcePlace From, SourcePlace To, MediaSource Candidate)
+{
+    /// <summary>见 <see cref="MediaRemoval.Replaced"/>。</summary>
+    public FilesService.Look? Replaced { get; init; }
+
+    /// <summary>见 <see cref="MediaRemoval.MoveTo"/>。</summary>
+    public MovedWork MoveTo(string path) => this with { To = To with { FullPath = path, EntryFilePath = SourcePresence.Rebase(To.EntryFilePath, To.FullPath, path) } };
 }
 
 /// <summary>读取和移除分属两次操作，中间等用户确认。期间有任何会被删除的内容变过，就抛出 <see cref="MediaConflictException"/>，不移除。</summary>
@@ -63,6 +83,24 @@ public partial class MediaService
     }
 
     internal Task AfterWithdrawnAsync(int id) => _index.AfterDeleteAsync(id);
+
+    /// <summary>跟过来的那一部放回原来的位置，在写事务里调用。只改来源登记在哪里、是哪个文件，资料、收藏和别的窗口刚刚改过的都不动。</summary>
+    /// <returns>来源刚刚又改过、原来的位置上登记了别的，放不回去的为 false。不在这个位置上了、移除了的为空。都没有动。</returns>
+    internal async Task<bool?> MoveBackAsync(MovedWork moved, CancellationToken ct)
+    {
+        _dbContext.ChangeTracker.Clear();
+        var (from, to) = (moved.From, moved.To);
+        var source = await _dbContext.MediaSources.Include(s => s.MediaBase).SingleOrDefaultAsync(s => s.Id == moved.SourceId, ct);
+        if (source?.MediaBase is not { } media || media.Id != moved.MediaId || source.FullPath != to.FullPath) return null;
+        var there = _dbContext.MediaSources.Where(s => s.FullPath == from.FullPath && s.Id != moved.SourceId);
+        var idle = await SourceService.FindIdleAsync(_dbContext, there, ct);
+        if (source.EntryFilePath != to.EntryFilePath || idle.Count == 0 && await there.AnyAsync(ct)) return false;
+        await SourceService.GiveWayAsync(_dbContext, idle.Values, ct);
+        (source.FullPath, source.IsFolder, source.EntryFilePath, source.EntryFileKey, source.FileKey) = (from.FullPath, from.IsFolder, from.EntryFilePath, from.EntryFileKey, from.FileKey);
+        if (media.Size == to.Size) media.Size = from.Size;
+        await _dbContext.SaveChangesAsync(ct);
+        return true;
+    }
 
     /// <summary>在移除的事务里调用，确认数据库里的内容和用户确认时一致。</summary>
     private async Task CheckRemovalAsync(MediaRemoval removal)

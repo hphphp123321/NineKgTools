@@ -31,6 +31,12 @@ public sealed class MediaDraft
     /// <summary>提交后不为空时，是这次新入库的。还没有人改过的时候可以撤回，见 <see cref="Files.FilesService.SettleAsync"/>。</summary>
     internal MediaRemoval? Removal { get; set; }
 
+    /// <summary>提交后不为空时，是库里原来的那一部跟了过来，见 <see cref="MovedFrom"/>。</summary>
+    internal MovedWork? Moved { get; set; }
+
+    /// <summary>已经写进库里了，才看出这个位置上换成了另一个，又没能退回去。还没有核对清楚之前，再点一次不能说成已经入了库，见 <see cref="Files.FilesService.CommitAsync"/>。</summary>
+    internal Files.SavedSource? Unsettled { get; set; }
+
     private readonly Dictionary<int, string> _told = []; // 和库里哪一部冲突 → 告诉用户时的标题
 
     /// <summary>告诉用户这份草稿和库里的哪一部冲突之后记下来。</summary>
@@ -72,8 +78,16 @@ public sealed class MediaDraft
     /// <summary>用户核对过的是哪个文件。没有核对过时为空。说明过换掉了，他又看着换上来的那个改选了作品，也算核对过。</summary>
     internal string? AcceptedFile => IsFileAccepted || ReplacedNotice == null ? _replacement : null;
 
-    /// <summary>同样的内容又提交了一次。上一次说明过文件换掉了的，他核对过的就是说明时的那个，原来的放回来了也行。</summary>
-    internal void Repeat(MediaDraft last) => _replacement = last._replacement;
+    /// <summary>同样的内容又提交了一次。上一次说明过文件换掉了的，他核对过的就是说明时的那个，原来的放回来了也行。上一次没能退回去的，还要接着退。</summary>
+    internal void Repeat(MediaDraft last) => (_replacement, Unsettled) = (last._replacement, last.Unsettled);
+
+    /// <summary>要存的资料，不带编号和来源。</summary>
+    internal string Describe()
+    {
+        var media = ForImport(Preview);
+        media.Id = 0;
+        return MediaBaseJsonSerializer.Serialize(media);
+    }
 
     /// <summary>用户是看着 <paramref name="other"/> 说的那个文件改选了这部作品的。</summary>
     internal void LookAtFileOf(MediaDraft other) => (_source.FileKey, _replacement) = (other._replacement ?? other._source.FileKey ?? _source.FileKey, other._replacement);
@@ -147,7 +161,7 @@ public sealed class MediaDraft
     internal MediaBase PrepareReturn()
     {
         var media = ForImport(Preview);
-        media.Id = 0;
+        (media.Id, media.Title) = (0, _ownTitle ?? media.Title);
         return media;
     }
 
@@ -155,16 +169,18 @@ public sealed class MediaDraft
     internal void Return(MediaSource saved)
     {
         Accept(saved);
-        (Removal, IsReturned) = (null, true);
+        (Preview.Title, _ownTitle) = (_ownTitle ?? Preview.Title, null);
+        (Removal, Moved, MovedFrom, IsReturned) = (null, null, null, true);
     }
 
     // 原记录的资料（包括用户改过的标题）保持不变，预览只是用来找到它。
     internal void AcceptMoved(MediaBase existing, string movedFrom)
     {
         Accept(existing.Source!, existing.Id);
-        Preview.Title = existing.Title;
+        (_ownTitle, Preview.Title) = (Preview.Title, existing.Title);
         MovedFrom = movedFrom;
     }
+    private string? _ownTitle; // 跟过来的是库里原来的那一部时，这份草稿自己的标题
 
     internal static MediaBase ForImport(MediaBase media) => MediaSnapshot.Import.Copy(media);
 }

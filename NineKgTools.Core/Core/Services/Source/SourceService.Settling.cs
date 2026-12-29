@@ -288,10 +288,26 @@ public partial class SourceService
         return true;
     }
 
-    /// <summary>刚刚撤回入库的，来源留了下来，资料存成它的候选，在同一个写事务里调用。</summary>
+    /// <summary>
+    /// 刚刚撤回入库的，来源留了下来，资料存成它的候选，在同一个写事务里调用。库里原来的那一部放了回去的，这里照原来的样子重新登记。
+    /// 记的是入库之前最后一次核对的那一个：换上来的这期间又改了名的，监视已经把来源上的换成了它。
+    /// </summary>
     /// <param name="isAutomatic">见 <see cref="PendingIdentificationService.WriteAsync"/>。</param>
-    internal async Task<MediaSource> ReturnToPendingAsync(int id, MediaDraft draft, bool? isAutomatic, CancellationToken ct) => await PendingIdentificationService.WriteAsync(_dbContext, _discovery,
-        await _dbContext.MediaSources.SingleAsync(s => s.Id == id, ct), pending: null, draft.PrepareReturn(), draft.Match, draft.Source.Sight, isAutomatic, ct);
+    /// <returns>要重新登记的位置上，换上来的那一个已经自己登记了的为空。</returns>
+    internal async Task<MediaSource?> ReturnToPendingAsync(SavedSource own, bool? isAutomatic, CancellationToken ct)
+    {
+        var (draft, source) = (own.Draft!, own.Moved?.Candidate ?? await _dbContext.MediaSources.SingleAsync(s => s.Id == own.Source.Id, ct));
+        if (own.Moved is { } moved)
+        {
+            // 就在刚刚空出来的那个位置上，换上来的那一个这期间可能又改了名。记录已经由监视带回了原来的位置的，还照这次识别的位置
+            var place = moved.To.FullPath == moved.From.FullPath ? source.FullPath : moved.To.FullPath;
+            if (await _dbContext.MediaSources.AnyAsync(s => s.FullPath == place, ct)) return null;
+            (source.Id, source.EntryFilePath, source.FullPath, source.FileKey) = (0, SourcePresence.Rebase(source.EntryFilePath, source.FullPath, place), place, own.Source.FileKey);
+            _dbContext.MediaSources.Add(source);
+        }
+        source.FileKey = own.Source.FileKey ?? source.FileKey;
+        return await PendingIdentificationService.WriteAsync(_dbContext, _discovery, source, pending: null, draft.PrepareReturn(), draft.Match, draft.Source.Sight, isAutomatic, ct);
+    }
 
     /// <summary>来源不再属于库里的那一部，留在待识别列表里，在写事务里调用。</summary>
     internal Task DetachAsync(int id) => _dbContext.MediaSources.Where(s => s.Id == id)

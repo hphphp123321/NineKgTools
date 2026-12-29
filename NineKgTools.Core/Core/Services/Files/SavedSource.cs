@@ -179,8 +179,17 @@ internal sealed record SavedSource(MediaSource Source, MediaRemoval? Removal, bo
     /// <summary>写进去的是哪一份资料。刚刚入库的，可能要退回成候选。</summary>
     public MediaDraft? Draft { get; init; }
 
+    /// <summary>库里原来的那一部跟了过来，没有新建的时候才有。</summary>
+    public MovedWork? Moved { get; init; }
+
+    /// <summary>入库的是什么资料，见 <see cref="MediaDraft.Describe"/>。没能退回去的才记，用来看再提交的时候又改过没有。</summary>
+    public string? Content { get; init; }
+
+    /// <summary>写进去的，或者跟过来的是哪一部。没有入库的为空。</summary>
+    public int? MediaId => Removal?.MediaId ?? Moved?.MediaId;
+
     /// <summary>入库的说的不是现在在这里的，见 <see cref="MediaRemoval.Replaced"/>。</summary>
-    public bool IsReplaced => Removal is { Replaced: not null };
+    public bool IsReplaced => (Removal?.Replaced ?? Moved?.Replaced) != null;
 
     /// <summary>撤回了也没有可丢的。登记过的，用户可能给它选过入口、改过类型。</summary>
     public bool CanWithdraw => !MustStay && !Source.HasChoice;
@@ -200,7 +209,7 @@ internal sealed record SavedSource(MediaSource Source, MediaRemoval? Removal, bo
         var moved = Source.Copy();
         (moved.FullPath, moved.EntryFilePath) = (path, SourcePresence.Rebase(Source.EntryFilePath, Source.FullPath, path));
         if (moved.Sight is { } sight) moved.Sight = sight with { Trail = sight.Trail.To(path) };
-        return this with { Source = moved, Removal = Removal?.MoveTo(path) };
+        return this with { Source = moved, Removal = Removal?.MoveTo(path), Moved = Moved?.MoveTo(path) };
     }
 
     /// <summary>不带识别结果的，登记成了 <paramref name="id"/>。</summary>

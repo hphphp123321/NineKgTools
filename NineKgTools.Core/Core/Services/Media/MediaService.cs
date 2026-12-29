@@ -197,10 +197,9 @@ public partial class MediaService
         (await ImportAsync(media, ImportOrigin.Unknown, _ => false, null, CancellationToken.None)).Media;
 
     /// <param name="Media">写入后的媒体。</param>
-    /// <param name="MovedFrom">不为空时没有新建记录：库里已有的同一作品从这个旧路径跟随到了新路径。</param>
+    /// <param name="Moved">不为空时没有新建记录：库里已有的同一作品跟随到了新路径。</param>
     /// <param name="Removal">新入库的才有，说的是刚写进去的样子。</param>
-    /// <param name="IsReplaced">正要写进去的那一下，这个位置上换成了另一个，见 <see cref="FindReplacedAsync"/>。</param>
-    internal sealed record ImportResult(MediaBase Media, string? MovedFrom, MediaRemoval? Removal = null, bool IsReplaced = false);
+    internal sealed record ImportResult(MediaBase Media, MovedWork? Moved, MediaRemoval? Removal = null);
 
     /// <param name="isSeparate">用户是不是明确要和库里的这一部分开，另存一份。</param>
     /// <param name="acceptedFile">文件在识别之后换过，用户核对过现在的这个还是这部作品。只认他核对的那个，之后又变了就要重新核对。</param>
@@ -210,7 +209,7 @@ public partial class MediaService
         MediaBase saved;
         CheckedFile? last = null; // 最后一次核对的时候看到的
         MediaRemoval? removal = null; // 新入库的才有
-        string? movedFrom = null;
+        MovedWork? followed = null; // 库里原来的那一部跟过来的才有
         // 探测文件系统放在写事务之前，而且都有时限。路径可能在响应很慢甚至挂起的网络盘上，
         // 不能占着数据库写锁等它，也不能让整批入库停在这一项。
         var source = media.Source ?? throw new ArgumentException("媒体缺少来源", nameof(media));
@@ -262,12 +261,14 @@ public partial class MediaService
                     await ConfirmMovedAsync(candidate, media, current, cancellationToken) is { Source: { } old } moved)
                 {
                     var chosen = current is { HasChosenEntry: true, EntryFilePath: not null } ? current : null; // 挪过来之后登记过、又给它选过入口的，用刚选的
-                    movedFrom = old.FullPath;
+                    var (before, there) = (SourcePlace.Of(old, moved), (current ?? source).Copy());
+                    there.EntryFileKey = (current ?? source).EntryFileKey;
                     old.FileKey = fileKey;
                     old.EntryFileKey = chosen != null ? chosen.EntryFileKey ?? (chosen.EntryFilePath == player ? playerKey : null)
                         : candidate.Entry == old.EntryFilePath ? old.EntryFileKey ?? entryKey : entryKey; // 选在外面的没有跟着走，还是选的那一个
                     moved.Size = size ?? moved.Size;
                     await _sourceService.RelinkAsync(old, current, source, chosen?.EntryFilePath ?? candidate.Entry, cancellationToken);
+                    followed = new MovedWork(old.Id, moved.Id, before, SourcePlace.Of(old, moved), there);
                     saved = moved;
                 }
                 else if (current?.MediaBase == null && (conflict = await FindTitleConflictAsync(media.Title, 0, cancellationToken)) != null)
@@ -309,19 +310,19 @@ public partial class MediaService
             throw new MediaConflictException(conflict.Describe(location)) { Existing = conflict };
         }
 
-        var replaced = last != null && (removal != null || movedFrom != null) ? await FindReplacedAsync(source, last, acceptedFile == null ? source.Sight : null) : null;
-        if (movedFrom != null)
+        var replaced = last != null && (removal != null || followed != null) ? await FindReplacedAsync(source, last, acceptedFile == null ? source.Sight : null) : null;
+        if (followed != null)
         {
             Log.Information("来源已移动，原记录跟随到新路径，媒体 ID {MediaId}: {OldPath} -> {NewPath}",
-                saved.Id, movedFrom, saved.Source!.FullPath);
-            return new ImportResult(saved, movedFrom, IsReplaced: replaced != null);
+                saved.Id, followed.From.FullPath, saved.Source!.FullPath);
+            return new ImportResult(saved, followed with { Replaced = replaced });
         }
         if (removal != null) removal.Replaced = replaced;
 
         // 派生资源失败不能重试已经提交的入库操作。
         await _imageService.StoreDeferredImagesAsync(allowNetwork: !media.CacheOnly);
         if (!media.CacheOnly) await _index.AfterCommitAsync(saved.Id);
-        return new ImportResult(saved, null, removal, replaced != null);
+        return new ImportResult(saved, null, removal);
     }
 
     private const string JustChanged = "要入库的文件刚刚变化过，没有入库。请稍后再试。";
