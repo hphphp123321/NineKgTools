@@ -395,6 +395,10 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>读不了内容、比不了样本的时候，看大小和时间，这里的还可能是它：都没有变，或者取过样本、之后又写长了。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     public static bool MayStillBe(string? seen, string path) => Parse(seen) is { } before && FileStamp.Read(Path.Combine(path, before.Name)) is { } now && before.MayStillBe(now);
 
+    /// <summary>最大的那个文件的名字上，现在的还是看到的那一个：标识能证明，在原处改写过的也算，或者大小和修改时间都没有变，标识也没有说是另一个。</summary>
+    public static bool IsLargest(string? seen, FoundFile now) => ReadLargest(seen) is { File: var file } &&
+        (FileIdentity.IsSurelySame(file.Identity, now.Identity) || file.Stamp is { } stamp && now.Stamp?.Matches(stamp) == true && !FileIdentity.IsSurelyAnother(file.Identity, now.Identity));
+
     /// <summary>看到的最大的那个文件还在原来的相对位置上，大小和修改时间都没有变。</summary>
     public static bool HasSameStamp(string? seen, string path) => Parse(seen) is { } before && before.HasLargest(path);
 

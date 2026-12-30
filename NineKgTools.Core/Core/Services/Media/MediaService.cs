@@ -1,4 +1,5 @@
-﻿using NineKgTools.Core.DbContexts;
+﻿using System.Diagnostics;
+using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Audio;
@@ -354,57 +355,56 @@ public partial class MediaService
         /// <summary>最后一次核对的时候在这里的是什么，写进去之后马上再看一眼，和它比。</summary>
         public FilesService.Look? Look { get; init; }
 
-        /// <summary>同上，代表它的那一个文件：单个文件是它自己，文件夹是里面最大的那个。</summary>
-        public FoundFile? Main { get; init; }
+        /// <summary>核对花的时间比平时等的还长。存储有答复，只是慢，写进去之后也要有耐心地等。</summary>
+        public bool IsSlow { get; init; }
 
         /// <summary>同上，入库的时候照它记下。</summary>
         public PlaceKeys Keys { get; init; }
     }
 
-    private FoundFile? InspectMain(FoundFile found, string path, string? seen) =>
-        !found.IsFolder ? found : SeenFile.ReadLargest(seen) is { Name: { Length: > 0 } name } ? _storage.Inspect(Path.Combine(path, name)) : null;
-
     /// <summary>
     /// 最后一次核对之后、写进去之前的那一下换成了另一个的，入库的说的就不是现在在这里的了。写事务一提交就看，封面还没有下载，之后再变的是入了库以后的事。
     /// 多数时候还是核对时的那一个，看一眼就够了，看上去变过的照入库之前的办法再核对一遍。用户核对过的（他点头的只是那一份，专辑里别的几首换过了也不是）、库里原来的那一部跟过来的（带着收藏，不能跟错）每次都核对。
     /// 要比内容的样本、核对时还读得了、这时却读不了的，说不清是不是那一下换上来的：别的程序只是看一眼的马上就让开了，一直占着的当作换过，读得了再入库。
-    /// 不在了的、存储没有答复或者报错的多半没有换，不算。每次都要核对的那两种，这些也算说不清。
+    /// 不在了的、存储没有答复、报错、读不到标识了的也是说不清，隔一会儿再看几次，还不行就当作换过，接上了再入库。平时等得不久，不让用户等着；最后一次核对的时候就很慢的，有耐心地等。
     /// </summary>
     /// <param name="former">跟过来的是库里原来的哪一部，不是的为空。</param>
     /// <returns>核对的时候在这里的是什么。没有换的为空。</returns>
     private async Task<FilesService.Look?> FindReplacedAsync(MediaSource source, CheckedFile last, FormerWork? former)
     {
-        var (path, isStrict) = (source.FullPath, former != null || last.Look!.Accepted != null);
+        var path = source.FullPath;
         for (var tries = 1; ; tries++)
         {
             Exception? reason = null;
             try
             {
-                var (answered, now) = await _storage.ReadAsync(path, () => _storage.Inspect(path) is var found && IsLast(found) ? null : found);
+                var (answered, now) = await _storage.ReadAsync(path, () => _storage.Inspect(path) is var found && IsLast(found) ? null : found, patient: last.IsSlow);
                 if (answered && now == null) return null;
                 if (now is { State: PathState.Present })
                 {
-                    (answered, var isReplaced) = await _storage.ListAsync(path, () => now.IsFolder != source.IsFolder || _storage.IsReplaced(last.Seen, former, source, now.Identity));
+                    (answered, var isReplaced) = await _storage.ListAsync(path, () =>
+                    {
+                        if (now.IsFolder != source.IsFolder) return true;
+                        _storage.EnsureIdentified(last.Look!.Main, now, path, last.Seen);
+                        return _storage.IsReplaced(last.Seen, former, source, now.Identity);
+                    });
                     if (answered) return isReplaced ? last.Look : null;
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { reason = ex; }
-            if (!isStrict && reason is not UnreadableContentException)
-            {
-                Log.Debug(reason, "入库之后没能再核对一遍: {Path}", path);
-                return null;
-            }
             if (tries == 5)
             {
-                Log.Information(reason, "入库之后读不到内容，看不出还是不是核对过的那一个: {Path}", path);
+                Log.Information(reason, "入库之后读不到内容，看不出还是不是核对时的那一个: {Path}", path);
                 return last.Look! with { IsUnread = true };
             }
             await Task.Delay(200);
         }
 
-        // 取过样本的，大小和时间一点没有变也可能是碰巧一样长的另一个，要再读一遍才知道，不能算在这一眼里：挂载的云盘可能要好几秒
-        bool IsLast(FoundFile now) => !isStrict && now.State == PathState.Present && now.IsFolder == source.IsFolder && last.Main is { State: PathState.Present } main && InspectMain(now, path, last.Seen) is { State: PathState.Present } it &&
-            (FileIdentity.IsSurelySame(main.Identity, it.Identity) || it == main && SeenFile.ReadSample(last.Seen) is null or "");
+        // 取过样本的，大小和时间一点没有变也可能是碰巧一样长的另一个，要再读一遍才知道，不能算在这一眼里：挂载的云盘可能要好几秒。
+        // 用户核对过的，文件夹里别的也要看，单个文件标识证明得了、也没有改写过才算
+        bool IsLast(FoundFile now) => former == null && now.State == PathState.Present && now.IsFolder == source.IsFolder && last.Look!.Main is { State: PathState.Present } main && _storage.InspectMain(now, path, last.Seen) is { State: PathState.Present } it &&
+            (last.Look.Accepted != null ? !now.IsFolder && it.Stamp == main.Stamp && FileIdentity.IsSurelySame(main.Identity, it.Identity)
+                : FileIdentity.IsSurelySame(main.Identity, it.Identity) || it == main && SeenFile.ReadSample(last.Seen) is null or "");
     }
 
     /// <summary>要入库的还是识别时的那个，或者用户核对过的那个。不是的话说明原因，不入库。</summary>
@@ -414,6 +414,7 @@ public partial class MediaService
     /// <param name="former">库里原来的那一部要跟过来的。核对它原来的位置可能等了很久，这里的又换过了，所以和它对不对得上也照这一次读到的看。</param>
     private async Task<CheckedFile> CheckFileAsync(MediaSource source, string? entry, string? acceptedFile, bool isManual, bool isFinal, CancellationToken ct, string? recorded = null, MovedCandidate? former = null)
     {
+        var startedAt = Stopwatch.GetTimestamp();
         var (now, change) = await ReadFileAsync<(CheckedFile, string?)>(source, () =>
         {
             var found = new FoundFile(PathState.Unknown, source.IsFolder, null);
@@ -432,10 +433,11 @@ public partial class MediaService
                 if (acceptedFile != null)
                 {
                     if (content is { IsPartial: true }) throw new IOException("没能读全里面的内容");
+                    var accepted = Remember(SeenFile.Accept(acceptedFile), content?.Size); // 标识先读好再核对，核对的时候又换上来的，写进去之后才看得出来
                     // 用户核对过的，只认他看着的那一份。和最初的那个长得一样也不行，除非能证明就是它又放了回来，里面的也都没有变，写进去之后再看的时候也要这样
                     var isStill = _storage.IsStill(acceptedFile, found.Identity, source.FullPath, content);
                     if (isStill || !_storage.IsBack(source.FileKey, found.Identity, source.FullPath, content))
-                        return (Remember(SeenFile.Accept(acceptedFile), content?.Size), isStill ? null : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。");
+                        return (accepted, isStill ? null : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。");
                     seen = SeenFile.Accept(seen);
                 }
                 if (recorded != null && source.FileKey != null && recorded != seen && SeenFile.IsStill(recorded, found.Identity, source.FullPath, _storage.Inspect) &&
@@ -459,23 +461,25 @@ public partial class MediaService
                 var it = new CheckedFile(found, ReadEntry(source, entry), seen, size);
                 return !isFinal ? it : it with
                 {
-                    Look = new(null, File: found, HasOneName: FileIdentity.HasOneName(source.FullPath), IsFirm: _storage.IsFirm(source.FullPath, found.Identity)) { Accepted = SeenFile.WasAccepted(seen) ? seen : null },
-                    Main = InspectMain(found, source.FullPath, seen),
+                    Look = new(null, File: found, HasOneName: FileIdentity.HasOneName(source.FullPath), IsFirm: _storage.IsFirm(source.FullPath, found.Identity))
+                    {
+                        Main = _storage.InspectMain(found, source.FullPath, seen) is { } main && SeenFile.IsLargest(seen, main) ? main : null,
+                        Accepted = SeenFile.WasAccepted(seen) ? seen : null
+                    },
                     Keys = _storage.ReadKeys(source.FullPath, seen, found.Identity, source.FullPath, isKnown: true).Keys
                 };
             }
         }, ct, list: true);
         EnsureFound(source, now.File);
-        if (change != null) await ReportReplacedAsync(source, now.File, change, ct);
-        return now;
+        if (change != null) await ReportReplacedAsync(source, change, ct);
+        return now with { IsSlow = Stopwatch.GetElapsedTime(startedAt) > _storage.Limit };
     }
 
     /// <summary>不入库，请用户核对。记下现在是哪个文件，他看到说明之后核对的就是它。这时又读不到了，等能读到再说。</summary>
-    private async Task ReportReplacedAsync(MediaSource source, FoundFile file, string notice, CancellationToken ct)
+    private async Task ReportReplacedAsync(MediaSource source, string notice, CancellationToken ct)
     {
         var seen = await _storage.SeeClearlyAsync(source.FullPath, ct);
-        if (seen == null) EnsureFound(source, file with { State = PathState.Unknown });
-        throw new MediaConflictException(notice) { IsFileReplaced = true, FoundFile = seen };
+        throw new MediaConflictException(seen == null ? Unreadable : notice) { IsFileReplaced = seen != null, FoundFile = seen };
     }
 
     /// <summary>要入库的文件自己也可能在没有答复的存储上，这时不入库。</summary>
@@ -486,13 +490,18 @@ public partial class MediaService
         return answered ? value! : throw new MediaConflictException("这个作品所在的存储没有答复，没有入库。请恢复连接后重试。");
     }
 
+    /// <summary>要入库的已经不在那里了，写进去之前和刚刚写进去的时候都这样说。</summary>
+    internal const string NotFound = "找不到要入库的文件，没有入库。请先看看它所在的存储有没有接上；确实移走或删除了，就从待处理列表移除。";
+
+    private const string Unreadable = "暂时读不到要入库的文件，没有入库。请检查它所在的存储有没有接上、有没有访问权限、是不是别的程序正占着，再重试。";
+
     /// <summary>存储断开后挂载点往往还在，只是里面空了，系统会马上回答找不到。这时入库会留下一条打不开的记录，候选也没有了。</summary>
     private static void EnsureFound(MediaSource source, FoundFile file)
     {
         if (file.State == PathState.Missing)
-            throw new MediaConflictException("找不到要入库的文件，没有入库。请先看看它所在的存储有没有接上；确实移走或删除了，就从待处理列表移除。");
+            throw new MediaConflictException(NotFound);
         if (file.State == PathState.Unknown)
-            throw new MediaConflictException("暂时读不到要入库的文件，没有入库。请检查它所在的存储有没有接上、有没有访问权限、是不是别的程序正占着，再重试。");
+            throw new MediaConflictException(Unreadable);
         if (file.IsFolder != source.IsFolder)
             throw new MediaConflictException($"这个位置识别时是{Kind(source.IsFolder)}，现在是{Kind(file.IsFolder)}，没有入库。" + Rematch);
     }

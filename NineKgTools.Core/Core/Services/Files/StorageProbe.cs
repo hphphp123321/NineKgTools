@@ -24,10 +24,10 @@ public class StorageProbe
     public const string NoAnswer = "它所在的存储没有答复，请恢复连接后重试";
 
     /// <summary>只是给用户看状态时等多久。</summary>
-    internal TimeSpan Limit { get; init; } = TimeSpan.FromSeconds(5);
+    internal TimeSpan Limit { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>要入库或加入队列时等多久。休眠的硬盘转起来常常要十秒左右，太早放弃会让整批作品都失败。</summary>
-    internal TimeSpan PatientLimit { get; init; } = TimeSpan.FromSeconds(15);
+    internal TimeSpan PatientLimit { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// 列出文件夹里的内容时，多久没有进展就当作没有答复。文件很多时本来就慢，只要还在一个个往下列就接着等，见 <see cref="Reporting"/>。
@@ -180,6 +180,13 @@ public class StorageProbe
         }
     }
 
+    /// <summary>存储有答复，这里却什么都没有。断开之后只剩下空挂载点的也是这样。没有答复、读不到的说不清，不算。</summary>
+    internal async Task<bool> IsMissingAsync(string path, CancellationToken ct)
+    {
+        try { return await ReadAsync(path, () => Inspect(path).State, ct) is (true, PathState.Missing); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     /// <summary>
     /// 标识和内容是分开读的，中间可能换成了另一个，不能把两个文件的拼在一起记下来。前后两次的标识一样才算，不一样的重新看，最多看三遍。
     /// 标识在变、内容却没有变的也算：往 Samba 的文件夹里放东西，它给的创建时间就会变。这时编号要没有变，记下的标识也要确实是这一份内容的：
@@ -256,6 +263,23 @@ public class StorageProbe
         if (!SeenFile.WasAccepted(seen)) return SeenFile.FindReplacement(seen, identity, path, Inspect, IsFirmAt(path, seen, identity), moment, isQuick);
         var content = isQuick ? null : DescribeWithIdentity(path).Content is { IsPartial: false } read ? read : throw new UnreadableContentException(path);
         return IsStill(seen!, identity, path, content) ? null : "这个位置的内容和你核对时不一样了";
+    }
+
+    /// <summary>代表它的那一个文件，见 <see cref="FilesService.Look.Main"/>。</summary>
+    /// <param name="found">来源自己。</param>
+    /// <param name="seen">按哪一份记录找最大的那个。</param>
+    internal FoundFile? InspectMain(FoundFile found, string path, string? seen) =>
+        !found.IsFolder ? found : SeenFile.ReadLargest(seen) is { Name: { Length: > 0 } name } ? Inspect(Path.Combine(path, name)) : null;
+
+    /// <summary>
+    /// 刚刚还读得到标识，现在读不到了，多半是存储出了问题：大小和时间都一样也核实不了还是不是它，和没有答复一样。一直都没有标识的不算。用户核对过的不用另外看，读不到标识的本来就不一样，直接请他核对。
+    /// </summary>
+    /// <param name="before">最后一次核对的时候看到的，见 <see cref="FilesService.Look.Main"/>。</param>
+    /// <param name="now">来源现在的样子。</param>
+    /// <exception cref="IOException">核实不了。</exception>
+    internal void EnsureIdentified(FoundFile? before, FoundFile now, string path, string? seen)
+    {
+        if (!SeenFile.WasAccepted(seen) && FileIdentity.IsProof(before?.Identity) && InspectMain(now, path, seen) is { State: PathState.Present, Identity: null }) throw new IOException($"刚才还读得到标识，现在读不到了: {path}");
     }
 
     /// <summary>入库的那一下换成了另一个。库里原来的那一部跟过来的，也要还是它，和入库之前一样看：类型没有变的，里面的和它上面记着的对得上，用户核对过现在这一份的不用；类型变了的，认出它来的那个文件还在。在限时的读取里调用。</summary>

@@ -130,6 +130,122 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 第一次入库的，正要写进库里的那一下换成了另一个，存储又断开了。写进去之后核实不了，不能当作已经入了库：退回待入库，同一批的别的照常入库。接上之后换上来的要先核对，原来的放了回来、一直没有换过的再点一次就入库。
+    /// </summary>
+    /// <param name="by">怎样入库的，见 <see cref="OpenAsync"/>。batch 是和另一首一起选了一批，task 是用户点的识别、识别出来就直接入库。</param>
+    /// <param name="how">怎样断开的：hang 是一直没有答复，error 是报错，gone 是只剩下空的挂载点。</param>
+    [Theory]
+    [InlineData("batch", "hang", false, true)]
+    [InlineData("batch", "error", true, true)]
+    [InlineData("batch", "hang", true, false)]
+    [InlineData("list", "hang", true, true)]
+    [InlineData("list", "error", false, true)]
+    [InlineData("list", "gone", true, true)]
+    [InlineData("list", "hang", false, false)]
+    [InlineData("dialog", "error", true, true)]
+    [InlineData("dialog", "gone", false, false)]
+    [InlineData("form", "hang", false, true)]
+    [InlineData("task", "hang", false, true)]
+    [InlineData("task", "error", true, true)]
+    [InlineData("task", "gone", true, false)]
+    public async Task CandidateWhoseStorageIsLostWhileItIsWritten_GoesBackToPending(string by, string how, bool isFolder, bool isReplaced)
+    {
+        if (!CanProve) return;
+        var (path, song, away, lost) = (isFolder ? At("专辑") : At("A.mp3"), isFolder ? At("专辑", "01.mp3") : At("A.mp3"), "", Folder + "-断开的");
+        Write(song, "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = by == "task" ? null : await OpenAsync(by, path);
+        if (by == "batch") await StageAsync(Write(At("后面.mp3"), "同一批里的另一首"), "另一首");
+        Task Disconnect()
+        {
+            if (isReplaced) away = ReplaceWithLookAlike(song);
+            if (how == "hang") _storage.Hang(path);
+            else if (how == "error") _storage.Failing = at => at == path ? new IOException("网络名不再可用。") : null;
+            else
+            {
+                MoveFolder(Folder, lost);
+                Directory.CreateDirectory(Folder);
+            }
+            return Task.CompletedTask;
+        }
+        if (by != "task") _beforeWriting = Disconnect;
+        else Website.RespondAsync = (_, _) =>
+        {
+            _beforeWriting = Disconnect;
+            return Task.FromResult(Answer("matched"));
+        };
+        var others = by == "batch" ? 1 : 0;
+        if (by == "task")
+        {
+            var task = await SubmitAsync(path, isImported: true);
+            await Runner.ExecuteTaskAsync(task, null);
+            Assert.Contains("读不了它的内容，看不出换过没有，已放进待入库", ReadMessage(task));
+        }
+        else if (by == "batch")
+        {
+            var items = (await Root.GetRequiredService<PendingBatchService>().ApproveAsync([draft!, await LoadAsync(At("后面.mp3"))])).Items;
+            Assert.Equal([false, true], items.Select(item => item.Success));
+            Assert.Contains("没有入库", items[0].Message);
+        }
+        else Assert.Contains("没有入库", await CommitAsync(draft!));
+        Assert.Equal(others, await CountMediasAsync());
+        _storage.Recover();
+        _storage.Failing = null;
+        if (how == "gone")
+        {
+            Directory.Delete(Folder);
+            MoveFolder(lost, Folder);
+        }
+        Assert.Contains($"{Path.GetFileName(path)} = A", await RowsAsync());
+        if (isReplaced)
+        {
+            Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(path)));
+            Assert.Equal(others, await CountMediasAsync());
+            File.Move(away, song, overwrite: true);
+        }
+        Assert.Null(await CommitAsync(await LoadAsync(path)));
+        Assert.Equal(others + 1, await CountMediasAsync());
+    }
+
+    /// <summary>同上，是后台扫描到、自动入库的。整个撤回来，留在待识别里说明存储读不到，不能在库里留下没有核实过的。接上之后再扫描一次，识别的是现在在那里的，照常入库。</summary>
+    [Theory]
+    [InlineData("hang", true)]
+    [InlineData("gone", false)]
+    public async Task ScannedWorkWhoseStorageIsLostWhileItIsWritten_IsIdentifiedAgain(string how, bool isReplaced)
+    {
+        if (!CanProve) return;
+        var (song, lost) = (Write(At("A.mp3"), "作品"), Folder + "-断开的");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (query, _) => Task.FromResult(query.FileName.Contains("说明") ? null : Answer("matched"));
+        var task = await SubmitAsync(song, isScan: true, isImported: true);
+        _beforeWriting = () =>
+        {
+            if (isReplaced) ReplaceWithLookAlike(song);
+            if (how == "hang") _storage.Hang(song);
+            else
+            {
+                MoveFolder(Folder, lost);
+                Directory.CreateDirectory(Folder);
+            }
+            return Task.CompletedTask;
+        };
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Contains("所在的存储读不到", ReadMessage(task));
+        Assert.Equal(["A.mp3 = "], await WorksAsync());
+        Assert.Equal(0, await CountMediasAsync());
+        _storage.Recover();
+        if (how == "gone")
+        {
+            Directory.Delete(Folder);
+            MoveFolder(lost, Folder);
+        }
+        await IdentifyAsync(song, isScan: true, isImported: true);
+        Assert.Equal(["A.mp3 = A"], await WorksAsync());
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
     /// 入库的时候看出换成了另一个，退回来的候选刷新页面、重新启动之后，还是要先核对。存储不提供标识，换上来的一样长、时间也一样，只有内容的样本分得清，它要跟着候选一起保存。
     /// 单独一部、选了一批都一样，同一批别的照常入库。原来的放了回来，或者他核对过现在的这一个，才入库。
     /// </summary>
@@ -788,20 +904,123 @@ public sealed partial class OneRecordTests
         Task<int> SubmitFormAsync(string title) => Use<FilesService>().RunAsync(s => s.CommitAsync(form.CreateDraft(title, TopCategory.Audio)));
     }
 
-    /// <summary>刚刚入了库，存储就没有答复了。看不清的留在库里，不能让用户等着。</summary>
-    [Fact]
-    public async Task StorageGoneRightAfterTheImport_DoesNotKeepTheUserWaiting()
+    /// <summary>刚刚入了库，存储就没有答复了。核实不了的退回待入库，也不能让用户一直等着。接上之后再点一次就入库。</summary>
+    /// <param name="how">dialog 是刚刚在对话框里识别的，还记得放着它的文件夹那时是哪些，退回去之前要去看它们还在不在。</param>
+    [Theory]
+    [InlineData("list")]
+    [InlineData("dialog")]
+    public async Task StorageGoneRightAfterTheImport_DoesNotKeepTheUserWaiting(string how)
     {
         var song = Write(At("A.mp3"), "作品");
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
-        var draft = await OpenAsync("list", song);
+        var draft = await OpenAsync(how, song);
+        _storage.PatientLimit = TimeSpan.FromSeconds(20); // 别处有耐心等的，这里已经知道它没有答复了，不能又从头等一遍
         _beforeCommitting = () => _storage.Hang(Folder);
         var startedAt = Stopwatch.GetTimestamp();
-        Assert.Null(await CommitAsync(draft));
+        Assert.Contains("内容读不到了", await CommitAsync(draft));
         var elapsed = Stopwatch.GetElapsedTime(startedAt);
         _storage.Recover();
+        Assert.Equal(0, await CountMediasAsync());
+        Assert.Equal(["A.mp3 = A"], await RowsAsync());
+        Assert.True(elapsed < TimeSpan.FromSeconds(15), $"等了 {elapsed}");
+        Assert.Null(await CommitAsync(draft));
         Assert.Equal(1, await CountMediasAsync());
-        Assert.True(elapsed < _storage.PatientLimit, $"等了 {elapsed}");
+    }
+
+    /// <summary>
+    /// 识别之后最长的那一首另存过一遍（改标签的软件就是这样），别的都还在，不算换过。正要写的那一下别的几首又换过了，写进去之后不能只看最长的那个名字上的没有变就算数：它本来就不是识别时的那一个。
+    /// </summary>
+    /// <param name="isAlike">最长的那一首不是另存过，是换成了长度和时间都一样的另一首。</param>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task AlbumRecognisedByItsOtherSongs_IsStillComparedAfterItIsWritten(bool isReplaced, bool isAlike)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        var longest = Path.Combine(album, Longest);
+        if (isAlike) ReplaceAccepted(album, [Longest]);
+        else
+        {
+            File.Move(longest, AcceptedAt(Longest));
+            Write(longest, "另存过的，" + File.ReadAllText(AcceptedAt(Longest)));
+        }
+        if (isReplaced) _beforeWriting = () => { ReplaceAccepted(album); return Task.CompletedTask; };
+        var result = await CommitAsync(draft, "batch");
+        if (isReplaced) Assert.Contains("没有入库。请核对", result);
+        else Assert.Null(result);
+        Assert.Equal(isReplaced ? 0 : 1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 存储一直有答复，只是慢，看一眼要的时间比平时等的长、比要入库时等的短。写之前看得清，写了之后也要等得到，不能每次都退回来。
+    /// </summary>
+    [Fact]
+    public async Task SlowStorageThatStillAnswers_CanBeImportedFrom()
+    {
+        var song = Write(At("A.mp3"), "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", song);
+        (_storage.Limit, _storage.PatientLimit) = (TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(20));
+        _storage.Failing = at =>
+        {
+            if (at == song) Thread.Sleep(400);
+            return null;
+        };
+        Assert.Null(await CommitAsync(draft));
+        _storage.Failing = null;
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 第一次入库的，正要写的那一下换成了另一首，长度和时间都一样，偏偏又读不到标识了。最后一次核对的时候还读得到，现在核实不了，和存储没有答复一样退回待入库，不能报成功。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CandidateWhoseIdentityIsLostWhileItIsWritten_GoesBackToPending(bool isFolder)
+    {
+        if (!CanProve) return;
+        var path = isFolder ? At("专辑") : At("A.mp3");
+        if (isFolder) WriteAlbum(path);
+        else Write(path, "作品，第一张");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", path);
+        _beforeWriting = () =>
+        {
+            ReplaceAccepted(isFolder ? path : Folder, isFolder ? [Longest, .. Others] : ["A.mp3"]);
+            _storage.Alter = (at, found) => at == Folder || at == path && isFolder ? found : found with { Identity = null };
+            return Task.CompletedTask;
+        };
+        Assert.Contains("内容读不到了", await CommitAsync(draft, "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+        _storage.Alter = null;
+        Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(path)));
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>同上，后台识别的，没有取过内容的样本，存储也不提供标识。只是那一下没有答复，没有看出换过，接上之后大小和时间都没有变的照常入库，不用核对。</summary>
+    [Fact]
+    public async Task CandidateThatCouldNotBeVerified_IsNotTakenForAReplacedOne()
+    {
+        Mount("none");
+        var song = Write(At("A.mp3"), "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await IdentifyAsync(song, isScan: true);
+        _beforeWriting = () => { _storage.Hang(song); return Task.CompletedTask; };
+        Assert.Contains("内容读不到了", await CommitAsync(await LoadAsync(song)));
+        Assert.Equal(0, await CountMediasAsync());
+        _storage.Recover();
+        Assert.Null(await CommitAsync(await LoadAsync(song), "batch"));
+        Assert.Equal(1, await CountMediasAsync());
     }
 
     /// <summary>文件夹在本机的磁盘上，里面的歌是链接，指向网络盘。网络盘重新接上之后，那边的标识会变，文件夹的不会。不能因为文件夹的标识靠得住，就把里面的都当成换过。</summary>

@@ -313,7 +313,7 @@ public partial class SourceService
         }
         if (own is { IsUsers: true, Used: { } used } && !draft.IsStored && !_discovery.IsAutomatic(PendingRevision.Read(used.Pending)))
         {
-            source.FileKey = SeenFile.Distrust(used.FileKey);
+            source.FileKey = own.IsUnread ? used.FileKey : SeenFile.Distrust(used.FileKey);
             return await PendingIdentificationService.RestoreAsync(_dbContext, source, used, ct);
         }
         source.FileKey = own.Seen ?? SeenFile.Distrust(source.FileKey);

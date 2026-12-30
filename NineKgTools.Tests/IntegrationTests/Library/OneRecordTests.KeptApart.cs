@@ -861,7 +861,7 @@ public sealed partial class OneRecordTests
         if (when == "preview")
         {
             var preview = await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(song, options: null));
-            await Use<FilesService>().RunAsync(s => s.CommitAsync(Assert.IsType<IdentificationOutcome.Matched>(preview.Outcome).Draft));
+            Assert.Contains("找不到要入库的文件，没有入库", await CommitAsync(Assert.IsType<IdentificationOutcome.Matched>(preview.Outcome).Draft));
         }
         else await IdentifyAsync(song);
         Assert.Equal(["A.mp3 = A", "B.mp3 = B"], await RowsAsync());

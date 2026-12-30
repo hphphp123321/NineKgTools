@@ -44,24 +44,25 @@ public partial class FilesService
             if (await _sourceService.FindPathAsync(own.Source.Id, ct) is not { } place) return (own.Source.FullPath, GiveWay(SourceGone));
             if (place != own.Source.FullPath) (own, sight) = (own.MoveTo(place), sight with { Trail = sight.Trail.To(place) });
             hasMoved |= place != first;
-            var isGone = await sight.Look.IsGoneAsync(place, _storage, ct);
+            var isGone = !(own.IsUnread && _storage.IsStuck(place)) && await sight.Look.IsGoneAsync(place, _storage, ct); // 一直没有答复的不用再等一遍
             var (name, isTaken, isUnread) = isGone || own.IsReplaced || await IsReplacedAsync(place, sight, ct) ? await FindAsync(place, sight) : (place, false, false);
             if (isUnread && own.IsImported) name = null; // 只是多半是它，入了库的不能就这样跟过去
             // 库里原来的那一部，文件又回到了原来的位置上，放回去正好
             var isBack = own.Moved is { From.FullPath: var from } && SourceDiscovery.PathComparer.Equals(name, from);
-            if (own.IsReplaced && (isTaken || name == null || isBack || await IsAnotherAsync()))
+            // 在别的名字、别的文件夹里移除或者丢弃过的不留，也不能退回成候选
+            var isDismissed = (isTaken || name == null) && isGone && (own.CanWithdraw || own.CanWithdrawResult) && _discovery.FindDismissedElsewhere(name == null ? sight : sight with { Trail = sight.Trail.To(name) }, own.Source.Id, isGone) != null;
+            if (own.IsReplaced && !isDismissed && (isTaken || name == null || isBack || await IsAnotherAsync()))
             {
                 if (await TakeBackAsync() is not { } outcome) continue;
                 return (place, outcome.Instead);
             }
 
-            // 文件夹还是那一个的，换的是里面的，再看一遍：原来的可能放了回来，也可能只是那一下读不了内容。用户核对过的只认他看着的那几首，库里原来的那一部跟过来的不能跟错，改了名跟过去的也要再比一遍
-            async Task<bool> IsAnotherAsync() => own.Source.IsFolder && (own.IsAccepted || own.Moved != null ? await IsItsOwnAsync(own, name, ct) != true : name == place && await IsStillAsync(place, sight, ct) != true);
+            // 文件夹还是那一个的，换的是里面的，再看一遍：原来的可能放了回来，也可能只是那一下读不了内容。改了名跟过去的也要再比一遍
+            async Task<bool> IsAnotherAsync() => own.Source.IsFolder && await IsItsOwnAsync(own, name, ct) != true;
 
             if (isTaken || name == null)
             {
-                // 现在的名字上登记的是另一个，过不去的，两条都留着。用户自己点的、本来就登记着的找不到了也留下，可能只是暂时移走了，换上了另一个的入库时会请他核对。在别的名字、别的文件夹里移除或者丢弃过的不留
-                var isDismissed = isGone && (own.CanWithdraw || own.CanWithdrawResult) && _discovery.FindDismissedElsewhere(name == null ? sight : sight with { Trail = sight.Trail.To(name) }, own.Source.Id, isGone) != null;
+                // 现在的名字上登记的是另一个，过不去的，两条都留着。用户自己点的、本来就登记着的找不到了也留下，可能只是暂时移走了，换上了另一个的入库时会请他核对
                 // 已经入了库的，之后又重新存过、换过的，是入了库以后的事。挪走了的照旧撤回，留下的是一条打不开的记录
                 if (!isDismissed && (isTaken || own is not { IsDiscovery: true, IsNew: true, CanWithdraw: true } || own.Removal != null && !isGone)) return (place, null);
                 var withdrawn = await _sourceService.WithdrawAsync(() => WithdrawAsync(own), ct);

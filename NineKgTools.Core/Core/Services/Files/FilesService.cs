@@ -297,6 +297,9 @@ public partial class FilesService
         /// <summary>之后再看的时候读不了内容，看不出换过没有，见 <see cref="MediaService.FindReplacedAsync"/>。</summary>
         public bool IsUnread { get; init; }
 
+        /// <summary>代表它的那一个文件：单个文件是它自己，文件夹是里面最大的那个。入库之前最后一次核对的时候才看。那时已经不是记着的那一个、靠别的大部分还在才算没有换过的为空，它说明不了什么。</summary>
+        public FoundFile? Main { get; init; }
+
         /// <summary>识别之后换过、用户核对过的，他看着的是哪一份，见 <see cref="SeenFile.Accept"/>。没有核对过的为空。</summary>
         public string? Accepted { get; init; }
 
@@ -775,10 +778,11 @@ public partial class FilesService
         draft.Committed = null;
         // 只是那一下读不了内容，或者换掉之后又放了回来，退回来之后看还是它：再入一次就行。读不了的不请用户核对，他看着的是哪一个以后认不出来
         var path = draft.Source.FullPath;
-        var seen = await _storage.SeeClearlyAsync(path, cancellationToken);
+        var seen = own.IsUnread && _storage.IsStuck(path) ? null : await _storage.SeeClearlyAsync(path, cancellationToken); // 一直没有答复的不用再等一遍
         var isBack = seen == null ? null : await IsItsOwnAsync(own, path, cancellationToken);
         if (isBack == true && !isAgain) return await CommitAsync(draft, isAgain: true, cancellationToken);
-        if (isBack != false) throw new MediaConflictException("入库的时候内容读不到了，看不出有没有换成另一个，没有入库。请检查它所在的存储有没有接上、是不是别的程序正占着，再试一次。");
+        if (isBack != false) throw new MediaConflictException(await _storage.IsMissingAsync(path, cancellationToken) ? MediaService.NotFound
+            : "入库的时候内容读不到了，看不出有没有换成另一个，没有入库。请检查它所在的存储有没有接上、是不是别的程序正占着，再试一次。");
         const string notice = "入库的时候，这个位置上换成了另一个，没有入库。请核对还是不是这部作品。";
         draft.ReportReplaced(notice, seen);
         throw new MediaConflictException(notice) { IsFileReplaced = true, FoundFile = seen };
@@ -806,6 +810,7 @@ public partial class FilesService
             var (answered, isIt) = await _storage.ListAsync(place, () =>
             {
                 if (_storage.Inspect(place) is not { State: PathState.Present } now || now.IsFolder != source.IsFolder) return false;
+                _storage.EnsureIdentified(own.Replaced?.Main, now, place, own.Seen);
                 return !_storage.IsReplaced(own.Seen, own.Moved?.Former, source, now.Identity);
             }, ct);
             return answered ? isIt : null;
