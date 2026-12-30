@@ -932,6 +932,84 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 库里原来的那一部跟到新的位置上的那一下，这里换成了另一首，要放回去。用户正好在别的窗口里换了一个同名的播放器，又选了一次：记的是他刚选的那一个，不能换回以前的。
+    /// 播放器在外面的，放回去也不影响它。在专辑里面、选的就是换上来的这一张里的，放不回去。
+    /// </summary>
+    [Theory]
+    [InlineData("dialog", false)]
+    [InlineData("batch", false)]
+    [InlineData("dialog", true)]
+    [InlineData("batch", true)]
+    public async Task FormerWorkWhosePlayerIsChosenAgainWhileItFollows_KeepsTheNewOne(string how, bool isInside)
+    {
+        if (!CanProve) return;
+        var (from, to) = isInside ? (At("A"), At("B")) : (At("A.mp3"), At("B.mp3"));
+        Write(isInside ? At("A", "01.mp3") : from, "作品");
+        var player = Write(isInside ? At("A", "播放器.bat") : At("播放器.bat"), "播放器");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("A", "1") with { Links = [new Uri("https://example.com/work/1")] });
+        await IdentifyAsync(from, isImported: true);
+        await FavoriteAllAsync();
+        await ChooseAsync(1, player);
+        MoveFolder(from, to);
+        if (isInside) player = At("B", "播放器.bat");
+        var (draft, chosen) = (await OpenAsync(how, to), "");
+        _beforeWriting = () =>
+        {
+            ReplaceWithLookAlike(isInside ? At("B", "01.mp3") : to);
+            _beforeWriting = async () =>
+            {
+                File.Move(Write(player + ".新的", "新的播放器"), player, overwrite: true);
+                await ChooseAsync(1, player);
+                chosen = await ReadPlayerAsync();
+            };
+            return Task.CompletedTask;
+        };
+        Assert.Contains(isInside ? "没能放回去" : "没有入库", await CommitAsync(draft, how));
+        Assert.Equal(isInside ? ["B = A"] : ["A.mp3 = A", "B.mp3 = A"], await RowsAsync());
+        Assert.Equal([$"A #1 {Path.GetRelativePath(Folder, player).Replace('\\', '/')}"], await LinksAsync());
+        Assert.Equal(chosen, await ReadPlayerAsync());
+        Assert.Equal(1, await CountMediasAsync());
+
+        Task<string> ReadPlayerAsync() => Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(s => s.Id == 1).Select(s => s.EntryFileKey!).SingleAsync());
+    }
+
+    /// <summary>
+    /// 播放器是升级之前选的，或者选的时候那块盘没有答复，没有记下是哪一个文件。库里的那一部跟过来的时候才记下，用户在别的窗口里又选了一次同一个，看不出选过。放回去的时候也不能忘了它是哪一个。
+    /// </summary>
+    [Theory]
+    [InlineData("dialog")]
+    [InlineData("batch")]
+    public async Task PlayerThatWasNotRememberedBefore_IsStillKnownAfterMovingBack(string how)
+    {
+        if (!CanProve) return;
+        var (home, place, player, chosen) = (At("A.mp3"), At("B.mp3"), Write(At("播放器.bat"), "播放器"), default(string));
+        Write(home, "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("A", "1") with { Links = [new Uri("https://example.com/work/1")] });
+        await IdentifyAsync(home, isImported: true);
+        await ChooseAsync(1, player);
+        await Use<MediaDbContext>().RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.EntryFileKey, (string?)null)));
+        MoveFolder(home, place);
+        var draft = await OpenAsync(how, place);
+        _beforeWriting = () =>
+        {
+            ReplaceWithLookAlike(place);
+            _beforeWriting = async () =>
+            {
+                await ChooseAsync(1, player);
+                chosen = await ReadPlayerAsync();
+            };
+            return Task.CompletedTask;
+        };
+        Assert.Contains("没有入库", await CommitAsync(draft, how));
+        Assert.NotNull(chosen);
+        Assert.Equal(chosen, await ReadPlayerAsync());
+
+        Task<string?> ReadPlayerAsync() => Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(s => s.Id == 1).Select(s => s.EntryFileKey).SingleAsync());
+    }
+
+    /// <summary>
     /// 库里原来的那一张专辑跟到新的位置上的那一下，又换过了。原来的那一张又改了名的，记录和收藏接着跟过去，不用退回去。只换了里面的，文件夹还是那一个，也不能留在换上来的这一张上。
     /// </summary>
     /// <param name="what">renamed 是又改了名，原来的名字上放进来另一张。refilled 是文件夹没有动，里面换成了另一张，名字、长度和时间都一样。</param>

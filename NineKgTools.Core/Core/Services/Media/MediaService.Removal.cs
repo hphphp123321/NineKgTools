@@ -84,8 +84,11 @@ public partial class MediaService
 
     internal Task AfterWithdrawnAsync(int id) => _index.AfterDeleteAsync(id);
 
-    /// <summary>跟过来的那一部放回原来的位置，在写事务里调用。只改来源登记在哪里、是哪个文件，资料、收藏和别的窗口刚刚改过的都不动。</summary>
-    /// <returns>来源刚刚又改过、原来的位置上登记了别的，放不回去的为 false。不在这个位置上了、移除了的为空。都没有动。</returns>
+    /// <summary>
+    /// 跟过来的那一部放回原来的位置，在写事务里调用。只改来源登记在哪里、是哪个文件，资料、收藏和别的窗口刚刚改过的都不动。
+    /// 播放器选在来源外面的，放回去也不影响它：用户这期间在别的窗口里又选过一次的，记的是他刚选的那一个，不换回以前的。
+    /// </summary>
+    /// <returns>来源刚刚又改过、原来的位置上登记了别的，放不回去的为 false，在来源里面又选过播放器的也是，那是换上来的这一个里的。不在这个位置上了、移除了的为空。都没有动。</returns>
     internal async Task<bool?> MoveBackAsync(MovedWork moved, CancellationToken ct)
     {
         _dbContext.ChangeTracker.Clear();
@@ -94,9 +97,12 @@ public partial class MediaService
         if (source?.MediaBase is not { } media || media.Id != moved.MediaId || source.FullPath != to.FullPath) return null;
         var there = _dbContext.MediaSources.Where(s => s.FullPath == from.FullPath && s.Id != moved.SourceId);
         var idle = await SourceService.FindIdleAsync(_dbContext, there, ct);
-        if (source.EntryFilePath != to.EntryFilePath || idle.Count == 0 && await there.AnyAsync(ct)) return false;
+        var isChosenAgain = source.EntryFileKey != to.EntryFileKey;
+        if (source.EntryFilePath != to.EntryFilePath || isChosenAgain && from.EntryFilePath != to.EntryFilePath || idle.Count == 0 && await there.AnyAsync(ct)) return false;
         await SourceService.GiveWayAsync(_dbContext, idle.Values, ct);
-        (source.FullPath, source.IsFolder, source.EntryFilePath, source.EntryFileKey, source.FileKey) = (from.FullPath, from.IsFolder, from.EntryFilePath, from.EntryFileKey, from.FileKey);
+        // 播放器还是那一个、以前没有记过是哪个文件的，留着跟过来的时候记下的：这期间又选了一次同一个，看不出选过
+        if (!isChosenAgain && (from.EntryFileKey != null || from.EntryFilePath != to.EntryFilePath)) source.EntryFileKey = from.EntryFileKey;
+        (source.FullPath, source.IsFolder, source.EntryFilePath, source.FileKey) = (from.FullPath, from.IsFolder, from.EntryFilePath, from.FileKey);
         if (media.Size == to.Size) media.Size = from.Size;
         await _dbContext.SaveChangesAsync(ct);
         return true;
