@@ -277,21 +277,47 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <exception cref="UnreadableContentException">要比样本才分得清，现在却读不了内容。</exception>
     public static bool IsStill(string? seen, string? identity, string path, Func<string, FoundFile> inspect, bool isFirm = false)
     {
-        if (Parse(seen) is not { } before || !before.HasLargest(path)) return false;
+        if (Parse(seen) is not { } before) return false;
         var file = Path.Combine(path, before.Name);
-        var main = before.Name.Length == 0 ? identity : inspect(file).Identity;
-        if (!FileIdentity.IsSurelySame(before.Name.Length == 0 ? before.Identity : before.MainIdentity, main) && !(before.IsUntouched(file) ?? throw new UnreadableContentException(file))) return false;
+        var (then, there) = (before.Name.Length == 0 ? before.Identity : before.MainIdentity, inspect(file)); // 大小、时间和标识是一次读到的，分开读的话中间可能又换过
+        if ((there.Stamp ?? FileStamp.Read(file))?.Matches(before.Files[0]) != true || IsLost(then, there.Identity)) return false;
+        if (!FileIdentity.IsSurelySame(then, there.Identity) && !(before.IsUntouched(file) ?? throw new UnreadableContentException(file))) return false;
         // 往文件夹里放张封面，Samba 报出来的创建时间就变了，所以里面最大的那个认得出来时只看它
-        var (then, now) = before is { Name.Length: > 0, MainIdentity.Length: > 0 } && main != null ? (before.MainIdentity, main) : (before.Identity, identity);
+        (then, var now) = then.Length > 0 && there.Identity != null ? (then, there.Identity) : (before.Identity, identity);
         return !(isFirm && IsFirmlyAnother(then, now, identity)) && !FileIdentity.IsAnother(then, now, before.Files[0].Modified);
     }
 
-    /// <summary>里面代表作品的文件一个都没有变。大小和时间一样、标识却说得清是另一个的也是换过了。</summary>
+    // 那时的标识靠得住，现在读不到了，确认不了还是它
+    private static bool IsLost(string? then, string? now) => now == null && FileIdentity.IsProof(then);
+
+    /// <summary>
+    /// 里面代表作品的文件一个都没有变。大小和时间一样、标识却说得清是另一个的也是换过了，标识读不到了的确认不了。一个只能抵一个：两个名字是同一个文件的（硬链接），换掉了一个，剩下的那一个不能抵两次。
+    /// </summary>
     /// <param name="home">标识自己不会变时，来源现在的标识。这时标识不一样的就是另一个。会变的为空。</param>
-    public static bool HasSameFiles(string? seen, SourceContent now, string? home = null) => Parse(seen) is { } before &&
-        before.Category == now.Category && before.Files.Length == now.MainFiles.Count && before.GetKept(now.MainFiles) == before.Files.Sum(file => file.Size) &&
-        before.Files.Select((stamp, i) => (Stamp: stamp, Identity: before.GetIdentity(i))).All(file => now.MainFiles.Any(it => file.Stamp.Matches(it.Stamp) &&
-            !FileIdentity.IsSurelyAnother(file.Identity, it.Identity) && !(home != null && IsFirmlyAnother(file.Identity, it.Identity, home))));
+    public static bool HasSameFiles(string? seen, SourceContent now, string? home = null)
+    {
+        if (Parse(seen) is not { } before || before.Category != now.Category || before.Files.Length != now.MainFiles.Count) return false;
+        if (before.Name.Length == 0) return before.Files[0].Matches(now.MainFiles[0].Stamp); // 来源就是单个文件的，标识记在来源上，见 IsStill
+        // 标识说不清的，对得上的可能不止一个。先来的占了别的唯一对得上的那一个时让它另找一个，不然没有变过的也会对错
+        var takenBy = Enumerable.Repeat(-1, now.MainFiles.Count).ToArray();
+        return Enumerable.Range(0, before.Files.Length).All(i => FindOne(i, new bool[takenBy.Length]));
+
+        bool FindOne(int i, bool[] tried)
+        {
+            for (var at = 0; at < takenBy.Length; at++)
+            {
+                if (tried[at] || !MayBe(i, now.MainFiles[at])) continue;
+                tried[at] = true;
+                if (takenBy[at] >= 0 && !FindOne(takenBy[at], tried)) continue;
+                takenBy[at] = i;
+                return true;
+            }
+            return false;
+        }
+
+        bool MayBe(int i, MainFile it) => before.GetIdentity(i) is var then && before.Files[i].Matches(it.Stamp) && !IsLost(then, it.Identity) &&
+            !FileIdentity.IsSurelyAnother(then, it.Identity) && !(home != null && IsFirmlyAnother(then, it.Identity, home));
+    }
 
     /// <summary>
     /// 能证明就是看到的那一个，换掉之后又放了回来：内容没有变，标识靠得住，或者取过的样本也一样。标识证明不了、又没有取过样本的不算：exFAT 上空出来的编号和创建时间会给另一个用，大小和时间也可能碰巧一样。

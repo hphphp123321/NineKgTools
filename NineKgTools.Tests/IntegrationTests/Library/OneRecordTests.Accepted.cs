@@ -971,6 +971,77 @@ public sealed partial class OneRecordTests
         Assert.Equal([(1, 1)], await FavoritesAsync());
     }
 
+    /// <summary>用户核对的时候标识证明得了是哪一个，之后换成了另外几首，长度和时间都一样，偏偏又读不到标识了。确认不了还是他看着的那一份，要再核对。核对过没有标识的这一份，就照这一份比。</summary>
+    [Theory]
+    [InlineData("before", false)]
+    [InlineData("before", true)]
+    [InlineData("writing", false)]
+    [InlineData("writing", true)]
+    public async Task AcceptedOneWhoseIdentitiesCannotBeReadAnyMore_HasToBeCheckedAgain(string when, bool isFolder)
+    {
+        if (!CanProve) return;
+        var path = isFolder ? At("专辑") : At("A.mp3");
+        if (isFolder) WriteAlbum(path);
+        else Write(path, "作品，第一张");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", path);
+        if (isFolder) await RefillWithLookAlikesAsync(path);
+        else ReplaceWithLookAlike(path);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        if (when == "before") Change();
+        else _beforeWriting = () => { Change(); return Task.CompletedTask; };
+        draft.IsFileAccepted = true;
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        Assert.Equal(0, await CountMediasAsync());
+        Assert.Equal([$"{Path.GetFileName(path)} = A"], await WorksAsync());
+        draft.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(1, await CountMediasAsync());
+
+        void Change()
+        {
+            ReplaceAccepted(isFolder ? path : Folder, isFolder ? [Longest, .. Others] : ["A.mp3"]);
+            _storage.Alter = (at, found) => at == Folder || at == path && isFolder ? found : found with { Identity = null };
+        }
+    }
+
+    /// <summary>换上来的这一张里有两首是同一个文件的两个名字（硬链接）。用户核对之后其中一个换成了另一首，长度和时间都一样，剩下的那一个不能抵两次。都没有变、只改了名的照常入库。</summary>
+    /// <param name="what">before 是写之前换的，writing 是正要写的那一下。</param>
+    [Theory]
+    [InlineData("before")]
+    [InlineData("writing")]
+    [InlineData("renamed")]
+    [InlineData("")]
+    public async Task AcceptedAlbumWhoseHardLinkedSongIsReplaced_HasToBeCheckedAgain(string what)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        var (kept, linked) = (Path.Combine(album, Others[0]), Path.Combine(album, Others[1]));
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        await RefillWithLookAlikesAsync(album);
+        File.Delete(linked);
+        if (!HardLink(kept, linked)) return;
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        if (what == "before") ReplaceAccepted(album, [Others[1]]);
+        else if (what == "writing") _beforeWriting = () => { ReplaceAccepted(album, [Others[1]]); return Task.CompletedTask; };
+        else if (what == "renamed") File.Move(linked, Path.Combine(album, "03，改过名.mp3"));
+        draft.IsFileAccepted = true;
+        var result = await CommitAsync(draft);
+        if (what is "before" or "writing")
+        {
+            Assert.Contains("没有入库", result);
+            Assert.Equal(0, await CountMediasAsync());
+            Assert.Equal(["专辑 = A"], await RowsAsync());
+            draft.IsFileAccepted = true;
+            result = await CommitAsync(draft);
+        }
+        Assert.Null(result);
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
     /// <summary>
     /// 往网络盘上拷的时候先占好了地方，还没有写到的地方读出来都是 0。用户核对的时候看着的就是它，之后写进了内容，大小和时间都没有变，也不是他看着的那一个了。
     /// </summary>

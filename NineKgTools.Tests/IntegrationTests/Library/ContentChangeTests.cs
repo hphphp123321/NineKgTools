@@ -348,7 +348,7 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         if (how == "background") await IdentifyAsync(isAutomatic: true);
         else await Use<FilesService>().RunAsync(async s => await s.CommitAsync(how == "by hand" ? (await s.BeginManualAddAsync(folder)).CreateDraft("专辑", TopCategory.Audio)
             : (await s.IdentifyForPreviewAsync(folder, new IdentificationOptions { SkipCache = true })).Draft!));
-        var (source, now) = (await Database.RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync()), new MediaSource(folder).Content!);
+        var (source, now) = (await Database.RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync()), _storage.DescribeWithIdentity(folder).Content!);
         Assert.Equal(now.Size, source.MediaBase?.Size);
         Assert.True(SeenFile.HasSameFiles(source.FileKey, now));
     }
@@ -407,7 +407,7 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         var result = await ApproveAsync(draft);
         Assert.True(result.Success, result.Message);
         var source = await Database.RunAsync(db => db.MediaSources.AsNoTracking().Include(s => s.MediaBase).SingleAsync());
-        var now = new MediaSource(folder).Content!;
+        var now = _storage.DescribeWithIdentity(folder).Content!;
         Assert.Equal((now.Size, true), (source.MediaBase!.Size, SeenFile.HasSameFiles(source.FileKey, now)));
     }
 

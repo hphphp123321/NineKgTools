@@ -74,6 +74,68 @@ public sealed class SeenFileTests
         Assert.Null(SeenFile.Distrust(null));
     }
 
+    /// <summary>用户核对过的逐个比，几首的大小和时间都一样时靠标识分清。一个只能抵一个，没有变过的不管先对哪一个都要对得上。</summary>
+    /// <param name="what">
+    /// linked 是 02 和 03 是同一个文件的两个名字（硬链接）。renumbered 是网络盘重新挂载之后编号都变了，创建时间没有变。unknown 是那时有一首没有读到标识，lost 是那时有、现在读不到了，确认不了。
+    /// unclear 是 Samba 上播放过，创建时间变了，01 和 02 现在的都对得上，02 却只和 02 现在的对得上，先对 01 时不能把它占了。rounded 是在 FAT 上，编号证明不了什么，拷过去之后时间只剩两秒一格。
+    /// </param>
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("renamed", true)]
+    [InlineData("replaced", false)]
+    [InlineData("linked", true)]
+    [InlineData("linked, renamed", true)]
+    [InlineData("linked, replaced", false)]
+    [InlineData("renumbered", true)]
+    [InlineData("unknown", true)]
+    [InlineData("unknown, renumbered", true)]
+    [InlineData("unknown, replaced", false)]
+    [InlineData("unclear", true)]
+    [InlineData("rounded", true)]
+    [InlineData("lost", false)]
+    [InlineData("one more", false)]
+    [InlineData("one less", false)]
+    public void SongsOfTheSameSizeAndTime_AreMatchedOneByOne(string what, bool expected)
+    {
+        var stamp = new FileStamp(200, Time.AddMilliseconds(300));
+        MainFile[] then = [new("01.mp3", stamp, what.StartsWith("unknown") ? null : Song(1)), new("02.mp3", stamp, Song(2)), new("03.mp3", stamp, what.StartsWith("linked") ? Song(2) : Song(3))];
+        var now = new List<MainFile> { then[1], then[2], then[0] with { Identity = Song(1) } };
+        if (what.EndsWith("renamed")) now[1] = now[1] with { Path = "改过名.mp3" };
+        if (what.EndsWith("replaced")) now[1] = now[1] with { Identity = Song(4) };
+        if (what.EndsWith("renumbered")) now = [.. now.Select(file => file with { Identity = file.Identity!.Replace("linux:10:", "linux:10:f") })];
+        if (what == "lost") now[1] = now[1] with { Identity = null };
+        if (what == "unclear") now = [then[1] with { Identity = Song(2)[..^10] + "60000001:0" }, then[0] with { Identity = Song(1)[..^10] + "60000009:0" }, then[2]];
+        if (what == "rounded") (then, now) = ([.. then.Select((file, i) => file with { Identity = $"win:1:{i + 1:x}:1dc0a7b20000000" })], [.. now.Select(file => file with { Stamp = new(200, Time.AddSeconds(1)), Identity = null })]);
+        if (what == "one more") now.Add(new("04.mp3", stamp, Song(4)));
+        if (what == "one less") now.RemoveAt(1);
+        Assert.Equal(expected, SeenFile.HasSameFiles(SeenFile.Describe(Folder, Content(then)), Content(now)));
+
+        static SourceContent Content(IReadOnlyList<MainFile> files) => new(files.Count * 200, new Dictionary<TopCategory, int> { [TopCategory.Audio] = files.Count }) { MainFiles = files, Home = Shelf };
+    }
+
+    /// <summary>大小、时间和标识要一次读到。先看了大小和时间，看标识之前在原处改写成了另一首的，标识还是那一个，也不能算没有变。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FileRewrittenRightBeforeItsIdentityIsRead_IsNotStillTheSame(bool isFolder)
+    {
+        var folder = Directory.CreateTempSubdirectory("ninekg-test-").FullName;
+        try
+        {
+            var song = Path.Combine(folder, "01.mp3");
+            File.WriteAllText(song, "核对过的一首");
+            var (path, storage) = (isFolder ? folder : song, new StorageProbe());
+            var seen = SeenFile.Describe(FileIdentity.Read(path), storage.DescribeWithIdentity(path).Content);
+            Assert.True(SeenFile.IsStill(seen, FileIdentity.Read(path), path, storage.Inspect));
+            Assert.False(SeenFile.IsStill(seen, FileIdentity.Read(path), path, at =>
+            {
+                File.WriteAllText(song, "在原处改写成了另一首，长一些");
+                return storage.Inspect(at);
+            }));
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     /// <summary>用户核对过的记下来，入了库之后去掉，别的都不动，换过的事也还记着。他看着的只是那时的样子，之后写完了的也不能替他换成现在的。</summary>
     [Fact]
     public void RecordThatTheUserAccepted_IsMarkedUntilItIsImported()

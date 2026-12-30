@@ -148,10 +148,10 @@ public sealed class PausedWriterTests(ITestOutputHelper output) : PausedWriterFi
         else File.Delete(whole + ".aria2");
         if (isFile) await UntilRowsAsync("电影.mkv = 作品");
         if (kind == "renamed") File.AppendAllText(whole, "，最后一点");
-        if (kind == "renamed late") await UntilAsync(async () => SeenFile.HasSameFiles((await FindAsync(work)).FileKey, new MediaSource(work).Content!)); // 记录先跟过来，再按新的名字换类别
+        if (kind == "renamed late") await UntilAsync(async () => SeenFile.HasSameFiles((await FindAsync(work)).FileKey, _storage.DescribeWithIdentity(work).Content!)); // 记录先跟过来，再按新的名字换类别
         else await IdentifyAgainAsync(work, queued);
         var source = await FindAsync(work);
-        Assert.True(SeenFile.HasSameFiles(source.FileKey, new MediaSource(work).Content!));
+        Assert.True(SeenFile.HasSameFiles(source.FileKey, _storage.DescribeWithIdentity(work).Content!));
         Assert.Equal(new FileInfo(whole).Length, source.MediaBase!.Size);
         await Monitor.StopAsync(Folder);
     }
@@ -202,7 +202,7 @@ public sealed class PausedWriterTests(ITestOutputHelper output) : PausedWriterFi
         Write(At("专辑", "02.mp3"), new string('二', 2000));
         Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("专辑", "1"));
         await IdentifyAgainAsync(At("专辑"), queued);
-        var (source, now) = (await FindAsync(At("专辑")), new MediaSource(At("专辑")).Content!);
+        var (source, now) = (await FindAsync(At("专辑")), _storage.DescribeWithIdentity(At("专辑")).Content!);
         Assert.Equal((now.Size, true), (source.MediaBase?.Size, SeenFile.HasSameFiles(source.FileKey, now)));
         await Monitor.StopAsync(Folder);
     }
@@ -249,7 +249,7 @@ public sealed class PausedWriterTests(ITestOutputHelper output) : PausedWriterFi
         Write(At("专辑", "03.mp3"), new string('三', 80));
         await IdentifyAgainAsync(At("专辑"), queued);
         var source = await FindAsync(At("专辑"));
-        var now = new MediaSource(At("专辑")).Content!;
+        var now = _storage.DescribeWithIdentity(At("专辑")).Content!;
         Assert.True(SeenFile.HasSameFiles(source.FileKey, now));
         if (state == "imported") Assert.Equal(now.Size, source.MediaBase!.Size);
         else Assert.Null(await CommitAsync(At("专辑")));
@@ -356,7 +356,7 @@ public sealed class PausedWriterTests(ITestOutputHelper output) : PausedWriterFi
         var (source, chosen) = (await FindAsync(At("作品")), At("作品", isChosen ? "另一个.exe" : "start.exe"));
         Assert.Equal(chosen, source.EntryFilePath);
         Assert.True(FileMark.Parse(source.EntryFileKey)!.HasSameContent(FileMark.Read(chosen, _storage.Inspect)!.TakePrint(chosen)));
-        Assert.True(SeenFile.HasSameFiles(source.FileKey, new MediaSource(At("作品")).Content!)); // 别的照样换成写完之后的
+        Assert.True(SeenFile.HasSameFiles(source.FileKey, _storage.DescribeWithIdentity(At("作品")).Content!)); // 别的照样换成写完之后的
         Assert.Equal((chosen, null), await CheckEntryAsync(1));
         await Monitor.StopAsync(Folder);
     }
@@ -505,7 +505,7 @@ public sealed class PausedWriterTests(ITestOutputHelper output) : PausedWriterFi
         var queued = QueuedAt(path);
         WriteMore(At("专辑", "03.mp3"), new string('三', 600));
         await IdentifyAgainAsync(path, queued);
-        var (source, now) = (await FindAsync(path), new MediaSource(path).Content!);
+        var (source, now) = (await FindAsync(path), _storage.DescribeWithIdentity(path).Content!);
         Assert.Equal((now.Size, true), (source.MediaBase?.Size, SeenFile.HasSameFiles(source.FileKey, now)));
         await Monitor.StopAsync(Folder);
     }
