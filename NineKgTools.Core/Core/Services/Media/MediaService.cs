@@ -265,8 +265,10 @@ public partial class MediaService
                     var (before, there) = (SourcePlace.Of(old, moved), (current ?? source).Copy());
                     there.EntryFileKey = (current ?? source).EntryFileKey;
                     old.FileKey = fileKey;
+                    // 选在外面的没有跟着走，还是选的那一个。跟着走的、在原来的位置上的可能已经是另一部作品的，不能就此记成选的是它
                     old.EntryFileKey = chosen != null ? chosen.EntryFileKey ?? (chosen.EntryFilePath == player ? playerKey : null)
-                        : candidate.Entry == old.EntryFilePath ? old.EntryFileKey ?? entryKey : entryKey; // 选在外面的没有跟着走，还是选的那一个
+                        : candidate.Entry == old.EntryFilePath ? old.EntryFileKey ?? entryKey
+                        : string.Equals(Path.GetFileName(candidate.Entry), Path.GetFileName(old.EntryFilePath), StringComparison.OrdinalIgnoreCase) ? FollowEntry(old.EntryFileKey, entryKey) : entryKey;
                     moved.Size = size ?? moved.Size;
                     await _sourceService.RelinkAsync(old, current, source, chosen?.EntryFilePath ?? candidate.Entry, cancellationToken);
                     followed = new MovedWork(old.Id, moved.Id, before, SourcePlace.Of(old, moved), there) { Used = used };
@@ -340,8 +342,9 @@ public partial class MediaService
     private EntryFile? ReadEntry(MediaSource source, string? path) =>
         source.IsFolder && path is { Length: > 0 } && SourcePresence.IsInside(source.FullPath, path) ? new(FileMark.Read(path, _storage.Inspect)?.TakePrint(path)) : null;
 
-    /// <summary>入库的时候入口记成哪一个。还是选的那一个的，记现在的样子。换过的、现在读不到的照选的时候记下的，以后才看得出来它不是选的那一个。</summary>
-    private static string? FollowEntry(string? recorded, string? now) => FileMark.Parse(recorded) is { } chosen && FileMark.Parse(now)?.IsSame(chosen) != true ? recorded : now;
+    /// <summary>入库的时候入口记成哪一个。还是选的那一个的，记现在的样子。换过的、现在读不到的照选的时候记下的，以后才看得出来它不是选的那一个。两个游戏的启动程序可能一模一样，标识说得清是另一个的也算换过。</summary>
+    private static string? FollowEntry(string? recorded, string? now) =>
+        FileMark.Parse(recorded) is { } chosen && (FileMark.Parse(now) is not { } file || !file.IsSame(chosen) || FileIdentity.IsSurelyAnother(chosen.Identity, file.Identity)) ? recorded : now;
 
     /// <param name="File">现在看到的来源。</param>
     /// <param name="Entry">现在看到的入口文件。</param>

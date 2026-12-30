@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
@@ -742,6 +743,44 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
         var occupants = new List<Occupant?>();
         for (var i = 1; i <= 3; i++) occupants.Add(await Use<SourceService>().RunAsync(s => s.FindOccupantAsync(i)));
         Assert.Equal(new[] { "乙", "丙", "甲" }.Select(name => new Occupant(name, IsEntryOnly: kind == "entries")), occupants);
+    }
+
+    /// <summary>
+    /// 没有监视的时候，甲的文件夹改了名，又和乙互换了启动程序，再照新的名字识别一次，记录跟了过去。里面的启动程序是乙的，不能就此记成甲选的是它，打开之前照样要拦下来。没有换过的照常打开，换回来了、用户自己改选过的也是。
+    /// </summary>
+    /// <param name="what">identical 是两个的启动程序一模一样，只有标识分得清。</param>
+    [Theory]
+    [InlineData("swapped")]
+    [InlineData("swapped, identical")]
+    [InlineData("swapped back")]
+    [InlineData("chosen again")]
+    [InlineData("")]
+    public async Task GameFollowedToItsNewName_StillKnowsWhichLauncherWasChosen(string what)
+    {
+        if (!FileIdentity.IsProof(FileIdentity.Read(Folder))) return;
+        foreach (var (id, game, size) in new[] { (1, "甲", 300), (2, "乙", 350) })
+        {
+            Put(At(game, "Game.exe"), 'x', what.EndsWith("identical") ? 300 : size);
+            File.SetLastWriteTimeUtc(At(game, "Game.exe"), new DateTime(2026, 1, what.EndsWith("identical") ? 1 : id, 0, 0, 0, DateTimeKind.Utc));
+            Put(At(game, "game.data"), 'x', size * 10);
+            await IdentifyAsync(At(game), game, id);
+            await ChooseAsync(id, At(game, "Game.exe"));
+        }
+        MoveFolder(At("甲"), At("丙"));
+        if (what != "") Swap(At("丙", "Game.exe"), At("乙", "Game.exe"));
+        await IdentifyAsync(At("丙"), "甲", 1);
+        Assert.Equal(["丙 = 甲", "乙 = 乙"], await RowsAsync());
+        if (what != "") Assert.Equal((null, new Occupant("乙", IsEntryOnly: true).Describe()), await CheckEntryAsync(1));
+        if (what == "swapped back") Swap(At("丙", "Game.exe"), At("乙", "Game.exe"));
+        if (what == "chosen again") await ChooseAsync(1, At("丙", "game.data"));
+        if (!what.StartsWith("swapped") || what == "swapped back") Assert.Equal((At("丙", what == "chosen again" ? "game.data" : "Game.exe"), null), await CheckEntryAsync(1));
+
+        Task<int> IdentifyAsync(string path, string title, int work) => Use<FilesService>().RunAsync(async s =>
+        {
+            var draft = (await s.BeginManualAddAsync(path)).CreateDraft(title, TopCategory.Audio);
+            draft.Preview.Links = [new Uri($"https://example.com/work/{work}")];
+            return await s.CommitAsync(draft);
+        });
     }
 
     /// <summary>
