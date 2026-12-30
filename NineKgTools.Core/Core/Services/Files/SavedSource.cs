@@ -122,9 +122,14 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
     /// <param name="identity">这里现在的标识。</param>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
     public bool IsAt(string path, string? identity, bool isFolder) => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity) ||
-        !FileIdentity.IsCopy(SeenFile.ReadIdentity(FileKey), identity) && !IsAnother(identity) && SeenFile.HasWholeContent(FileKey, path, isFolder) && HasSamePrint(path);
+        !FileIdentity.IsCopy(SeenFile.ReadIdentity(FileKey), identity) && !IsAnother(identity) && SeenFile.HasSameStamp(FileKey, path) && HasSamePrint(path) && (!isFolder || SeenFile.HasAll(FileKey, new PresentFiles(path, isFolder: true)));
 
-    /// <summary>同上，而且不会是碰巧一样长的另一个：标识能证明，或者内容的样本也一样。</summary>
+    /// <summary>别的都像是它，取过的样本却比不了：现在读不了内容。在限时的读取里调用。</summary>
+    /// <exception cref="IOException">没能读全里面的内容。</exception>
+    public bool IsUnreadAt(string path, string? identity, bool isFolder) => Print is { Length: > 0 } && !FileIdentity.IsCopy(SeenFile.ReadIdentity(FileKey), identity) && !IsAnother(identity) &&
+        SeenFile.HasSameStamp(FileKey, path) && SeenFile.HasSameSample(FileKey, path) == null && (!isFolder || SeenFile.HasAll(FileKey, new PresentFiles(path, isFolder: true)));
+
+    /// <summary>同 <see cref="IsAt"/>，而且不会是碰巧一样长的另一个：标识能证明，或者内容的样本也一样。</summary>
     public bool IsSurelyAt(string path, string? identity, bool isFolder) => IsAt(path, identity, isFolder) && (Print is { Length: > 0 } || FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity));
 
     /// <summary>
@@ -132,18 +137,18 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
     /// 要在这个位置上写结果时用它，所以比入库时核对的严，见 <see cref="SeenFile.FindReplacement"/>：用同一个引擎的游戏，最大的那个文件常常一模一样。在限时的读取里调用。
     /// </summary>
     /// <param name="inspect">见 <see cref="StorageProbe.Inspect"/>。</param>
-    /// <returns>说不清的为空：标识证明不了，又没有取过内容的样本；或者大小和时间都没有变，只是现在读不到内容，别的程序占着。</returns>
+    /// <returns>说不清的为空：标识证明不了，又没有取过内容的样本；或者现在读不到内容，别的程序占着，大小和时间没有变，或者又写长了。</returns>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
     public bool? IsStillAt(string path, string? identity, Func<string, FoundFile> inspect)
     {
         var (before, isProof) = (SeenFile.ReadIdentity(FileKey) ?? Look.File?.Identity, FileIdentity.IsProof(identity));
         // 文件夹看里面的。去掉了多出来的一层、重新建过的，文件夹是另一个，里面的都还是原来那些
-        if (SeenFile.ReadLargest(FileKey) is { Name.Length: > 0 }) return SeenFile.HasStayed(FileKey, identity, path, inspect, Look.IsFirm) ? true : Print == null && !isProof ? null : false;
+        if (SeenFile.ReadLargest(FileKey) is { Name.Length: > 0 }) return SeenFile.HasStayed(FileKey, identity, path, inspect, Look.IsFirm) is var hasStayed && hasStayed == false && Print == null && !isProof ? null : hasStayed;
         if (IsAnother(identity)) return false;
         if (SeenFile.ReadLargest(FileKey) == null) return FileIdentity.IsSurelySame(before, identity) ? true : null; // 没有记里面有什么，只认得它自己
         if (FileIdentity.IsSurelySame(before, identity)) return true;
         if (Print == null) return isProof ? SeenFile.IsStill(FileKey, identity, path, inspect) : null; // 后台识别的，没有取样本
-        return SeenFile.HasSameSample(FileKey, path) ?? (SeenFile.HasSameStamp(FileKey, path) ? null : false);
+        return SeenFile.HasSameSample(FileKey, path) ?? (SeenFile.MayStillBe(FileKey, path) ? null : false);
     }
 
     /// <summary>看到的是同一个文件，只是那时叫别的名字：标识能证明，或者内容一样，两边的名字又没有同时在过，见 <see cref="Trail.MayBeOne"/>。标识能证明、都只有一个名字的不用看名字。</summary>
@@ -192,6 +197,9 @@ internal sealed record SavedSource(MediaSource Source, MediaRemoval? Removal, bo
 
     /// <summary>入库的说的不是现在在这里的，见 <see cref="MediaRemoval.Replaced"/>。</summary>
     public bool IsReplaced => (Removal?.Replaced ?? Moved?.Replaced) != null;
+
+    /// <summary>同上，只是那时读不了内容，看不出换过没有。</summary>
+    public bool IsUnread => (Removal?.Replaced ?? Moved?.Replaced) is { IsUnread: true };
 
     /// <summary>见 <see cref="MediaRemoval.Used"/>。</summary>
     public UsedCandidate? Used => Removal?.Used ?? Moved?.Used;

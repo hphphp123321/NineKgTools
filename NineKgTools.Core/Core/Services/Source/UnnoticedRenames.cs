@@ -165,7 +165,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             var changed = displaced.Where(source => !gone.ContainsKey(source.Id) && !removed.Contains(source.Id) && !IsFormer(source.Path) && places.GetValueOrDefault(source.Path) is { Length: > 0 }).ToLookup(source => present.Contains(source.Key) && Paths.Equals(Path.GetDirectoryName(source.Path), folder));
             var replaced = new List<string>();
             foreach (var source in changed[true])
-                if (!await IsAsync(source.Path, () => SeenFile.HasSameContent(source.FileKey, source.Path), ct)) replaced.Add(source.Path);
+                if (!await IsAsync(source.Path, () => SeenFile.HasSameStamp(source.FileKey, source.Path) && SeenFile.HasSameSample(source.FileKey, source.Path) != false, ct)) replaced.Add(source.Path); // 读不了内容的不算换过
             if (isDoubtful == null) return new(moved, toRetry, [], replaced, skipped, []);
 
             // 登记时放着它的还是现在这个文件夹的，换过内容也还是它

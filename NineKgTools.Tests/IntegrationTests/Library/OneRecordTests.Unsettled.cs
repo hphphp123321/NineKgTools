@@ -51,6 +51,7 @@ public sealed partial class OneRecordTests
     /// </summary>
     /// <param name="why">in use 是写进去的那一下正被占着，stuck 是换成了另一首、又没能放回去，gone 是文件又移走了，followed 是对话框开着的时候后台扫描过、记录已经自己跟到了这里。</param>
     [Theory]
+    [InlineData("in use", "内容读不到了")]
     [InlineData("stuck", "没能放回去")]
     [InlineData("gone", "找不到要入库的文件")]
     [InlineData("followed", "请刷新后重试")]
@@ -160,9 +161,11 @@ public sealed partial class OneRecordTests
     [Theory]
     [InlineData("before", "filled in")]
     [InlineData("writing", "filled in")]
+    [InlineData("in use", "filled in")]
     [InlineData("followed", "filled in")]
     [InlineData("writing", "stored")]
     [InlineData("writing", "automatic")]
+    [InlineData("in use", "stored")]
     public async Task CandidateUsedByAnImportThatIsTakenBack_IsPutBack(string when, string kind)
     {
         if (when == "in use") Mount("none");

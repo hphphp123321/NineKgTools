@@ -93,13 +93,14 @@ public partial class SourceService
     /// </summary>
     /// <param name="isNewThere">写进去之后没有一直在这个名字上。用户在这里移除过的，不能又加回来。</param>
     /// <param name="withdraw">去掉 own，在写事务里调用。用户改过的为 false，不在那里了的为空。</param>
-    internal async Task<Settlement> SettleAsync(SavedSource own, string name, bool isNewThere, Func<Task<bool?>> withdraw, CancellationToken ct)
+    /// <param name="isUnread">那里现在读不了内容，只是多半是它。没有登记过别的才跟过去。</param>
+    internal async Task<Settlement> SettleAsync(SavedSource own, string name, bool isNewThere, Func<Task<bool?>> withdraw, CancellationToken ct, bool isUnread = false)
     {
         var (isAt, checkedAt) = (own.Source.FullPath == name, _discovery.Now);
         try
         {
             var identity = (await _storage.ReadAsync(name, () => _storage.Identify(name), ct, patient: true)).Value;
-            var twins = await FindTwinsAsync(own, name, identity, ct);
+            var twins = await FindTwinsAsync(own, name, identity, ct, isUnread);
             // 选过播放器、改过类型的，还有他原来就有候选的，只去掉这次的结果。最后那一次只是丢弃了候选的，来源还在待识别列表里
             if ((own.CanWithdraw || own.CanWithdrawResult) && await FindDismissedAsync(isHere: isNewThere && twins != null) is (true, var isDiscard))
                 return await WithdrawAsync(own.CanWithdraw && twins is { Count: 0 } && isDiscard ? KeepUnidentifiedAsync : withdraw, ct) switch { true => Settlement.Dismissed, false => Settlement.Changed, _ => Settlement.Again };
@@ -179,10 +180,10 @@ public partial class SourceService
     /// </summary>
     /// <param name="identity">它现在的标识。</param>
     /// <returns><paramref name="name"/> 上登记的是另一个文件时为空。没有匹配上、用户也没有动过的不算，见 <see cref="FindIdleAsync"/>。</returns>
-    private async Task<List<Twin>?> FindTwinsAsync(SavedSource own, string name, string? identity, CancellationToken ct)
+    private async Task<List<Twin>?> FindTwinsAsync(SavedSource own, string name, string? identity, CancellationToken ct, bool isUnread)
     {
         // 它改走了，这个名字上又换进来了另一个：看到的说明不了它，那一个的几条记录也不归它管
-        if (!(await _storage.ListAsync(name, () => own.Source.Sight!.IsAt(name, identity, own.Source.IsFolder), ct)).Value) return own.Source.FullPath == name ? [] : null;
+        if (!isUnread && !(await _storage.ListAsync(name, () => own.Source.Sight!.IsAt(name, identity, own.Source.IsFolder), ct)).Value) return own.Source.FullPath == name ? [] : null;
         var there = own.Source.FullPath == name ? null : await FindThereAsync();
         var others = _discovery.FindSavedSince(own.Moment, name, identity, own.Source.FileKey).Where(id => id != own.Source.Id && id != there);
         var rows = await ReadRowsAsync([.. others, .. there is { } known ? [known] : Array.Empty<int>()], ct);

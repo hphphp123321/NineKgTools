@@ -290,6 +290,9 @@ public partial class FilesService
     /// <param name="IsFirm">标识自己不会变，见 <see cref="StorageProbe.IsFirm"/>。</param>
     internal sealed record Look(string? Obstacle, bool IsOutage = false, FoundFile? File = null, (string Path, WatchRoot Root)[]? Folders = null, Names? Beside = null, bool HasOneName = false, bool IsFirm = false)
     {
+        /// <summary>之后再看的时候读不了内容，看不出换过没有，见 <see cref="MediaService.FindReplacedAsync"/>。</summary>
+        public bool IsUnread { get; init; }
+
         /// <summary>
         /// 看过之后改了名、移走了或者删掉了，放着它的文件夹改了名的也算。要能证明还在的那一级是那时的文件夹：存储断开时露出来的挂载点里只要有别的东西，看上去也像是只少了它。
         /// </summary>
@@ -351,8 +354,9 @@ public partial class FilesService
     /// 读出来源现在的内容，更正登记的类型，并记下看到的是哪个文件。文件夹要列出里面的全部文件，查询站点之前就读好，
     /// 之后不再访问磁盘：站点可能很久才有答复，存储多半就在这段时间里断开。
     /// </summary>
+    /// <param name="asked">用户点的时候看到的。现在读不了内容、取不到样本的，那时、以前登记的时候取过的还留着，不然换上来的一样长的另一个，读得了之后也看不出来了。</param>
     /// <returns>存储没有答复时为空。</returns>
-    private async Task<MediaSource?> DescribeAsync(MediaSource source, Look look, bool takesPrint, CancellationToken ct)
+    private async Task<MediaSource?> DescribeAsync(MediaSource source, Look look, bool takesPrint, CancellationToken ct, string? asked = null)
     {
         var (answered, found) = await _storage.DescribeAsync(source.FullPath, ct, takesPrint);
         if (answered && found!.Content is { IsPartial: true })
@@ -364,14 +368,14 @@ public partial class FilesService
         if (!answered) return null;
         if (source.Id == 0)
         {
-            found!.Revision = source.Revision;
+            (found!.Revision, found.FileKey) = (source.Revision, SeenFile.KeepSample(found.FileKey, asked));
             return found;
         }
         source.Content = found.Content;
         if (source.InDatabase) return source;
         // 磁盘上读得到时才更正。
         if (look.File is { State: PathState.Present } file && file.IsFolder == found.IsFolder) source.CorrectType(found);
-        source.FileKey = found.FileKey ?? source.FileKey;
+        source.FileKey = SeenFile.KeepSample(found.FileKey, asked, source.FileKey) ?? source.FileKey;
         return source;
     }
 
@@ -466,7 +470,7 @@ public partial class FilesService
         if (isNewer && isThere && _discovery.FindSight(source.Id) is { } its && await IsStillAsync(path, its with { FileKey = source.FileKey ?? its.FileKey }, cancellationToken) == false) return new IdentificationOutcome.Unavailable(ResultChanged);
         if (look is { Obstacle: { } obstacle, IsOutage: false }) return new IdentificationOutcome.Unavailable($"没有识别：{obstacle}。");
         // 后台的不取内容的样本：扫描一遍有几千部，挂载的云盘上每一部都要多花好几秒。旁边有用户刚刚点过的除外
-        var described = look.IsOutage ? null : await DescribeAsync(source, look, takesPrint: !preservePending || _discovery.IsRequestedBeside(path), cancellationToken);
+        var described = look.IsOutage ? null : await DescribeAsync(source, look, takesPrint: !preservePending || _discovery.IsRequestedBeside(path), cancellationToken, isStill ? asked!.FileKey : null); // 已经看出换成了另一个的，识别的是现在的这一个，不能照点的时候的记
         var unread = new IdentificationOutcome.SitesFailed(path, source.Id, [SiteFailure.Storage]) { HadResult = hadResult };
         // 只是更新已入库作品的资料时用不到文件，其余的等存储恢复后再试，和站点没有答复一样处理。
         if (described == null && source.MediaBase == null) return await SkipRenamedAsync(unread);
@@ -510,7 +514,7 @@ public partial class FilesService
             if (!isGone && !await IsReplacedAsync(path, sight, cancellationToken)) return found;
             // 后台发现的，监视着的话，新的名字收到通知之后自己会来。只扫描一次的、在监视文件夹更里面的，没有谁会来
             if (preservePending && IsListening(path)) return isGone ? NotRegistered(path) : new IdentificationOutcome.Renamed(path, found);
-            var (name, isTaken) = await FindNewNameAsync(path, source.Id, sight, found is IdentificationOutcome.Matched, cancellationToken);
+            var (name, isTaken, _) = await FindNewNameAsync(path, source.Id, sight, found is IdentificationOutcome.Matched, cancellationToken);
             if (isTaken) return found with { HasLeft = true };
             if (name != null) return new IdentificationOutcome.Renamed(name, found);
             // 挪到了别处，用户在那里移除、丢弃过的不留
@@ -534,12 +538,15 @@ public partial class FilesService
         var (isThere, place) = (look.File is { State: PathState.Present }, id > 0 ? await _sourceService.FindPathAsync(id, ct) : null);
         if (id > 0 && place == null && _discovery.IsDismissed(id, asked.Trail.Since)) return Stop(SourceGone);
         if (look.IsOutage) return default;
+        // 现在读不了内容、说不清的，后台这期间看过这里的话，看那时记下的
+        var isStill = isThere ? await IsStillAsync(path, asked, ct) : false;
+        if (isStill == null && SeenFile.IsReplacedBy(asked.FileKey, await _sourceService.FindSeenSinceAsync(path, asked.Moment, ct))) isStill = false;
         // 它还在这里，登记的那一条却不在：跟着改过名，它又改了回来，或者和另一条并到了一起
-        if (isThere && await IsStillAsync(path, asked, ct) != false) return (true, false, id == 0 || place == path ? null : Follow(path));
+        if (isStill != false) return (true, false, id == 0 || place == path ? null : Follow(path));
         // 登记过的记录可能已经跟着它走了，也可能跟到了别的文件夹里
         if (place != null && place != path && await IsAtAsync(place)) return (false, true, Follow(place));
         var isInside = isThere && FileIdentity.IsSurelySame(asked.Look.File?.Identity, look.File!.Identity); // 文件夹还是那一个，换的是里面的
-        var (name, isTaken) = isInside ? default : await FindNewNameAsync(path, id, asked, hasResult: true, ct, isReplaced: true);
+        var (name, isTaken, _) = isInside ? default : await FindNewNameAsync(path, id, asked, hasResult: true, ct, isReplaced: true);
         if (isTaken) return Stop($"没有识别：排队的时候它改名为“{Path.GetFileName(name)}”，那里登记的是另一个文件，请先核对那一条。");
         if (name != null) return name == path ? default : (false, true, Follow(name));
         // 用户说的是哪一部的，不能用在换上来的这一个上。没有说的，识别现在的这一个。这里也没有了的不识别，之后又放进来的可能是另一个
@@ -565,30 +572,32 @@ public partial class FilesService
 
     /// <summary>
     /// 看过之后改成了什么名字：在同一个文件夹里按标识找，标识说不清的看内容。请求的时候就在旁边、和它一样的多半是另一个：硬链接、拷出来的一份。删掉了、移到了别处的找不到，不只一个像它的分不清，都为空。
+    /// 现在读不了内容的（下载工具改好名还占着），原来的名字上已经没有了、请求之后才有的又只有这一个，大小和时间都一样的，也当作是它：记着的还是那时取的样本，入库的时候再比。
     /// 又有了的（撤销了改名，改标签的软件写好了放回来）还是原来的名字，从头再识别一次。
     /// </summary>
     /// <param name="id">登记的是哪一条，没有登记过的为 0。</param>
     /// <param name="sight">那时看到的。</param>
     /// <param name="hasResult">识别出了结果。没有结果的，另一个硬链接上已经有了别的结果时让给它，不用分清。</param>
     /// <param name="isReplaced">核对过内容，原来的名字上现在的不是它。没有核对过的见 <see cref="Sight.IsReplacedAt"/>。</param>
-    /// <returns>IsTaken 是它现在就在 Name 上，那里登记的却是原来叫这个名字的另一个文件，不能用那一条。</returns>
-    private async Task<(string? Name, bool IsTaken)> FindNewNameAsync(string path, int id, Sight sight, bool hasResult, CancellationToken ct, bool isReplaced = false)
+    /// <returns>IsTaken 是它现在就在 Name 上，那里登记的却是原来叫这个名字的另一个文件，不能用那一条。IsUnread 是读不了内容，只是多半是它。</returns>
+    private async Task<(string? Name, bool IsTaken, bool IsUnread)> FindNewNameAsync(string path, int id, Sight sight, bool hasResult, CancellationToken ct, bool isReplaced = false)
     {
         var (folder, before) = (Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path))!, SeenFile.ReadIdentity(sight.FileKey) ?? sight.Look.File?.Identity);
         try
         {
             var (entries, isProven) = (await _storage.ListAsync(folder, Find, ct)).Value;
             if (entries is not { Length: > 0 }) return default;
-            if (entries is [var only] && (only.Name == path || isProven && !hasResult)) return (only.Name, false);
+            if (entries is [var only] && (only.Name == path || isProven && !hasResult)) return (only.Name, false, false);
+            // 请求之后才有的优先，读不了内容的也算一个，不然早就在旁边的一份拷贝就成了它
             var found = entries.Where(entry => sight.Trail.MayLeadTo(entry.Name)).ToArray();
             var isNew = found.Length > 0;
             if ((isNew ? found : entries) is not [var entry]) return default;
             var now = sight.Trail.Beside == null ? null : await _storage.ListNamesAsync(folder, ct);
             return await _sourceService.FindHolderAsync(entry.Name, id, sight, now, ct) switch
             {
-                Holder.Another => (entry.Name, true),
+                Holder.Another => (entry.Name, true, entry.IsUnread),
                 // 标识证明了、内容也一样的，早就在旁边也行：没有登记过，写到它上面什么也不会丢。后台的没有取样本，只有大小和时间一样，可能是另一首
-                Holder.None when entry.IsClear && (isProven || sight.Print != null || isNew && sight.Trail.AreOthersIn(now)) => (entry.Name, false),
+                Holder.None when entry.IsClear && (isProven || sight.Print != null && !entry.IsUnread || isNew && sight.Trail.AreOthersIn(now)) => (entry.Name, false, entry.IsUnread),
                 _ => default
             };
         }
@@ -598,25 +607,25 @@ public partial class FilesService
             return default;
         }
 
-        // 标识证明是它的先算，没有的话才是内容一样的。以前有标识、现在读不到的（IsClear 为 false）也分不清
-        ((string Name, bool IsClear)[] Entries, bool IsProven) Find()
+        // 标识证明是它的先算，没有的话才是内容一样的，读不了内容的也算，原来的名字上还有的除外。以前有标识、现在读不到的（IsClear 为 false）也分不清
+        ((string Name, bool IsClear, bool IsUnread)[] Entries, bool IsProven) Find()
         {
             // 不区分大小写的存储上，改走之后又放进来一个只有大小写不一样的，按原来的写法找到的是它，所以写法变了的要能证明还是它
             var (spelling, hasOther) = (SourcePresence.FindSpelling(path), false);
             if (spelling != null && _storage.Inspect(spelling) is var there)
             {
-                hasOther = spelling == path && (isReplaced ? !IsAlike(path, there) : sight.IsReplacedAt(path, there, _storage.Inspect));
-                if (spelling == path ? !hasOther : FileIdentity.IsSurelySame(before, there.Identity)) return ([(spelling, true)], true);
+                hasOther = spelling == path && (isReplaced ? IsAlike(path, there) != true : sight.IsReplacedAt(path, there, _storage.Inspect));
+                if (spelling == path ? !hasOther : FileIdentity.IsSurelySame(before, there.Identity)) return ([(spelling, true, false)], true);
             }
-            var (same, alike) = (new List<string>(), new List<(string, bool)>());
+            var (same, alike) = (new List<string>(), new List<(string, bool, bool)>());
             foreach (var entry in StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)))
                 if (_storage.Inspect(entry) is var now && FileIdentity.IsSurelySame(before, now.Identity)) same.Add(entry);
-                else if (IsAlike(entry, now)) alike.Add((entry, now.Identity != null || before == null));
-            (string Name, bool IsClear)[] found = same.Count > 0 ? [.. same.Select(entry => (entry, true))] : [.. alike];
+                else if (IsAlike(entry, now) is var isAlike && (isAlike ?? spelling == null)) alike.Add((entry, now.Identity != null || before == null, isAlike == null));
+            (string Name, bool IsClear, bool IsUnread)[] found = same.Count > 0 ? [.. same.Select(entry => (entry, true, false))] : [.. alike];
             // 原来的名字上又有了、它自己成了 A.mp3.bak、A.bak 的，是改标签的软件留的备份，写好的放回了原来的名字上。早就在旁边的（硬链接、拷出来的一份）不是
             // 换成别的媒体扩展名的是用户改了名。换成说不清的名字的，不知道他要的是哪一个，当作没有找到，请他核对
-            if (hasOther && (same.Count == 1 && sight.Look.HasOneName ? found : [.. found.Where(entry => sight.Trail.MayLeadTo(entry.Name))]) is [var (backup, _)] && IsSetAside(backup))
-                return IsBackup(backup) ? ([(path, true)], true) : ([], false);
+            if (hasOther && (same.Count == 1 && sight.Look.HasOneName ? found : [.. found.Where(entry => sight.Trail.MayLeadTo(entry.Name))]) is [var (backup, _, _)] && IsSetAside(backup))
+                return IsBackup(backup) ? ([(path, true, false)], true) : ([], false);
             return (found, same.Count > 0);
         }
 
@@ -627,10 +636,10 @@ public partial class FilesService
         bool IsBackup(string name) => Path.GetFileName(name).StartsWith(Path.GetFileName(path), StringComparison.OrdinalIgnoreCase) ||
             string.Equals(Path.GetFileNameWithoutExtension(name), Path.GetFileNameWithoutExtension(path), StringComparison.OrdinalIgnoreCase) && BackupExtensions.Contains(Path.GetExtension(name));
 
-        // 用同一个引擎的游戏，最大的那个文件常常一模一样，所以里面的都要在。没有权限的文件夹（lost+found）不影响找别的
-        bool IsAlike(string entry, FoundFile now)
+        // 用同一个引擎的游戏，最大的那个文件常常一模一样，所以里面的都要在。没有权限的文件夹（lost+found）不影响找别的。大小和时间都一样、只是读不了样本的为空
+        bool? IsAlike(string entry, FoundFile now)
         {
-            try { return sight.IsAt(entry, now.Identity, now.IsFolder); }
+            try { return sight.IsAt(entry, now.Identity, now.IsFolder) ? true : sight.IsUnreadAt(entry, now.Identity, now.IsFolder) ? null : false; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
         }
     }
@@ -720,7 +729,10 @@ public partial class FilesService
     /// 用户确认入库。原来没有登记过的，存好之后再看一眼，见 <see cref="SettleAsync"/>。正要写进去的那一下换成了另一个的都看，跟不过去的退回成候选，请他核对。
     /// 没能退回去的，再点一次接着退，不能说成已经入了库。原来的放了回来的除外。
     /// </summary>
-    public async Task<int> CommitAsync(MediaDraft draft, CancellationToken cancellationToken = default)
+    public Task<int> CommitAsync(MediaDraft draft, CancellationToken cancellationToken = default) => CommitAsync(draft, isAgain: false, cancellationToken);
+
+    /// <param name="isAgain">已经自己又试过一次了。</param>
+    private async Task<int> CommitAsync(MediaDraft draft, bool isAgain, CancellationToken cancellationToken)
     {
         if (draft.Committed is { } last)
         {
@@ -752,8 +764,12 @@ public partial class FilesService
         }
         if (instead is not IdentificationOutcome.Pending) return await KeepAsync(own);
         draft.Committed = null;
+        // 只是那一下读不了内容，或者换掉之后又放了回来，退回来之后看还是它：再入一次就行。读不了的不请用户核对，他看着的是哪一个以后认不出来
+        var (path, isBack) = (draft.Source.FullPath, false);
+        var seen = await _storage.SeeClearlyAsync(path, cancellationToken);
+        if (seen != null && (isBack = await IsItsOwnAsync(own, path, cancellationToken)) && !isAgain) return await CommitAsync(draft, isAgain: true, cancellationToken);
+        if (seen == null || isBack) throw new MediaConflictException("入库的时候内容读不到了，看不出有没有换成另一个，没有入库。请等别的程序用完它，再试一次。");
         const string notice = "入库的时候，这个位置上换成了另一个，没有入库。请核对还是不是这部作品。";
-        var seen = await _storage.SeeAsync(draft.Source.FullPath, cancellationToken);
         draft.ReportReplaced(notice, seen);
         throw new MediaConflictException(notice) { IsFileReplaced = true, FoundFile = seen };
 
@@ -783,6 +799,8 @@ public partial class FilesService
 
     /// <summary>
     /// 用户点的识别，写的时候后台已经看过这里，光看记下的又分不出还是不是同一个文件的，到磁盘上核对了再写：正在往里拷的，写长了、又放进来了别的还是它，真正换过的不写。
+    /// 现在读不了内容、看不出来的，取过样本的照样写，不能因为别的程序正占着就丢了用户的结果：记着的还是那时的样本，入库的时候再比。后台看到的那一个已经说明了换过的除外。
+    /// 点的时候就没能取到样本的，以后也比不出来，那里还没有候选可以丢的才写。
     /// 换掉后台识别出来的候选之前，那个候选说的也要是它：可能暂时放进来过另一个，后台识别的是那一个。
     /// 等着写的时候改了名、登记的那一条已经跟着走了的，写到它现在的名字上。
     /// </summary>
@@ -794,7 +812,8 @@ public partial class FilesService
             {
                 var (source, sight) = (draft.Source, draft.Source.Sight!);
                 if (source.Id > 0 && await _sourceService.FindPlaceAsync(source.Id, ct) is ({ } place, var recorded) && place != source.FullPath) draft.MoveTo(place, recorded);
-                else if (ex.Unconfirmed == null || await IsStillAsync(source.FullPath, sight, ct) != true || ex.Candidate is { } its && await IsStillAsync(source.FullPath, its, ct) == false) throw;
+                else if (ex.Unconfirmed == null || !(await IsStillAsync(source.FullPath, sight, ct) ?? (sight.Print is { Length: > 0 } || sight.Print == "" && !ex.HasCandidate) && !SeenFile.IsReplacedBy(sight.FileKey, ex.Unconfirmed)) ||
+                    ex.Candidate is { } its && await IsStillAsync(source.FullPath, its, ct) == false) throw;
                 else draft.Confirm(ex.Unconfirmed);
             }
     }

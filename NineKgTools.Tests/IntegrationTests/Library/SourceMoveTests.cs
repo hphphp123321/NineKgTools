@@ -686,23 +686,32 @@ public class SourceMoveTests : LibraryFixture
         Assert.Equal((id, "我自己写的简介"), await Database.RunAsync(async db => await db.Medias.SingleAsync() is var media ? (media.Id, media.Summary) : default));
     }
 
-    /// <summary>同上，反过来：专辑文件夹里只有一首，搬出来成了单个文件。</summary>
-    [Fact]
-    public async Task OfflineMove_FolderReducedToASingleFile_KeepsThePlayerOutside()
+    /// <summary>同上，反过来：专辑文件夹里只有一首，搬出来成了单个文件。不止一首的，搬出来的只是其中一首，不是这张专辑，记录留在原处。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OfflineMove_FolderReducedToASingleFile_KeepsThePlayerOutside(bool hasOthers)
     {
         Respond("Album", Page);
         var album = Directory.CreateDirectory(Path.Combine(Folder, "Album")).FullName;
         var inner = Path.Combine(album, "disc.mp3");
         await File.WriteAllTextAsync(inner, "test");
+        if (hasOthers) await File.WriteAllTextAsync(Path.Combine(album, "2.mp3"), "2");
         Assert.True((await IdentifyAsync(album)).Success);
         var player = Path.Combine(Directory.CreateDirectory(Folder + "-播放器").FullName, "player.exe");
         await File.WriteAllTextAsync(player, "播放器");
         await Sources.RunAsync(async s => await s.SetEntryFileAsync((await s.GetDetailsAsync(1))!, player));
         var single = Path.Combine(Folder, "single.mp3");
         File.Move(inner, single);
-        Directory.Delete(album);
+        Directory.Delete(album, recursive: true);
 
         var result = await IdentifyAsync(single);
+        if (hasOthers)
+        {
+            Assert.False(result.Success);
+            Assert.Equal((album, player), await Database.RunAsync(db => db.MediaSources.Where(s => s.Id == 1).Select(s => new ValueTuple<string, string?>(s.FullPath, s.EntryFilePath)).SingleAsync()));
+            return;
+        }
         Assert.True(result.Success, result.ErrorMessage);
         Assert.Equal("Relinked", result.ResultData!["outcome"]);
         var source = await Database.RunAsync(db => db.MediaSources.SingleAsync());

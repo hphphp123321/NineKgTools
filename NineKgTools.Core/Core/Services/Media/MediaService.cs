@@ -231,7 +231,7 @@ public partial class MediaService
                 playerKey = await _sourceService.ReadEntryKeyAsync(player, cancellationToken);
             recorded = await _dbContext.MediaSources.AsNoTracking().Where(s => s.FullPath == source.FullPath).Select(s => s.FileKey).SingleOrDefaultAsync(cancellationToken);
             // 确认是不是移动时可能等了很久，开始写之前从头再核对一遍，这期间换掉的不能用原来的资料入库
-            var now = last = await CheckFileAsync(source, entry, acceptedFile, isManual, isFinal: true, cancellationToken, recorded);
+            var now = last = await CheckFileAsync(source, entry, acceptedFile, isManual, isFinal: true, cancellationToken, recorded, movedCandidate?.Original.FileKey);
             // 还是那一个就行，正在往里写的大小会变
             if (now.File with { Stamp = before.File.Stamp } != before.File || now.Entry != (movedCandidate == null ? before.Entry : movedCandidate.EntryFile)) throw new MediaConflictException(JustChanged);
             entryKey = (player == entry ? playerKey : null) ?? now.Entry?.File?.ToString();
@@ -363,23 +363,31 @@ public partial class MediaService
     /// <summary>
     /// 最后一次核对之后、写进去之前的那一下换成了另一个的，入库的说的就不是现在在这里的了。写事务一提交就看，封面还没有下载，之后再变的是入了库以后的事。
     /// 多数时候还是核对时的那一个，看一眼就够了。看上去变过的，照入库之前的办法再核对一遍。不在了的、读不到的不算。
+    /// 要比内容的样本、核对时还读得了、这时却读不了的，说不清是不是那一下换上来的：别的程序只是看一眼的马上就让开了，一直占着的当作换过，读得了再入库。
     /// </summary>
     /// <returns>核对的时候在这里的是什么。没有换的为空。</returns>
     private async Task<FilesService.Look?> FindReplacedAsync(MediaSource source, CheckedFile last)
     {
         var path = source.FullPath;
-        try
-        {
-            var (answered, now) = await _storage.ReadAsync(path, () => _storage.Inspect(path) is var found && IsLast(found) ? null : found);
-            if (!answered || now is not { State: PathState.Present }) return null;
-            (answered, var isReplaced) = await _storage.ListAsync(path, () => now.IsFolder != source.IsFolder || _storage.FindReplacement(last.Seen, now.Identity, path) != null);
-            return answered && isReplaced ? last.Look : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Log.Debug(ex, "入库之后没能再核对一遍: {Path}", path);
-            return null;
-        }
+        for (var tries = 1; ; tries++)
+            try
+            {
+                var (answered, now) = await _storage.ReadAsync(path, () => _storage.Inspect(path) is var found && IsLast(found) ? null : found);
+                if (!answered || now is not { State: PathState.Present }) return null;
+                (answered, var isReplaced) = await _storage.ListAsync(path, () => now.IsFolder != source.IsFolder || _storage.FindReplacement(last.Seen, now.Identity, path) != null);
+                return answered && isReplaced ? last.Look : null;
+            }
+            catch (UnreadableContentException) when (tries < 5) { await Task.Delay(200); }
+            catch (UnreadableContentException ex)
+            {
+                Log.Information(ex, "入库之后读不到内容，看不出还是不是核对过的那一个: {Path}", path);
+                return last.Look! with { IsUnread = true };
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Debug(ex, "入库之后没能再核对一遍: {Path}", path);
+                return null;
+            }
 
         // 取过样本的，大小和时间一点没有变也可能是碰巧一样长的另一个，要再读一遍才知道，不能算在这一眼里：挂载的云盘可能要好几秒
         bool IsLast(FoundFile now) => now.State == PathState.Present && now.IsFolder == source.IsFolder && last.Main is { State: PathState.Present } main && InspectMain(now, path, last.Seen) is { State: PathState.Present } it &&
@@ -390,7 +398,8 @@ public partial class MediaService
     /// <param name="isManual">资料是用户自己填的，来源上记着的是打开表单时看到的文件。</param>
     /// <param name="isFinal">核对完就要写入了，要写入的都在这一次里读好。</param>
     /// <param name="recorded">来源上现在记着的。重新识别过的，记着的是以前的；页面打开之后监控看到它写完了的，记着的比页面上的新。所以看哪一份记得准。记的是以前叫这个名字的另一个的，不能用。</param>
-    private async Task<CheckedFile> CheckFileAsync(MediaSource source, string? entry, string? acceptedFile, bool isManual, bool isFinal, CancellationToken ct, string? recorded = null)
+    /// <param name="former">库里原来的那一部要跟过来的，它上面记着的，见 <see cref="SeenFile.Inherit"/>。</param>
+    private async Task<CheckedFile> CheckFileAsync(MediaSource source, string? entry, string? acceptedFile, bool isManual, bool isFinal, CancellationToken ct, string? recorded = null, string? former = null)
     {
         var (now, change) = await ReadFileAsync<(CheckedFile, string?)>(source, () =>
         {
@@ -405,13 +414,12 @@ public partial class MediaService
                 if (acceptedFile != null && (acceptedFile == source.FileKey || !SeenFile.IsProven(source.FileKey, found.Identity, source.FullPath, _storage.Inspect)))
                 {
                     if (content is { IsPartial: true }) throw new IOException("没能读全里面的内容");
-                    return (Remember(acceptedFile, content?.Size), SeenFile.IsStill(acceptedFile, found.Identity, source.FullPath, _storage.Inspect) &&
-                        (content == null || SeenFile.HasSameFiles(acceptedFile, content)) ? null : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。");
+                    return (Remember(acceptedFile, content?.Size), _storage.IsStill(acceptedFile, found.Identity, source.FullPath, content) ? null : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。");
                 }
                 var seen = source.FileKey ?? SeenFile.Describe(found.Identity, content);
                 if (recorded != null && source.FileKey != null && recorded != seen && SeenFile.IsProven(recorded, found.Identity, source.FullPath, _storage.Inspect) &&
                     SeenFile.IsMoreAccurate(recorded, seen, new(source.FullPath, source.IsFolder))) seen = recorded;
-                return (Remember(seen), _storage.FindReplacement(source.FileKey, found.Identity, source.FullPath, isManual ? "填写" : "识别", isQuick: !isFinal) is { } replacement
+                return (Remember(SeenFile.Inherit(seen, former)), _storage.FindReplacement(source.FileKey, found.Identity, source.FullPath, isManual ? "填写" : "识别", isQuick: !isFinal) is { } replacement
                     ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。") : null);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -439,7 +447,7 @@ public partial class MediaService
     /// <summary>不入库，请用户核对。记下现在是哪个文件，他看到说明之后核对的就是它。这时又读不到了，等能读到再说。</summary>
     private async Task ReportReplacedAsync(MediaSource source, FoundFile file, string notice, CancellationToken ct)
     {
-        var seen = await _storage.SeeAsync(source.FullPath, ct);
+        var seen = await _storage.SeeClearlyAsync(source.FullPath, ct);
         if (seen == null) EnsureFound(source, file with { State = PathState.Unknown });
         throw new MediaConflictException(notice) { IsFileReplaced = true, FoundFile = seen };
     }
@@ -458,7 +466,7 @@ public partial class MediaService
         if (file.State == PathState.Missing)
             throw new MediaConflictException("找不到要入库的文件，没有入库。请先看看它所在的存储有没有接上；确实移走或删除了，就从待处理列表移除。");
         if (file.State == PathState.Unknown)
-            throw new MediaConflictException("暂时读不到要入库的文件，没有入库。请检查它所在的存储有没有接上、有没有访问权限，再重试。");
+            throw new MediaConflictException("暂时读不到要入库的文件，没有入库。请检查它所在的存储有没有接上、有没有访问权限、是不是别的程序正占着，再重试。");
         if (file.IsFolder != source.IsFolder)
             throw new MediaConflictException($"这个位置识别时是{Kind(source.IsFolder)}，现在是{Kind(file.IsFolder)}，没有入库。" + Rematch);
     }
@@ -496,6 +504,18 @@ public partial class MediaService
             // 文件和文件夹相互转换时，必须核对实际的那个文件，不能只看同名。用户选的入口可能是外面的播放器，说明不了作品自己搬到了哪里。
             var (entry, entryFile, sameObject) = await ReadFileAsync(source, () =>
             {
+                try { return Look(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) // 看不出是不是它，不能当成是，也不能另存一份
+                {
+                    Log.Information(ex, "没能核对是不是库里原来的那一部: {Path}", source.FullPath);
+                    EnsureFound(source, new(PathState.Unknown, source.IsFolder, identity));
+                    throw;
+                }
+            }, ct);
+            if (!sameObject) continue;
+
+            (string?, EntryFile?, bool) Look()
+            {
                 var found = SourcePresence.ResolveEntry(old, aligned, source, _storage.Inspect);
                 // 标识证明不了的，内容也要没有变。FAT 和 exFAT 上，别的文件可能用上原来那个的编号和创建时间
                 var (before, isProof, isOutside) = (SeenFile.ReadIdentity(old.FileKey), FileIdentity.IsProof(identity), aligned != null && !SourcePresence.IsInside(old.FullPath, aligned));
@@ -503,18 +523,17 @@ public partial class MediaService
                 return (found, ReadEntry(source, found), (old.IsFolder, source.IsFolder) switch
                 {
                     (false, true) => before != null && inside != null && before == _storage.Inspect(inside).Identity && (FileIdentity.IsProof(before) || SeenFile.HasSameContent(old.FileKey, inside)),
-                    (true, false) => (isOutside ? SeenFile.ReadOnlyFile(old.FileKey) : FileMark.Parse(old.EntryFileKey)) is { } launcher && launcher.Identity == identity && (isProof || IsStill(launcher)),
+                    (true, false) when isOutside => SeenFile.IsOnlyFile(old.FileKey, identity, source.FullPath),
+                    (true, false) => FileMark.Parse(old.EntryFileKey) is { } launcher && launcher.Identity == identity && (isProof || IsStill(launcher)),
                     _ => isProof && before == identity || FileIdentity.IsSame(before, identity) && SeenFile.HasSameStamp(old.FileKey, source.FullPath) // 样本不一样的，下面另外问用户
                 });
 
                 bool IsStill(FileMark launcher)
                 {
                     var now = FileMark.Read(source.FullPath, _storage.Inspect, launcher);
-                    if (now?.IsUnclearFrom(launcher) == true) EnsureFound(source, new(PathState.Unknown, IsFolder: false, identity));
-                    return launcher.HasSameContent(now);
+                    return now?.IsUnclearFrom(launcher) == true ? throw new UnreadableContentException(source.FullPath) : launcher.HasSameContent(now);
                 }
-            }, ct);
-            if (!sameObject) continue;
+            }
 
             var location = await _sourceService.CheckLocationAsync(old.FullPath, ct, patient: true);
             if (location == SourceLocation.Unavailable && !isSeparate(candidate.Id))

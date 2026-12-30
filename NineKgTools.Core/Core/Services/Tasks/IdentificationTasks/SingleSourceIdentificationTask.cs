@@ -142,7 +142,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
                     data["mediaId"] = 0;
                     data["title"] = preview.Title;
                     data["mediaType"] = preview.GetType().Name;
-                    message = pending.HasLeft ? $"{LeftNotice}: {preview.Title}" : $"已保留待确认结果: {preview.Title}";
+                    message = pending.IsUnread ? $"{UnreadNotice}: {preview.Title}" : pending.HasLeft ? $"{LeftNotice}: {preview.Title}" : $"已保留待确认结果: {preview.Title}";
                 }
                 else
                 {
@@ -212,6 +212,7 @@ public class SingleSourceIdentificationTask : IExecutableTask
     }
 
     private const string LeftNotice = "识别期间它改过名或者换过，已放进待入库等你核对";
+    private const string UnreadNotice = "入库的时候读不了它的内容，看不出换过没有，已放进待入库等你核对";
 
     private async Task<IdentificationOutcome> ProcessAsync(IServiceProvider services, IProgressReporter reporter, CancellationToken ct)
     {

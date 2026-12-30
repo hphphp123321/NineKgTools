@@ -28,8 +28,12 @@ public partial class FilesService
     }
 
     /// <summary>退不回去的留在库里，说的却不是现在在那里的，不能说成入了库。</summary>
-    private static string DescribeUnsettled(SavedSource own) => own.Moved != null ? "库里原来的那一部已经跟到了这个位置，可是这时候这里换成了另一个，没能放回去。请打开这部作品核对文件。"
-        : "已经入库了，可是入库的时候这个位置上换成了另一个，没能退回待入库。请打开这部作品核对文件，不是它的就移除。";
+    private static string DescribeUnsettled(SavedSource own)
+    {
+        var why = own.IsUnread ? "读不了这里的内容，看不出是不是换成了别的" : "这个位置上换成了另一个";
+        return own.Moved != null ? $"库里原来的那一部已经跟到了这个位置，可是这时候{why}，又没能放回去。请打开这部作品核对文件。"
+            : $"已经入库了，可是入库的时候{why}，又没能退回待入库。请打开这部作品核对文件，不是它的就移除。";
+    }
 
     private async Task<(string Path, IdentificationOutcome? Instead)> SettleOnceAsync(SavedSource own, CancellationToken ct)
     {
@@ -41,10 +45,11 @@ public partial class FilesService
             if (place != own.Source.FullPath) (own, sight) = (own.MoveTo(place), sight with { Trail = sight.Trail.To(place) });
             hasMoved |= place != first;
             var isGone = await sight.Look.IsGoneAsync(place, _storage, ct);
-            var (name, isTaken) = isGone || own.IsReplaced || await IsReplacedAsync(place, sight, ct) ? await FindAsync(place, sight) : (place, false);
-            // 文件夹还是那一个的，换的是里面的。记录已经跟到了别的名字上的，看是跟着原来那一个去的，还是换上来的那一个又改了名。库里原来的那一部，文件又回到了原来的位置上，放回去正好
+            var (name, isTaken, isUnread) = isGone || own.IsReplaced || await IsReplacedAsync(place, sight, ct) ? await FindAsync(place, sight) : (place, false, false);
+            if (isUnread && own.IsImported) name = null; // 只是多半是它，入了库的不能就这样跟过去
+            // 文件夹还是那一个的，换的是里面的，再看一遍：原来的可能放了回来，也可能只是那一下读不了内容。库里原来的那一部，文件又回到了原来的位置上，放回去正好
             var isBack = own.Moved is { From.FullPath: var from } && SourceDiscovery.PathComparer.Equals(name, from);
-            if (own.IsReplaced && (isTaken || name == null || isBack || name == place && own.Source.IsFolder && !(hasMoved && await IsStillAsync(place, sight, ct) == true)))
+            if (own.IsReplaced && (isTaken || name == null || isBack || name == place && own.Source.IsFolder && await IsStillAsync(place, sight, ct) != true))
             {
                 if (await TakeBackAsync() is not { } outcome) continue;
                 return (place, outcome.Instead);
@@ -62,7 +67,7 @@ public partial class FilesService
                 return (place, isDismissed ? new IdentificationOutcome.Unavailable(SourceGone) : NotRegistered(place));
             }
             if (isGone && name == place) continue; // 又改了回来
-            Task<Settlement> AlignAsync() => _sourceService.SettleAsync(own, name, isNewThere: hasMoved || name != first, () => WithdrawAsync(own), ct);
+            Task<Settlement> AlignAsync() => _sourceService.SettleAsync(own, name, isNewThere: hasMoved || name != first, () => WithdrawAsync(own), ct, isUnread);
             var settlement = name != place ? await _discovery.RunAsync(name, AlignAsync, ct) : await AlignAsync();
             if (settlement is Settlement.Yielded or Settlement.Dismissed) await ForgetAsync(own);
             switch (settlement)
@@ -97,15 +102,15 @@ public partial class FilesService
             if (isTaken) return (true, new IdentificationOutcome.Unavailable("入库的时候，这个位置上换成了另一个，已经另外登记了，没有入库。库里原来的那一部还在原来的位置上。") { IsTakenBack = true });
             if (saved == null) return (true, new IdentificationOutcome.Renamed(own.Source.FullPath, new IdentificationOutcome.NoMatch(own.Source.FullPath)));
             own.Draft!.Return(saved, SeenFile.Distrust(own.Source.FileKey));
-            return (true, new IdentificationOutcome.Pending(own.Draft.Preview) { HasLeft = true });
+            return (true, new IdentificationOutcome.Pending(own.Draft.Preview) { HasLeft = true, IsUnread = own.IsUnread });
         }
 
         // 先在登记的文件夹里找，挪走又挪了回来的在识别时的文件夹里，再看是不是照别处的位置登记过
-        async Task<(string? Name, bool IsTaken)> FindAsync(string place, Sight sight)
+        async Task<(string? Name, bool IsTaken, bool IsUnread)> FindAsync(string place, Sight sight)
         {
             foreach (var path in new[] { place, first }.DistinctBy(Path.GetDirectoryName))
                 if (await FindNewNameAsync(path, own.Source.Id, sight, own.HasResult, ct, isReplaced: own.IsReplaced) is { Name: not null } found) return found;
-            return (await _sourceService.FindElsewhereAsync(own, ct), false);
+            return (await _sourceService.FindElsewhereAsync(own, ct), false, false);
         }
 
         // 后台识别的没有留下，不算失败

@@ -100,7 +100,7 @@ public partial class SourceService
             var isChanged = expected != version || snapshot.CheckedAt != null && its?.Moment > snapshot.Sight?.Moment;
             // 标识证明不了的，两边看到的大小、时间和内容的样本都一样，也是同一个。之后它可能又改了名、改过标签，到磁盘上就核对不出来了
             if (isChanged && current is { } now && (now.FileKey, pending) is not (null, null) && !SeenFile.IsSame(snapshot.FileKey, now.FileKey) && snapshot.Sight?.Confirmed != (now.FileKey ?? ""))
-                throw new MediaConflictException(FileChanged) { Unconfirmed = now.FileKey ?? "", Candidate = pending == null || its == null ? null : its with { FileKey = now.FileKey ?? its.FileKey } };
+                throw new MediaConflictException(FileChanged) { Unconfirmed = now.FileKey ?? "", HasCandidate = pending != null, Candidate = pending == null || its == null ? null : its with { FileKey = now.FileKey ?? its.FileKey } };
         }
         else if (pending != null)
             throw new MediaConflictException("已有待入库结果，请刷新后重新确认。");
@@ -473,10 +473,10 @@ public partial class SourceService
         // 没有标识可以比较时，改名的那一个相信系统的通知。里面的要么那时已经在那里，要么内容没有变，不然可能是之后换上去的
         if (SeenFile.ReadIdentity(source.FileKey) is not { } before || identity == null)
             return isCertain && (wasThere || !isInside) || IsUnchanged();
-        if (FileIdentity.IsSame(before, identity) && (isCertain || FileIdentity.IsProof(identity) || IsUnchanged())) return true;
-        // 断开过、不确定是不是它，但是标识只变了一半（重新挂载之后常常这样），改名时已经在那里，或者在认得出来的那个文件夹里，内容也没有变的，还是它
-        if ((wasThere || isInside && isCertain) && FileIdentity.IsUnclear(before, identity) && !FileIdentity.IsCopy(before, identity) && IsUnchanged()) return true;
-        return isCertain && (wasThere || !source.IsImported && SeenFile.HasSameStamp(source.FileKey, path)); // 样本不一样的也跟过去，入库的时候再问用户
+        if (FileIdentity.IsSame(before, identity) && (isCertain || FileIdentity.IsProof(identity)) || isCertain && wasThere) return true;
+        if (isCertain && !source.IsImported && SeenFile.HasSameStamp(source.FileKey, path)) return true; // 样本不一样的也跟过去，入库的时候再问用户
+        // 断开过、不确定是不是它，但是标识只变了一半（重新挂载之后常常这样），改名时已经在那里，或者在认得出来的那个文件夹里，内容也没有变的，还是它。要看内容的放在最后，读不了的过一会儿再看
+        return (FileIdentity.IsSame(before, identity) || (wasThere || isInside && isCertain) && FileIdentity.IsUnclear(before, identity) && !FileIdentity.IsCopy(before, identity)) && IsUnchanged();
 
         // 里面的可能有很多，不一个个读内容的样本
         bool IsUnchanged() => isInside ? SeenFile.HasSameStamp(source.FileKey, path) : SeenFile.HasSameContent(source.FileKey, path);
@@ -1546,6 +1546,10 @@ public partial class SourceService
 
     /// <summary>登记在这个位置上的是哪个文件，见 <see cref="MediaSource.FileKey"/>。没有登记过、没有记过的为空。</summary>
     internal Task<string?> FindSeenAsync(string path, CancellationToken ct) => _dbContext.MediaSources.Where(s => s.FullPath == path).Select(s => s.FileKey).SingleOrDefaultAsync(ct);
+
+    /// <summary>这个位置上登记着的，在这个时刻之后又去看过的话，那时看到的是哪个文件。没有登记、没有再看过的为空。</summary>
+    internal async Task<string?> FindSeenSinceAsync(string path, long moment, CancellationToken ct) =>
+        await _dbContext.MediaSources.Where(s => s.FullPath == path).Select(s => new { s.Id, s.FileKey }).SingleOrDefaultAsync(ct) is { } source && _discovery.FindSight(source.Id)?.Moment > moment ? source.FileKey : null;
 
     /// <summary>补扫时查登记过的路径，值是不用再识别。上次因为存储读不到而没识别的还要识别，补扫就是因为存储恢复了。</summary>
     internal async Task<Dictionary<string, bool>> FindSettledAsync(IReadOnlyCollection<string> paths, CancellationToken ct)

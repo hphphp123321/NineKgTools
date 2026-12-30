@@ -715,6 +715,56 @@ public sealed partial class OneRecordTests
         Assert.Equal(1, await CountMediasAsync());
     }
 
+    /// <summary>用户核对过换上来的这一张专辑，还没有入库，除了最长的那一首，别的又都换过了，名字、长度和时间都一样。标识说得清不是他点头的那几首，要再核对一次。</summary>
+    [Theory]
+    [InlineData("list")]
+    [InlineData("dialog")]
+    public async Task AlbumWhoseOtherSongsAreReplacedAfterItWasAccepted_HasToBeCheckedAgain(string how)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        foreach (var name in new[] { "01，最长的一首.mp3", "02.mp3", "03.mp3" }) Write(Path.Combine(album, name), $"{name}，第一张");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync(how, album);
+        await RefillWithLookAlikesAsync(album);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        foreach (var name in new[] { "02.mp3", "03.mp3" })
+        {
+            var (song, away) = (Path.Combine(album, name), $"{Folder}-核对过的 {name}");
+            File.Move(song, away);
+            File.SetLastWriteTimeUtc(Write(song, File.ReadAllText(away).Replace("第二张", "第三张")), File.GetLastWriteTimeUtc(away));
+        }
+        draft.IsFileAccepted = true;
+        Assert.Contains("你核对之后", await CommitAsync(draft));
+        Assert.Equal(0, await CountMediasAsync());
+        draft.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>同上，单独的一首又换成了第三首，和他点头的那一首是同时拷过来的，创建时间一点不差。本机的磁盘上编号不一样就是另一个。</summary>
+    [Fact]
+    public async Task AcceptedFileReplacedByOneCreatedAtTheSameTime_HasToBeCheckedAgain()
+    {
+        if (!CanProve) return;
+        _storage.Alter = (path, found) => Path.GetExtension(path) == ".mp3" && found.Identity?.Split(':') is [var system, var device, var index, ..]
+            ? found with { Identity = $"{system}:{device}:{index}:{(system == "win" ? "1dc0a7b20000000" : "6b000000:0")}" } : found;
+        var song = Write(At("A.mp3"), "作品");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", song);
+        ReplaceWithLookAlike(song);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        var modified = File.GetLastWriteTimeUtc(song);
+        File.Move(song, Folder + "-核对过的.mp3");
+        File.SetLastWriteTimeUtc(Write(song, "又换"), modified);
+        draft.IsFileAccepted = true;
+        Assert.Contains("你核对之后", await CommitAsync(draft));
+        Assert.Equal(0, await CountMediasAsync());
+        draft.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(draft));
+    }
+
     /// <summary>
     /// 入了库才看出换成了另一首，又没能退回去：数据库正好占着，或者别的窗口刚刚改过它。再点几次也不能说成已经入了库。数据库好了的退回待入库，别人改过的留着、改的内容都在。原来的那一首放回来了，就是入了库。
     /// </summary>

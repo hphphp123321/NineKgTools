@@ -15,6 +15,9 @@ public abstract record IdentificationOutcome
     /// <summary>识别期间改成了别的名字，那里登记的却是另一个文件，或者原来的位置上换成了另一个、它自己又找不到，结果只能留在原来的名字上。这样的入不了库，先留成候选。</summary>
     internal bool HasLeft { get; init; }
 
+    /// <summary>同上，只是入库的时候读不了内容，看不出换过没有。</summary>
+    internal bool IsUnread { get; init; }
+
     /// <summary>已经从库里退了回来，只是这个位置上另外登记了别的，没有留成候选。</summary>
     internal bool IsTakenBack { get; init; }
 

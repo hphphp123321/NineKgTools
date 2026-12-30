@@ -18,6 +18,7 @@ public sealed class SeenFileTests
     {
         MainFiles = [.. Enumerable.Range(1, 3).Select(i => new MainFile($"{prefix}0{i}, 歌|曲.mp3", new FileStamp(210 - i, Time), identities.Length > 0 ? identities[i - 1] : Song(i)))],
         Home = Shelf,
+        Alike = 1,
         Print = print
     })!;
 
@@ -73,14 +74,16 @@ public sealed class SeenFileTests
         Assert.Null(SeenFile.Distrust(null));
     }
 
-    /// <summary>大小和时间一点没有变，内容和取过的样本不一样的，不是登记的那一个。没有取过样本、现在读不到内容的说不清，照旧只看大小和时间。</summary>
+    /// <summary>大小和时间一点没有变，内容和取过的样本不一样的，不是登记的那一个。没有取过样本的照旧只看大小和时间。取过的、现在读不到内容的说不清，既不能说是它，也不能说换过了。</summary>
     [Theory]
     [InlineData("same", true)]
     [InlineData("other", false)]
     [InlineData("empty", false)]
     [InlineData("other, no sample", true)]
-    [InlineData("other, in use", true)]
-    public void FileOfTheSameSizeAndTime_IsComparedWithTheSample(string what, bool expected)
+    [InlineData("other, no sample, in use", true)]
+    [InlineData("other, in use", null)]
+    [InlineData("same, in use", null)]
+    public void FileOfTheSameSizeAndTime_IsComparedWithTheSample(string what, bool? expected)
     {
         var folder = Directory.CreateTempSubdirectory("ninekg-test-").FullName;
         try
@@ -89,15 +92,23 @@ public sealed class SeenFileTests
             Write(content);
             const string identity = "win:1:20:1dc0a7b20000000"; // exFAT 上空出来的编号会给别的文件用
             var read = SourceContent.Read(folder, isFolder: true);
-            var seen = SeenFile.Describe("win:1:40:1dc0a7b20000000", read with { MainFiles = [read.MainFiles[0] with { Identity = identity }], Print = what.EndsWith("no sample") ? null : ContentPrint.ReadBrief(path, content.Length) })!;
+            var seen = SeenFile.Describe("win:1:40:1dc0a7b20000000", read with { MainFiles = [read.MainFiles[0] with { Identity = identity }], Print = what.Contains("no sample") ? null : ContentPrint.ReadBrief(path, content.Length) })!;
             if (what.StartsWith("other")) Write("换上的一首"u8.ToArray());
             if (what == "empty") Write(new byte[content.Length]);
             using (what.EndsWith("in use") ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None) : null)
             {
                 Assert.True(SeenFile.HasSameStamp(seen, folder));
-                Assert.Equal(expected, SeenFile.HasSameContent(seen, folder));
-                Assert.Equal(expected, SeenFile.HasWholeContent(seen, folder, isFolder: true));
-                Assert.Equal(expected, SeenFile.IsMovedTo(seen, folder, _ => new(PathState.Present, IsFolder: false, identity)));
+                Check(() => SeenFile.HasSameContent(seen, folder));
+                Check(() => SeenFile.HasWholeContent(seen, folder, isFolder: true));
+                Check(() => SeenFile.IsMovedTo(seen, folder, _ => new(PathState.Present, IsFolder: false, identity)));
+                Check(() => SeenFile.IsOnlyFile(seen, identity, path));
+                Check(() => SeenFile.IsStill(seen, "win:1:40:1dc0a7b20000000", folder, _ => new(PathState.Present, IsFolder: false, identity)));
+            }
+
+            void Check(Func<bool> compare)
+            {
+                if (expected == null) Assert.Throws<UnreadableContentException>(() => compare());
+                else Assert.Equal(expected, compare());
             }
 
             void Write(byte[] bytes)
@@ -107,6 +118,149 @@ public sealed class SeenFileTests
             }
         }
         finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    /// <summary>
+    /// 专辑里取过样本的那一首现在正被占着：标识证明就是它的还在，说得清是另一个的、变短了的是换过了，别的说不清。
+    /// </summary>
+    [Theory]
+    [InlineData("same", 0, true)]
+    [InlineData("unclear", 0, null)]
+    [InlineData("unclear", 100, null)] // 还在接着写
+    [InlineData("unclear", -100, false)]
+    [InlineData("another", 0, false)]
+    [InlineData("another", 100, false)]
+    public void AlbumWhoseSampledSongIsInUse_IsJudgedByItsIdentityAndSize(string identity, int more, bool? expected)
+    {
+        var album = Directory.CreateTempSubdirectory("ninekg-test-").FullName;
+        try
+        {
+            var song = Path.Combine(album, "01.mp3");
+            File.WriteAllBytes(song, new byte[200 + more]);
+            File.SetLastWriteTimeUtc(song, Time);
+            var now = identity switch { "same" => Song(1), "unclear" => "linux:10:999:60000001:0", _ => "linux:10:999:60000099:0" };
+            var seen = SeenFile.Describe("", new SourceContent(200, new Dictionary<TopCategory, int> { [TopCategory.Audio] = 1 }) { MainFiles = [new("01.mp3", new FileStamp(200, Time), Song(1))], Alike = 1, Print = "A1-B2-C3-D4" });
+            using (new FileStream(song, FileMode.Open, FileAccess.Read, FileShare.None))
+                Assert.Equal(expected, SeenFile.HasStayed(seen, null, album, _ => new FoundFile(PathState.Present, IsFolder: false, now), isFirm: false));
+        }
+        finally { Directory.Delete(album, recursive: true); }
+    }
+
+    /// <summary>两次记下的大小和时间一样、样本不一样，就是换过了。一样长的不止一个、又换了名字的，取的可能不是同一个的，说不清。有一次没有取到的也说不清。</summary>
+    [Fact]
+    public void SamplesTakenAtDifferentTimes_TellWhetherTheFileWasReplaced()
+    {
+        const string one = "A1-B2-C3-D4", other = "E5-F6-A7-B8", retagged = "E5-B2-C3-B8";
+        Assert.True(SeenFile.IsReplacedBy(Album(one), Album(other)));
+        Assert.True(SeenFile.IsReplacedBy(Album(one), Album(other, prefix: "第一张 ")));
+        foreach (var it in new[] { Album(one), Album(retagged), Album(""), Album(), null }) Assert.False(SeenFile.IsReplacedBy(Album(one), it));
+        Assert.True(SeenFile.IsReplacedBy(Twins(one, "a"), Twins(other, "a")));
+        Assert.False(SeenFile.IsReplacedBy(Twins(one, "a"), Twins(other, "b")));
+    }
+
+    /// <summary>磁盘上现在读不了，只能看两次记下的。写长了的可能还没有拷完，标识说得清是另一个的、变短了的都是换过了。</summary>
+    [Theory]
+    [InlineData("grown", false)]
+    [InlineData("grown, another number", true)]
+    [InlineData("shorter", true)]
+    [InlineData("shorter, same number", false)] // 裁掉了一段
+    [InlineData("same, another number", true)]
+    [InlineData("same sample, another number", false)] // 照原来的时间拷出来的一份，内容就是它
+    [InlineData("a folder", true)]
+    public void SongSeenTwice_TellsWhetherItWasReplaced(string what, bool expected)
+    {
+        string number = what.EndsWith("number") ? Song(1) : "", its = what.Contains("another") ? "linux:10:999:60000099:0" : number;
+        const string sample = "A1-B2-C3-D4";
+        var later = what == "a folder" ? Album() : Single(its, what.StartsWith("same sample") ? sample : "", what.StartsWith("grown") ? 300 : what.StartsWith("shorter") ? 100 : 200);
+        Assert.Equal(expected, SeenFile.IsReplacedBy(Single(number, sample), later));
+        if (what == "a folder") Assert.True(SeenFile.IsReplacedBy(later, Single(number, "")));
+    }
+
+    /// <summary>同上，说的是专辑。最大的那一首变了，别的大部分还在的不算。每一首的名字、大小和时间都碰巧一样的，标识说得清是另外几首的也是换过了。</summary>
+    [Theory]
+    [InlineData("the longest one retagged", false)]
+    [InlineData("the longest one deleted", false)]
+    [InlineData("the longest one restored", false)] // 大小和时间一样，编号换了
+    [InlineData("still being copied", false)]
+    [InlineData("other songs", true)]
+    [InlineData("other songs, same names", true)]
+    [InlineData("other songs, all alike", true)]
+    public void AlbumSeenTwice_TellsWhetherItWasReplaced(string what, bool expected)
+    {
+        (string, int, string?)[] songs = [("01.mp3", 100, Song(1)), ("02.mp3", 90, Song(2)), ("03.mp3", 80, Song(3))];
+        (string, int, string?)[] later = what switch
+        {
+            "the longest one retagged" => [("02.mp3", 90, Song(2)), ("03.mp3", 80, Song(3)), ("01.mp3", 70, Song(7))],
+            "the longest one deleted" => songs[1..],
+            "the longest one restored" => [("01.mp3", 100, Song(7)), .. songs[1..]],
+            "still being copied" => [("01.mp3", 300, null), ("02.mp3", 200, null)],
+            "other songs" => [("序曲.mp3", 130, Song(7)), ("终曲.mp3", 120, Song(8))],
+            "other songs, same names" => [("01.mp3", 95, Song(7)), ("02.mp3", 85, Song(8)), ("03.mp3", 75, Song(9))],
+            _ => [("01.mp3", 100, Song(7)), ("02.mp3", 90, Song(8)), ("03.mp3", 80, Song(9))]
+        };
+        Assert.Equal(expected, SeenFile.IsReplacedBy(Songs(songs), Songs(later)));
+
+        static string Songs((string Name, int Size, string? Identity)[] songs) => SeenFile.Describe(Folder, new SourceContent(songs.Sum(song => song.Size), new Dictionary<TopCategory, int> { [TopCategory.Audio] = songs.Length })
+        {
+            MainFiles = [.. songs.Select(song => new MainFile(song.Name, new FileStamp(song.Size, Time), song.Identity))]
+        })!;
+    }
+
+    // 单独的一首
+    private static string Single(string identity, string print, int size = 200) => SeenFile.Describe(identity, new SourceContent(size, new Dictionary<TopCategory, int>()) { MainFiles = [new("", new FileStamp(size, Time))], Home = Shelf, Alike = 1, Print = print })!;
+
+    // 两首一样长
+    private static string Twins(string print, string name, int size = 200) => SeenFile.Describe("", new SourceContent(400, new Dictionary<TopCategory, int> { [TopCategory.Audio] = 2 })
+    {
+        MainFiles = [new($"{name}1.mp3", new FileStamp(size, Time)), new($"{name}2.mp3", new FileStamp(200, Time))],
+        Alike = 2,
+        Print = print
+    })!;
+
+    /// <summary>
+    /// 取不到样本的时候留着以前取的，最大的那个的标识也照以前的，别的照现在的。标识说得清是另一个的、最大的那个变过的不留。
+    /// 换了名字的，一样长的只有它一个就还是它，不止一个的不知道是哪一个，里面还是那些的时候整个照以前的。用户点了之后又写长了的也整个照那时的，变短了的、后来放进来的另一首更长的不是。
+    /// </summary>
+    [Fact]
+    public void SampleThatCannotBeTaken_IsKeptFromBefore()
+    {
+        const string sampled = "A1-B2-C3-D4", unclear = "linux:10:999:60000001:0", another = "linux:10:999:60000099:0";
+        var before = Album(sampled);
+        Assert.Equal(before, SeenFile.KeepSample(Album(""), before));
+        Assert.Equal(before, SeenFile.KeepSample(Album("", identities: [unclear, Song(2), Song(3)]), before));
+        foreach (var useless in new[] { null, "没有记过里面有什么", Album(), Album("") })
+            Assert.Equal(Album(sampled, identity: OtherDisk, identities: [Song(1), unclear, null]), SeenFile.KeepSample(Album("", identity: OtherDisk, identities: [null, unclear, null]), useless, before));
+        var renamed = SeenFile.KeepSample(Album("", prefix: "第一张 "), before);
+        Assert.Equal(("第一张 01, 歌|曲.mp3", sampled), (SeenFile.ReadLargest(renamed)!.Value.Name, SeenFile.ReadSample(renamed)));
+
+        var unread = Album("", identities: [another, Song(2), Song(3)]);
+        Assert.Equal(unread, SeenFile.KeepSample(unread, before));
+        Assert.Equal(Album("E5"), SeenFile.KeepSample(Album("E5"), before)); // 取到了
+        Assert.Equal(Album(), SeenFile.KeepSample(Album(), before)); // 后台识别的，没有要取
+        Assert.Null(SeenFile.KeepSample(null, before));
+
+        Assert.Equal(Twins(sampled, "a"), SeenFile.KeepSample(Twins("", "a"), Twins(sampled, "a")));
+        Assert.Equal(Twins(sampled, "a"), SeenFile.KeepSample(Twins("", "b"), Twins(sampled, "a")));
+        foreach (var (name, size, isKept) in new[] { ("a", 300, true), ("b", 300, false), ("a", 100, false) }) Assert.Equal(isKept ? Twins(sampled, "a") : Twins("", name, size), SeenFile.KeepSample(Twins("", name, size), Twins(sampled, "a")));
+        Assert.Equal(Twins("", "b", 300), SeenFile.KeepSample(Twins("", "b", 300), null, Twins(sampled, "a"))); // 以前登记的
+
+        // 库里原来的那一部跟过来的，在这里没有取过的也留着。里面变过、没有取过的不知道一样长的有几个
+        Assert.Equal(before, SeenFile.Inherit(Album(), before));
+        Assert.Equal(before, SeenFile.Inherit(Album(""), before));
+        Assert.Equal(Album("E5"), SeenFile.Inherit(Album("E5"), before));
+        Assert.Equal(Album(prefix: "第一张 "), SeenFile.Inherit(Album(prefix: "第一张 "), before));
+        Assert.Equal(Album(), SeenFile.Inherit(Album(), Album("")));
+        Assert.Null(SeenFile.Inherit(null, before));
+
+        Assert.Equal(Single(Song(1), sampled), SeenFile.KeepSample(Single(unclear, ""), Single(Song(1), sampled)));
+        Assert.Equal(Single(another, ""), SeenFile.KeepSample(Single(another, ""), Single(Song(1), sampled)));
+        // 又写长了的，标识能证明还是它的照现在的：不用请用户核对，直接入库，记着的大小要对
+        Assert.Equal(Single(Song(1), "", 300), SeenFile.KeepSample(Single(Song(1), "", 300), Single(Song(1), sampled)));
+        Assert.Equal(Single("", sampled), SeenFile.KeepSample(Single("", "", 300), Single("", sampled)));
+        // 单独的一首放进了文件夹里，又搬了出来
+        string Only(string identity, string print) => SeenFile.Describe(Folder, new SourceContent(200, new Dictionary<TopCategory, int> { [TopCategory.Audio] = 1 }) { MainFiles = [new("01.mp3", new FileStamp(200, Time), identity)], Home = Shelf, Alike = 1, Print = print })!;
+        Assert.Equal((sampled, Song(1)), (SeenFile.ReadSample(SeenFile.Inherit(Only(Song(1), ""), Single(Song(1), sampled))), SeenFile.ReadLargest(SeenFile.Inherit(Only(Song(1), ""), Single(Song(1), sampled)))!.Value.File.Identity));
+        Assert.Equal(Single(Song(1), sampled), SeenFile.Inherit(Single(Song(1), ""), Only(Song(1), sampled)));
     }
 
     /// <summary>大小和时间都没有变，只有开头、结尾的样本不一样的，是改过标签。中间的两段没有取到、自己就一模一样的说明不了什么。</summary>

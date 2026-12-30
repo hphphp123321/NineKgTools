@@ -164,6 +164,10 @@ public class StorageProbe
     internal async Task<string?> SeeAsync(string path, CancellationToken ct) =>
         (await ListAsync(path, () => Inspect(path).State == PathState.Present ? See(path, takesPrint: true)?.FileKey : null, ct)).Value;
 
+    /// <summary>同上，请用户核对之前看的。他点头的只是这时在这里的这一个，要靠内容的样本来认、现在却读不了内容的，之后又换掉了就看不出来，所以也为空，等读得了再请他核对。</summary>
+    internal async Task<string?> SeeClearlyAsync(string path, CancellationToken ct) =>
+        await SeeAsync(path, ct) is { } seen && (await ListAsync(path, () => !SeenFile.IsUnread(seen, path), ct)).Value ? seen : null;
+
     /// <summary>
     /// 标识和内容是分开读的，中间可能换成了另一个，不能把两个文件的拼在一起记下来。前后两次的标识一样才算，不一样的重新看，最多看三遍。
     /// 标识在变、内容却没有变的也算：往 Samba 的文件夹里放东西，它给的创建时间就会变。这时编号要没有变，记下的标识也要确实是这一份内容的：
@@ -236,6 +240,15 @@ public class StorageProbe
     /// <summary>见 <see cref="SeenFile.FindReplacement"/>。在限时的读取里调用。</summary>
     internal string? FindReplacement(string? seen, string? identity, string path, string moment = "识别", bool isQuick = false) =>
         SeenFile.FindReplacement(seen, identity, path, Inspect, IsFirmAt(path, seen, identity), moment, isQuick);
+
+    /// <summary>还是用户核对时看着的那一个，里面代表作品的一个都没有变，见 <see cref="SeenFile.IsStill"/>。在限时的读取里调用。</summary>
+    /// <param name="content">里面现在有什么，连同各自的标识。这一次先不看里面的为空。</param>
+    /// <exception cref="UnreadableContentException">要比内容的样本才分得清，现在却读不了。</exception>
+    internal bool IsStill(string seen, string? identity, string path, SourceContent? content)
+    {
+        var isFirm = IsFirmAt(path, seen, identity);
+        return SeenFile.IsStill(seen, identity, path, Inspect, isFirm) && (content == null || SeenFile.HasSameFiles(seen, content, isFirm ? identity : null));
+    }
 
     /// <summary>
     /// 记录要跟到这里来，照什么标识记下。单个文件大小和时间都没有变、标识和取过的样本也没有说是另一个的，文件夹里最大的那个是这样的，才当作还是它。

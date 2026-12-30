@@ -18,6 +18,9 @@ public sealed class MediaConflictException(string message) : InvalidOperationExc
     /// <summary>没有写是因为后台这期间看过这里，光看记下的，分不出还是不是同一个文件，要到磁盘上核对。是库里记着的那一个，没有记着的是空的文字，见 <see cref="Files.Sight.Confirmed"/>。</summary>
     internal string? Unconfirmed { get; init; }
 
+    /// <summary>同上，那里已经有了候选，写的话会换掉它。</summary>
+    internal bool HasCandidate { get; init; }
+
     /// <summary>同上，那里还有后台识别出来的候选时，它说的是哪一个。</summary>
     internal Files.Sight? Candidate { get; init; }
 

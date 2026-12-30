@@ -959,7 +959,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         File.SetLastWriteTimeUtc(single, time);
         draft = await StageAsync(single, "作品", Page);
         using (new FileStream(single, FileMode.Open, FileAccess.Read, FileShare.None))
-            Assert.Equal((false, "暂时读不到要入库的文件，没有入库。请检查它所在的存储有没有接上、有没有访问权限，再重试。"), Assert.Single((await Batch.ApproveAsync([draft])).Items) is var item ? (item.Success, item.Message) : default);
+            Assert.Equal((false, "暂时读不到要入库的文件，没有入库。请检查它所在的存储有没有接上、有没有访问权限、是不是别的程序正占着，再重试。"), Assert.Single((await Batch.ApproveAsync([draft])).Items) is var item ? (item.Success, item.Message) : default);
         Assert.Equal([album], await PathsAsync());
         Assert.Equal(isSame ? 1 : 0, (await Batch.ApproveAsync((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts)).Succeeded);
         Assert.Equal([isSame ? single : album], await PathsAsync()); // 不是它的是同名的另一部，请用户核对
@@ -1026,7 +1026,7 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
 
         // 两边都留着，由用户核对
         var reason = $"库里的“作品”移到了这里，但是文件夹里的“01.mp3”{(isAlike ? "和入库时不一样了" : "在入库之后不见了")}，没有入库。请核对还是不是这部作品，是的话原来的记录会跟过来。";
-        Assert.Equal((false, kind == "unreadable" ? "暂时读不到要入库的文件，没有入库。请检查它所在的存储有没有接上、有没有访问权限，再重试。"
+        Assert.Equal((false, kind == "unreadable" ? "暂时读不到要入库的文件，没有入库。请检查它所在的存储有没有接上、有没有访问权限、是不是别的程序正占着，再重试。"
             : reason), (result.Success, result.Message));
         Assert.Equal(before, await RowAsync());
         Assert.Equal(moved, Assert.Single((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts).Source.FullPath);
