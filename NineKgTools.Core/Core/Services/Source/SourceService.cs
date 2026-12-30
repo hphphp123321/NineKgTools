@@ -595,6 +595,9 @@ public partial class SourceService
 
     internal void ValidateSnapshot(MediaSource snapshot, MediaSource? current, PendingIdentification? pending) => ValidateSnapshot(_discovery, snapshot, current, pending);
 
+    /// <summary>见 <see cref="SourceDiscovery.KeepSaved"/>。</summary>
+    internal Action<int> KeepSaved(int sourceId) => _discovery.KeepSaved(sourceId);
+
     /// <summary>见 <see cref="SourceDiscovery.RecordSaved"/>。</summary>
     internal void RecordSaved(MediaSource source, Sight? sight) => _discovery.RecordSaved(source, sight);
 

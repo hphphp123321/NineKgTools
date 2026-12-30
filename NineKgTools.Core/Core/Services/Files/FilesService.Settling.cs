@@ -94,9 +94,9 @@ public partial class FilesService
             }, ct);
             if (isWithdrawn != true) return isWithdrawn == null ? null : (true, new IdentificationOutcome.Unavailable(DescribeUnsettled(own)));
             await ForgetAsync(own);
-            if (isTaken) return (true, new IdentificationOutcome.Unavailable("入库的时候，这个位置上换成了另一个，已经另外登记了，没有入库。库里原来的那一部还在原来的位置上。"));
+            if (isTaken) return (true, new IdentificationOutcome.Unavailable("入库的时候，这个位置上换成了另一个，已经另外登记了，没有入库。库里原来的那一部还在原来的位置上。") { IsTakenBack = true });
             if (saved == null) return (true, new IdentificationOutcome.Renamed(own.Source.FullPath, new IdentificationOutcome.NoMatch(own.Source.FullPath)));
-            own.Draft!.Return(saved);
+            own.Draft!.Return(saved, SeenFile.Distrust(own.Source.FileKey));
             return (true, new IdentificationOutcome.Pending(own.Draft.Preview) { HasLeft = true });
         }
 

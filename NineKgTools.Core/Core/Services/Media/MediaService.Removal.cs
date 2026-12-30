@@ -20,6 +20,9 @@ public sealed class MediaRemoval
     /// <summary>最后一次核对之后、写进去之前的那一下，这个位置上换成了另一个：核对的时候在那里的是什么。没有换的为空，见 <see cref="MediaService.FindReplacedAsync"/>。</summary>
     internal FilesService.Look? Replaced { get; set; }
 
+    /// <summary>入库的时候用掉了的候选。没有的为空。</summary>
+    internal UsedCandidate? Used { get; init; }
+
     internal MediaRemoval(MediaBase media, string version) : this(media.Id, media.Title, version, ReadSource(media)) { }
 
     private MediaRemoval(int id, string title, string version, (int, string, string?)? source) => (MediaId, Title, Version, Source) = (id, title, version, source);
@@ -27,8 +30,13 @@ public sealed class MediaRemoval
     internal static (int Id, string FullPath, string? EntryFilePath)? ReadSource(MediaBase media) => media.Source is { } source ? (source.Id, source.FullPath, source.EntryFilePath) : null;
 
     /// <summary>自己刚刚把来源改到了这个名字上，见 <see cref="SavedSource.MoveTo"/>。别的还要和原来一样。</summary>
-    internal MediaRemoval MoveTo(string path) => new(MediaId, Title, Version, Source is var (id, from, entry) ? (id, path, SourcePresence.Rebase(entry, from, path)) : null) { Replaced = Replaced };
+    internal MediaRemoval MoveTo(string path) => new(MediaId, Title, Version, Source is var (id, from, entry) ? (id, path, SourcePresence.Rebase(entry, from, path)) : null) { Replaced = Replaced, Used = Used };
 }
+
+/// <summary>入库的时候用掉了的那一份候选。没有入成的照原样放回去，见 <see cref="SourceService.ReturnToPendingAsync"/>。</summary>
+/// <param name="FileKey">那时来源上记着的。</param>
+/// <param name="Remember">见 <see cref="SourceDiscovery.KeepSaved"/>。</param>
+internal sealed record UsedCandidate(PendingIdentification Pending, string? FileKey, Action<int> Remember);
 
 /// <summary>作品的来源登记在哪里、是哪个文件，还有作品记着多大。</summary>
 internal sealed record SourcePlace(string FullPath, bool IsFolder, string? EntryFilePath, string? EntryFileKey, string? FileKey, long Size)
@@ -44,6 +52,9 @@ internal sealed record MovedWork(int SourceId, int MediaId, SourcePlace From, So
 {
     /// <summary>见 <see cref="MediaRemoval.Replaced"/>。</summary>
     public FilesService.Look? Replaced { get; init; }
+
+    /// <summary>见 <see cref="MediaRemoval.Used"/>。</summary>
+    public UsedCandidate? Used { get; init; }
 
     /// <summary>见 <see cref="MediaRemoval.MoveTo"/>。</summary>
     public MovedWork MoveTo(string path) => this with { To = To with { FullPath = path, EntryFilePath = SourcePresence.Rebase(To.EntryFilePath, To.FullPath, path) } };

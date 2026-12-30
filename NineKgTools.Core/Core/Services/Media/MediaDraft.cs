@@ -34,8 +34,14 @@ public sealed class MediaDraft
     /// <summary>提交后不为空时，是库里原来的那一部跟了过来，见 <see cref="MovedFrom"/>。</summary>
     internal MovedWork? Moved { get; set; }
 
-    /// <summary>已经写进库里了，才看出这个位置上换成了另一个，又没能退回去。还没有核对清楚之前，再点一次不能说成已经入了库，见 <see cref="Files.FilesService.CommitAsync"/>。</summary>
-    internal Files.SavedSource? Unsettled { get; set; }
+    /// <summary>已经写进库里了，才看出这个位置上换成了另一个，又没能退回去的。没有核对清楚之前（<see cref="Files.SavedSource.IsSettled"/>），再点一次不能说成已经入了库，见 <see cref="Files.FilesService.CommitAsync"/>。</summary>
+    internal Files.SavedSource? Committed { get; set; }
+
+    /// <summary>同上，还没有核对清楚。要接着退的是这一份，这时不能改选别的作品。</summary>
+    internal bool IsUnsettled => Committed is { IsSettled: false };
+
+    /// <summary>就是从待入库列表里打开的那一份，不是另外识别、填写的。</summary>
+    internal bool IsStored { get; init; }
 
     private readonly Dictionary<int, string> _told = []; // 和库里哪一部冲突 → 告诉用户时的标题
 
@@ -83,19 +89,43 @@ public sealed class MediaDraft
     /// <summary>用户核对过的是哪个文件。没有核对过时为空。说明过换掉了，他又看着换上来的那个改选了作品，也算核对过。</summary>
     internal string? AcceptedFile => IsFileAccepted || ReplacedNotice == null ? _replacement : null;
 
-    /// <summary>同样的内容又提交了一次。上一次说明过文件换掉了的，他核对过的就是说明时的那个，原来的放回来了也行。上一次没能退回去的，还要接着退。</summary>
-    internal void Repeat(MediaDraft last) => (_replacement, Unsettled) = (last._replacement, last.Unsettled);
+    /// <summary>同样的内容又提交了一次。上一次说明过文件换掉了的，他核对过的就是说明时的那个，原来的放回来了也行。上一次没能退回去的，还要接着退，已经入了库的，存下的还是那一次的。</summary>
+    internal void Repeat(MediaDraft last) => (_replacement, Committed, _saved, _movedTitle) = (last._replacement, last.Committed, last._saved, last._movedTitle);
 
-    /// <summary>要存的资料，不带编号和来源。</summary>
-    internal string Describe()
+    private object?[]? _saved; // 已经入了库的是哪一份资料，见 Describe。没有入过库、又退了回来的为空
+
+    /// <summary>刚刚入了库，存下的就是现在这一份。</summary>
+    internal void RecordSaved() => (_saved, _formerTitle) = (Describe(Preview, OwnTitle), null);
+
+    /// <summary>入了库之后又改过。</summary>
+    internal bool HasChanged => _saved?.SequenceEqual(Describe(Preview, OwnTitle)) == false;
+
+    /// <summary>已经入了库，又提交了一次。还是那一份的就是它，又改过的没有存，不能说成存好了：别的窗口可能也改过，不能盖掉。</summary>
+    /// <param name="now">库里现在的，见 <see cref="HasChanged"/>。改过的那几样在库里也已经是这样了的（照说明打开那部作品改好了），不用再存。</param>
+    internal void EnsureSaved(MediaBase? now)
     {
-        var media = ForImport(Preview);
-        media.Id = 0;
-        return MediaBaseJsonSerializer.Serialize(media);
+        if (HasChanged && !(now != null && Describe(Preview, OwnTitle).Zip(_saved!, Describe(now, now.Title)).All(field => Equals(field.First, field.Second) || Equals(field.First, field.Third))))
+            throw new MediaConflictException(_movedTitle != null ? "库里原来的那一部已经跟到了这个位置。后来又改过的没有存，请打开这部作品再改。" : "第一次提交的资料已经入库，后来又改过的没有存。请打开这部作品再改。");
+        Preview.Title = now?.Title ?? _movedTitle ?? Preview.Title;
     }
 
+    private string? _formerTitle; // 提交之前的标题。这一次已经存下了的为空
+
+    /// <summary>照用户在对话框里填的标题提交。</summary>
+    internal void Retitle(string title) => (_formerTitle, Preview.Title) = (Preview.Title, title);
+
+    /// <summary>没有入库成功的，标题还是提交之前的。这一次写进了库里、又退回成候选的，照存下的那一份，不然再打开的时候看着像是用户又改过。</summary>
+    internal void RestoreTitle() => (Preview.Title, _formerTitle) = (_formerTitle ?? Preview.Title, null);
+
+    // 提交之前用户改得了的。图片这些改不了，不用比，也太大
+    private static object?[] Describe(MediaBase media, string title) =>
+        [title, media.GetType(), media.Category.Id, media.Summary, media.SummaryTranslated, media.Description, media.DescriptionTranslated, media.ReleaseDate, media.Rating];
+
+    // 跟过来的是库里原来的那一部时，预览换成了那一部的标题，没有再改过的还是这份草稿自己的
+    private string OwnTitle => _ownTitle != null && Preview.Title == _movedTitle ? _ownTitle : Preview.Title;
+
     /// <summary>用户是看着 <paramref name="other"/> 说的那个文件改选了这部作品的。</summary>
-    internal void LookAtFileOf(MediaDraft other) => (_source.FileKey, _replacement) = (other._replacement ?? other._source.FileKey ?? _source.FileKey, other._replacement);
+    internal void LookAtFileOf(MediaDraft other) => (_source.FileKey, _replacement, _source.IsFolder) = (other._replacement ?? other._source.FileKey ?? _source.FileKey, other._replacement, other._source.IsFolder);
 
     public string? OriginalTitle => _source.Revision?.Title;
     public string? SuggestedTitle { get; private set; }
@@ -173,10 +203,12 @@ public sealed class MediaDraft
     }
 
     /// <param name="saved">退回之后的来源，带着候选的版本。</param>
-    internal void Return(MediaSource saved)
+    /// <param name="seen">这份草稿说的是哪个文件。放回去的是用户原来的那一份候选时，来源上记着的是那一份的。</param>
+    internal void Return(MediaSource saved, string? seen)
     {
         Accept(saved);
-        (Preview.Title, _ownTitle) = (_ownTitle ?? Preview.Title, null);
+        Remember(seen);
+        (Preview.Title, _ownTitle, _movedTitle, _saved, _formerTitle) = (_ownTitle ?? Preview.Title, null, null, null, null);
         (Removal, Moved, MovedFrom, IsReturned) = (null, null, null, true);
     }
 
@@ -184,10 +216,10 @@ public sealed class MediaDraft
     internal void AcceptMoved(MediaBase existing, string movedFrom)
     {
         Accept(existing.Source!, existing.Id);
-        (_ownTitle, Preview.Title) = (Preview.Title, existing.Title);
+        (_ownTitle, _movedTitle, Preview.Title) = (Preview.Title, existing.Title, existing.Title);
         MovedFrom = movedFrom;
     }
-    private string? _ownTitle; // 跟过来的是库里原来的那一部时，这份草稿自己的标题
+    private string? _ownTitle, _movedTitle; // 跟过来的是库里原来的那一部时，这份草稿自己的标题，和那一部的
 
     internal static MediaBase ForImport(MediaBase media) => MediaSnapshot.Import.Copy(media);
 }

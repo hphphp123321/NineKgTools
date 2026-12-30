@@ -722,45 +722,52 @@ public partial class FilesService
     /// </summary>
     public async Task<int> CommitAsync(MediaDraft draft, CancellationToken cancellationToken = default)
     {
-        if (draft.Unsettled is { } last)
+        if (draft.Committed is { } last)
         {
             var place = await _sourceService.FindPathAsync(last.Source.Id, cancellationToken);
-            // 用户已经把这部作品移除了，或者库里原来的那一部已经回到了原来的位置上
-            if (place == null || place == last.Moved?.From.FullPath || await _mediaService.GetMediaIdByFullPathAsync(place) != last.MediaId) draft.Unsettled = null;
-            else if (await IsItsOwnAsync(last, place, cancellationToken)) return Keep(last);
+            if (place == null || await _mediaService.GetMediaIdByFullPathAsync(place) != last.MediaId) draft.Committed = null; // 用户已经把这部作品移除了
+            // 库里原来的那一部已经回到了原来的位置上的，说的不是这里的，接着退：这里的候选还要重新登记
+            else if (last.IsSettled || place != last.Moved?.From.FullPath && await IsItsOwnAsync(last, place, cancellationToken)) return await KeepAsync(last);
         }
-        if (draft.Unsettled == null)
+        if (draft.Committed == null)
         {
             var isNew = draft.Source.Id == 0;
             (draft.Removal, draft.Moved) = (null, null); // 以前就入了库的，再点一次不会又写一遍，不能动它
             var id = await ImportAsync(draft, cancellationToken);
-            var own = new SavedSource(draft.Source, draft.Removal, IsDiscovery: false, HasResult: true, isNew, MustStay: true, draft.Source.Sight?.Moment ?? long.MaxValue) { IsUsers = true, Draft = draft, Moved = draft.Moved };
-            if (!own.IsReplaced)
+            var saved = new SavedSource(draft.Source, draft.Removal, IsDiscovery: false, HasResult: true, isNew, MustStay: true, draft.Source.Sight?.Moment ?? long.MaxValue) { IsUsers = true, Draft = draft, Moved = draft.Moved };
+            if (!saved.IsReplaced)
             {
-                if (isNew) await SettleForUserAsync(own);
+                if (isNew) await SettleForUserAsync(saved);
                 return id;
             }
-            draft.Unsettled = own with { Content = draft.Describe() };
+            draft.Committed = saved;
         }
         // 要等有了结论，才说得清入没入库。跟着原来的那一个去了新名字的留在库里
-        var (_, instead) = await SettleAsync(draft.Unsettled = draft.Unsettled with { Draft = draft }, CancellationToken.None);
-        if (instead is { FailureReason: { } reason }) throw new MediaConflictException(reason);
-        if (instead is not IdentificationOutcome.Pending) return Keep(draft.Unsettled);
-        draft.Unsettled = null;
+        var own = draft.Committed = draft.Committed with { Draft = draft };
+        var (_, instead) = await SettleAsync(own, CancellationToken.None);
+        if (instead is { FailureReason: { } reason })
+        {
+            if (instead.IsTakenBack) draft.Committed = null; // 已经不在库里了，没有什么要接着退的
+            throw new MediaConflictException(reason);
+        }
+        if (instead is not IdentificationOutcome.Pending) return await KeepAsync(own);
+        draft.Committed = null;
         const string notice = "入库的时候，这个位置上换成了另一个，没有入库。请核对还是不是这部作品。";
         var seen = await _storage.SeeAsync(draft.Source.FullPath, cancellationToken);
         draft.ReportReplaced(notice, seen);
         throw new MediaConflictException(notice) { IsFileReplaced = true, FoundFile = seen };
 
-        // 留在库里的是第一次提交的，之后又提交的可能改过
-        int Keep(SavedSource saved)
+        // 留在库里的是第一次提交的，之后又提交的可能改过。说明过一次的再点几次也一样。已经有了结论，那里再换成什么都是入了库以后的事，不用再退
+        async Task<int> KeepAsync(SavedSource saved)
         {
-            draft.Unsettled = null;
-            if (draft.Describe() != saved.Content) throw new MediaConflictException("原来的文件找到了，第一次提交的资料已经入库。后来又改过的没有存，请打开这部作品再改。");
-            if (draft.Preview.Id == 0) draft.Accept(saved.Source, saved.MediaId!.Value); // 表单每提交一次都是新的一份
+            draft.Committed = saved with { IsSettled = true };
+            await EnsureSavedAsync(draft, saved.MediaId!.Value);
+            if (draft.Preview.Id == 0) draft.Accept(saved.Source, saved.MediaId.Value); // 表单每提交一次都是新的一份
             return draft.Preview.Id;
         }
     }
+
+    private async Task EnsureSavedAsync(MediaDraft draft, int mediaId) => draft.EnsureSaved(draft.HasChanged ? await _mediaService.GetSimpleMediaAsync(mediaId) : null);
 
     /// <summary>上一次没能退回去的，现在不用再退了：原来的放了回来，或者记录已经跟着它走了。已经看出换过一次，没有样本的不能只看大小和时间，见 <see cref="SeenFile.Distrust"/>。</summary>
     /// <param name="place">登记在哪里。</param>
@@ -802,6 +809,7 @@ public partial class FilesService
         {
             var existing = await _mediaService.GetMediaIdByFullPathAsync(draft.Source.FullPath);
             if (existing != draft.Preview.Id) throw new MediaConflictException("来源已变更，请刷新后重试。");
+            await EnsureSavedAsync(draft, existing.Value);
             return existing.Value;
         }
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
@@ -825,6 +833,7 @@ public partial class FilesService
         if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
         if (draft.Moved is { } moved) draft.AcceptMoved(saved, moved.From.FullPath);
         else draft.Accept(saved.Source, saved.Id);
+        draft.RecordSaved();
         if ((draft.Removal?.Replaced ?? draft.Moved?.Replaced) is { } look) draft.LookFor(look, isAccepted, _discovery.Now);
         return saved.Id;
     }

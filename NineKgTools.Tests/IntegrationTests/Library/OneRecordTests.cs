@@ -63,6 +63,11 @@ public sealed partial class OneRecordTests(ITestOutputHelper output) : RenameFix
 
     private bool IsSuccessful(string task) => Runner.GetExecutionHistory().Single(item => item.TaskId == task).Success;
 
+    /// <summary>别的程序正占着，读不了内容，大小和时间还看得到。</summary>
+    private static FileStream Hold(string path) => new(path, FileMode.Open, FileAccess.Read, FileShare.None);
+
+    private static InvalidOperationException DatabaseIsLocked() => new("SQLite Error 5: 'database is locked'.");
+
     /// <summary>站点怎样答复：matched 匹配上了，imported 是匹配上了、直接入库，unmatched 没有匹配上。</summary>
     private static WorkMetadata? Answer(string answer, string title = "A") => answer == "unmatched" ? null : AudioWork(title, "1");
 

@@ -79,7 +79,7 @@ public sealed class DraftReview
         if (IsRefresh || string.IsNullOrWhiteSpace(Title)) return;
         try
         {
-            var found = await _media.RunAsync(service => service.FindTitleConflictAsync(Title.Trim(), ct: ct));
+            var found = await _media.RunAsync(service => service.FindTitleConflictAsync(Title.Trim(), Draft.Committed?.MediaId ?? 0, ct)); // 没能退回去的已经在库里，说的就是它自己
             if (check != _check || found == null) return;
             _sameTitle = found;
             Draft.ReportConflict(found.MediaId);
@@ -106,6 +106,12 @@ public sealed class DraftReview
     public async Task ChooseAsync(WorkCandidate work, CancellationToken ct = default)
     {
         if (IsBusy) return;
+        if (Draft.IsUnsettled)
+        {
+            Error = "现在不能改选：刚才写进库里的还没能退回来。请先再点一次“入库”，退回待入库之后再选。";
+            Changed?.Invoke();
+            return;
+        }
         IsLoading = true;
         Error = null;
         Changed?.Invoke();
@@ -151,23 +157,22 @@ public sealed class DraftReview
         IsSaving = true;
         Error = null;
         Changed?.Invoke();
-        var original = Work.Title;
         try
         {
-            Work.Title = Title.Trim();
+            Draft.Retitle(Title.Trim());
             Draft.IsFileAccepted = Draft.ReplacedNotice != null;
             await commit(Draft);
             return true;
         }
         catch (Exception ex)
         {
-            Work.Title = original;
+            Draft.RestoreTitle();
             IsSaving = false;
             if (ex is MediaConflictException { IsFileReplaced: true }) _noticedAt = Stopwatch.GetTimestamp();
             if (ex is not MediaConflictException) Log.Error(ex, "入库失败: {Path}", Draft.Source.FullPath);
             if (ex is MediaConflictException { Existing: not null }) await CheckTitleAsync(ct);
-            // 同名作品的情况单独展示，这里不重复一遍。文件换过了的要先说，按钮上问的就是它
-            Error = Conflict != null && ex is not MediaConflictException { IsFileReplaced: true } ? "没有入库：库里已有同名作品，请看下面的说明。"
+            // 同名作品的情况单独展示，这里不重复一遍。因为别的原因没有成功的照样要说
+            Error = Conflict != null && ex is MediaConflictException { Existing: not null } ? "没有入库：库里已有同名作品，请看下面的说明。"
                 : ex is MediaConflictException ? ex.Message : "没有入库成功，请稍后重试。";
             // 因为别的原因没有成功，文件换过这件事还在，按钮上写的仍然是“还是这部作品”
             if (Draft.ReplacedNotice is { } notice && notice != ex.Message) Error += notice;

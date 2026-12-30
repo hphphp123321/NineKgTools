@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
@@ -756,8 +757,15 @@ public sealed partial class OneRecordTests
             if (!why.EndsWith("corrected")) Assert.True(await Use<FilesService>().RunAsync(s => s.CommitAsync(draft ?? form!.CreateDraft("A", TopCategory.Audio))) > 0);
             else
             {
-                if (draft != null) draft.Preview.Title = "改正了的标题";
-                Assert.Contains("第一次提交的资料已经入库", draft != null ? await SubmitAgainAsync() : await CommitAsync(form!.CreateDraft("改正了的标题", TopCategory.Audio)));
+                // 说明过一次之后再点几次也一样，别的窗口刚刚改过的也不动。改回第一次提交的样子，就是已经入了库的那一部
+                for (var tries = 0; tries < 3; tries++)
+                {
+                    if (draft != null) draft.Preview.Title = "改正了的标题";
+                    Assert.Contains("第一次提交的资料已经入库", draft != null ? await SubmitAgainAsync() : await CommitAsync(form!.CreateDraft("改正了的标题", TopCategory.Audio)));
+                    Assert.Equal(["A"], await Use<MediaDbContext>().RunAsync(db => db.Medias.Select(m => m.Title).ToArrayAsync()));
+                }
+                if (draft != null) draft.Preview.Title = "A";
+                Assert.Null(await SubmitAgainAsync());
             }
             Assert.Equal([why.StartsWith("renamed") ? "C.mp3 = A" : "A.mp3 = A"], await RowsAsync());
             Assert.Equal(1, await CountMediasAsync());
@@ -798,6 +806,33 @@ public sealed partial class OneRecordTests
             if (why != "edited") throw new InvalidOperationException("SQLite Error 5: 'database is locked'.");
             await Use<MediaDbContext>().RunAsync(db => db.Medias.ExecuteUpdateAsync(set => set.SetProperty(m => m.Title, "别人改的")));
         }
+    }
+
+    /// <summary>同上，原来的放了回来，已经说明过第一次提交的入了库、后来改的没有存。之后那里又换成了另一首，是入了库以后的事：再点一次还是这样说明，不能把库里的退掉。</summary>
+    [Fact]
+    public async Task ImportThatIsSettled_IsNotTakenBackWhenTheFileIsReplacedLater()
+    {
+        if (!CanProve) return;
+        var (song, away) = (Write(At("A.mp3"), "作品"), "");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", song);
+        draft.Preview.Poster = new Image(new FileInfo(Write(Folder + "-封面.jpg", "用户自己放的封面"))); // 改没改过和图片没有关系，比的时候不能因为它出错
+        _beforeWriting = () =>
+        {
+            away = ReplaceWithLookAlike(song);
+            _beforeWriting = () => throw new InvalidOperationException("SQLite Error 5: 'database is locked'.");
+            return Task.CompletedTask;
+        };
+        Assert.Contains("已经入库了，可是", await CommitAsync(draft));
+        File.Move(away, song, overwrite: true);
+        draft.Preview.Title = "改正了的标题";
+        Assert.Contains("第一次提交的资料已经入库", await CommitAsync(draft));
+        ReplaceWithLookAlike(song);
+        Assert.Contains("第一次提交的资料已经入库", await CommitAsync(draft));
+        draft.Preview.Title = "A";
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(["A.mp3 = A"], await RowsAsync());
+        Assert.Equal(1, await CountMediasAsync());
     }
 
     /// <summary>同上，换掉的是专辑里面的歌，文件夹还是那一个。原来的都放了回来，就是入了库，不用退回待入库再来一次，别的窗口改过的也留着。</summary>
@@ -929,6 +964,50 @@ public sealed partial class OneRecordTests
         Assert.Equal(rows, await RowsAsync());
         Assert.Equal(links, await LinksAsync());
         Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 同上，在对话框里点的入库，数据库正好占着，没能放回去。原来的放回来之后再点一次就是跟过来了：库里的那一部用户另外起过名字，和这次识别的标题不一样，不能当成他改过没有存。
+    /// 真的改过标题的，说明没有存，再点几次也一样，改回来就好了。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FormerWorkFollowedInTheDialog_IsDoneOnceItsFileIsBack(bool isCorrected)
+    {
+        if (!CanProve) return;
+        var (song, other, away) = (Write(At("A.mp3"), "作品"), At("B.mp3"), "");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("A", "1") with { Links = [new Uri("https://example.com/work/1")] });
+        await IdentifyAsync(song, isImported: true);
+        await Use<MediaDbContext>().RunAsync(db => db.Medias.ExecuteUpdateAsync(set => set.SetProperty(m => m.Title, "我起的名字")));
+        MoveFolder(song, other);
+        var review = new DraftReview(await OpenAsync("dialog", other), Use<FilesService>(), Use<MediaService>(), Use<SourceService>());
+        _beforeWriting = () =>
+        {
+            away = ReplaceWithLookAlike(other);
+            _beforeWriting = () => throw new InvalidOperationException("SQLite Error 5: 'database is locked'.");
+            return Task.CompletedTask;
+        };
+        Assert.False(await SubmitAgainAsync());
+        Assert.Contains("没能放回去", review.Error);
+        File.Move(away, other, overwrite: true);
+        if (isCorrected)
+        {
+            review.Title = "改正了的标题";
+            for (var tries = 0; tries < 3; tries++)
+            {
+                Assert.False(await SubmitAgainAsync());
+                Assert.Contains("后来又改过的没有存", review.Error);
+            }
+            review.Title = "A";
+        }
+        Assert.True(await SubmitAgainAsync(), review.Error);
+        Assert.Equal("我起的名字", review.Work.Title);
+        Assert.Equal(["B.mp3 = 我起的名字"], await RowsAsync());
+        Assert.Equal(1, await CountMediasAsync());
+
+        Task<bool> SubmitAgainAsync() => review.ImportAsync(draft => Use<FilesService>().RunAsync(s => s.CommitAsync(draft)));
     }
 
     /// <summary>

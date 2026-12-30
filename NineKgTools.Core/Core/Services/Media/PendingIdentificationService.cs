@@ -79,6 +79,19 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
         return saved;
     }
 
+    /// <summary>入库的时候用掉的那一份照原样放回去，在写事务里调用。编号和时间都不变，别的窗口里打开着的还是它。</summary>
+    internal static async Task<MediaSource> RestoreAsync(MediaDbContext db, MediaSource source, UsedCandidate used, CancellationToken ct)
+    {
+        source.MarkPending();
+        var pending = new PendingIdentification { Id = used.Pending.Id, MediaSource = source, MediaTypeName = used.Pending.MediaTypeName, MediaBaseJson = used.Pending.MediaBaseJson, Match = used.Pending.Match, IdentifiedAt = used.Pending.IdentifiedAt };
+        db.PendingIdentifications.Add(pending);
+        await db.SaveChangesAsync(ct);
+        used.Remember(source.Id);
+        var saved = source.Copy();
+        saved.Revision = SourceRevision.Read(source, pending);
+        return saved;
+    }
+
     internal static MediaBase EnsureReadable(PendingIdentification entry, bool logFailure = true)
     {
         try
@@ -107,7 +120,7 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
     {
         media.Source = source.Copy();
         media.Source.Revision = SourceRevision.Read(source, entry);
-        return new MediaDraft(media, entry.Match);
+        return new MediaDraft(media, entry.Match) { IsStored = true };
     }
 
     private IQueryable<PendingIdentification> ReadEntries() =>

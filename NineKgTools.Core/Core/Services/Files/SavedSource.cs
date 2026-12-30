@@ -184,14 +184,17 @@ internal sealed record SavedSource(MediaSource Source, MediaRemoval? Removal, bo
     /// <summary>库里原来的那一部跟了过来，没有新建的时候才有。</summary>
     public MovedWork? Moved { get; init; }
 
-    /// <summary>入库的是什么资料，见 <see cref="MediaDraft.Describe"/>。没能退回去的才记，用来看再提交的时候又改过没有。</summary>
-    public string? Content { get; init; }
+    /// <summary>入库的时候换成过另一个，后来原来的放了回来，或者记录已经跟着它走了：就是入了库，不用再退回待入库。见 <see cref="FilesService.CommitAsync"/>。</summary>
+    public bool IsSettled { get; init; }
 
     /// <summary>写进去的，或者跟过来的是哪一部。没有入库的为空。</summary>
     public int? MediaId => Removal?.MediaId ?? Moved?.MediaId;
 
     /// <summary>入库的说的不是现在在这里的，见 <see cref="MediaRemoval.Replaced"/>。</summary>
     public bool IsReplaced => (Removal?.Replaced ?? Moved?.Replaced) != null;
+
+    /// <summary>见 <see cref="MediaRemoval.Used"/>。</summary>
+    public UsedCandidate? Used => Removal?.Used ?? Moved?.Used;
 
     /// <summary>撤回了也没有可丢的。登记过的，用户可能给它选过入口、改过类型。</summary>
     public bool CanWithdraw => !MustStay && !Source.HasChoice;

@@ -17,9 +17,11 @@ public class DraftReviewTests : LibraryFixture
     private ScopedOperation<T> Use<T>() where T : notnull => Root.GetRequiredService<ScopedOperation<T>>();
     private Task CommitAsync(MediaDraft draft) => Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
 
-    private async Task<DraftReview> OpenAsync(string name = "作品.mp3")
+    private Task<DraftReview> OpenAsync() => OpenAsync(Source("作品.mp3").FullPath);
+
+    private async Task<DraftReview> OpenAsync(string path)
     {
-        var match = Assert.IsType<IdentificationOutcome.Matched>(await Use<FilesService>().RunAsync(s => s.IdentifyAsync(Source(name).FullPath)));
+        var match = Assert.IsType<IdentificationOutcome.Matched>(await Use<FilesService>().RunAsync(s => s.IdentifyAsync(path)));
         var review = new DraftReview(match.Draft, Use<FilesService>(), Use<MediaService>(), Use<SourceService>());
         await review.CheckTitleAsync();
         return review;
@@ -56,6 +58,42 @@ public class DraftReviewTests : LibraryFixture
         Assert.Equal("第二部", Assert.Single(review.Candidates).Title);
         Assert.True(changes > 0);
         Assert.True(await review.ImportAsync(CommitAsync));
+    }
+
+    /// <summary>存储断开的时候照样可以改选别的作品，说的还是打开的时候看到的那个文件夹。接上之后就能入库，不能因为那时看不到就当成了文件。</summary>
+    [Fact]
+    public async Task WorkChosenWhileTheFolderIsAway_CanStillBeImported()
+    {
+        Respond("第一部", "第二部");
+        var folder = Directory.CreateDirectory(Path.Combine(Folder, "专辑")).FullName;
+        File.WriteAllText(Path.Combine(folder, "01.mp3"), "作品");
+        var review = await OpenAsync(folder);
+        Directory.Move(folder, folder + "-断开了");
+        await review.ChooseAsync(Candidate("2"));
+        Assert.Equal((null, "第二部"), (review.Error, review.Title));
+        Assert.False(await review.ImportAsync(CommitAsync));
+        Directory.Move(folder + "-断开了", folder);
+        Assert.True(await review.ImportAsync(CommitAsync), review.Error);
+    }
+
+    /// <summary>已经入了库的草稿又提交一次，和存下的一样就是它，又改过的没有存，每次都要说明。退回了待入库的不算存过，改了什么都照常再入库。</summary>
+    [Fact]
+    public async Task DraftCommittedAgain_IsOnlyDoneWhenNothingWasChangedSince()
+    {
+        Respond("第一部");
+        var draft = (await OpenAsync()).Draft;
+        await CommitAsync(draft);
+        await CommitAsync(draft);
+        var summary = draft.Preview.Summary;
+        draft.Preview.Summary = "后来写的简介";
+        for (var tries = 0; tries < 2; tries++) Assert.Contains("后来又改过的没有存", (await Assert.ThrowsAsync<MediaConflictException>(() => CommitAsync(draft))).Message);
+        draft.Preview.Summary = summary;
+        await CommitAsync(draft);
+        Assert.Equal((1, summary), await Use<MediaDbContext>().RunAsync(async db => (await db.Medias.CountAsync(), (await db.Medias.SingleAsync()).Summary)));
+
+        draft.Return(draft.Source, seen: null);
+        draft.Preview.Summary = "后来写的简介";
+        draft.EnsureSaved(null);
     }
 
     [Fact]

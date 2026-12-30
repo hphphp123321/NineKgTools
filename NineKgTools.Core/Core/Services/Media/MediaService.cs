@@ -252,6 +252,7 @@ public partial class MediaService
                     .SingleOrDefaultAsync(p => p.MediaSourceId == current.Id, cancellationToken);
                 _sourceService.ValidateSnapshot(source, current, pending);
                 if (pending != null) PendingIdentificationService.EnsureReadable(pending);
+                var used = pending == null ? null : new UsedCandidate(pending, current!.FileKey, _sourceService.KeepSaved(current.Id));
                 // 核对之后监控又更新过来源上记着的，那时看到的比刚才核对的新
                 if (recorded != null && current is { MediaBase: null } && current.FileKey != recorded) throw new MediaConflictException(JustChanged);
                 if (movedCandidate == null) _sourceService.EnsureNotDismissed(source, isKnown: current != null);
@@ -268,7 +269,7 @@ public partial class MediaService
                         : candidate.Entry == old.EntryFilePath ? old.EntryFileKey ?? entryKey : entryKey; // 选在外面的没有跟着走，还是选的那一个
                     moved.Size = size ?? moved.Size;
                     await _sourceService.RelinkAsync(old, current, source, chosen?.EntryFilePath ?? candidate.Entry, cancellationToken);
-                    followed = new MovedWork(old.Id, moved.Id, before, SourcePlace.Of(old, moved), there);
+                    followed = new MovedWork(old.Id, moved.Id, before, SourcePlace.Of(old, moved), there) { Used = used };
                     saved = moved;
                 }
                 else if (current?.MediaBase == null && (conflict = await FindTitleConflictAsync(media.Title, 0, cancellationToken)) != null)
@@ -279,7 +280,7 @@ public partial class MediaService
                 {
                     var isNew = current?.MediaBase == null;
                     saved = await SaveMediaAsync(media, origin, current, fileKey, entryKey);
-                    if (isNew) removal = new MediaRemoval(saved, await ReadRemovalVersionAsync(saved));
+                    if (isNew) removal = new MediaRemoval(saved, await ReadRemovalVersionAsync(saved)) { Used = used };
                     if (pending != null)
                     {
                         _dbContext.PendingIdentifications.Remove(pending);
