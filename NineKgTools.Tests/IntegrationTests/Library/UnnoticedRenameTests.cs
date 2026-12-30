@@ -401,17 +401,27 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     /// </summary>
     /// <param name="again">照新的名字登记的那一条：没有匹配上，改过类型，还是有候选。</param>
     /// <param name="isRenamedAgain">之后又改了一次名，两条都不在原处了。</param>
+    /// <param name="storage">reused name 是 exFAT、Windows 上看到的 Samba，标识证明不了是同一个。number 是改了名之后重新挂载过、编号全变了的网络盘，只剩创建时间对得上。见 <see cref="RenameFixture.Mount"/>。</param>
     [Theory]
     [InlineData("unmatched", false)]
     [InlineData("unmatched", true)]
     [InlineData("changed", false)]
     [InlineData("matched", false)]
-    public async Task WorkIdentifiedByItsNewNameBeforeTheScan_TheRecordFollows(string again, bool isRenamedAgain)
+    [InlineData("unmatched", false, "reused name")]
+    [InlineData("changed", false, "reused name")]
+    [InlineData("matched", false, "reused name")]
+    [InlineData("unmatched", true, "reused name")]
+    [InlineData("unmatched", false, "number")]
+    [InlineData("unmatched", true, "number")]
+    [InlineData("matched", false, "number")]
+    public async Task WorkIdentifiedByItsNewNameBeforeTheScan_TheRecordFollows(string again, bool isRenamedAgain, string storage = "")
     {
         var (work, renamed, last) = (Write(At("A.mp3"), "作品"), At("B.mp3"), At("C.mp3"));
-        if (!FileIdentity.IsProof(FileIdentity.Read(work))) return; // 要能证明是同一个文件
+        if (!FileIdentity.IsProof(FileIdentity.Read(work)) || IsMac && storage.Length > 0 || storage == "number" && OperatingSystem.IsWindows()) return; // 要能证明是同一个文件，另外几种存储是模拟的
+        if (storage.Length > 0) Mount(storage);
         await ImportAsync(work, "收藏的");
         File.Move(work, renamed);
+        if (storage == "number") Mount(storage, again: true);
         if (again == "matched") await StageAsync(renamed, "又填了一遍的");
         else await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(renamed, options: null));
         if (again == "changed") await Use<SourceService>().RunAsync(async s => { await s.SetCategoryAsync((await s.GetUnidentifiedAsync()).Single(), TopCategory.Game); return true; });
@@ -509,6 +519,22 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await ExecuteQueuedAsync();
         Assert.Equal(before, await ReadSourcesAsync(3));
         Assert.Equal(["SOME SONG.mp3 = ", "Some album = 专辑", "Some shelf/Some album = 架子上的", "Some song.mp3 = 单曲"], (await RowsAsync()).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>同上，FAT32 上改一次名，文件夹自己的编号就变，只能靠里面的认。之后又改了一次名的，没有匹配上的那一条和原来的都像是到了最后的名字上，跟过去的是原来的，不能当作分不清。</summary>
+    [Fact]
+    public async Task AlbumIdentifiedByItsNewNameAndRenamedAgain_TheRecordFollows()
+    {
+        var song = Write(At("A", "01.mp3"), "作品");
+        if (!FileIdentity.IsProof(FileIdentity.Read(song)) || IsMac) return;
+        Mount("renumbered folders");
+        await ImportAsync(At("A"), "收藏的");
+        MoveFolder(At("A"), At("B"));
+        await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(At("B"), options: null));
+        Assert.Equal(["A = 收藏的", "B = "], await RowsAsync());
+        MoveFolder(At("B"), At("C"));
+        await ScanAllAsync();
+        Assert.Equal(["B = ", "C = 收藏的"], await RowsAsync());
     }
 
     /// <summary>原来的删掉了，又放进来只有大小写不一样的另一个，没有匹配上。核对的时候正好看不出还是不是原来的，不能把后来的这一条去掉。</summary>

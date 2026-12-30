@@ -156,11 +156,15 @@ public partial class FilesService
         var isChecked = await _monitorService.WaitUntilCheckedAsync(path, _sourceService, ct);
         if ((await ReadBaselineAsync(path, ct)).SourceId > 0) return (path, null);
         if (!isChecked) return (path, SourceService.BeingRenamed);
+        // 别的程序一直占着库的时候会一直再试，用户不跟着一直等
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromMinutes(2));
+        try { await _monitorService.AlignUnwatchedAsync(path, limit.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return (path, SourceService.BeingRenamed); }
+        if ((await ReadBaselineAsync(path, ct)).SourceId > 0) return (path, null);
         if (await _sourceService.FindOtherSpellingsAsync(path, ct) is { Length: > 0 } others)
         {
-            // 改了写法的可能是上面的架子，从写法还一样的那一级往里核对。别的程序一直占着库的时候它会一直再试，用户不跟着一直等
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            limit.CancelAfter(TimeSpan.FromMinutes(2));
+            // 改了写法的可能是上面的架子，从写法还一样的那一级往里核对
             try { foreach (var folder in others.Select(other => SourcePresence.FindCommonFolder(path, other)).Distinct()) await _monitorService.AlignAsync(folder, again: true, limit.Token); }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return (path, $"登记过的“{others[0]}”和它只有大小写不一样，还没有核对完是不是同一个。请过几分钟再试"); }
             // 磁盘上没有变，用户给的是另一种写法，或者改了写法的是监视文件夹自己，登记的写法都不用改，说的就是那一条

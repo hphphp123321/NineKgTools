@@ -1,10 +1,13 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
+using NineKgTools.Core.Services.Tasks;
+using NineKgTools.Core.Services.Tasks.IdentificationTasks;
 
 namespace NineKgTools.Tests.IntegrationTests.Library;
 
@@ -405,6 +408,491 @@ public sealed partial class OneRecordTests
         Assert.Equal(before, await ReadSourcesAsync(1));
         string[] rows = how == "list" ? [$"{Path.GetFileName(from)} = A", $"{Path.GetFileName(to)} = A"] : [$"{Path.GetFileName(from)} = A"];
         Assert.Equal(rows.Order(), (await RowsAsync()).Order());
+    }
+
+    /// <summary>
+    /// 程序没有开着、存储断开的时候改了名，核对的时候新的名字上正被占着，看不出是不是它。先不跟过去，也不能在那里另外登记，不然原来的记录就再也跟不过去了，收藏一直指着不存在的位置。
+    /// 让开之后自己接着核对，不用重新启动。没有监视的文件夹没有谁会来接着核对，用户再扫描一遍的时候跟过去。
+    /// </summary>
+    /// <param name="storage">reused name 是 exFAT、Windows 上看到的 Samba，renumbered folders 是改一次名文件夹编号就变的 FAT32，number 是重新挂载之后编号全变了的网络盘，见 <see cref="Mount"/>。</param>
+    /// <param name="isManual">资料是用户自己填的，没有作品页，靠它认不出是同一部。</param>
+    /// <param name="when">start 是程序启动的时候，unwatchable 也是，但是系统的监听数量用完了，一直没能监听。outage 是断开之后又接上的时候，scan 是没有监视的文件夹，用户自己扫描的时候。</param>
+    [Theory]
+    [InlineData("reused name", false, true, "start")]
+    [InlineData("reused name", true, true, "start")]
+    [InlineData("renumbered folders", true, true, "start")]
+    [InlineData("number", false, false, "start")]
+    [InlineData("number", false, true, "outage")]
+    [InlineData("reused name", false, true, "unwatchable")]
+    [InlineData("reused name", false, true, "scan")]
+    [InlineData("renumbered folders", true, false, "scan")]
+    public async Task WorkRenamedUnnoticedThatIsInUseWhenItIsChecked_FollowsOnceItCanBeRead(string storage, bool isFolder, bool isManual, string when)
+    {
+        if (!CanProve || IsMac || storage == "number" && OperatingSystem.IsWindows()) return; // Windows 上编号会变的只有 FAT，重新编过号的单个文件本来就认不出来
+        _storage.IsOnNetwork = true;
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        Mount(storage);
+        var (path, moved, title) = (isFolder ? At("A") : At("A.mp3"), isFolder ? At("B") : At("B.mp3"), isManual ? "我填的" : "A");
+        Write(isFolder ? At("A", "01.mp3") : path, "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(query.FileName.Contains("说明") ? null : AudioWork("A", "1") with { Links = [new Uri("https://example.com/work/1")] });
+        if (isManual) await ImportAsync(path, title);
+        else await IdentifyAsync(path, isImported: true);
+        await FavoriteAllAsync();
+        if (when == "outage")
+        {
+            await WatchAsync();
+            _storage.Hang(Folder);
+            await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        }
+        MoveFolder(path, moved);
+        if (storage == "number") Mount(storage, again: true);
+        using (Hold(isFolder ? At("B", "01.mp3") : moved))
+        {
+            if (when == "unwatchable") _storage.Subscribing = () => throw new IOException("监听的数量用完了");
+            if (when is "start" or "unwatchable") await StartUpAndScanAsync();
+            else if (when == "scan") await ScanAllAsync();
+            else
+            {
+                _storage.Recover();
+                await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
+                await Task.Delay(Settled * 2);
+                await ExecuteQueuedAsync();
+            }
+            Assert.Equal([$"{Path.GetFileName(path)} = {title}"], await OthersAsync()); // 还在原处，没有另外登记
+        }
+        if (when == "scan") await ScanAllAsync();
+        else await UntilAsync(async () => !(await OthersAsync()).Contains($"{Path.GetFileName(path)} = {title}"));
+        await ExecuteQueuedAsync();
+        Assert.Equal([$"{Path.GetFileName(moved)} = {title}"], await OthersAsync());
+        Assert.Equal([$"{title} #1 {(isFolder ? "" : "B.mp3")}"], await LinksAsync());
+        Assert.Equal(1, await Use<MediaDbContext>().RunAsync(db => db.Medias.CountAsync(m => m.Favorites.Any())));
+    }
+
+    /// <summary>同上，没有监视的文件夹里，扫描的时候没有登记它，用户看着没有结果，自己又去识别。还读不了的说明原因，读得了的原来的记录跟过来，都不能另外登记。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FileLeftOutByAScan_IsNotRegisteredByTheUserEither(bool isInUse)
+    {
+        if (!CanProve || IsMac) return;
+        Mount("reused name");
+        Write(At("A.mp3"), "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(query.FileName.Contains("说明") ? null : AudioWork("自动猜的", "2"));
+        await ImportAsync(At("A.mp3"), "我填的");
+        MoveFolder(At("A.mp3"), At("B.mp3"));
+        using (Hold(At("B.mp3"))) await ScanAllAsync();
+        using (isInUse ? Hold(At("B.mp3")) : null)
+        {
+            var count = CountChecks();
+            var found = await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(At("B.mp3"), null));
+            if (isInUse) Assert.Contains("要等原来的记录跟过来", found.FailureMessage);
+            Assert.Equal(0, count()); // 只看它，不用都对一遍
+            Assert.Equal([isInUse ? "A.mp3 = 我填的" : "B.mp3 = 我填的"], await OthersAsync());
+        }
+        await ScanAllAsync();
+        Assert.Equal(["B.mp3 = 我填的"], await OthersAsync());
+    }
+
+    /// <summary>同上，那时只扫描了它所在的架子。让开了才看出是另一张，之后扫描外面的整个文件夹、开始监视它，都要重新看，照常识别，不能一直当作在等原来的记录。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FileLeftOutByAScanOfItsShelf_IsLookedAtAgainWithTheFolderAroundIt(bool isScan)
+    {
+        if (!CanProve || IsMac) return;
+        _storage.Alter = (place, found) => found.Identity != null && Path.GetDirectoryName(place) != Folder ? found with { Identity = $"win:1:{(found.IsFolder ? 5 : 6)}:1dc0a7b20000000" } : found; // exFAT 上空出来的编号，创建时间也沿用了
+        var (path, moved) = (At("架子", "A"), At("架子", "B"));
+        Write(At("架子", "A", "01.mp3"), "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(query.FileName.Contains("说明") ? null : AudioWork("另一张", "2"));
+        await ImportAsync(path, "我填的");
+        MoveFolder(path, moved);
+        ReplaceWithLookAlike(At("架子", "B", "01.mp3"));
+        using (Hold(At("架子", "B", "01.mp3"))) await ScanAllAsync(At("架子"));
+        Assert.Equal(["架子/A = 我填的"], await OthersAsync());
+        Assert.Equal([moved], await FindBeingRenamedAsync());
+        if (isScan) await ScanAllAsync();
+        else await WatchAsync();
+        Assert.Empty(await FindBeingRenamedAsync());
+        Assert.Equal("另一张", (await OpenAsync("dialog", moved)).Preview.Title);
+    }
+
+    /// <summary>同上，用户照新的名字识别过一次，没有匹配上，那里只留着一个名字。这样的一定会让开，照样要等，不能当作那里已经登记了别的。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AlbumRenamedToANameWithoutAResult_IsStillWaitedFor(bool isScan)
+    {
+        if (!CanProve || IsMac) return;
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        Mount("renumbered folders");
+        Write(At("A", "01.mp3"), "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        await ImportAsync(At("A"), "我填的");
+        await FavoriteAllAsync();
+        MoveFolder(At("A"), At("B"));
+        await IdentifyAsync(At("B"));
+        Assert.Equal(["A = 我填的", "B = "], await OthersAsync());
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(query.FileName.Contains("说明") ? null : AudioWork("自动猜的", "2"));
+        using (Hold(At("B", "01.mp3")))
+        {
+            if (isScan) await ScanAllAsync();
+            else await StartUpAndScanAsync();
+            Assert.Equal(["A = 我填的", "B = "], await OthersAsync());
+        }
+        if (isScan) await ScanAllAsync();
+        else await UntilAsync(async () => (await OthersAsync()).Length == 1);
+        Assert.Equal(["B = 我填的"], await OthersAsync());
+        Assert.Equal(1, await Use<MediaDbContext>().RunAsync(db => db.Medias.CountAsync(m => m.Favorites.Any())));
+    }
+
+    /// <summary>
+    /// 同上，让开了才看出不是它：那里是碰巧一样长、用了同一个编号的另一首。原来的记录不动，这一首照常识别。等着的时候用户自己也不能在那里登记，会说明原因。
+    /// 等着的时候原来的名字上又放进来了另一张的，跟过去之后也要识别。用户移除了原来的记录的，不用再等。
+    /// </summary>
+    /// <param name="what">another 是另一首，returned 是原来的名字上又放进来了一张，removed 是等着的时候用户移除了原来的记录。</param>
+    [Theory]
+    [InlineData("another")]
+    [InlineData("returned")]
+    [InlineData("removed")]
+    public async Task FileThatIsInUseWhenItIsChecked_IsIdentifiedOnceItIsKnownToBeAnother(string what)
+    {
+        if (!CanProve || IsMac) return;
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        if (what == "returned") Mount("reused name");
+        else _storage.Alter = (place, found) => found.Identity != null && place.EndsWith(".mp3") ? found with { Identity = "win:1:5:1dc0a7b20000000" } : found; // exFAT 上空出来的编号，创建时间也沿用了
+        var (path, moved) = what == "returned" ? (At("A"), At("B")) : (At("A.mp3"), At("B.mp3"));
+        var (before, after) = (Path.GetFileName(path), Path.GetFileName(moved));
+        Write(what == "returned" ? At("A", "01.mp3") : path, "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(query.FileName.Contains("说明") ? null : AudioWork(query.FileName.Contains('A') ? "后来放进来的" : "另一首", "2"));
+        await ImportAsync(path, "我填的");
+        MoveFolder(path, moved);
+        if (what == "another") ReplaceWithLookAlike(moved);
+        using (Hold(what == "returned" ? At("B", "01.mp3") : moved))
+        {
+            await StartUpAndScanAsync();
+            Assert.Equal([$"{before} = 我填的"], await OthersAsync());
+            if (what == "another") Assert.Contains("要等原来的记录跟过来", (await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(moved, null))).FailureMessage);
+            if (what == "returned") Write(At("A", "01.mp3"), "后来放进来的，长得多");
+            if (what == "removed") await RemoveAsync(path);
+            await Task.Delay(Settled * 2);
+            await ExecuteQueuedAsync();
+        }
+        string[] expected = what switch { "another" => [$"{before} = 我填的", $"{after} = 另一首"], "returned" => [$"{before} = 后来放进来的", $"{after} = 我填的"], _ => [$"{after} = 另一首"] };
+        for (var until = DateTime.UtcNow.AddSeconds(30); DateTime.UtcNow < until && !(await OthersAsync()).SequenceEqual(expected); await Task.Delay(500)) await ExecuteQueuedAsync();
+        Assert.Equal(expected, await OthersAsync());
+    }
+
+    /// <summary>同上，等着的时候又改了名，这次收到了通知。要等的是最后的名字，那里也不能另外登记。</summary>
+    [Fact]
+    public async Task FileRenamedAgainWhileItIsWaitedFor_IsFollowedToItsLastName()
+    {
+        if (!CanProve || IsMac) return;
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        Mount("reused name");
+        Write(At("A.mp3"), "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(query.FileName.Contains("说明") ? null : AudioWork("另外登记的", "2"));
+        await ImportAsync(At("A.mp3"), "我填的");
+        MoveFolder(At("A.mp3"), At("B.mp3"));
+        using (Hold(At("B.mp3"))) await StartUpAndScanAsync();
+        MoveFolder(At("B.mp3"), At("C.mp3")); // Windows 上占着的改不了名
+        using (Hold(At("C.mp3")))
+        {
+            await Task.Delay(Settled * 2);
+            await ExecuteQueuedAsync();
+            Assert.Equal(["A.mp3 = 我填的"], await OthersAsync());
+        }
+        await UntilAsync(async () => (await OthersAsync()).Contains("C.mp3 = 我填的"));
+        await Task.Delay(Settled);
+        await ExecuteQueuedAsync();
+        Assert.Equal(["C.mp3 = 我填的"], await OthersAsync());
+    }
+
+    /// <summary>新的名字上原来登记着用户填好的另一首，那一首已经删掉了。它的记录不走，读得了也跟不过去，不用等：在那里识别、入库照常，不能一直说在等原来的记录。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FileThatIsInUseWhenItIsChecked_IsOnlyWaitedForWhenItCanFollow(bool isTaken)
+    {
+        if (!CanProve || IsMac) return;
+        MountWithoutProof();
+        Write(At("A.mp3"), "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        await ImportAsync(At("A.mp3"), "我填的");
+        if (isTaken)
+        {
+            await StageAsync(Write(At("B.mp3"), "另一首，长得多"), "又填的");
+            File.Delete(At("B.mp3"));
+        }
+        MoveFolder(At("A.mp3"), At("B.mp3"));
+        using (Hold(At("B.mp3")))
+        {
+            await WatchAsync();
+            Assert.Equal(isTaken ? [] : [At("B.mp3")], await FindBeingRenamedAsync());
+        }
+    }
+
+    /// <summary>从现在起，把登记过的都对了几遍，还有看不出来的。</summary>
+    private Func<int> CountChecks()
+    {
+        var count = 0;
+        _log!.Written = entry => { if (entry.MessageTemplate.Text.StartsWith("多半改过名")) Interlocked.Increment(ref count); };
+        return () => count;
+    }
+
+    /// <summary>
+    /// 专辑和里面单独登记过的两首都要跟着改名，核对的时候只有其中一首正被占着。三条一起等，让开之后一起跟过去：分开了的话，专辑已经在新的名字上，剩下的那一条以后就不知道该到哪里去找。里面的不能当作新放进来的另外登记。
+    /// 等的时候文件夹又改了名、程序重新启动过、存储断开过，都要跟得到最后。
+    /// </summary>
+    /// <param name="busy">正被占着的是哪一首，01 是最长的，看专辑还是不是它要读它。</param>
+    /// <param name="meanwhile">
+    /// 等的时候发生了什么。renamed 是监视着的时候又改了一次名，closed 是程序关掉之后改的，back 是关掉之后改回了原来的名字，detached 是存储断开了一会儿，露出来的挂载点是空的。
+    /// scan 是没有监视，用户扫描了几遍。replaced 是那一首改名之前就换成了另一首，让开了才看得出来，它的记录留在原处。still in use 是一直占着，这时只看它，不用把登记过的几千条一遍遍地都对一次。
+    /// </param>
+    [Theory]
+    [InlineData("reused name", "02", "still in use")]
+    [InlineData("reused name", "01", "still in use")]
+    [InlineData("number", "02", "")]
+    [InlineData("reused name", "01", "")]
+    [InlineData("reused name", "02", "renamed")]
+    [InlineData("reused name", "01", "renamed")]
+    [InlineData("reused name", "02", "closed")]
+    [InlineData("reused name", "01", "closed")]
+    [InlineData("reused name", "01", "back")]
+    [InlineData("reused name", "02", "detached")]
+    [InlineData("reused name", "02", "scan")]
+    [InlineData("number", "02", "scan")]
+    [InlineData("reused name", "02", "replaced")]
+    public async Task RenamedAlbumOrItsSongIsInUse_BothFollowTogether(string storage, string busy, string meanwhile)
+    {
+        if (!CanProve || IsMac || (storage == "number" || meanwhile == "detached") && OperatingSystem.IsWindows()) return; // Windows 上里面有文件占着的文件夹挪不走
+        _storage.IsOnNetwork = true;
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        Mount(storage);
+        var (album, song, last) = (At("A"), Write(At("A", "02.mp3"), "短的"), meanwhile is "renamed" or "closed" ? "C" : meanwhile == "back" ? "A" : "B");
+        Write(At("A", "01.mp3"), "最长的一首");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        await ImportAsync(album, "专辑");
+        await ImportAsync(song, "里面的一首");
+        await ImportAsync(Write(At("A", "03.mp3"), "别的一首"), "里面的另一首");
+        if (meanwhile == "replaced")
+        {
+            var (identity, mount) = (_storage.Inspect(song).Identity, _storage.Alter!);
+            _storage.Alter = (path, found) => mount(path, found) is { Identity: not null } it && path.EndsWith("02.mp3") ? it with { Identity = identity } : mount(path, found); // 用了同一个编号
+            ReplaceWithLookAlike(song);
+        }
+        MoveFolder(album, At("B"));
+        if (storage == "number") Mount(storage, again: true);
+        string[] before = ["A = 专辑", "A/02.mp3 = 里面的一首", "A/03.mp3 = 里面的另一首"];
+        string[] after = meanwhile == "replaced" ? ["A/02.mp3 = 里面的一首", "B = 专辑", "B/03.mp3 = 里面的另一首"] : [.. before.Select(row => last + row[1..])];
+        using (Hold(At("B", $"{busy}.mp3")))
+        {
+            if (meanwhile == "scan") await ScanAllAsync();
+            else await StartUpAndScanAsync();
+            Assert.Equal(before, await OthersAsync());
+            Assert.Equal([At("B"), At("B", "02.mp3"), At("B", "03.mp3")], (await FindBeingRenamedAsync()).Order());
+            if (meanwhile == "still in use")
+            {
+                var count = CountChecks();
+                await Task.Delay(_storage.RetryAfter * 4);
+                Assert.Equal(0, count());
+            }
+            if (meanwhile is "closed" or "back") Assert.True(await Monitor.StopAsync(Folder));
+            if (meanwhile == "detached")
+            {
+                Directory.Move(Folder, Folder + "-断开的");
+                await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+                await Task.Delay(_storage.RetryAfter * 4);
+                Assert.Contains(At("B"), await FindBeingRenamedAsync()); // 找不到了，不能当作有了结论
+                Directory.CreateDirectory(Folder);
+                await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
+                Directory.Delete(Folder);
+                Directory.Move(Folder + "-断开的", Folder);
+                await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+                await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
+                Assert.Equal(before, await OthersAsync());
+            }
+        }
+        if (last != "B") MoveFolder(At("B"), At(last));
+        if (meanwhile is "closed" or "back") await WatchAsync();
+        if (meanwhile == "scan") await ScanAllAsync();
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
+        await Task.Delay(Settled);
+        await ExecuteQueuedAsync();
+        Assert.Equal(after, await OthersAsync());
+    }
+
+    /// <summary>同上，等着的时候专辑看着像文件不见了，用户把它从库里移除了。里面单独登记的那一首有自己的收藏，读得了之后照样要跟过去。</summary>
+    /// <param name="isChecked">移除之后、让开之前又对过一遍。</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task SongWhoseAlbumIsRemovedWhileTheyAreWaitedFor_StillFollows(bool isScan, bool isChecked)
+    {
+        if (!CanProve || IsMac) return;
+        MountWithoutProof();
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        Write(At("A", "01.mp3"), "最长的一首");
+        var song = Write(At("A", "02.mp3"), "短的");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        await ImportAsync(At("A"), "专辑");
+        await ImportAsync(song, "里面的一首");
+        MoveFolder(At("A"), At("B"));
+        using (Hold(At("B", "02.mp3")))
+        {
+            if (isScan) await ScanAllAsync();
+            else await StartUpAndScanAsync();
+            await RemoveAsync(At("A"));
+            if (isChecked) await ScanAllAsync();
+            Assert.Equal(isChecked ? ["A/02.mp3 = 里面的一首", "B = "] : ["A/02.mp3 = 里面的一首"], await OthersAsync());
+        }
+        if (isScan) await ScanAllAsync();
+        else await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
+        await Task.Delay(Settled);
+        await ExecuteQueuedAsync();
+        Assert.Equal(["B = ", "B/02.mp3 = 里面的一首"], await OthersAsync());
+    }
+
+    /// <summary>
+    /// 同上，专辑里最长的那一首换过了，看得出不是原来那一张，它的记录留在原处。里面单独登记过的还认得出来，要跟过去，核对的时候有一首正被占着。等它的时候专辑的新名字也不能先登记：两条记着的是同一个文件夹，分不清是谁改了名，里面的就再也找不到了。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SongsOfAnAlbumThatWasReplaced_FollowOnceTheyCanBeRead(bool isScan)
+    {
+        if (!CanProve || IsMac) return;
+        MountWithoutProof();
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        var (longest, song) = (Write(At("A", "01.mp3"), "最长的一首，比别的加起来还长"), Write(At("A", "02.mp3"), "短的"));
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(query.FileName.Contains("说明") ? null : AudioWork("换上来的一张", "2"));
+        await ImportAsync(At("A"), "专辑");
+        await ImportAsync(song, "里面的一首");
+        await ImportAsync(Write(At("A", "03.mp3"), "也短"), "里面的另一首");
+        File.Delete(longest);
+        Write(longest, "换上来的另一版，比别的加起来还长，也比原来的长");
+        MoveFolder(At("A"), At("B"));
+        using (Hold(At("B", "02.mp3")))
+        {
+            if (isScan) await ScanAllAsync();
+            else await StartUpAndScanAsync();
+            Assert.Equal(["A = 专辑", "A/02.mp3 = 里面的一首", "A/03.mp3 = 里面的另一首"], await OthersAsync());
+        }
+        if (isScan) await ScanAllAsync();
+        else await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
+        string[] expected = ["A = 专辑", "B = 换上来的一张", "B/02.mp3 = 里面的一首", "B/03.mp3 = 里面的另一首"];
+        for (var until = DateTime.UtcNow.AddSeconds(15); DateTime.UtcNow < until && !(await OthersAsync()).SequenceEqual(expected); await Task.Delay(300)) await ExecuteQueuedAsync();
+        Assert.Equal(expected, await OthersAsync());
+    }
+
+    /// <summary>
+    /// 没有监视的时候改了名、正等着核对的那一首，又和另一首互换了名字，这次收到了通知，换过去之后又被占着。另一首的改名也还没有结论，核对时不看它用着的名字。这时扫描又对了一遍：没有看过的不能当作有了结论，不然那个名字就登记成了另一条，原来的记录再也跟不过去。
+    /// </summary>
+    [Fact]
+    public async Task SongThatIsWaitedForSwappedWithAnother_IsStillWaitedFor()
+    {
+        if (!CanProve || IsMac) return;
+        MountWithoutProof();
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        var (one, other) = (Write(At("A.mp3"), "第一首"), Write(At("M.mp3"), "第二首"));
+        File.SetLastWriteTimeUtc(other, File.GetLastWriteTimeUtc(one));
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        await ImportAsync(one, "第一首");
+        await ImportAsync(other, "第二首");
+        MoveFolder(one, At("B.mp3"));
+        using (Hold(At("B.mp3"))) await WatchAsync();
+        Assert.Equal([At("B.mp3")], await FindBeingRenamedAsync());
+        await RenameAsync(("B.mp3", "B.mp3.临时"), ("M.mp3", "B.mp3"), ("B.mp3.临时", "M.mp3"));
+        using (Hold(other))
+        {
+            await Task.Delay(Settled);
+            await ScanAllAsync();
+            Assert.Contains(other, await FindBeingRenamedAsync());
+        }
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
+        await Task.Delay(Settled);
+        await ExecuteQueuedAsync();
+        Assert.Equal(["B.mp3 = 第二首", "M.mp3 = 第一首"], await OthersAsync());
+    }
+
+    /// <summary>
+    /// 监视着的时候经过一个临时的名字互换了两首一样长的歌，记录还没有跟过去，存储就断开了一下。接上的时候其中一首正被占着，要等它让开才知道是不是它。后面两次改名也要接着等，不能先去看：那时临时的名字上还没有记录，当作没有登记过的话，记录就一直停在那里了。
+    /// </summary>
+    [Theory]
+    [InlineData("N.mp3")]
+    [InlineData("M.mp3")]
+    public async Task SongsSwappedThroughAnotherName_AreBothFollowedOnceTheyCanBeRead(string busy)
+    {
+        if (!CanProve || IsMac) return; // macOS 上不靠通知的先后
+        MountWithoutProof();
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        var (one, other, temporary) = (Write(At("N.mp3"), "第一首"), Write(At("M.mp3"), "第二首"), At("N.mp3.临时"));
+        File.SetLastWriteTimeUtc(other, File.GetLastWriteTimeUtc(one));
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        await ImportAsync(one, "第一首");
+        await ImportAsync(other, "第二首");
+        await WatchAsync();
+        _storage.Hang(Folder);
+        await RenameAsync(("N.mp3", "N.mp3.临时"), ("M.mp3", "N.mp3"), ("N.mp3.临时", "M.mp3"));
+        await UntilAsync(() => Monitor.GetStatus(Folder)!.IsRecovering);
+        using (Hold(At(busy)))
+        {
+            _storage.Recover();
+            await UntilAsync(() => !Monitor.GetStatus(Folder)!.IsRecovering);
+            await Task.Delay(Settled);
+        }
+        await UntilAsync(async () => (await FindBeingRenamedAsync()).Count == 0);
+        await Task.Delay(Settled);
+        await ExecuteQueuedAsync();
+        Assert.Equal(["M.mp3 = 第一首", "N.mp3 = 第二首"], await OthersAsync());
+    }
+
+    /// <summary>两首歌没有通知就互换了名字，核对的时候一首正被占着。两条记录都要等它，让开之后一起对过去，不能指着对方的文件。</summary>
+    [Fact]
+    public async Task SongsSwappedUnnoticedWhileOneIsInUse_AreBothFollowed()
+    {
+        if (!CanProve) return;
+        MountWithoutProof();
+        _storage.RetryAfter = TimeSpan.FromSeconds(1);
+        var (one, other) = (Write(At("A.mp3"), "第一首"), Write(At("B.mp3"), "第二首，长一点"));
+        Write(At("说明.txt"), "这里还有别的");
+        await ImportAsync(one, "第一首");
+        await ImportAsync(other, "第二首");
+        Swap(one, other);
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
+        using (Hold(one)) await StartUpAndScanAsync();
+        await UntilAsync(async () => (await LinksAsync()).SequenceEqual(["第一首 #1 B.mp3", "第二首 #2 A.mp3"]));
+    }
+
+    /// <summary>重新挂载之后只剩创建时间对得上，歌改了名，旁边还有保留了创建时间的一份拷贝。改了名的那一个正被占着也算一处，分不清是哪一个，不能把收藏给了拷贝。</summary>
+    [Fact]
+    public async Task SongThatIsInUse_StillMakesItsCopyAmbiguous()
+    {
+        if (!OperatingSystem.IsLinux() || !CanProve) return;
+        _storage.IsOnNetwork = true;
+        var (song, moved, copy, isAgain) = (At("A.mp3"), At("B.mp3"), At("A 副本.mp3"), false);
+        _storage.Alter = (_, found) => found.Identity?.Split(':', 4) is [var system, var device, var index, _] ? found with { Identity = $"{system}:{device}:{(isAgain ? "f" : "")}{index}:60000000:0" } : found;
+        Write(song, "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await IdentifyAsync(song, isImported: true);
+        MoveFolder(song, moved);
+        File.SetLastWriteTimeUtc(Write(copy, "作品"), File.GetLastWriteTimeUtc(moved));
+        isAgain = true;
+        using (Hold(moved)) await Use<UnnoticedRenames>().RunAsync(s => s.FollowAsync(Folder, _ => false, default));
+        Assert.Equal(["A #1 A.mp3"], await LinksAsync());
     }
 
     /// <summary>
@@ -1044,6 +1532,30 @@ public sealed partial class OneRecordTests
         Assert.Contains("读不了", why);
         Assert.DoesNotContain("换成了另一个", why);
         Assert.DoesNotContain("改过名或者换过", why);
+    }
+
+    /// <summary>程序启动：开始监视、核对名字，再把启动时的扫描和它排的都执行完。</summary>
+    private async Task StartUpAndScanAsync()
+    {
+        await StartUpAsync();
+        var tasks = Root.GetRequiredService<TaskMetadataStore>();
+        BatchSourceIdentificationTask[] FindScans() => [.. tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<BatchSourceIdentificationTask>()];
+        await UntilAsync(() => FindScans().Length > 0);
+        foreach (var scan in FindScans()) await Runner.ExecuteParentTaskAsync(scan.TaskId, null);
+        await Task.Delay(Settled);
+        await ExecuteQueuedAsync();
+    }
+
+    /// <summary>Windows 上看到的 Samba：编号和创建时间都跟着文件走，可是证明不了是同一个。</summary>
+    private void MountWithoutProof()
+    {
+        var numbers = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+        _storage.Alter = (_, found) =>
+        {
+            if (found.Identity is not { } identity) return found;
+            var number = numbers.GetOrAdd(identity.StartsWith("win:") ? identity.Split(':')[2] : identity, _ => numbers.Count + 5); // NTFS 上互换名字时，创建时间留在原来的名字上，编号才跟着文件走
+            return found with { Identity = $"win:1:{number:x}:1dc0a7b2{number:x7}" };
+        };
     }
 
     // 除了放在旁边的说明

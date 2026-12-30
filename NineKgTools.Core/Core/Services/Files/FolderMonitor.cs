@@ -163,6 +163,38 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
 
     public void Forget(Renaming renaming) { lock (_gate) _renamings.Remove(renaming); }
 
+    private readonly List<Renaming> _doubts = []; // 见 Doubts
+    private bool _isWaiting; // 有一边在等它们读得到
+
+    /// <summary>
+    /// 没有在监听的时候多半改了名，核对的时候新的名字上却读不了内容（别的程序正占着），看不出是不是它。和收到了通知、还没有结论的改名一样，有结论之前不能在那里另外登记，不然原来的记录就再也跟不过去了。
+    /// 是不是它由再核对一遍的说了算，见 <see cref="UnnoticedRenames"/>，没有通知可以相信，所以不在 <see cref="Renamings"/> 里。
+    /// </summary>
+    public Renaming[] Doubts { get { lock (_gate) return [.. _doubts.Where(r => IsHere(r, _folders[0]))]; } }
+
+    /// <summary>又核对过一遍。</summary>
+    /// <param name="unread">还看不出来的，见 <see cref="UnnoticedRenames.Result.Unread"/>。</param>
+    /// <param name="isSkipped">有别的改名还没有处理完，这一遍没有看这里。到了这里的不知道是不是它，接着等。</param>
+    /// <returns>Settled 是以前看不出来、现在有了结论的。MustWait 为 true 时，要由调用的一方去等剩下的，见 <see cref="AreDoubtsSettled"/>。</returns>
+    public (Renaming[] Settled, bool MustWait) Doubt(IReadOnlyDictionary<string, string> unread, Func<string, bool> isSkipped)
+    {
+        lock (_gate)
+        {
+            var settled = _doubts.Where(doubt => unread.GetValueOrDefault(doubt.OldPath) != doubt.Path && !isSkipped(doubt.OldPath) && !isSkipped(doubt.Path)).ToArray();
+            _doubts.RemoveAll(settled.Contains);
+            foreach (var (from, to) in unread.Where(pair => _doubts.TrueForAll(doubt => doubt.OldPath != pair.Key))) _doubts.Add(new Renaming(from, to) { Watch = _watch });
+            var mustWait = !_isWaiting && _doubts.Count > 0;
+            _isWaiting |= mustWait;
+            return ([.. settled.Where(doubt => IsHere(doubt, _folders[0]))], mustWait);
+        }
+    }
+
+    /// <summary>都有了结论，不用再等。之后又有了的，要重新开始等。</summary>
+    public bool AreDoubtsSettled()
+    {
+        lock (_gate) return !(_isWaiting = _doubts.Count > 0);
+    }
+
     private static TaskCompletionSource<Exception> NewSignal() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -349,7 +381,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
     {
         var related = _renamings.Where(r => IsHere(r, place)).ToArray();
         var earlier = related.Where(r => r.IsOpen && (r.Concerns(gone) || r.Concerns(arrived))).Select(r => (Task)r.Conclusion).ToArray();
-        foreach (var other in related) other.Note(gone, arrived);
+        foreach (var other in related.Concat(_doubts.Where(doubt => IsHere(doubt, place)))) other.Note(gone, arrived);
         if (gone == null || arrived == null) return new(gone, arrived, place, earlier, null);
         var renaming = new Renaming(gone, arrived) { Watch = watch, Taken = taken, Moment = discovery.Tick() };
         _renamings.Add(renaming);
