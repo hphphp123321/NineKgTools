@@ -557,6 +557,38 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 同一个位置上，两个窗口里说的不是同一张，先后都拦了下来。后一次不能把前一次忘了：前一个窗口里说的那一张，之后只有最长的那一首还在，照样要核对。
+    /// </summary>
+    [Fact]
+    public async Task AlbumsRefusedOneAfterAnother_AreBothRemembered()
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork("A", query.ExternalId ?? "1"));
+        var (draft, other) = (await OpenAsync("list", album), await LoadAsync(album));
+        Refill("第二张，长一些", Others.Append(Longest));
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        var review = new DraftReview(draft, Use<FilesService>(), Use<MediaService>(), Use<SourceService>());
+        await review.ChooseAsync(new WorkCandidate("Test", "2", "A", null, 90)); // 看过说明之后改选的，说的是换上来的这一张
+        Refill("第三张", Others);
+        Assert.Contains("你核对之后", await CommitAsync(review.Draft));
+        Assert.Contains("不一样了，没有入库", await CommitAsync(other)); // 另一个窗口里说的还是第一张
+        Refill("第四张，又长一些", Others);
+        Assert.Contains("没有入库。请核对", await CommitAsync(review.Draft, "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+
+        void Refill(string content, IEnumerable<string> names)
+        {
+            foreach (var name in names)
+            {
+                File.Delete(Path.Combine(album, name));
+                Write(Path.Combine(album, name), $"{name}，{content}");
+            }
+        }
+    }
+
+    /// <summary>
     /// 用户点了识别，这里暂时放进来另一张，后台给它识别出了候选，之后原来的放了回来。看得出候选说的不是现在这一张，留着后台的那一个。之后那一张只有最长的那一首又放了进来，用它入库也要核对。
     /// </summary>
     /// <param name="when">什么时候放进来的。queued 是排队的时候，asking 是问站点的时候，writing 是正要保存结果的时候。</param>

@@ -116,22 +116,28 @@ public sealed class SourceDiscovery
         return _saved.Where(saved => saved.Value is var other && other.Moment > moment && (isProof ? other.Key == it.Key : other.Size == it.Size && string.Equals(other.Folder, it.Folder, StringComparison.OrdinalIgnoreCase))).Select(saved => saved.Key);
     }
 
-    private readonly ConcurrentDictionary<string, (long Moment, string? Refused, string? Found)> _replaced = new(PathComparer);
+    private readonly ConcurrentDictionary<string, (long Moment, string? Refused, string? Found)[]> _replaced = new(PathComparer);
 
     /// <summary>
     /// 看出这个位置上换过，没有入库，或者没有识别。候选上也记着，这里另外记一份，只在内存里：还没有登记过的只打开在几个窗口里，没有候选可以记。
+    /// 几个窗口里说的可能不是同一份，先后看出来的都记着。
     /// </summary>
     /// <param name="refused">说的是哪个文件。</param>
     /// <param name="found">那时在这里的是什么，没有看清的为空。</param>
     /// <param name="moment">什么时候看出来的。</param>
-    internal void RecordReplaced(MediaSource refused, string? found, long moment) => _replaced[Normalize(refused.FullPath)] = (moment, refused.FileKey, found);
+    internal void RecordReplaced(MediaSource refused, string? found, long moment) =>
+        _replaced.AddOrUpdate(Normalize(refused.FullPath), _ => [(moment, refused.FileKey, found)], (_, others) => [.. others.Where(one => one.Refused != refused.FileKey), (moment, refused.FileKey, found)]);
 
     /// <summary>
     /// 这一份是在看出换过之前就看好的，那时在这里的又不是它，也要整个都一样才算，见 <see cref="SeenFile.Distrust"/>：窗口可能早就打开了，任务可能早就读好了文件。之后才去看的说的是那时的样子，不受影响。
     /// 从候选打开的不知道是什么时候看的，照它登记的时候算。
     /// </summary>
-    internal string? KeepDoubt(MediaSource source) => _replaced.TryGetValue(Normalize(source.FullPath), out var replaced) && replaced.Moment > (source.Sight?.Moment ?? _saved.GetValueOrDefault(source.Id)?.Moment ?? 0) &&
-        SeenFile.IsAlsoReplaced(source.FileKey, replaced.Refused, replaced.Found) ? SeenFile.Distrust(source.FileKey) : source.FileKey;
+    internal string? KeepDoubt(MediaSource source)
+    {
+        var moment = source.Sight?.Moment ?? _saved.GetValueOrDefault(source.Id)?.Moment ?? 0;
+        return _replaced.GetValueOrDefault(Normalize(source.FullPath))?.Any(one => one.Moment > moment && SeenFile.IsAlsoReplaced(source.FileKey, one.Refused, one.Found)) == true
+            ? SeenFile.Distrust(source.FileKey) : source.FileKey;
+    }
 
     private readonly ConcurrentDictionary<int, (PendingRevision Pending, Worth Worth)> _identified = new();
 
