@@ -71,6 +71,7 @@ public sealed class FileOwnerTests() : RenameFixture(patience: IsMac ? 3 : 1)
     [InlineData("win:1:3c2a00020000:5f", "win:2:3c2b00050000:5f", false)] // 整个库搬到了新硬盘上
     [InlineData("win:1:17fa200000000000:5f", "win:1:17fa206000000000:5f", false)] // FAT 和 exFAT 上改名之后编号会变
     [InlineData(null, "linux:1:11:5f000001:1", false)]
+    [InlineData("", "linux:1:11:5f000001:1", false)] // 那时没有读到
     public void Identity_TellsWhenItIsSurelyAnother(string? recorded, string now, bool isAnother) =>
         Assert.Equal(isAnother, FileIdentity.IsSurelyAnother(recorded, now));
 

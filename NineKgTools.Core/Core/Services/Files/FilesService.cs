@@ -297,6 +297,9 @@ public partial class FilesService
         /// <summary>之后再看的时候读不了内容，看不出换过没有，见 <see cref="MediaService.FindReplacedAsync"/>。</summary>
         public bool IsUnread { get; init; }
 
+        /// <summary>识别之后换过、用户核对过的，他看着的是哪一份，见 <see cref="SeenFile.Accept"/>。没有核对过的为空。</summary>
+        public string? Accepted { get; init; }
+
         /// <summary>
         /// 看过之后改了名、移走了或者删掉了，放着它的文件夹改了名的也算。要能证明还在的那一级是那时的文件夹：存储断开时露出来的挂载点里只要有别的东西，看上去也像是只少了它。
         /// </summary>
@@ -622,7 +625,7 @@ public partial class FilesService
                 if (spelling == path ? !hasOther : FileIdentity.IsSurelySame(before, there.Identity)) return ([(spelling, true, false)], true);
             }
             var (same, alike) = (new List<string>(), new List<(string, bool, bool)>());
-            foreach (var entry in StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)))
+            foreach (var entry in StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Where(entry => !hasOther || entry != path)) // 已经看出不是它了，标识一样的是在原处改写过
                 if (_storage.Inspect(entry) is var now && FileIdentity.IsSurelySame(before, now.Identity)) same.Add(entry);
                 else if (IsAlike(entry, now) is var isAlike && (isAlike ?? spelling == null)) alike.Add((entry, now.Identity != null || before == null, isAlike == null));
             (string Name, bool IsClear, bool IsUnread)[] found = same.Count > 0 ? [.. same.Select(entry => (entry, true, false))] : [.. alike];
@@ -743,7 +746,7 @@ public partial class FilesService
             var place = await _sourceService.FindPathAsync(last.Source.Id, cancellationToken);
             if (place == null || await _mediaService.GetMediaIdByFullPathAsync(place) != last.MediaId) draft.Committed = null; // 用户已经把这部作品移除了
             // 库里原来的那一部已经回到了原来的位置上的，说的不是这里的，接着退：这里的候选还要重新登记
-            else if (last.IsSettled || place != last.Moved?.From.FullPath && await IsItsOwnAsync(last, place, cancellationToken)) return await KeepAsync(last);
+            else if (last.IsSettled || place != last.Moved?.From.FullPath && await IsItsOwnAsync(last, place, cancellationToken) == true) return await KeepAsync(last);
         }
         if (draft.Committed == null)
         {
@@ -769,10 +772,11 @@ public partial class FilesService
         if (instead is not IdentificationOutcome.Pending) return await KeepAsync(own);
         draft.Committed = null;
         // 只是那一下读不了内容，或者换掉之后又放了回来，退回来之后看还是它：再入一次就行。读不了的不请用户核对，他看着的是哪一个以后认不出来
-        var (path, isBack) = (draft.Source.FullPath, false);
+        var path = draft.Source.FullPath;
         var seen = await _storage.SeeClearlyAsync(path, cancellationToken);
-        if (seen != null && (isBack = await IsItsOwnAsync(own, path, cancellationToken)) && !isAgain) return await CommitAsync(draft, isAgain: true, cancellationToken);
-        if (seen == null || isBack) throw new MediaConflictException("入库的时候内容读不到了，看不出有没有换成另一个，没有入库。请等别的程序用完它，再试一次。");
+        var isBack = seen == null ? null : await IsItsOwnAsync(own, path, cancellationToken);
+        if (isBack == true && !isAgain) return await CommitAsync(draft, isAgain: true, cancellationToken);
+        if (isBack != false) throw new MediaConflictException("入库的时候内容读不到了，看不出有没有换成另一个，没有入库。请等别的程序用完它，再试一次。");
         const string notice = "入库的时候，这个位置上换成了另一个，没有入库。请核对还是不是这部作品。";
         draft.ReportReplaced(notice, seen);
         throw new MediaConflictException(notice) { IsFileReplaced = true, FoundFile = seen };
@@ -789,16 +793,18 @@ public partial class FilesService
 
     private async Task EnsureSavedAsync(MediaDraft draft, int mediaId) => draft.EnsureSaved(draft.HasChanged ? await _mediaService.GetSimpleMediaAsync(mediaId) : null);
 
-    /// <summary>上一次没能退回去的，现在不用再退了：原来的放了回来，或者记录已经跟着它走了。已经看出换过一次，没有样本的不能只看大小和时间，见 <see cref="SeenFile.Distrust"/>。</summary>
+    /// <summary>入库的时候换成过另一个的，现在在这里的就是入了库的那一个：原来的放了回来，或者记录已经跟着它走了。照 <see cref="SavedSource.Seen"/> 认。</summary>
     /// <param name="place">登记在哪里。</param>
-    private async Task<bool> IsItsOwnAsync(SavedSource own, string place, CancellationToken ct)
+    /// <returns>现在读不到、看不出来的为空。</returns>
+    private async Task<bool?> IsItsOwnAsync(SavedSource own, string place, CancellationToken ct)
     {
         try
         {
-            return (await _storage.ListAsync(place, () => _storage.Inspect(place) is { State: PathState.Present } now && now.IsFolder == own.Source.IsFolder &&
-                _storage.FindReplacement(SeenFile.Distrust(own.Source.FileKey), now.Identity, place) == null, ct)).Value;
+            var (answered, isIt) = await _storage.ListAsync(place, () => _storage.Inspect(place) is { State: PathState.Present } now && now.IsFolder == own.Source.IsFolder &&
+                _storage.FindReplacement(own.Seen, now.Identity, place) == null, ct);
+            return answered ? isIt : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>
@@ -837,7 +843,6 @@ public partial class FilesService
         }
         await using var scope = _serviceScopeFactory.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<MediaService>();
-        var isAccepted = draft.AcceptedFile != null;
         MediaBase? saved;
         try
         {
@@ -857,7 +862,7 @@ public partial class FilesService
         if (draft.Moved is { } moved) draft.AcceptMoved(saved, moved.From.FullPath);
         else draft.Accept(saved.Source, saved.Id);
         draft.RecordSaved();
-        if ((draft.Removal?.Replaced ?? draft.Moved?.Replaced) is { } look) draft.LookFor(look, isAccepted, _discovery.Now);
+        if ((draft.Removal?.Replaced ?? draft.Moved?.Replaced) is { } look) draft.LookFor(look, _discovery.Now);
         return saved.Id;
     }
 

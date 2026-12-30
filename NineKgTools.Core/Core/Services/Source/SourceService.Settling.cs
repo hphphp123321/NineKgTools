@@ -295,7 +295,7 @@ public partial class SourceService
 
     /// <summary>
     /// 刚刚撤回入库的，来源留了下来，资料存成它的候选，在同一个写事务里调用。库里原来的那一部放了回去的，这里照原来的样子重新登记。
-    /// 换过一次的事要记下来，刷新页面、重新启动之后也不能不核对就入库，见 <see cref="SeenFile.Distrust"/>。记的是入库之前最后一次核对的那一个：换上来的这期间又改了名的，监视已经把来源上的换成了它。
+    /// 来源上记着的是哪个文件见 <see cref="SavedSource.Seen"/>，是入库之前最后一次核对的那一个：换上来的这期间又改了名的，监视已经把来源上的换成了它。
     /// 用户自己填过、改过的候选，入库的时候用掉了，这次提交的又是另外识别、填写的，没有入成的话照原样放回去：这次提交的还在他打开的窗口里。
     /// </summary>
     /// <param name="isAutomatic">见 <see cref="PendingIdentificationService.WriteAsync"/>。</param>
@@ -316,7 +316,7 @@ public partial class SourceService
             source.FileKey = SeenFile.Distrust(used.FileKey);
             return await PendingIdentificationService.RestoreAsync(_dbContext, source, used, ct);
         }
-        source.FileKey = SeenFile.Distrust(own.Source.FileKey ?? source.FileKey);
+        source.FileKey = own.Seen ?? SeenFile.Distrust(source.FileKey);
         return await PendingIdentificationService.WriteAsync(_dbContext, _discovery, source, pending: null, draft.PrepareReturn(), draft.Match, draft.Source.Sight, isAutomatic, ct);
     }
 

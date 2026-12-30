@@ -74,6 +74,35 @@ public sealed class SeenFileTests
         Assert.Null(SeenFile.Distrust(null));
     }
 
+    /// <summary>用户核对过的记下来，入了库之后去掉，别的都不动，换过的事也还记着。他看着的只是那时的样子，之后写完了的也不能替他换成现在的。</summary>
+    [Fact]
+    public void RecordThatTheUserAccepted_IsMarkedUntilItIsImported()
+    {
+        foreach (var seen in new[] { Album(), Album("A1"), Album(""), SeenFile.Distrust(Album())! })
+        {
+            var accepted = SeenFile.Accept(seen)!;
+            Assert.Equal((false, true), (SeenFile.WasAccepted(seen), SeenFile.WasAccepted(accepted)));
+            Assert.Equal((accepted, SeenFile.Trust(seen)), (SeenFile.Accept(accepted), SeenFile.Trust(accepted)));
+            Assert.Equal((SeenFile.ReadIdentity(seen), SeenFile.ReadSample(seen), SeenFile.ReadCategory(seen)), (SeenFile.ReadIdentity(accepted), SeenFile.ReadSample(accepted), SeenFile.ReadCategory(accepted)));
+            Assert.True(SeenFile.HasSameFiles(seen, accepted));
+            Assert.True(SeenFile.WasAccepted(SeenFile.Follow(accepted, new(OtherDisk, OtherShelf)))); // 改了名的跟过去还带着
+        }
+        Assert.Null(SeenFile.Accept(null));
+
+        var folder = Directory.CreateTempSubdirectory("ninekg-test-").FullName;
+        try
+        {
+            var path = Path.Combine(folder, "A.mp3");
+            File.WriteAllText(path, "还没有拷完");
+            const string identity = "linux:10:5:60000005:0";
+            var seen = SeenFile.Describe(identity, SourceContent.Read(path, isFolder: false));
+            File.AppendAllText(path, "，写完了");
+            Assert.True(SeenFile.HasOnlyGrown(seen, identity, path, _ => new(PathState.Present, IsFolder: false, identity)));
+            Assert.False(SeenFile.HasOnlyGrown(SeenFile.Accept(seen), identity, path, _ => new(PathState.Present, IsFolder: false, identity)));
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     /// <summary>大小和时间一点没有变，内容和取过的样本不一样的，不是登记的那一个。没有取过样本的照旧只看大小和时间。取过的、现在读不到内容的说不清，既不能说是它，也不能说换过了。</summary>
     [Theory]
     [InlineData("same", true)]

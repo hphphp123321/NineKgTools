@@ -222,7 +222,7 @@ public partial class MediaService
         {
             var isManual = origin == ImportOrigin.Manual;
             var before = await CheckFileAsync(source, source.EntryFilePath, acceptedFile, isManual, isFinal: false, cancellationToken);
-            movedCandidate = await FindMovedCandidateAsync(media, isSeparate, before.File.Identity, acceptedFile != null, cancellationToken);
+            movedCandidate = await FindMovedCandidateAsync(media, isSeparate, before.File.Identity, before.IsAccepted, cancellationToken);
             var entry = movedCandidate == null ? source.EntryFilePath : movedCandidate.Entry;
             // 选在外面的（播放器），选的时候没能记下是哪个文件的现在记，挪过来之后又选过的用刚选的。它可能在另一块没有接上的存储上，读不到也照样入库
             var here = await _dbContext.MediaSources.AsNoTracking().SingleOrDefaultAsync(s => s.FullPath == source.FullPath, cancellationToken);
@@ -347,6 +347,9 @@ public partial class MediaService
     /// <param name="Size">用户认定的是换上来的那一份时，它一共多大。</param>
     private sealed record CheckedFile(FoundFile File, EntryFile? Entry = null, string? Seen = null, long? Size = null)
     {
+        /// <summary>现在在这里的，用户核对过，说还是这部作品。识别时的那一个又放了回来的不算。</summary>
+        public bool IsAccepted { get; init; }
+
         /// <summary>最后一次核对的时候在这里的是什么，写进去之后马上再看一眼，和它比。</summary>
         public FilesService.Look? Look { get; init; }
 
@@ -362,7 +365,7 @@ public partial class MediaService
 
     /// <summary>
     /// 最后一次核对之后、写进去之前的那一下换成了另一个的，入库的说的就不是现在在这里的了。写事务一提交就看，封面还没有下载，之后再变的是入了库以后的事。
-    /// 多数时候还是核对时的那一个，看一眼就够了。看上去变过的，照入库之前的办法再核对一遍。不在了的、读不到的不算。
+    /// 多数时候还是核对时的那一个，看一眼就够了。看上去变过的，还有用户核对过的（他点头的只是那一份，专辑里别的几首换过了也不是），照入库之前的办法再核对一遍。不在了的、读不到的不算。
     /// 要比内容的样本、核对时还读得了、这时却读不了的，说不清是不是那一下换上来的：别的程序只是看一眼的马上就让开了，一直占着的当作换过，读得了再入库。
     /// </summary>
     /// <returns>核对的时候在这里的是什么。没有换的为空。</returns>
@@ -390,7 +393,7 @@ public partial class MediaService
             }
 
         // 取过样本的，大小和时间一点没有变也可能是碰巧一样长的另一个，要再读一遍才知道，不能算在这一眼里：挂载的云盘可能要好几秒
-        bool IsLast(FoundFile now) => now.State == PathState.Present && now.IsFolder == source.IsFolder && last.Main is { State: PathState.Present } main && InspectMain(now, path, last.Seen) is { State: PathState.Present } it &&
+        bool IsLast(FoundFile now) => last.Look!.Accepted == null && now.State == PathState.Present && now.IsFolder == source.IsFolder && last.Main is { State: PathState.Present } main && InspectMain(now, path, last.Seen) is { State: PathState.Present } it &&
             (FileIdentity.IsSurelySame(main.Identity, it.Identity) || it == main && SeenFile.ReadSample(last.Seen) is null or "");
     }
 
@@ -410,16 +413,19 @@ public partial class MediaService
                 var content = isFinal && (acceptedFile != null || source is { FileKey: null, Content: null }) ? _storage.DescribeWithIdentity(source.FullPath).Content! : null;
                 found = _storage.Inspect(source.FullPath);
                 if (found.State != PathState.Present || found.IsFolder != source.IsFolder) return (new(found), null);
-                // 用户核对过的，只认他看着的那一个。和最初的那个长得一样也不行，除非能证明就是它又放了回来
-                if (acceptedFile != null && (acceptedFile == source.FileKey || !SeenFile.IsProven(source.FileKey, found.Identity, source.FullPath, _storage.Inspect)))
+                var seen = source.FileKey ?? SeenFile.Describe(found.Identity, content);
+                if (acceptedFile != null)
                 {
                     if (content is { IsPartial: true }) throw new IOException("没能读全里面的内容");
-                    return (Remember(acceptedFile, content?.Size), _storage.IsStill(acceptedFile, found.Identity, source.FullPath, content) ? null : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。");
+                    // 用户核对过的，只认他看着的那一份。和最初的那个长得一样也不行，除非能证明就是它又放了回来，里面的也都没有变，写进去之后再看的时候也要这样
+                    var isStill = _storage.IsStill(acceptedFile, found.Identity, source.FullPath, content);
+                    if (isStill || !_storage.IsBack(source.FileKey, found.Identity, source.FullPath, content))
+                        return (Remember(SeenFile.Accept(acceptedFile), isAccepted: true, content?.Size), isStill ? null : "你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。");
+                    seen = SeenFile.Accept(seen);
                 }
-                var seen = source.FileKey ?? SeenFile.Describe(found.Identity, content);
-                if (recorded != null && source.FileKey != null && recorded != seen && SeenFile.IsProven(recorded, found.Identity, source.FullPath, _storage.Inspect) &&
+                if (recorded != null && source.FileKey != null && recorded != seen && SeenFile.IsStill(recorded, found.Identity, source.FullPath, _storage.Inspect) &&
                     SeenFile.IsMoreAccurate(recorded, seen, new(source.FullPath, source.IsFolder))) seen = recorded;
-                return (Remember(SeenFile.Inherit(seen, former)), _storage.FindReplacement(source.FileKey, found.Identity, source.FullPath, isManual ? "填写" : "识别", isQuick: !isFinal) is { } replacement
+                return (Remember(SeenFile.Inherit(seen, former), isAccepted: SeenFile.WasAccepted(source.FileKey)), _storage.FindReplacement(source.FileKey, found.Identity, source.FullPath, isManual ? "填写" : "识别", isQuick: !isFinal) is { } replacement
                     ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。") : null);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -428,12 +434,12 @@ public partial class MediaService
                 return (new(found with { State = PathState.Unknown }), null);
             }
 
-            CheckedFile Remember(string? seen, long? size = null)
+            CheckedFile Remember(string? seen, bool isAccepted, long? size = null)
             {
-                var it = new CheckedFile(found, ReadEntry(source, entry), seen, size);
+                var it = new CheckedFile(found, ReadEntry(source, entry), seen, size) { IsAccepted = isAccepted };
                 return !isFinal ? it : it with
                 {
-                    Look = new(null, File: found, HasOneName: FileIdentity.HasOneName(source.FullPath), IsFirm: _storage.IsFirm(source.FullPath, found.Identity)),
+                    Look = new(null, File: found, HasOneName: FileIdentity.HasOneName(source.FullPath), IsFirm: _storage.IsFirm(source.FullPath, found.Identity)) { Accepted = SeenFile.WasAccepted(seen) ? seen : null },
                     Main = InspectMain(found, source.FullPath, seen),
                     Keys = _storage.ReadKeys(source.FullPath, seen, found.Identity, source.FullPath, isKnown: true).Keys
                 };

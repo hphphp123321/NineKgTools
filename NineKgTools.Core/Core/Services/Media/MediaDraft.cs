@@ -184,10 +184,10 @@ public sealed class MediaDraft
     /// 入库之前的那一下换成了另一个，要去找原来的那一个：照最后一次核对时看到的找。用户核对过换上来的那一个的，识别时看到的已经不算数了。
     /// 没有样本的，只有大小和时间一样说明不了是它，见 <see cref="Files.SeenFile.Distrust"/>。
     /// </summary>
-    internal void LookFor(Files.FilesService.Look look, bool isAccepted, long now)
+    internal void LookFor(Files.FilesService.Look look, long now)
     {
         var seen = Files.SeenFile.Distrust(_source.FileKey);
-        _source.Sight = isAccepted || _source.Sight is not { } sight ? new(new(_source.FullPath, null, now), look, seen, now)
+        _source.Sight = look.Accepted != null || _source.Sight is not { } sight ? new(new(_source.FullPath, null, now), look, seen, now)
             : sight with { Look = look with { Folders = sight.Look.Folders, Beside = sight.Look.Beside }, FileKey = seen };
     }
 

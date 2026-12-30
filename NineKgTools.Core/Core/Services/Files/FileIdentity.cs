@@ -157,7 +157,7 @@ internal static class FileIdentity
     public static bool IsSurelySame(string? before, string? now) => IsProof(now) && IsSame(before, now);
 
     /// <summary>不用看内容就能证明是另一个：编号和创建时间都不一样。NTFS 的同一个卷上，编号不一样就是，马上又用刚空出来的名字时，新文件会沿用原来的创建时间。</summary>
-    public static bool IsSurelyAnother(string? before, string? now) => before != null && IsProof(now) && !IsSame(before, now) &&
+    public static bool IsSurelyAnother(string? before, string? now) => Split(before) != null && IsProof(now) && !IsSame(before, now) &&
         (!IsUnclear(before, now) || IsProof(before) && IsOnSameVolume(before, now));
 
     /// <summary>两次的标识不一样，但是说不清是不是另一个：都没有，或者编号和创建时间里有一样没有变。</summary>

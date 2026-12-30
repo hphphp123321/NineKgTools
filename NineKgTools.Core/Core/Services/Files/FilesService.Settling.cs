@@ -47,13 +47,17 @@ public partial class FilesService
             var isGone = await sight.Look.IsGoneAsync(place, _storage, ct);
             var (name, isTaken, isUnread) = isGone || own.IsReplaced || await IsReplacedAsync(place, sight, ct) ? await FindAsync(place, sight) : (place, false, false);
             if (isUnread && own.IsImported) name = null; // 只是多半是它，入了库的不能就这样跟过去
-            // 文件夹还是那一个的，换的是里面的，再看一遍：原来的可能放了回来，也可能只是那一下读不了内容。库里原来的那一部，文件又回到了原来的位置上，放回去正好
+            // 库里原来的那一部，文件又回到了原来的位置上，放回去正好
             var isBack = own.Moved is { From.FullPath: var from } && SourceDiscovery.PathComparer.Equals(name, from);
-            if (own.IsReplaced && (isTaken || name == null || isBack || name == place && own.Source.IsFolder && await IsStillAsync(place, sight, ct) != true))
+            if (own.IsReplaced && (isTaken || name == null || isBack || await IsAnotherAsync()))
             {
                 if (await TakeBackAsync() is not { } outcome) continue;
                 return (place, outcome.Instead);
             }
+
+            // 文件夹还是那一个的，换的是里面的，再看一遍：原来的可能放了回来，也可能只是那一下读不了内容。用户核对过的只认他看着的那几首，改了名跟过去的也要再比一遍
+            async Task<bool> IsAnotherAsync() => own.Source.IsFolder && (own.IsAccepted ? await IsItsOwnAsync(own, name, ct) != true : name == place && await IsStillAsync(place, sight, ct) != true);
+
             if (isTaken || name == null)
             {
                 // 现在的名字上登记的是另一个，过不去的，两条都留着。用户自己点的、本来就登记着的找不到了也留下，可能只是暂时移走了，换上了另一个的入库时会请他核对。在别的名字、别的文件夹里移除或者丢弃过的不留
@@ -101,7 +105,7 @@ public partial class FilesService
             await ForgetAsync(own);
             if (isTaken) return (true, new IdentificationOutcome.Unavailable("入库的时候，这个位置上换成了另一个，已经另外登记了，没有入库。库里原来的那一部还在原来的位置上。") { IsTakenBack = true });
             if (saved == null) return (true, new IdentificationOutcome.Renamed(own.Source.FullPath, new IdentificationOutcome.NoMatch(own.Source.FullPath)));
-            own.Draft!.Return(saved, SeenFile.Distrust(own.Source.FileKey));
+            own.Draft!.Return(saved, own.Seen);
             return (true, new IdentificationOutcome.Pending(own.Draft.Preview) { HasLeft = true, IsUnread = own.IsUnread });
         }
 

@@ -768,8 +768,8 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     [InlineData("silent", true)] // 正要读的时候断开了
     [InlineData("silent", false)]
     [InlineData("partial", true)] // 只列出来一部分
-    [InlineData("after the last check", true)] // 这时已经核对完，照常入库，记下的仍然是 B
-    [InlineData("after the last check", false)]
+    [InlineData("after the last check", true)] // 写进去之后再看才看出来，退回来请他核对 C，记下的就是 C
+    [InlineData("after the last check", false)] // B 还在旁边，记录跟着它走，记下的仍然是 B
     public async Task AcceptedFileThatChangesInTheLastCheck_IsNotMixedWithTheNewOne(string what, bool folder)
     {
         // 用户核对过换上来的 B。写入之前还要最后核对一遍，记下 B 有多大，正好在这时又变了
@@ -799,13 +799,21 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
             var (accepted, listings) = (await _storage.SeeAsync(path, default), 0);
             _storage.AlterListing = source =>
             {
-                if (++listings == 1) return source;
+                if (++listings != 2) return source;
                 Put(300); // 核对过之后又去读的话，读到的是换上来的 C
                 return new MediaSource(path);
             };
+            if (folder)
+            {
+                Assert.False(await AcceptAsync());
+                Assert.Contains("没有入库", review.Error);
+                Assert.Empty(await PathsAsync());
+                accepted = await _storage.SeeAsync(path, default);
+                await Task.Delay(1100);
+            }
             Assert.True(await AcceptAsync(), review.Error);
             var imported = await SavedAsync();
-            Assert.Equal((accepted, folder ? 300 : 200), (imported.Source!.FileKey, imported.Size));
+            Assert.Equal((accepted, folder ? 450 : 200), (imported.Source!.FileKey, imported.Size));
             return;
         }
 

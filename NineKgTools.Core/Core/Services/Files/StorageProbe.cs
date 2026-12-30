@@ -237,9 +237,14 @@ public class StorageProbe
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>见 <see cref="SeenFile.FindReplacement"/>。在限时的读取里调用。</summary>
-    internal string? FindReplacement(string? seen, string? identity, string path, string moment = "识别", bool isQuick = false) =>
-        SeenFile.FindReplacement(seen, identity, path, Inspect, IsFirmAt(path, seen, identity), moment, isQuick);
+    /// <summary>见 <see cref="SeenFile.FindReplacement"/>。用户核对过的（<see cref="SeenFile.Accept"/>）逐个比，有一个变过的就不是了，见 <see cref="IsStill"/>。在限时的读取里调用。</summary>
+    /// <exception cref="UnreadableContentException">用户核对过的，没能读全里面的内容，看不出来。</exception>
+    internal string? FindReplacement(string? seen, string? identity, string path, string moment = "识别", bool isQuick = false)
+    {
+        if (!SeenFile.WasAccepted(seen)) return SeenFile.FindReplacement(seen, identity, path, Inspect, IsFirmAt(path, seen, identity), moment, isQuick);
+        var content = isQuick ? null : DescribeWithIdentity(path).Content is { IsPartial: false } read ? read : throw new UnreadableContentException(path);
+        return IsStill(seen!, identity, path, content) ? null : "这个位置的内容和你核对时不一样了";
+    }
 
     /// <summary>还是用户核对时看着的那一个，里面代表作品的一个都没有变，见 <see cref="SeenFile.IsStill"/>。在限时的读取里调用。</summary>
     /// <param name="content">里面现在有什么，连同各自的标识。这一次先不看里面的为空。</param>
@@ -249,6 +254,9 @@ public class StorageProbe
         var isFirm = IsFirmAt(path, seen, identity);
         return SeenFile.IsStill(seen, identity, path, Inspect, isFirm) && (content == null || SeenFile.HasSameFiles(seen, content, isFirm ? identity : null));
     }
+
+    /// <summary>识别时看到的那一个又放了回来：能证明就是它，见 <see cref="SeenFile.IsProven"/>，里面代表作品的也一个都没有变。从备份里另拷了一份回来、标识说得清是另一个文件的不算。在限时的读取里调用。</summary>
+    internal bool IsBack(string? seen, string? identity, string path, SourceContent? content) => SeenFile.IsProven(seen, identity, path, Inspect) && IsStill(seen!, identity, path, content);
 
     /// <summary>
     /// 记录要跟到这里来，照什么标识记下。单个文件大小和时间都没有变、标识和取过的样本也没有说是另一个的，文件夹里最大的那个是这样的，才当作还是它。

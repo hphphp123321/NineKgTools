@@ -628,6 +628,27 @@ public sealed partial class OneRecordTests
         Task<bool> RefreshAsync() => Use<SourceService>().RunAsync(s => s.RefreshSeenAsync(At("专辑"), default));
     }
 
+    /// <summary>后台识别的时候专辑还没有拷完，页面打开之后监视看到写完了，来源上记着的换成了写完之后的。从页面上照旧入库，存下的大小和有哪些歌也要是写完之后的。</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("none")]
+    [InlineData("reused name")]
+    [InlineData("reused place")]
+    public async Task AlbumThatIsCompleteAfterThePageWasOpened_IsRecordedAsItIsNow(string identities)
+    {
+        Mount(identities);
+        var album = At("专辑");
+        foreach (var name in new[] { "01，最长的一首.mp3", "02.mp3" }) Write(Path.Combine(album, name), $"{name}，第一张");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await IdentifyAsync(album, isScan: true);
+        var draft = await LoadAsync(album);
+        Write(Path.Combine(album, "03.mp3"), "后来才拷完的一首");
+        Assert.True(await Use<SourceService>().RunAsync(s => s.RefreshSeenAsync(album, default)));
+        var size = Directory.GetFiles(album).Sum(file => new FileInfo(file).Length);
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal((size, size), (await Use<MediaDbContext>().RunAsync(db => db.Medias.Select(m => m.Size).SingleAsync()), SeenFile.ReadSize((await ReadRowAsync(album)).FileKey)));
+    }
+
     /// <summary>
     /// exFAT 上，库里的那一首删掉之后，空出来的编号给了新放进来的另一首，创建时间也沿用了，长度和修改时间又碰巧一样。识别出来的是同一部作品，可是内容和以前取的样本不一样，库里的记录和收藏不能不声不响地跟过来。
     /// 也可能就是原来那一首在原处改过标签，所以用户核对之后说是的，照样跟过来。
@@ -743,13 +764,16 @@ public sealed partial class OneRecordTests
         Assert.Equal(1, await CountMediasAsync());
     }
 
+    /// <summary>歌都是同时拷过来的，创建时间一点不差。</summary>
+    private void UseOneCreationTime() => _storage.Alter = (path, found) => Path.GetExtension(path) == ".mp3" && found.Identity?.Split(':') is [var system, var device, var index, ..]
+        ? found with { Identity = $"{system}:{device}:{index}:{(system == "win" ? "1dc0a7b20000000" : "6b000000:0")}" } : found;
+
     /// <summary>同上，单独的一首又换成了第三首，和他点头的那一首是同时拷过来的，创建时间一点不差。本机的磁盘上编号不一样就是另一个。</summary>
     [Fact]
     public async Task AcceptedFileReplacedByOneCreatedAtTheSameTime_HasToBeCheckedAgain()
     {
         if (!CanProve) return;
-        _storage.Alter = (path, found) => Path.GetExtension(path) == ".mp3" && found.Identity?.Split(':') is [var system, var device, var index, ..]
-            ? found with { Identity = $"{system}:{device}:{index}:{(system == "win" ? "1dc0a7b20000000" : "6b000000:0")}" } : found;
+        UseOneCreationTime();
         var song = Write(At("A.mp3"), "作品");
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
         var draft = await OpenAsync("list", song);

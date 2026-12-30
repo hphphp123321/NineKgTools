@@ -347,9 +347,11 @@ public sealed partial class OneRecordTests
         Assert.Equal(backup == "B.bak" ? 0 : 1, await CountMediasAsync());
     }
 
-    /// <summary>正要写进去的那一下，原来的那一个改了名，原来的名字上又放进来另一个。作品跟着原来的那一个走，不用退回去。用户核对过换上来的那一个的，跟着他核对的那一个。</summary>
+    /// <summary>正要写进去的那一下，原来的那一个改了名，原来的名字上又放进来另一个。作品跟着原来的那一个走，不用退回去，改名之后又改过标签的也一样。用户核对过换上来的那一个的，跟着他核对的那一个。</summary>
     [Theory]
     [InlineData("list", false)]
+    [InlineData("list", false, true)]
+    [InlineData("batch", false, true)]
     [InlineData("list", true)]
     [InlineData("batch", false)]
     [InlineData("dialog", false)]
@@ -358,7 +360,7 @@ public sealed partial class OneRecordTests
     [InlineData("accepted", false)]
     [InlineData("task", false)]
     [InlineData("scan", true)]
-    public async Task OriginalRenamedWhileItIsImported_KeepsItsWork(string how, bool isFolder)
+    public async Task OriginalRenamedWhileItIsImported_KeepsItsWork(string how, bool isFolder, bool isTagged = false)
     {
         if (!CanProve) return;
         var (path, song, other) = isFolder ? (At("A"), At("A", "01.mp3"), At("B")) : (At("A.mp3"), At("A.mp3"), At("B.mp3"));
@@ -367,6 +369,7 @@ public sealed partial class OneRecordTests
         await ImportWhileAsync(how, path, async () =>
         {
             MoveFolder(path, other);
+            if (isTagged) await File.AppendAllTextAsync(other, "，改过标签");
             await Task.Delay(20);
             Write(song, "另一首，后来放进来的");
         });
@@ -393,6 +396,29 @@ public sealed partial class OneRecordTests
         Assert.Contains("没有入库", await CommitAsync(draft));
         Assert.Equal(["A.mp3 = A"], await RowsAsync());
         Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>换上来的、用户核对过的这一首，识别的时候就在旁边，叫别的名字。正要写进去的那一下它又改回了原来的名字，照样跟着它：识别时旁边有些什么，说的不是它。</summary>
+    [Fact]
+    public async Task AcceptedFileThatTakesItsOldNameBackWhileItIsImported_KeepsItsWork()
+    {
+        Mount("none");
+        var (song, beside) = (Write(At("A.mp3"), "作品"), Write(At("B.mp3"), "更好的版本，长得多"));
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", song);
+        MoveFolder(song, Folder + "-原来的.mp3");
+        MoveFolder(beside, song);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        _beforeWriting = () =>
+        {
+            MoveFolder(song, beside);
+            Write(song, "和这部作品没有关系的另一首，更长，长得多");
+            return Task.CompletedTask;
+        };
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(["B.mp3 = A"], await RowsAsync());
+        Assert.Equal(1, await CountMediasAsync());
     }
 
     /// <summary>已经写进去了，正在存封面的时候每一首都改了标签，或者还在往里拷。那是入了库以后的事，不能又退回去。</summary>
