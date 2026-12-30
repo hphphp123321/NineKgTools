@@ -227,7 +227,7 @@ public partial class MediaService
             // 选在外面的（播放器），选的时候没能记下是哪个文件的现在记，挪过来之后又选过的用刚选的。它可能在另一块没有接上的存储上，读不到也照样入库
             var here = await _dbContext.MediaSources.AsNoTracking().SingleOrDefaultAsync(s => s.FullPath == source.FullPath, cancellationToken);
             player = movedCandidate != null && here is { HasChosenEntry: true, EntryFilePath: not null } ? here.EntryFilePath : entry;
-            if (!string.IsNullOrEmpty(player) && !SourcePresence.IsInside(source.FullPath, player) && !new[] { here, movedCandidate?.Original }.Any(known => known?.EntryFilePath == player && known.EntryFileKey != null))
+            if (!string.IsNullOrEmpty(player) && !SourcePresence.IsInside(source.FullPath, player) && !new[] { here, movedCandidate?.Former.Source }.Any(known => known?.EntryFilePath == player && known.EntryFileKey != null))
                 playerKey = await _sourceService.ReadEntryKeyAsync(player, cancellationToken);
             recorded = await _dbContext.MediaSources.AsNoTracking().Where(s => s.FullPath == source.FullPath).Select(s => s.FileKey).SingleOrDefaultAsync(cancellationToken);
             // 确认是不是移动时可能等了很久，开始写之前从头再核对一遍，这期间换掉的不能用原来的资料入库
@@ -271,7 +271,7 @@ public partial class MediaService
                         : string.Equals(Path.GetFileName(candidate.Entry), Path.GetFileName(old.EntryFilePath), StringComparison.OrdinalIgnoreCase) ? FollowEntry(old.EntryFileKey, entryKey) : entryKey;
                     moved.Size = size ?? moved.Size;
                     await _sourceService.RelinkAsync(old, current, source, chosen?.EntryFilePath ?? candidate.Entry, cancellationToken);
-                    followed = new MovedWork(old.Id, moved.Id, before, SourcePlace.Of(old, moved), there) { Used = used };
+                    followed = new MovedWork(old.Id, moved.Id, before, SourcePlace.Of(old, moved), there, candidate.Former) { Used = used };
                     saved = moved;
                 }
                 else if (current?.MediaBase == null && (conflict = await FindTitleConflictAsync(media.Title, 0, cancellationToken)) != null)
@@ -313,7 +313,7 @@ public partial class MediaService
             throw new MediaConflictException(conflict.Describe(location)) { Existing = conflict };
         }
 
-        var replaced = last != null && (removal != null || followed != null) ? await FindReplacedAsync(source, last, followed == null ? null : movedCandidate) : null;
+        var replaced = last != null && (removal != null || followed != null) ? await FindReplacedAsync(source, last, followed?.Former) : null;
         if (followed != null)
         {
             Log.Information("来源已移动，原记录跟随到新路径，媒体 ID {MediaId}: {OldPath} -> {NewPath}",
@@ -333,8 +333,7 @@ public partial class MediaService
     /// <param name="Title">库里的那一部叫什么。</param>
     /// <param name="Entry">原记录跟随到新路径后使用的入口文件，已在磁盘上核对过；没有可用的为 null。</param>
     /// <param name="EntryFile">核对时看到的是哪个文件，见 <see cref="ReadEntry"/>。</param>
-    /// <param name="IsStill">再看一遍，在这里的还是库里原来的那一个，入口也还是那一个。在限时的读取里调用。</param>
-    private sealed record MovedCandidate(int MediaId, string Title, MediaSource Original, string? Entry, EntryFile? EntryFile, Func<bool> IsStill);
+    private sealed record MovedCandidate(int MediaId, string Title, FormerWork Former, string? Entry, EntryFile? EntryFile);
 
     /// <summary>文件夹里的入口文件，不在了时 File 为空。单个文件的来源就是它自己，不另外记。选在外面的见 <see cref="SourceService.ReadEntryKeyAsync"/>。</summary>
     private sealed record EntryFile(FileMark? File);
@@ -373,9 +372,9 @@ public partial class MediaService
     /// </summary>
     /// <param name="former">跟过来的是库里原来的哪一部，不是的为空。</param>
     /// <returns>核对的时候在这里的是什么。没有换的为空。</returns>
-    private async Task<FilesService.Look?> FindReplacedAsync(MediaSource source, CheckedFile last, MovedCandidate? former)
+    private async Task<FilesService.Look?> FindReplacedAsync(MediaSource source, CheckedFile last, FormerWork? former)
     {
-        var (path, isStrict, known) = (source.FullPath, former != null || last.Look!.Accepted != null, former?.Original.IsFolder == source.IsFolder ? former.Original.FileKey : null);
+        var (path, isStrict) = (source.FullPath, former != null || last.Look!.Accepted != null);
         for (var tries = 1; ; tries++)
         {
             Exception? reason = null;
@@ -385,7 +384,7 @@ public partial class MediaService
                 if (answered && now == null) return null;
                 if (now is { State: PathState.Present })
                 {
-                    (answered, var isReplaced) = await _storage.ListAsync(path, () => now.IsFolder != source.IsFolder || _storage.IsReplaced(last.Seen, known, now.Identity, path));
+                    (answered, var isReplaced) = await _storage.ListAsync(path, () => now.IsFolder != source.IsFolder || _storage.IsReplaced(last.Seen, former, source, now.Identity));
                     if (answered) return isReplaced ? last.Look : null;
                 }
             }
@@ -424,7 +423,11 @@ public partial class MediaService
                 var content = isFinal && (acceptedFile != null || source is { FileKey: null, Content: null }) ? _storage.DescribeWithIdentity(source.FullPath).Content! : null;
                 found = _storage.Inspect(source.FullPath);
                 if (found.State != PathState.Present || found.IsFolder != source.IsFolder) return (new(found), null);
-                if (former?.IsStill() == false) throw new MediaConflictException(JustChanged);
+                if (former != null)
+                {
+                    var (its, isIt) = former.Former.FindIn(source, found.Identity, _storage);
+                    if (!isIt || its != former.Entry || ReadEntry(source, its) != former.EntryFile) throw new MediaConflictException(JustChanged);
+                }
                 var seen = source.FileKey ?? SeenFile.Describe(found.Identity, content);
                 if (acceptedFile != null)
                 {
@@ -437,9 +440,9 @@ public partial class MediaService
                 }
                 if (recorded != null && source.FileKey != null && recorded != seen && SeenFile.IsStill(recorded, found.Identity, source.FullPath, _storage.Inspect) &&
                     SeenFile.IsMoreAccurate(recorded, seen, new(source.FullPath, source.IsFolder))) seen = recorded;
-                var it = Remember(SeenFile.Inherit(seen, former?.Original.FileKey));
+                var it = Remember(SeenFile.Inherit(seen, former?.Former.Source.FileKey));
                 // 文件夹还是库里的那一个，里面的可能都换过了。FAT 上单个文件的标识、大小和时间都一样的，内容也可能和取过的样本不一样。用户没有看着现在的内容点过头的，收藏不能不说一声就跟到新的内容上
-                if (former?.Original is { FileKey: var known, IsFolder: var isFolder } && isFolder == source.IsFolder && !SeenFile.WasAccepted(source.FileKey) &&
+                if (former?.Former.Source is { FileKey: var known, IsFolder: var isFolder } && isFolder == source.IsFolder && !SeenFile.WasAccepted(source.FileKey) &&
                     _storage.FindReplacement(known, found.Identity, source.FullPath, "入库") is { } difference)
                     return (it, $"库里的“{former.Title}”移到了这里，但是{difference}，没有入库。请核对还是不是这部作品，是的话原来的记录会跟过来。");
                 return (it, _storage.FindReplacement(source.FileKey, found.Identity, source.FullPath, isManual ? "填写" : "识别", isQuick: !isFinal) is { } replacement
@@ -522,12 +525,15 @@ public partial class MediaService
         foreach (var candidate in candidates.Where(m => m.Source?.FileKey != null && IsSameWorkElsewhere(m, media)))
         {
             var old = candidate.Source!;
-            var aligned = old.EntryFilePath is { Length: > 0 } chosen ? await SourceService.AlignEntryAsync(_storage, old.FullPath, chosen, ct, source.FullPath, old.EntryFileKey) : null;
+            var former = new FormerWork(old, old.EntryFilePath is { Length: > 0 } chosen ? await SourceService.AlignEntryAsync(_storage, old.FullPath, chosen, ct, source.FullPath, old.EntryFileKey) : null);
             // 先比较文件，这一步不碰原位置。挂载点即使只剩占位文件也能列举，但同作品的另一份拷贝不具备原文件的身份。
-            // 文件和文件夹相互转换时，必须核对实际的那个文件，不能只看同名。用户选的入口可能是外面的播放器，说明不了作品自己搬到了哪里。
             var (entry, entryFile, sameObject) = await ReadFileAsync(source, () =>
             {
-                try { return Look(); }
+                try
+                {
+                    var (its, isIt) = former.FindIn(source, identity, _storage);
+                    return (its, ReadEntry(source, its), isIt);
+                }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) // 看不出是不是它，不能当成是，也不能另存一份
                 {
                     Log.Information(ex, "没能核对是不是库里原来的那一部: {Path}", source.FullPath);
@@ -536,27 +542,6 @@ public partial class MediaService
                 }
             }, ct);
             if (!sameObject) continue;
-
-            (string?, EntryFile?, bool) Look()
-            {
-                var found = SourcePresence.ResolveEntry(old, aligned, source, _storage.Inspect);
-                // 标识证明不了的，内容也要没有变。FAT 和 exFAT 上，别的文件可能用上原来那个的编号和创建时间
-                var (before, isProof, isOutside) = (SeenFile.ReadIdentity(old.FileKey), FileIdentity.IsProof(identity), aligned != null && !SourcePresence.IsInside(old.FullPath, aligned));
-                var inside = isOutside && !old.IsFolder ? SourcePresence.ResolveEntry(old, old.FullPath, source, _storage.Inspect) : found;
-                return (found, ReadEntry(source, found), (old.IsFolder, source.IsFolder) switch
-                {
-                    (false, true) => before != null && inside != null && before == _storage.Inspect(inside).Identity && (FileIdentity.IsProof(before) || SeenFile.HasSameContent(old.FileKey, inside)),
-                    (true, false) when isOutside => SeenFile.IsOnlyFile(old.FileKey, identity, source.FullPath),
-                    (true, false) => FileMark.Parse(old.EntryFileKey) is { } launcher && launcher.Identity == identity && (isProof || IsStill(launcher)),
-                    _ => isProof && before == identity || FileIdentity.IsSame(before, identity) && SeenFile.HasSameStamp(old.FileKey, source.FullPath) // 样本不一样的，下面另外问用户
-                });
-
-                bool IsStill(FileMark launcher)
-                {
-                    var now = FileMark.Read(source.FullPath, _storage.Inspect, launcher);
-                    return now?.IsUnclearFrom(launcher) == true ? throw new UnreadableContentException(source.FullPath) : launcher.HasSameContent(now);
-                }
-            }
 
             var location = await _sourceService.CheckLocationAsync(old.FullPath, ct, patient: true);
             if (location == SourceLocation.Unavailable && !isSeparate(candidate.Id))
@@ -567,7 +552,7 @@ public partial class MediaService
             }
             if (location != SourceLocation.Missing) continue;
             if (match != null) return null;
-            match = new MovedCandidate(candidate.Id, candidate.Title, old, entry, entryFile, () => Look() == (entry, entryFile, true));
+            match = new MovedCandidate(candidate.Id, candidate.Title, former, entry, entryFile);
         }
         return match;
     }
@@ -582,7 +567,7 @@ public partial class MediaService
         if (current?.MediaBase != null) return null;
         var existing = await _dbContext.Medias.Include(m => m.Source)
             .SingleOrDefaultAsync(m => m.Id == candidate.MediaId, ct);
-        var original = candidate.Original;
+        var original = candidate.Former.Source;
         if (existing?.Source is not { } source || source.Id != original.Id || source.FullPath != original.FullPath ||
             source.FileKey != original.FileKey || source.EntryFileKey != original.EntryFileKey ||
             source.EntryFilePath != original.EntryFilePath || !IsSameWorkElsewhere(existing, media))

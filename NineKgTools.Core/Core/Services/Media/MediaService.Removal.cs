@@ -44,11 +44,48 @@ internal sealed record SourcePlace(string FullPath, bool IsFolder, string? Entry
     public static SourcePlace Of(MediaSource source, MediaBase media) => new(source.FullPath, source.IsFolder, source.EntryFilePath, source.EntryFileKey, source.FileKey, media.Size);
 }
 
+/// <summary>
+/// 库里原来的那一部，凭什么认出它来的。跟过来之前、写进去之后、退回来再试的时候，都照它看在这里的还是不是。
+/// 单独的一首整理进了文件夹的，靠的是里面的那一首，和文件夹里最大的那个、用户选在外面的播放器都没有关系。
+/// </summary>
+/// <param name="Source">它原来登记的样子。</param>
+/// <param name="Entry">它的入口，照来源的写法对好了，见 <see cref="SourceService.AlignEntryAsync"/>。没有的为空。</param>
+internal sealed record FormerWork(MediaSource Source, string? Entry)
+{
+    /// <summary>
+    /// 在不在 <paramref name="target"/> 这里，入口又在哪里。文件和文件夹相互转换时，必须核对实际的那个文件，不能只看同名。类型没有变的只看是不是同一个，里面换过没有另外看。
+    /// 在限时的读取里调用。
+    /// </summary>
+    /// <param name="identity">这里现在的标识。</param>
+    /// <exception cref="UnreadableContentException">要比内容才分得清，现在却读不了。</exception>
+    public (string? Entry, bool IsIt) FindIn(MediaSource target, string? identity, StorageProbe storage)
+    {
+        var found = SourcePresence.ResolveEntry(Source, Entry, target, storage.Inspect);
+        // 用户选的入口可能是外面的播放器，说明不了作品自己搬到了哪里。标识证明不了的，内容也要没有变。FAT 和 exFAT 上，别的文件可能用上原来那个的编号和创建时间
+        var (before, isProof, isOutside) = (SeenFile.ReadIdentity(Source.FileKey), FileIdentity.IsProof(identity), Entry != null && !SourcePresence.IsInside(Source.FullPath, Entry));
+        var inside = isOutside && !Source.IsFolder ? SourcePresence.ResolveEntry(Source, Source.FullPath, target, storage.Inspect) : found;
+        return (found, (Source.IsFolder, target.IsFolder) switch
+        {
+            (false, true) => before != null && inside != null && before == storage.Inspect(inside).Identity && (FileIdentity.IsProof(before) || SeenFile.HasSameContent(Source.FileKey, inside)),
+            (true, false) when isOutside => SeenFile.IsOnlyFile(Source.FileKey, identity, target.FullPath),
+            (true, false) => FileMark.Parse(Source.EntryFileKey) is { } launcher && launcher.Identity == identity && (isProof || IsStill(launcher)),
+            _ => isProof && before == identity || FileIdentity.IsSame(before, identity) && SeenFile.HasSameStamp(Source.FileKey, target.FullPath) // 样本不一样的，另外问用户
+        });
+
+        bool IsStill(FileMark launcher)
+        {
+            var now = FileMark.Read(target.FullPath, storage.Inspect, launcher);
+            return now?.IsUnclearFrom(launcher) == true ? throw new UnreadableContentException(target.FullPath) : launcher.HasSameContent(now);
+        }
+    }
+}
+
 /// <summary>库里原来的那一部跟到了新的位置上，见 <see cref="MediaService.FindMovedCandidateAsync"/>。写进去的那一下新的位置上换成了另一个的，照它放回去。</summary>
 /// <param name="From">跟过来之前是什么样。</param>
 /// <param name="To">跟过来之后是什么样。</param>
 /// <param name="Candidate">新的位置上原来登记着的那一条，让开了。没有登记过的，是这次识别的样子。</param>
-internal sealed record MovedWork(int SourceId, int MediaId, SourcePlace From, SourcePlace To, MediaSource Candidate)
+/// <param name="Former">凭什么认出来的。</param>
+internal sealed record MovedWork(int SourceId, int MediaId, SourcePlace From, SourcePlace To, MediaSource Candidate, FormerWork Former)
 {
     /// <summary>见 <see cref="MediaRemoval.Replaced"/>。</summary>
     public FilesService.Look? Replaced { get; init; }

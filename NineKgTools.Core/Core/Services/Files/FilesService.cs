@@ -802,8 +802,12 @@ public partial class FilesService
     {
         try
         {
-            var (answered, isIt) = await _storage.ListAsync(place, () => _storage.Inspect(place) is { State: PathState.Present } now && now.IsFolder == own.Source.IsFolder &&
-                !_storage.IsReplaced(own.Seen, own.Former, now.Identity, place), ct);
+            var source = own.MoveTo(place).Source;
+            var (answered, isIt) = await _storage.ListAsync(place, () =>
+            {
+                if (_storage.Inspect(place) is not { State: PathState.Present } now || now.IsFolder != source.IsFolder) return false;
+                return !_storage.IsReplaced(own.Seen, own.Moved?.Former, source, now.Identity);
+            }, ct);
             return answered ? isIt : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }

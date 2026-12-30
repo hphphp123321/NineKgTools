@@ -610,6 +610,82 @@ public sealed partial class OneRecordTests
         Assert.Equal(1, await CountMediasAsync());
     }
 
+    /// <summary>
+    /// 库里的是单独的一首，用户把它整理进了文件夹，旁边还有更长的一首。收藏正要跟过来的那一下，它又移走了，文件夹里最长的那一首没有动。认出来靠的是它在这里，没有它的文件夹不能带着收藏：放回原来的位置，新的位置上留一个候选。
+    /// 它放了回来就跟过来，一直都在的照常跟，选了外面的播放器的也一样。
+    /// </summary>
+    /// <param name="what">taken 是移走了，replaced 是它的名字又给了另一首。</param>
+    [Theory]
+    [InlineData("taken", false)]
+    [InlineData("taken", true)]
+    [InlineData("replaced", false)]
+    [InlineData("replaced", true)]
+    [InlineData("", false)]
+    [InlineData("", true)]
+    public async Task SongTakenOutOfItsNewFolderWhileItFollows_TakesItsRecordBack(string what, bool hasPlayer)
+    {
+        if (!CanProve) return;
+        var (song, album, player) = (Write(At("A.mp3"), "作品"), At("专辑"), Write(At("播放器.exe"), "播放器"));
+        var (inside, away) = (Path.Combine(album, "A.mp3"), Folder + "-移走的.mp3");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(Linked("A"));
+        await IdentifyAsync(song, isImported: true);
+        await FavoriteAllAsync();
+        if (hasPlayer) await ChooseAsync(1, player);
+        var before = (await ReadSourcesAsync(1)).Single();
+        Directory.CreateDirectory(album);
+        File.Move(song, inside);
+        Write(Path.Combine(album, "B.mp3"), "旁边的另一首，比它长得多");
+        var draft = await OpenAsync("list", album);
+        _beforeWriting = () =>
+        {
+            if (what != "") File.Move(inside, away);
+            if (what == "replaced") Write(inside, "短的");
+            return Task.CompletedTask;
+        };
+        var result = await CommitAsync(draft);
+        if (what != "")
+        {
+            Assert.Contains("没有入库", result);
+            for (var tries = 0; tries < 2; tries++)
+            {
+                Assert.Equal(before, (await ReadSourcesAsync(1)).Single());
+                Assert.Equal(["A.mp3 = A", "专辑 = A"], await RowsAsync());
+                Assert.NotNull(await CommitAsync(await LoadAsync(album)));
+            }
+            File.Move(away, inside, overwrite: true);
+            result = await CommitAsync(await LoadAsync(album));
+        }
+        Assert.Null(result);
+        Assert.Equal([$"A #1 {(hasPlayer ? "播放器.exe" : "专辑/A.mp3")}"], await LinksAsync());
+        Assert.Equal([(1, 1)], await FavoritesAsync());
+    }
+
+    /// <summary>同上，移走的时候库又锁着，没能放回去。再点一次接着放，不能因为文件夹里最长的那一首还在就说成已经跟过来了。</summary>
+    [Fact]
+    public async Task SongTakenOutWhileTheLibraryIsLocked_IsPutBackOnTheNextTry()
+    {
+        if (!CanProve) return;
+        var (song, album) = (Write(At("A.mp3"), "作品"), At("专辑"));
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(Linked("A"));
+        await IdentifyAsync(song, isImported: true);
+        await FavoriteAllAsync();
+        Directory.CreateDirectory(album);
+        File.Move(song, Path.Combine(album, "A.mp3"));
+        Write(Path.Combine(album, "B.mp3"), "旁边的另一首，比它长得多");
+        Write(At("说明.txt"), "这里还有别的");
+        var draft = await OpenAsync("list", album);
+        _beforeWriting = () =>
+        {
+            File.Move(Path.Combine(album, "A.mp3"), Folder + "-移走的.mp3");
+            _beforeWriting = () => throw DatabaseIsLocked();
+            return Task.CompletedTask;
+        };
+        Assert.Contains("没能放回去", await CommitAsync(draft));
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        Assert.Equal(["A.mp3 = A", "专辑 = A"], await WorksAsync());
+        Assert.Equal([(1, 1)], await FavoritesAsync());
+    }
+
     /// <summary>换成了另一首，去找原来那一首的时候等了很久。要等有了结论再告诉用户入没入库，不能先说入了库，过一会儿又没有了。</summary>
     [Theory]
     [InlineData("list")]
