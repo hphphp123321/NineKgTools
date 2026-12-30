@@ -977,7 +977,7 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         var isStarting = when is "watching starts" or "filled just now";
         if (!isStarting) Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         Directory.CreateDirectory(At("SOME ALBUM"));
-        var look = when == "filled just now" ? _storage.PauseWhen("Check", At("SOME ALBUM")) : null;
+        var look = when == "filled just now" ? _storage.PauseWhen(found => found.State == PathState.Unknown, At("SOME ALBUM")) : null; // 看到它空着、还没有决定跟不跟的时候
         if (isStarting) Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions()));
         else if (when == "scanned") await ScanAllAsync();
         else await Task.Delay(Settled);

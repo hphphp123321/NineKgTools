@@ -52,10 +52,10 @@ internal sealed class HungStorage : StorageProbe
             return null;
         };
 
-        /// <param name="look">在哪个方法里看的时候停下。</param>
-        internal Pause(HungStorage storage, string path, string look) => storage.Alter = (at, found) =>
+        /// <param name="isIt">看到什么样的时候停下。</param>
+        internal Pause(HungStorage storage, string path, Func<FoundFile, bool> isIt) => storage.Alter = (at, found) =>
         {
-            if (at == path && Environment.StackTrace.Contains(look) && _reached.TrySetResult()) _continue.Wait(Limit);
+            if (at == path && isIt(found) && _reached.TrySetResult()) _continue.Wait(Limit);
             return found;
         };
 
@@ -64,7 +64,11 @@ internal sealed class HungStorage : StorageProbe
     }
 
     /// <summary>第一次在这个方法里看这个位置的标识时停下，等着继续。</summary>
-    public Pause PauseWhen(string look, string path) => new(this, path, look);
+    /// <param name="look">看调用栈里有没有它，所以测试项目里关掉了会把它内联掉的优化，见 NineKgTools.Tests.csproj。</param>
+    public Pause PauseWhen(string look, string path) => new(this, path, _ => Environment.StackTrace.Contains(look));
+
+    /// <summary>第一次看到这个位置是这个样子的时候停下，等着继续。</summary>
+    public Pause PauseWhen(Func<FoundFile, bool> isIt, string path) => new(this, path, isIt);
 
     /// <summary>改写读到的结果，模拟系统报错、文件系统不提供标识。</summary>
     public Func<string, FoundFile, FoundFile>? Alter { get; set; }

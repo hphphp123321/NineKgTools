@@ -582,28 +582,34 @@ public sealed class ArrivalTests(ITestOutputHelper output) : RenameFixture(patie
 
     private static Task<Stability> WaitAsync(FileStabilityChecker checker, string path, bool isOld = false) => checker.WaitAsync(path, () => isOld, _ => false, default);
 
-    /// <summary>大文件拷了很久。以前只看六十次，平时是两分钟，之后就没有人管了。</summary>
+    /// <summary>大文件拷了很久。以前只看六十次，平时是两分钟，之后就没有人管了。每看一次之前都又写了一点：在另一边一直写的话，机器忙的时候停上一会儿，就真的像写完了。</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ArrivalThatTakesLong_IsWaitedFor(bool isFolder)
     {
-        var checker = new FileStabilityChecker(new StorageProbe { SettleInterval = TimeSpan.FromMilliseconds(50) });
+        var (storage, looks, enough) = (new HungStorage { SettleInterval = TimeSpan.FromMilliseconds(20) }, new ConcurrentQueue<string>(), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        var (checker, startedAt) = (new FileStabilityChecker(storage), Stopwatch.GetTimestamp());
         var path = At("放进来的");
         var file = isFolder ? Path.Combine(path, "Disc 1", "01.mp3") : path;
         if (isFolder) Directory.CreateDirectory(path);
         else Write(file, "开头");
-        var (waiting, startedAt) = (WaitAsync(checker, path), Stopwatch.GetTimestamp());
+        var waiting = WaitAsync(checker, path);
         Assert.Equal(Stability.AlreadyWaiting, await WaitAsync(checker, path));
         if (isFolder) await Task.Delay(500);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        while (!waiting.IsCompleted && Stopwatch.GetElapsedTime(startedAt) < TimeSpan.FromSeconds(4))
+        storage.Failing = at =>
         {
+            if (at != path) return null;
             File.AppendAllText(file, "内容");
-            await Task.Delay(5);
-        }
-        Assert.False(waiting.IsCompleted, $"过了 {Stopwatch.GetElapsedTime(startedAt)} 就不等了");
+            looks.Enqueue($"{Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds:F0} 毫秒 {new FileInfo(file).Length} 字节");
+            if (looks.Count >= 2 * 70) enough.TrySetResult(); // 每次先问有没有答复，再看，一共七十次
+            return null;
+        };
+        Assert.True(await Task.WhenAny(waiting, enough.Task).WaitAsync(TimeSpan.FromSeconds(60)) == enough.Task, $"还在写就不等了，每次看之前写到：{string.Join('，', looks)}");
+        storage.Failing = null;
         Assert.Equal(Stability.Ready, await waiting.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(new FileInfo(file).Length, (await checker.SeeAsync(path, _ => false, default))!.Contents.Size);
 
         Assert.Equal(Stability.Ready, await WaitAsync(checker, Directory.CreateDirectory(At("空的")).FullName, isOld: true).WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.Equal(Stability.Gone, await WaitAsync(checker, At("不在的")));

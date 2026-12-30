@@ -4,6 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <!-- LangVersion / Nullable / ImplicitUsings / IsPackable 在根 Directory.Build.props 统一维护 -->
     <NoWarn>$(NoWarn);NU1701</NoWarn>
+    <!-- 有的用例看调用栈，在指定的方法里停下来或者报错，见 HungStorage。开着的话，跑热了的方法会内联到调用它的那一个里，栈里就没有它的名字了。 -->
+    <TieredPGO>false</TieredPGO>
   </PropertyGroup>
 
   <ItemGroup>
