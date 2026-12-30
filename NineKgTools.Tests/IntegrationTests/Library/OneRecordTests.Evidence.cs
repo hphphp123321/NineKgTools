@@ -166,6 +166,47 @@ public sealed partial class OneRecordTests
         Assert.Null(await CommitAsync(await LoadAsync(moved)));
     }
 
+    /// <summary>
+    /// 专辑里最长的那一首在没有权限的文件夹里，连多大都看不到，不知道它变过没有。专辑自己、放着它的架子改了名，记录照样马上跟过去，不用等看得出来。以前记着的它是哪一个、取过的样本都留着。
+    /// </summary>
+    /// <param name="isShelf">改名的是放着它的架子。</param>
+    [Theory]
+    [InlineData("", false, true)]
+    [InlineData("", false, false)]
+    [InlineData("", true, true)]
+    [InlineData("", true, false)]
+    [InlineData("none", false, true)]
+    [InlineData("none", false, false)]
+    [InlineData("reused place", false, true)]
+    [InlineData("number", true, true)]
+    public async Task AlbumWhoseLongestSongCannotBeLookedAt_StillFollows(string identities, bool isShelf, bool isImported)
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess || identities != "none" && !CanProve) return; // 管理员什么都读得到
+        if (identities.Length > 0) Mount(identities);
+        else PretendTheyAreOld();
+        var (from, to) = isShelf ? (At("架子"), At("新架子")) : (At("架子", "专辑"), At("架子", "新名字"));
+        string Album(string at) => isShelf ? Path.Combine(at, "专辑") : at;
+        Write(Path.Combine(Album(from), "01.mp3"), "一首歌");
+        Write(Path.Combine(Album(from), "没有权限", "02.mp3"), "最长的那一首歌");
+        if (isImported) await ImportAsync(Album(from), "第一张");
+        else await StageAsync(Album(from), "第一张");
+        await FavoriteAllAsync();
+        var (before, works) = ((await ReadRowAsync(Album(from))).FileKey, await ReadWorksAsync());
+        File.SetUnixFileMode(Path.Combine(Album(from), "没有权限"), UnixFileMode.None);
+        try
+        {
+            await RenameAndFollowAsync(from, to);
+            Assert.Equal([isShelf ? "新架子/专辑 = 第一张" : "架子/新名字 = 第一张"], await RowsAsync());
+            Assert.Equal(works, await ReadWorksAsync());
+            var after = await ReadRowAsync(isShelf ? Path.Combine(to, "专辑") : to);
+            Assert.Equal((1, SeenFile.ReadLargest(before), SeenFile.ReadSample(before)), (after.Id, SeenFile.ReadLargest(after.FileKey), SeenFile.ReadSample(after.FileKey)));
+        }
+        finally { File.SetUnixFileMode(Path.Combine(Album(Path.Exists(to) ? to : from), "没有权限"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+
+        Task<string[]> ReadWorksAsync() => Use<MediaDbContext>().RunAsync(async db => (await db.Medias.AsNoTracking().Include(m => m.Source).Include(m => m.Favorites).ToListAsync())
+            .Select(m => $"{m.Id} {m.Title} #{m.Source!.Id} {string.Join('、', m.Favorites.Select(favorite => favorite.Name))}").ToArray());
+    }
+
     /// <summary>链接到另一块磁盘上的，放着它的文件夹说明不了那一块磁盘换过没有。那一块上的标识也靠得住，但是以后看不出来，所以取内容的样本，一样长的另一首认得出来。</summary>
     /// <param name="what">file 是单个文件，folder 是整个文件夹，song 是文件夹就在本机的磁盘上、只有里面的那一首是链接。song, none 是链接到的存储不提供标识。</param>
     [Theory]

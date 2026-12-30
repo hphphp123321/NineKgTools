@@ -730,7 +730,12 @@ public sealed partial class SpellingTests
         await Task.Delay(IsMac ? 6000 : 4000); // 改名之前早就在那里了
         File.SetUnixFileMode(At("Some shelf", "专辑", "没有权限"), UnixFileMode.None);
         MoveFolder(At("Some shelf", "专辑"), At("Some shelf", "X"));
-        try { await UntilAsync(async () => (await RowsAsync()).Contains("Some shelf/X = 专辑")); }
+        try
+        {
+            await UntilAsync(async () => (await RowsAsync()).Contains("Some shelf/X = 专辑"));
+            Assert.Equal(["专辑 #1 "], await LinksAsync()); // 作品还在原来的那一条上，没有给另一种写法的
+            Assert.Equal(1, await Use<MediaDbContext>().RunAsync(db => db.Medias.CountAsync()));
+        }
         finally { File.SetUnixFileMode(At("Some shelf", "X", "没有权限"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
         await Monitor.StopAsync(At("Some shelf"));
     }

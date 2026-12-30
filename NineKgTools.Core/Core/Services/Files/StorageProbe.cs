@@ -248,12 +248,18 @@ public class StorageProbe
     internal (PlaceKeys Keys, bool IsIt) ReadKeys(string path, string? seen, string? identity, string from, bool isKnown = false)
     {
         isKnown |= FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen), identity);
-        // 取过样本的，样本也要一样才算。现在读不到的说不清，不能照现在的记。标识证明不了的记成哪一个都不要紧，以后总要看样本，架子改名时里面的可能有很多，不用一个个读
-        var isUnchanged = SeenFile.HasSameStamp(seen, path) && (isKnown || !FileIdentity.IsProof(identity) || (SeenFile.HasSameSample(seen, path) ?? SeenFile.ReadSample(seen) == null));
+        var isUnchanged = IsUnchanged();
         var keys = new PlaceKeys(identity, IdentifyHome(path, identity), isUnchanged && SeenFile.ReadLargest(seen) is { Name: { Length: > 0 } name } ? Inspect(Path.Combine(path, name)).Identity : null);
         if (isKnown) return (keys, true);
         var isFirm = IsFirmAt(path, seen, identity, from);
         return isUnchanged && !(isFirm && SeenFile.IsAnother(seen, keys)) ? (keys, true) : (new(Own: null, isFirm ? keys.Home : null), false);
+
+        // 取过样本的，样本也要一样才算。现在读不到的说不清，不能照现在的记。标识证明不了的记成哪一个都不要紧，以后总要看样本，架子改名时里面的可能有很多，不用一个个读
+        bool IsUnchanged()
+        {
+            try { return SeenFile.HasSameStamp(seen, path) && (isKnown || !FileIdentity.IsProof(identity) || (SeenFile.HasSameSample(seen, path) ?? SeenFile.ReadSample(seen) == null)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; } // 在没有权限的文件夹里，连大小都看不到。只是不知道它变过没有，记录照样跟过来
+        }
     }
 
     /// <summary>文件编号不会自己变。Linux 和 macOS 上的 FAT32、exFAT 没有固定的编号，过一会儿再看常常就换了一个，Windows 上的从编号就看得出来，见 <see cref="FileIdentity.IsProof"/>。测试用它模拟。</summary>
