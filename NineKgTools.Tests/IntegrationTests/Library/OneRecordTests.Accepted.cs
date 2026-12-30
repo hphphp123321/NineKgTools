@@ -601,4 +601,65 @@ public sealed partial class OneRecordTests
         Assert.Contains("库里的“A”移到了这里，但是", await CommitAsync(draft));
         Assert.Equal(["A = A"], await RowsAsync());
     }
+
+    /// <summary>
+    /// 往网络盘上拷的时候先占好了地方，还没有写到的地方读出来都是 0。用户核对的时候看着的就是它，之后写进了内容，大小和时间都没有变，也不是他看着的那一个了。
+    /// </summary>
+    /// <param name="content">核对的时候是什么。前面一段已经写了、后面还是 0 的也一样。</param>
+    /// <param name="then">written 是核对之后写进了内容，writing 是正要写进库里的那一下才写，busy 是正被别的程序占着，看不出来。moment 是正要写进库里的那一下只占了一小会儿，没有变过，不用再核对。为空时没有变。</param>
+    /// <param name="identities">见 <see cref="RenameFixture.Mount"/>，都是证明不了的。证明得了还是同一个文件的，接着写完也是它。</param>
+    [Theory]
+    [InlineData("empty", "")]
+    [InlineData("empty", "written")]
+    [InlineData("empty", "writing")]
+    [InlineData("empty", "busy")]
+    [InlineData("half", "")]
+    [InlineData("half", "written")]
+    [InlineData("half", "writing")]
+    [InlineData("half", "busy")]
+    [InlineData("half", "moment")]
+    [InlineData("empty", "written", true)]
+    [InlineData("half", "writing", true)]
+    [InlineData("empty", "", false, "reused place")]
+    [InlineData("empty", "written", false, "reused place")]
+    [InlineData("empty", "writing", false, "reused place")]
+    [InlineData("half", "writing", false, "reused place")]
+    public async Task AcceptedFileThatWasNotWrittenYet_HasToBeCheckedAgainOnceItIs(string content, string then, bool isFolder = false, string identities = "none")
+    {
+        Mount(identities);
+        var (path, head) = (isFolder ? At("专辑") : At("A.mp3"), new string('头', 2000));
+        var song = Write(isFolder ? At("专辑", "01.mp3") : path, "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", path);
+        Write(song, (content == "half" ? head : new string('\0', 6000)) + new string('\0', 60000));
+        var modified = File.GetLastWriteTimeUtc(song);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        if (then == "busy")
+            using (Hold(song)) Assert.Contains("暂时读不到", await CommitAsync(draft));
+        else if (then == "moment") _beforeWriting = () =>
+        {
+            var busy = Hold(song);
+            _ = Task.Delay(300).ContinueWith(_ => busy.Dispose());
+            return Task.CompletedTask;
+        };
+        else if (then != "")
+        {
+            if (then == "written") Fill();
+            else _beforeWriting = () => { Fill(); return Task.CompletedTask; };
+            Assert.Contains(then == "written" ? "你核对之后" : "没有入库", await CommitAsync(draft));
+            Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(path)));
+        }
+        if (then is not ("" or "moment"))
+        {
+            Assert.Equal(0, await CountMediasAsync());
+            Assert.Equal([$"{Path.GetFileName(path)} = A"], await RowsAsync());
+        }
+        draft.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(1, await CountMediasAsync());
+
+        void Fill() => File.SetLastWriteTimeUtc(Write(song, (content == "half" ? head : new string('写', 2000)) + new string('入', 20000)), modified);
+    }
 }

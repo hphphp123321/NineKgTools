@@ -169,7 +169,7 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
     private bool IsAnother(string? identity) => (SeenFile.ReadIdentity(FileKey) ?? Look.File?.Identity) is var before &&
         (FileIdentity.IsSurelyAnother(before, identity) || Look.IsFirm && before != null && identity != null && !FileIdentity.IsSame(before, identity));
 
-    private bool HasSamePrint(string path) => Print == null || SeenFile.HasSameSample(FileKey, path) == true;
+    private bool HasSamePrint(string path) => Print == null || (Look.Accepted != null ? SeenFile.IsUntouched(FileKey, path) : SeenFile.HasSameSample(FileKey, path)) == true;
 }
 
 /// <summary>刚刚写进库里的一条，见 <see cref="FilesService.SettleAsync"/>。</summary>

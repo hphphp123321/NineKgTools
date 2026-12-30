@@ -257,11 +257,20 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     // 没有取过样本的不用比，取过的要一样。现在读不到的说不清，不能当成没有取过
     private bool HasNoOtherSample(string file) => Extra is not { Print.Length: > 0 } || (IsSampleOf(file) ?? throw new UnreadableContentException(file));
 
+    // 用户核对的时候看着的就是这个样子，还没有写到的地方也还没有写到。没有取样本的，还有那时读不到内容、照样请他核对了的，标识都证明得了，看标识就行。现在读不到的说不清，为空
+    private bool? IsUntouched(string file) => Extra?.Print switch
+    {
+        null => true,
+        "" when FileIdentity.IsProof(GetIdentity(0)) => true,
+        Evidence.Lost => false,
+        var print => ContentPrint.ReadBrief(file, Files[0].Size) is { } now ? ContentPrint.IsUntouched(print, now) : null
+    };
+
     // 这个文件就是最大的那一个，或者和它一样
     private bool IsLargest(string file) => FileStamp.Read(file) is { } now && now.Matches(Files[0]) && HasNoOtherSample(file);
 
     /// <summary>
-    /// 还是用户核对时看着的那一个。他点头的只是那一个，所以比 <see cref="FindReplacement"/> 严：大小和修改时间都一样，标识或者样本却明确不同的，是换上来的另一个。
+    /// 还是用户核对时看着的那一个。他点头的只是那一个，所以比 <see cref="FindReplacement"/> 严：大小和修改时间都一样，标识或者样本却明确不同的，是换上来的另一个。那时还没有写到、之后写进了内容的也不是。
     /// </summary>
     /// <param name="identity">来源现在的标识。</param>
     /// <param name="isFirm">见 <see cref="StorageProbe.IsFirmAt"/>。这时标识不一样就是另一个，差不多同时创建的两个，创建时间一样也不算。</param>
@@ -271,7 +280,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         if (Parse(seen) is not { } before || !before.HasLargest(path)) return false;
         var file = Path.Combine(path, before.Name);
         var main = before.Name.Length == 0 ? identity : inspect(file).Identity;
-        if (!FileIdentity.IsSurelySame(before.Name.Length == 0 ? before.Identity : before.MainIdentity, main) && !before.HasNoOtherSample(file)) return false;
+        if (!FileIdentity.IsSurelySame(before.Name.Length == 0 ? before.Identity : before.MainIdentity, main) && !(before.IsUntouched(file) ?? throw new UnreadableContentException(file))) return false;
         // 往文件夹里放张封面，Samba 报出来的创建时间就变了，所以里面最大的那个认得出来时只看它
         var (then, now) = before is { Name.Length: > 0, MainIdentity.Length: > 0 } && main != null ? (before.MainIdentity, main) : (before.Identity, identity);
         return !(isFirm && IsFirmlyAnother(then, now, identity)) && !FileIdentity.IsAnother(then, now, before.Files[0].Modified);
@@ -353,6 +362,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>最大的那个文件里，那时就有的那么长还和取过的样本一样。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     /// <returns>没有取过，现在读不到，或者变短了时为空。</returns>
     public static bool? HasSameSample(string? seen, string path) => Parse(seen)?.HasSameSample(path);
+
+    /// <summary>同上，用户核对过的：那时还没有写到、之后写进了内容的也不一样了。</summary>
+    public static bool? IsUntouched(string? seen, string path) => Parse(seen) is { } before ? before.IsUntouched(Path.Combine(path, before.Name)) : null;
 
     /// <summary>读不了内容、比不了样本的时候，看大小和时间，这里的还可能是它：都没有变，或者取过样本、之后又写长了。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     public static bool MayStillBe(string? seen, string path) => Parse(seen) is { } before && FileStamp.Read(Path.Combine(path, before.Name)) is { } now && before.MayStillBe(now);

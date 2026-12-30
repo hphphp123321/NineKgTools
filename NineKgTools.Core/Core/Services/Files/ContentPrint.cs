@@ -40,6 +40,9 @@ internal static class ContentPrint
     public static bool? IsStill(string? then, string? now) => IsSame(then, now) is not false and var isSame ? isSame
         : then!.Split('-') is [_, { Length: > 0 } one, { Length: > 0 } other, _] && one != other && now!.Split('-') is [_, var its, var another, _] && (one, other) == (its, another);
 
+    /// <summary>同上，两次写到了的也是那几段：那时还是 0、现在有了内容的，是之后才写进去的。</summary>
+    public static bool IsUntouched(string then, string now) => then.Split('-').Select(part => part.Length > 0).SequenceEqual(now.Split('-').Select(part => part.Length > 0)) && IsStill(then, now) != false;
+
     private static byte[]? ReadParts(string path, long? length, int parts)
     {
         try
