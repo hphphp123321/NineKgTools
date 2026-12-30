@@ -69,9 +69,6 @@ public sealed class MediaDraft
     /// <summary>记下这份草稿说的是哪个文件，之后发现换成了另一个就不能直接用它入库。</summary>
     internal void Remember(string? fileKey) => _source.FileKey = fileKey;
 
-    /// <summary>见 <see cref="Files.SeenFile.Distrust"/>。</summary>
-    internal void Distrust() => Remember(Files.SeenFile.Distrust(_source.FileKey));
-
     /// <summary>文件在识别之后换过，因此没有入库时的说明。用户核对之后可以认定还是这部作品。</summary>
     internal string? ReplacedNotice { get; private set; }
     private string? _replacement;
@@ -125,7 +122,11 @@ public sealed class MediaDraft
     private string OwnTitle => _ownTitle != null && Preview.Title == _movedTitle ? _ownTitle : Preview.Title;
 
     /// <summary>用户是看着 <paramref name="other"/> 说的那个文件改选了这部作品的。</summary>
-    internal void LookAtFileOf(MediaDraft other) => (_source.FileKey, _replacement, _source.IsFolder) = (other._replacement ?? other._source.FileKey ?? _source.FileKey, other._replacement, other._source.IsFolder);
+    internal void LookAtFileOf(MediaDraft other)
+    {
+        (_source.FileKey, _replacement, _source.IsFolder) = (other._replacement ?? other._source.FileKey ?? _source.FileKey, other._replacement, other._source.IsFolder);
+        if (other._replacement == null) _source.Sight = other._source.Sight ?? _source.Sight; // 那个文件是那时候看的，之后别的窗口里可能看出换过
+    }
 
     public string? OriginalTitle => _source.Revision?.Title;
     public string? SuggestedTitle { get; private set; }
@@ -181,13 +182,13 @@ public sealed class MediaDraft
     }
 
     /// <summary>
-    /// 入库之前的那一下换成了另一个，要去找原来的那一个：照最后一次核对时看到的找。用户核对过换上来的那一个的，识别时看到的已经不算数了。
+    /// 入库之前的那一下换成了另一个，要去找原来的那一个：照最后一次核对时看到的找，入库之前就记着换过的还记着。用户核对过换上来的那一个的，识别时看到的已经不算数了。
     /// 没有样本的，只有大小和时间一样说明不了是它，见 <see cref="Files.SeenFile.Distrust"/>。只是那一下存储断开、它刚好改了名的，没有看出换过，不算。
     /// </summary>
     internal void LookFor(Files.FilesService.Look look, long now)
     {
-        var seen = look.IsUnread ? _source.FileKey : Files.SeenFile.Distrust(_source.FileKey);
-        _source.Sight = look.Accepted != null || _source.Sight is not { } sight ? new(new(_source.FullPath, null, now), look, seen, now)
+        var seen = look.IsUnread ? look.Whole ?? _source.FileKey : Files.SeenFile.Distrust(look.Whole ?? _source.FileKey);
+        _source.Sight = Files.SeenFile.WasAccepted(look.Whole) || _source.Sight is not { } sight ? new(new(_source.FullPath, null, now), look, seen, now)
             : sight with { Look = look with { Folders = sight.Look.Folders, Beside = sight.Look.Beside }, FileKey = seen };
     }
 

@@ -9,6 +9,9 @@ public sealed class MediaConflictException(string message) : InvalidOperationExc
     /// <summary>没有入库是因为这个位置上的文件在识别之后换过。用户核对过还是这部作品时可以接着入库。</summary>
     public bool IsFileReplaced { get; init; }
 
+    /// <summary>看出了这个位置上现在的不是识别时的那一个，不管能不能接着入库。候选上要记下来，见 <see cref="Files.SeenFile.Distrust"/>。只是和库里原来的那一部对不上的不算。</summary>
+    internal bool IsAnother { get; init; }
+
     /// <summary>没有登记是因为它多半是登记过的改了名，要等原来的记录跟过来，见 <see cref="Source.SourceService.FindBeingRenamedAsync(IEnumerable{string}, CancellationToken)"/>。</summary>
     internal bool IsBeingRenamed { get; init; }
 

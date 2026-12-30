@@ -100,7 +100,7 @@ public partial class SourceService
             var isChanged = expected != version || snapshot.CheckedAt != null && its?.Moment > snapshot.Sight?.Moment;
             // 标识证明不了的，两边看到的大小、时间和内容的样本都一样，也是同一个。之后它可能又改了名、改过标签，到磁盘上就核对不出来了
             if (isChanged && current is { } now && (now.FileKey, pending) is not (null, null) && !SeenFile.IsSame(snapshot.FileKey, now.FileKey) && snapshot.Sight?.Confirmed != (now.FileKey ?? ""))
-                throw new MediaConflictException(FileChanged) { Unconfirmed = now.FileKey ?? "", HasCandidate = pending != null, Candidate = pending == null || its == null ? null : its with { FileKey = now.FileKey ?? its.FileKey } };
+                throw new MediaConflictException(FileChanged) { Unconfirmed = now.FileKey ?? "", HasCandidate = pending != null, Candidate = pending == null || its == null ? null : its with { FileKey = SeenFile.Trust(now.FileKey) ?? its.FileKey } };
         }
         else if (pending != null)
             throw new MediaConflictException("已有待入库结果，请刷新后重新确认。");
@@ -349,6 +349,11 @@ public partial class SourceService
         public bool HasWork => IsImported || HasPending;
 
         /// <summary>
+        /// 看那里是不是这一条的时候用它，不带看出换过、核对过的记号：放回来之后改过标签的、没有样本的，那是不是识别时的样子等入库的时候再问用户，不能因此认不出改了名的是哪一条。
+        /// </summary>
+        public string? Known => SeenFile.Trust(FileKey);
+
+        /// <summary>
         /// 升级之前登记的没有记过是哪个文件，一个位置上的是不是它，只看它自己的凭据。选过入口的（放在作品外面的不算，它不跟着走，说明不了这里），入口要还在那里，升级之后选的还要是那一个：换成了别的、不在了的，一共有多大碰巧一样也不算。
         /// 没有记下入口是哪个文件的，和没有选过的，还要和入库、识别时一样大，之后又放进去过别的也认得出来，见 <see cref="UnnoticedRenames.HasSize"/>。只差一点的说不清：可能是改过标签、存过档，也可能是挂载点里同名的另一部。放着它的文件夹建得再早，也说明不了里面的内容是什么时候放进来的。
         /// 别的作品有多少还在、之后又登记过几部，都说明不了它，挂载点里也可能是那样。没有匹配上的例外：照旧跟过去，按新的名字再识别一次。
@@ -390,7 +395,7 @@ public partial class SourceService
             if (Path.GetFileName(place) == Path.GetFileName(FullPath) && SeenFile.IsInSameFolder(FileKey, identity, storage.Identify(Path.GetDirectoryName(place)!)) == true) return true;
             if (isInKnownShelf && SeenFile.Compare(FileKey, new(place, IsFolder)) != Match.None) return true;
             // 用同一个引擎的游戏，最大的那个文件常常一模一样，标识说了是另一个的，里面的都要在
-            return FileIdentity.IsSurelyAnother(before, identity) ? SeenFile.HasWholeContent(FileKey, place, IsFolder) : storage.FindReplacement(FileKey, identity, place) == null;
+            return FileIdentity.IsSurelyAnother(before, identity) ? SeenFile.HasWholeContent(Known, place, IsFolder) : storage.FindReplacement(Known, identity, place) == null;
         }
 
         /// <summary>那里的能证明就是它：标识是同一个，或者内容没有变，里面的一个不少。自己的名字没有变，放着它的又证明是登记时的那个文件夹的，换过内容也是。</summary>
@@ -401,7 +406,7 @@ public partial class SourceService
             if (FileKey == null) return IsAt(place, storage.Inspect) == true;
             if (FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity)) return true;
             if (Path.GetFileName(place) == Path.GetFileName(FullPath) && storage.Identify(Path.GetDirectoryName(place)!) is var home && FileIdentity.IsProof(home) && SeenFile.IsInSameFolder(FileKey, identity, home) == true) return true;
-            return SeenFile.HasWholeContent(FileKey, place, IsFolder);
+            return SeenFile.HasWholeContent(Known, place, IsFolder);
         }
 
         /// <summary>看得出那里已经换成了另一个，见 <see cref="SeenFile.IsReplaced"/>。升级之前入库的看它自己的凭据，之后又放进去过几集的也认得出来，见 <see cref="IsAt"/>。</summary>
@@ -436,7 +441,7 @@ public partial class SourceService
         /// <summary>还是那时读到的样子。监控看到它写完了，记下的内容会换，标识不会变。</summary>
         /// <param name="isEntryFree">这之间用户可以改选入口。升级之前登记的没有记过是哪个文件，靠入口认，还是不行。</param>
         public bool Matches(MediaSource now, bool isEntryFree = false) => (now.Id, now.FullPath, now.MediaBase != null) == (Id, FullPath, IsImported) && (now.EntryFilePath == EntryFilePath || isEntryFree && FileKey != null) &&
-            (now.FileKey == FileKey || FileIdentity.IsSame(SeenFile.ReadIdentity(FileKey), SeenFile.ReadIdentity(now.FileKey)));
+            (SeenFile.Trust(now.FileKey) == Known || FileIdentity.IsSame(SeenFile.ReadIdentity(FileKey), SeenFile.ReadIdentity(now.FileKey)));
     }
 
     internal static IQueryable<SeenSource> ReadSeen(MediaDbContext db, IQueryable<MediaSource> sources) => sources.AsNoTracking()
@@ -479,7 +484,7 @@ public partial class SourceService
         return (FileIdentity.IsSame(before, identity) || (wasThere || isInside && isCertain) && FileIdentity.IsUnclear(before, identity) && !FileIdentity.IsCopy(before, identity)) && IsUnchanged();
 
         // 里面的可能有很多，不一个个读内容的样本
-        bool IsUnchanged() => isInside ? SeenFile.HasSameStamp(source.FileKey, path) : SeenFile.HasSameContent(source.FileKey, path);
+        bool IsUnchanged() => isInside ? SeenFile.HasSameStamp(source.FileKey, path) : SeenFile.HasSameContent(source.Known, path);
     }
 
     /// <summary>
@@ -494,7 +499,7 @@ public partial class SourceService
             !IsIt(place, _storage.Identify(place));
 
         // 用同一个引擎的游戏，最大的那个文件常常一模一样，所以没有标识可以比的，里面的都要在
-        bool IsIt(string path, string? identity) => FileIdentity.IsProof(identity) && SeenFile.ReadIdentity(source.FileKey) is { } before ? FileIdentity.IsSame(before, identity) : SeenFile.HasWholeContent(source.FileKey, path, source.IsFolder);
+        bool IsIt(string path, string? identity) => FileIdentity.IsProof(identity) && SeenFile.ReadIdentity(source.FileKey) is { } before ? FileIdentity.IsSame(before, identity) : SeenFile.HasWholeContent(source.Known, path, source.IsFolder);
     }
 
     /// <summary>升级之前登记的没有记过是哪个文件，通知之后断开过、又放进来过别的，不能确定那里的还是不是它。由它自己的凭据说了算，见 <see cref="SeenSource.IsAt"/>。</summary>
@@ -600,6 +605,9 @@ public partial class SourceService
 
     /// <summary>见 <see cref="SourceDiscovery.RecordSaved"/>。</summary>
     internal void RecordSaved(MediaSource source, Sight? sight) => _discovery.RecordSaved(source, sight);
+
+    /// <summary>见 <see cref="SourceDiscovery.KeepDoubt"/>。</summary>
+    internal string? KeepDoubt(MediaSource source) => _discovery.KeepDoubt(source);
 
     /// <summary>
     /// 同上，也不能已经用另一种大小写登记过。打开窗口、开始识别的时候看过一次，这之间别的窗口、别的任务可能刚刚登记了它。

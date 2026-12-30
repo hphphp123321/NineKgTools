@@ -369,7 +369,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
     /// </summary>
     private async Task<bool> IsRegisteredAsync(string path, SourceService sources, CancellationToken ct)
     {
-        if (await sources.IsUnidentifiedAsync(path, ct) || await sources.FindSeenAsync(path, ct) is not { } seen) return false;
+        if (await sources.IsUnidentifiedAsync(path, ct) || SeenFile.Trust(await sources.FindSeenAsync(path, ct)) is not { } seen) return false;
         try { return (await storage.ListAsync(path, () => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen), storage.Identify(path)) && SeenFile.HasWholeContent(seen, path, Directory.Exists(path)), ct)).Value; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }

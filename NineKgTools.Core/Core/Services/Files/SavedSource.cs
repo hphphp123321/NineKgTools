@@ -118,11 +118,11 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
 
     /// <summary>
     /// 看上去这里的就是那时看到的那一个：标识能证明，或者大小、修改时间和内容的样本都一样。没有取过样本的，两首歌的长度和时间可能碰巧一样，还要有别的证据，见 <see cref="Trail"/>。
-    /// 用户核对过的，标识证明了也要没有改写过。那时的标识靠得住、现在却读不到标识了的说不清，不算。在限时的读取里调用。
+    /// 要整个都一样才算的（<see cref="FilesService.Look.Whole"/>），标识证明了也要没有改写过。那时的标识靠得住、现在却读不到标识了的说不清，不算。在限时的读取里调用。
     /// </summary>
     /// <param name="identity">这里现在的标识。</param>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
-    public bool IsAt(string path, string? identity, bool isFolder) => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity) && (Look.Accepted == null || SeenFile.HasSameStamp(FileKey, path)) ||
+    public bool IsAt(string path, string? identity, bool isFolder) => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity) && (Look.Whole == null || SeenFile.HasSameStamp(FileKey, path)) ||
         !(identity == null && FileIdentity.IsProof(SeenFile.ReadIdentity(FileKey))) && !FileIdentity.IsCopy(SeenFile.ReadIdentity(FileKey), identity) && !IsAnother(identity) && SeenFile.HasSameStamp(FileKey, path) && HasSamePrint(path) && (!isFolder || SeenFile.HasAll(FileKey, new PresentFiles(path, isFolder: true)));
 
     /// <summary>别的都像是它，取过的样本却比不了：现在读不了内容。在限时的读取里调用。</summary>
@@ -169,7 +169,7 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
     private bool IsAnother(string? identity) => (SeenFile.ReadIdentity(FileKey) ?? Look.File?.Identity) is var before &&
         (FileIdentity.IsSurelyAnother(before, identity) || Look.IsFirm && before != null && identity != null && !FileIdentity.IsSame(before, identity));
 
-    private bool HasSamePrint(string path) => Print == null || (Look.Accepted != null ? SeenFile.IsUntouched(FileKey, path) : SeenFile.HasSameSample(FileKey, path)) == true;
+    private bool HasSamePrint(string path) => Print == null || (Look.Whole != null ? SeenFile.IsUntouched(FileKey, path) : SeenFile.HasSameSample(FileKey, path)) == true;
 }
 
 /// <summary>刚刚写进库里的一条，见 <see cref="FilesService.SettleAsync"/>。</summary>
@@ -207,9 +207,9 @@ internal sealed record SavedSource(MediaSource Source, MediaRemoval? Removal, bo
 
     /// <summary>
     /// 入库的时候换成了另一个的，靠它认出入了库的是哪一个，退回成候选之后来源上记着的也是它：用户核对过的是他看着的那一份，别的照入库时记下的。
-    /// 换过一次的事要记下来，刷新页面、重新启动之后也不能不核对就入库，见 <see cref="SeenFile.Distrust"/>。只是那时读不到的没有看出换过，不记。
+    /// 换过一次的事要记下来，刷新页面、重新启动之后也不能不核对就入库，见 <see cref="SeenFile.Distrust"/>。只是那时读不到的没有看出换过，不记。入库之前就记着的还记着：写进库里的不带记号，照它的话就忘了。
     /// </summary>
-    public string? Seen => Replaced?.Accepted ?? (IsUnread ? Source.FileKey : SeenFile.Distrust(Source.FileKey));
+    public string? Seen => Replaced?.Whole ?? (IsUnread ? Source.FileKey : SeenFile.Distrust(Source.FileKey));
 
     /// <summary>见 <see cref="MediaRemoval.Used"/>。</summary>
     public UsedCandidate? Used => Removal?.Used ?? Moved?.Used;

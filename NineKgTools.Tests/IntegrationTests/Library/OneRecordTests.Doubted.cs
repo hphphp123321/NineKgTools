@@ -1,0 +1,900 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using NineKgTools.Core.DbContexts;
+using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Source;
+
+namespace NineKgTools.Tests.IntegrationTests.Library;
+
+/// <summary>
+/// 入库的时候看出这个位置上换过一次的，候选自己记着，见 <see cref="SeenFile.Distrust"/>。以后要整个都和识别时一样才不用再问，换一个窗口、刷新页面、存储断开过、改了名都一样。没有变过的不多问，改了名的照样跟得过去。
+/// </summary>
+public sealed partial class OneRecordTests
+{
+    /// <summary>
+    /// 入库的时候看出换过、拦了下来的，不能只有那一个窗口知道。之后只有最长的那一首放了回来，别的又换成了第三张的，这样一张谁也没有核对过：别的窗口里早就打开着的、刷新之后重新打开的都要核对，同一批里别的照常入库。
+    /// 整张都放了回来的不用再问，重新核对过的也可以入库。
+    /// </summary>
+    /// <param name="refused">
+    /// 怎么拦下来的。clicked 是点了一次入库，accepted 是用户核对了换上来的那一张、写之前又换过，written 是正要写的那一下才换的，写进去又退了回来。
+    /// file 是那里换成了一个文件，unread 是看出换过、接着又列不出里面有什么，都不能请他核对现在的这一个。
+    /// </param>
+    /// <param name="by">
+    /// 之后用哪一份入库。before 是别的窗口在这之前就打开了的，chosen 是拦下来之后在那个窗口里又改选了作品，after 是拦下来之后打开的，renamed 是又改了名，same 是同一个窗口。
+    /// scanned 是拦下来的那一份在对话框里刚识别出来，之后用的是后台这期间登记的候选。
+    /// </param>
+    [Theory]
+    [InlineData("accepted", "before")]
+    [InlineData("accepted", "after")]
+    [InlineData("accepted", "same")]
+    [InlineData("clicked", "before")]
+    [InlineData("clicked", "after")]
+    [InlineData("clicked", "same")]
+    [InlineData("clicked", "scanned")]
+    [InlineData("accepted", "scanned")]
+    [InlineData("accepted", "chosen")]
+    [InlineData("accepted", "renamed")]
+    [InlineData("written", "after")]
+    [InlineData("written", "same")]
+    [InlineData("written", "renamed")]
+    [InlineData("file", "before")]
+    [InlineData("file", "after")]
+    [InlineData("file", "same")]
+    [InlineData("unread", "before")]
+    [InlineData("unread", "after")]
+    [InlineData("unread", "same")]
+    public async Task AlbumSeenToBeReplacedOnce_HasToBeWholeAgainInEveryWindow(string refused, string by)
+    {
+        if (!CanProve) return;
+        var (album, away) = (At("专辑"), "");
+        WriteAlbum(album);
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork("A", query.ExternalId ?? "1"));
+        var draft = await OpenAsync(by == "scanned" ? "dialog" : "list", album);
+        if (by == "scanned") await IdentifyAsync(album, isScan: true);
+        var other = await LoadAsync(album);
+        await StageAsync(Write(At("后面.mp3"), "同一批里的另一首"), "另一首");
+        if (refused == "written") _beforeWriting = async () => away = await RefillWithLookAlikesAsync(album);
+        else away = await RefillWithLookAlikesAsync(album);
+        if (refused == "file")
+        {
+            Directory.Move(album, album + "-换上来的");
+            Write(album, "不是文件夹");
+        }
+        if (refused == "unread") _storage.AlterListing = ListNothing;
+        Assert.Contains(refused switch { "file" => "现在是文件，没有入库", "unread" => "暂时读不到", _ => "没有入库。请核对" }, await CommitAsync(draft));
+        _storage.AlterListing = null;
+        if (refused == "file")
+        {
+            File.Delete(album);
+            Directory.Move(album + "-换上来的", album);
+        }
+        File.Move(Path.Combine(away, Longest), Path.Combine(album, Longest), overwrite: true);
+        if (refused == "accepted")
+        {
+            draft.IsFileAccepted = true;
+            Assert.Contains("你核对之后", await CommitAsync(draft));
+            draft.IsFileAccepted = false;
+        }
+        ReplaceAccepted(album);
+        if (by == "renamed") await RenameAndFollowAsync(album, album = At("改了名字的专辑"));
+        if (by == "chosen")
+        {
+            var review = new DraftReview(other, Use<FilesService>(), Use<MediaService>(), Use<SourceService>());
+            await review.ChooseAsync(new WorkCandidate("Test", "2", "A", null, 90));
+            Assert.NotSame(other, review.Draft);
+            other = review.Draft;
+        }
+        else if (by != "before") other = by == "same" ? draft : await LoadAsync(album);
+
+        var items = (await Root.GetRequiredService<PendingBatchService>().ApproveAsync([other, await LoadAsync(At("后面.mp3"))])).Items;
+        Assert.Equal([false, true], items.Select(item => item.Success));
+        Assert.Contains("没有入库。请核对还是不是这部作品", items[0].Message);
+        Assert.Equal(1, await CountMediasAsync());
+        Assert.Contains($"{Path.GetFileName(album)} = A", await RowsAsync());
+        if (by is "before" or "chosen") other.IsFileAccepted = true; // 核对过现在这一张的
+        else foreach (var name in Others) File.Move(Path.Combine(away, name), Path.Combine(album, name), overwrite: true);
+        Assert.Null(await CommitAsync(by is "before" or "chosen" ? other : await LoadAsync(album)));
+        Assert.Equal(2, await CountMediasAsync());
+        Assert.False(SeenFile.HasToBeWhole(await Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(s => s.FullPath == album).Select(s => s.FileKey).SingleAsync()))); // 核对清楚了，不用再记着
+    }
+
+    /// <summary>拦下来之后整张都放了回来，再点入库，正要写的那一下最长的那一首之外的又换过了。写进去之后也要逐首比，不能看一眼最长的那一首还在就算数。改了名字、一首都没有少的不用再问。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AlbumPutBackWhole_IsComparedSongBySongAfterItIsWritten(bool isReplaced)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        var away = await RefillWithLookAlikesAsync(album);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        PutBack(album, away);
+        foreach (var name in Others.Append(Longest)) File.Move(Path.Combine(album, name), Path.Combine(album, "改过的 " + name));
+        if (isReplaced) _beforeWriting = () => { ReplaceAccepted(album, [.. Others.Select(name => "改过的 " + name)]); return Task.CompletedTask; };
+        var result = await CommitAsync(await LoadAsync(album));
+        if (isReplaced) Assert.Contains("没有入库。请核对还是不是这部作品", result);
+        else Assert.Null(result);
+        Assert.Equal(isReplaced ? 0 : 1, await CountMediasAsync());
+    }
+
+    /// <summary>同上，有十几首的专辑。十首以外的没有一个个记下来，换掉的是其中最短的一首，长度和时间都一样，也看得出来。</summary>
+    [Theory]
+    [InlineData(11, false)]
+    [InlineData(13, true)]
+    public async Task ShortSongReplacedAfterTheAlbumWasPutBack_HasToBeChecked(int count, bool isWriting)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        for (var i = 1; i <= count; i++) Write(Path.Combine(album, $"{i:00}.mp3"), $"第一张，{i:00}，{new string('长', 40 - i)}");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        var (away, shortest) = (await RefillWithLookAlikesAsync(album), Path.Combine(album, $"{count:00}.mp3"));
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        PutBack(album, away);
+        if (isWriting) _beforeWriting = () => { away = ReplaceWithLookAlike(shortest); return Task.CompletedTask; };
+        else away = ReplaceWithLookAlike(shortest);
+        Assert.Contains("没有入库。请核对还是不是这部作品", await CommitAsync(await LoadAsync(album), "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+        File.Move(away, shortest, overwrite: true);
+        Assert.Null(await CommitAsync(await LoadAsync(album), "batch"));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>最后核对过、正要写的那一下，别的窗口里看出换过、拦了下来，接着只有最长的那一首放了回来。这一边是照那之前看到的核对的，不能接着写。</summary>
+    [Fact]
+    public async Task AlbumSeenToBeReplacedElsewhereRightBeforeWriting_IsNotImported()
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var (draft, other) = (await OpenAsync("list", album), await LoadAsync(album));
+        _beforeWriting = async () =>
+        {
+            var away = await RefillWithLookAlikesAsync(album);
+            Assert.Contains("不一样了，没有入库", await CommitAsync(other));
+            File.Move(Path.Combine(away, Longest), Path.Combine(album, Longest), overwrite: true);
+            ReplaceAccepted(album);
+        };
+        Assert.Contains("没有入库", await CommitAsync(draft, "batch"));
+        Assert.Contains("没有入库。请核对还是不是这部作品", await CommitAsync(draft, "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+        Assert.Equal(["专辑 = A"], await RowsAsync());
+    }
+
+    /// <summary>
+    /// 用户点的识别，读好文件、正在问站点的时候，别的窗口里那份以前的候选入库被拦了下来：这个位置上换过。接着整张都放了回来，这一次的结果照样存下，换过一次的事也还记着。
+    /// </summary>
+    [Fact]
+    public async Task AlbumReplacedWhileItIsIdentifiedAgain_StillHasToBeWhole()
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        Website.RespondAsync = async (_, _) =>
+        {
+            var away = await RefillWithLookAlikesAsync(album);
+            Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+            PutBack(album, away);
+            return Answer("matched", "又识别了一次");
+        };
+        await IdentifyAsync(album);
+        Assert.Equal(["专辑 = 又识别了一次"], await RowsAsync());
+        ReplaceAccepted(album);
+        Assert.Contains("没有入库。请核对还是不是这部作品", await CommitAsync(await LoadAsync(album)));
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 第一次入库的，正要写的那一下文件夹里换成了另一张，文件夹又改了名。跟到新的名字上之后也要看里面还是不是那一张，不能因为文件夹还是那一个就留在库里。没有换过、只改了名的照样跟过去。
+    /// </summary>
+    [Theory]
+    [InlineData(true, "list")]
+    [InlineData(true, "form")]
+    [InlineData(false, "list")]
+    [InlineData(false, "form")]
+    public async Task AlbumRefilledAndRenamedWhileItIsWritten_IsNotImported(bool isReplaced, string how)
+    {
+        if (!CanProve) return;
+        var (album, renamed) = (At("专辑"), At("改了名字的专辑"));
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync(how, album);
+        _beforeWriting = async () =>
+        {
+            if (isReplaced) await RefillWithLookAlikesAsync(album);
+            MoveFolder(album, renamed);
+        };
+        var result = await CommitAsync(draft);
+        Assert.Equal(isReplaced ? 0 : 1, await CountMediasAsync());
+        if (isReplaced) Assert.Contains("没有入库", result);
+        else
+        {
+            Assert.Null(result);
+            Assert.Equal(["改了名字的专辑 = A"], await RowsAsync());
+        }
+    }
+
+    /// <summary>同上，后台识别的一首，没有取过内容的样本。标识说不清的存储上，拦下来之后又换成了大小、时间和识别时一样的第三首，说明不了是原来的放了回来：别的窗口里打开着的、刷新之后也要核对。</summary>
+    [Theory]
+    [InlineData("before")]
+    [InlineData("after")]
+    [InlineData("same")]
+    public async Task SongSeenToBeReplacedOnce_HasToBeCheckedInEveryWindow(string by)
+    {
+        Mount("reused place");
+        var song = Write(At("A.mp3"), "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        var modified = File.GetLastWriteTimeUtc(song);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await IdentifyAsync(song, isScan: true);
+        var (draft, other) = (await LoadAsync(song), await LoadAsync(song));
+        Assert.Null(SeenFile.ReadSample(draft.Source.FileKey));
+        Write(song, "换上来的另一首，长得多");
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        File.SetLastWriteTimeUtc(Write(song, "别的"), modified);
+        if (by != "before") other = by == "same" ? draft : await LoadAsync(song);
+        Assert.Contains("没有入库", await CommitAsync(other, "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+        other.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(other));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>拦下来过一次，整张放了回来，再入库的时候存储断开、退了回来。换过一次的事不能就此忘了：之后又只剩最长的那一首、别的换成了第三张的，还要请他核对。</summary>
+    [Theory]
+    [InlineData("after")]
+    [InlineData("same")]
+    public async Task DoubtedAlbumTakenBackBecauseItsStorageWasLost_StillHasToBeWhole(string by)
+    {
+        if (!CanProve) return;
+        var (album, draft) = await RefuseOnceAsync();
+        if (by == "after") draft = await LoadAsync(album);
+        _beforeCommitting = () => _storage.Hang(album);
+        Assert.Contains("内容读不到了", await CommitAsync(draft));
+        _storage.Recover();
+        ReplaceAccepted(album);
+        Assert.Contains("没有入库。请核对", await CommitAsync(by == "after" ? await LoadAsync(album) : draft, "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>同上，都在一次点击里：正要写的那一下别的几首换过，存储又断了一小会儿。退回来之后自己又试了一次，这一次也不能只看最长的那一首。</summary>
+    [Fact]
+    public async Task DoubtedAlbumTriedAgainOnItsOwn_StillHasToBeWhole()
+    {
+        if (!CanProve) return;
+        var (album, _) = await RefuseOnceAsync();
+        _beforeWriting = () =>
+        {
+            ReplaceAccepted(album);
+            _storage.Failing = at => at == album ? new IOException("网络名不再可用。") : null;
+            _beforeWriting = () => { _storage.Failing = null; return Task.CompletedTask; }; // 核实的几次都读不到，正要撤回的时候接上了
+            return Task.CompletedTask;
+        };
+        Assert.Contains("没有入库。请核对", await CommitAsync(await LoadAsync(album), "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>同上，正要写的那一下别的几首换过，文件夹又改了名，存储没有断开。跟到新的名字上之前也要整个都比。</summary>
+    [Fact]
+    public async Task DoubtedAlbumPartlyReplacedAndRenamedWhileItIsWritten_IsNotImported()
+    {
+        if (!CanProve) return;
+        var (album, _) = await RefuseOnceAsync();
+        _beforeWriting = () =>
+        {
+            ReplaceAccepted(album);
+            MoveFolder(album, At("改了名字的专辑"));
+            return Task.CompletedTask;
+        };
+        Assert.Contains("没有入库", await CommitAsync(await LoadAsync(album), "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 第一次入库，正要写的那一下换成了另一张，存储又断了一小会儿：几次都读不到，退了回来，这时又接上了，看得出换成了另一张。这也是看出换过一次：之后只有最长的那一首放了回来，还要核对。
+    /// </summary>
+    [Theory]
+    [InlineData("after")]
+    [InlineData("same")]
+    public async Task AlbumSeenToBeReplacedOnlyAfterItWasTakenBack_HasToBeWholeToo(string by)
+    {
+        if (!CanProve) return;
+        var (album, away) = (At("专辑"), "");
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        _beforeWriting = async () =>
+        {
+            away = await RefillWithLookAlikesAsync(album);
+            _storage.Failing = at => at == album ? new IOException("网络名不再可用。") : null;
+            _beforeWriting = () => { _storage.Failing = null; return Task.CompletedTask; };
+        };
+        Assert.Contains("换成了另一个，没有入库", await CommitAsync(draft));
+        File.Move(Path.Combine(away, Longest), Path.Combine(album, Longest), overwrite: true);
+        ReplaceAccepted(album);
+        Assert.Contains("没有入库。请核对", await CommitAsync(by == "same" ? draft : await LoadAsync(album), "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>单独的一首，拦下来过一次，原来的又放了回来。之后在原处改写成了别的：写之前改的要核对，正要写的那一下才改的、改了名的也一样。</summary>
+    [Theory]
+    [InlineData("before")]
+    [InlineData("writing")]
+    [InlineData("writing, renamed")]
+    public async Task DoubtedSongRewrittenInPlace_HasToBeCheckedWheneverItHappens(string when)
+    {
+        if (!CanProve) return;
+        var song = Write(At("A.mp3"), "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", song);
+        var away = ReplaceWithLookAlike(song);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        File.Move(away, song, overwrite: true);
+        if (when == "before") Rewrite();
+        else _beforeWriting = () =>
+        {
+            Rewrite();
+            if (when == "writing, renamed") File.Move(song, At("B.mp3"));
+            return Task.CompletedTask;
+        };
+        Assert.Contains("没有入库", await CommitAsync(await LoadAsync(song), "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+
+        void Rewrite() => File.WriteAllText(song, "在原处改写成了别的，和这部作品没有关系");
+    }
+
+    /// <summary>
+    /// 库里原来的那一部挪到了这里，带着收藏。新的位置上拦下来过一次，整张又放了回来，记录正要跟过来的时候存储断开，放回了原来的位置。接上之后只剩最长的那一首，别的是第三张的：收藏不能不问就跟过去。
+    /// </summary>
+    /// <param name="isLost">没有断开过的也一样。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FormerWork_DoesNotFollowToADoubtedAlbumThatIsNotWhole(bool isLost)
+    {
+        if (!CanProve) return;
+        var (home, moved) = (At("A"), At("B"));
+        WriteAlbum(home);
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(Linked("A"));
+        await IdentifyAsync(home, isImported: true);
+        await FavoriteAllAsync();
+        MoveFolder(home, moved);
+        var draft = await OpenAsync("list", moved);
+        var away = await RefillWithLookAlikesAsync(moved);
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        PutBack(moved, away);
+        if (isLost)
+        {
+            _beforeCommitting = () => _storage.Hang(moved);
+            Assert.Contains("没有入库", await CommitAsync(await LoadAsync(moved)));
+            _storage.Recover();
+            Assert.Equal(["A = A", "B = A"], await WorksAsync());
+        }
+        ReplaceAccepted(moved);
+        Assert.Contains("没有入库", await CommitAsync(await LoadAsync(moved), "batch"));
+        Assert.Equal(["A = A", "B = A"], await WorksAsync());
+        foreach (var name in Others) File.Move(AcceptedAt(name), Path.Combine(moved, name), overwrite: true);
+        Assert.Null(await CommitAsync(await LoadAsync(moved), "batch"));
+        Assert.Equal(["B = A"], await WorksAsync());
+        Assert.Equal([(1, 1)], await FavoritesAsync());
+    }
+
+    /// <summary>手动添加的表单，拦下来的时候不能请他核对现在的这一个：那里换成了一个文件，或者又列不出里面有什么。每提交一次都是新的一份草稿，换过一次的事不能丢。</summary>
+    [Theory]
+    [InlineData("file")]
+    [InlineData("unread")]
+    public async Task FormRefusedWithoutAQuestion_StillHasToBeWhole(string refused)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Write(At("说明.txt"), "这里还有别的");
+        var form = await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(album));
+        var away = await RefillWithLookAlikesAsync(album);
+        if (refused == "file")
+        {
+            Directory.Move(album, album + "-换上来的");
+            Write(album, "不是文件夹");
+        }
+        else _storage.AlterListing = ListNothing;
+        Assert.Contains(refused == "file" ? "现在是文件，没有入库" : "暂时读不到", await CommitAsync(form.CreateDraft("我填的", TopCategory.Audio)));
+        _storage.AlterListing = null;
+        if (refused == "file")
+        {
+            File.Delete(album);
+            Directory.Move(album + "-换上来的", album);
+        }
+        File.Move(Path.Combine(away, Longest), Path.Combine(album, Longest), overwrite: true);
+        ReplaceAccepted(album);
+        Assert.Contains("现在的和填写时不完全一样，没有入库", await CommitAsync(form.CreateDraft("我填的", TopCategory.Audio)));
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>还没有登记过的专辑，在两个窗口里都打开了，没有候选可以记。一个窗口里拦了下来，另一个窗口也要照着核对。之后才重新打开的，说的是那时的样子，不受影响。</summary>
+    [Theory]
+    [InlineData("form", false)]
+    [InlineData("dialog", false)]
+    [InlineData("dialog, chosen", false)]
+    [InlineData("form", true)]
+    [InlineData("dialog", true)]
+    public async Task AlbumRefusedBeforeItWasRegistered_IsKnownToTheOtherWindow(string how, bool isOpenedLater)
+    {
+        if (!CanProve) return;
+        var (album, isChosen) = (At("专辑"), how.EndsWith("chosen"));
+        if (isChosen) how = "dialog";
+        WriteAlbum(album);
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(AudioWork("A", query.ExternalId ?? "1"));
+        var (draft, other) = (await OpenAsync(how, album), await OpenAsync(how, album));
+        var away = await RefillWithLookAlikesAsync(album);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        if (isOpenedLater)
+        {
+            PutBack(album, away);
+            other = await OpenAsync(how, album);
+            Retag(Path.Combine(album, Others[0])); // 平常改过一首的标签，不用问
+        }
+        else
+        {
+            File.Move(Path.Combine(away, Longest), Path.Combine(album, Longest), overwrite: true);
+            ReplaceAccepted(album);
+        }
+        if (isChosen)
+        {
+            var review = new DraftReview(other, Use<FilesService>(), Use<MediaService>(), Use<SourceService>());
+            await review.ChooseAsync(new WorkCandidate("Test", "2", "A", null, 90));
+            Assert.NotSame(other, review.Draft);
+            other = review.Draft;
+        }
+        var result = await CommitAsync(other);
+        if (isOpenedLater) Assert.Null(result);
+        else Assert.Contains("没有入库", result);
+        Assert.Equal(isOpenedLater ? 1 : 0, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 拦下来的那一份和存着的候选说的是同一张，记下的却差一点：窗口是没有拷完的时候打开的，监视之后换成了写完的；或者中间改过一首的标签，在对话框里又识别了一次。两边都要记住换过。
+    /// </summary>
+    /// <param name="what">early 是拦下来的那个窗口打开得早，late 是反过来，之后用打开得早的那个窗口入库。tagged 是改过标签。</param>
+    /// <param name="isFile">那里成了一个文件，说不出换成了哪一张。</param>
+    [Theory]
+    [InlineData("early", false)]
+    [InlineData("late", false)]
+    [InlineData("tagged", false)]
+    [InlineData("early", true)]
+    [InlineData("late", true)]
+    [InlineData("tagged", true)]
+    public async Task AlbumThatChangedALittleBeforeItWasRefused_HasToBeWholeInEveryWindow(string what, bool isFile)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        if (what == "tagged")
+        {
+            Retag(Path.Combine(album, Others[0]));
+            draft = await OpenAsync("dialog", album);
+        }
+        else
+        {
+            WriteMore(Path.Combine(album, Longest), "，第一张，后面的一半");
+            Assert.True(await Use<SourceService>().RunAsync(s => s.RefreshSeenAsync(album, default)));
+        }
+        var early = draft;
+        if (what == "late") draft = await LoadAsync(album);
+        var away = await RefillWithLookAlikesAsync(album);
+        if (isFile)
+        {
+            Directory.Move(album, album + "-换上来的");
+            Write(album, "不是文件夹");
+        }
+        Assert.Contains(isFile ? "现在是文件，没有入库" : "不一样了，没有入库", await CommitAsync(draft));
+        if (isFile)
+        {
+            File.Delete(album);
+            Directory.Move(album + "-换上来的", album);
+        }
+        File.Move(Path.Combine(away, Longest), Path.Combine(album, Longest), overwrite: true);
+        ReplaceAccepted(album);
+        Assert.Contains("没有入库", await CommitAsync(what == "late" ? early : await LoadAsync(album), "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 用户又点了一次识别，排队或者问站点的时候整张换掉了，没有识别成，原来的候选还留着。这也是看出换过：之后只有最长的那一首放了回来、别的又换成了第三张的，用原来的候选入库要核对。整张都放了回来的不用。
+    /// </summary>
+    /// <param name="what">numbered 是填了编号的，不能用在换上来的这一张上，说明了原因。unmatched 是没有填，识别的是换上来的这一张，没有匹配上。asking 是问站点的时候才换的，连文件夹也不是原来的那一个，也没有匹配上。</param>
+    /// <param name="isOpen">之后用的是别的窗口里早就打开着的，还是重新打开的。</param>
+    [Theory]
+    [InlineData("numbered", true)]
+    [InlineData("numbered", false)]
+    [InlineData("unmatched", true)]
+    [InlineData("unmatched", false)]
+    [InlineData("asking", true)]
+    [InlineData("asking", false)]
+    public async Task AlbumReplacedWhileItWasQueued_HasToBeWholeAgain(string what, bool isOpen)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await IdentifyAsync(album);
+        var other = await LoadAsync(album);
+        var task = await SubmitAsync(album, options: what == "numbered" ? PickNumber() : null);
+        var away = what == "asking" ? null : await RefillWithLookAlikesAsync(album);
+        Website.RespondAsync = (_, _) =>
+        {
+            if (away == null)
+            {
+                Directory.Move(album, away = AcceptedAt("原来的"));
+                foreach (var name in Others.Append(Longest)) Write(Path.Combine(album, name), $"第二张，{name}");
+            }
+            return Task.FromResult(Answer(what == "numbered" ? "matched" : "unmatched"));
+        };
+        await Runner.ExecuteTaskAsync(task, null);
+        if (what == "numbered") Assert.Contains("换过内容", ReadMessage(task));
+        Assert.Equal(["专辑 = A"], await RowsAsync());
+        File.Move(Path.Combine(away!, Longest), Path.Combine(album, Longest), overwrite: true);
+        ReplaceAccepted(album);
+        Assert.Contains("没有入库。请核对", await CommitAsync(isOpen ? other : await LoadAsync(album), "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+        foreach (var name in Others) File.Move(Path.Combine(away, name), Path.Combine(album, name), overwrite: true);
+        Assert.Null(await CommitAsync(await LoadAsync(album), "batch"));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 用户点了识别，这里暂时放进来另一张，后台给它识别出了候选，之后原来的放了回来。看得出候选说的不是现在这一张，留着后台的那一个。之后那一张只有最长的那一首又放了进来，用它入库也要核对。
+    /// </summary>
+    /// <param name="when">什么时候放进来的。queued 是排队的时候，asking 是问站点的时候，writing 是正要保存结果的时候。</param>
+    [Theory]
+    [InlineData("queued")]
+    [InlineData("asking")]
+    [InlineData("writing")]
+    public async Task CandidateOfAnAlbumThatWasThereForAWhile_HasToBeWhole(string when)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Website.RespondAsync = async (_, _) =>
+        {
+            if (when == "asking") await ElsewhereAsync();
+            else if (when == "writing") _beforeWriting = ElsewhereAsync;
+            return Answer("matched");
+        };
+        var task = await SubmitAsync(album);
+        if (when == "queued") await ElsewhereAsync();
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.Equal(["专辑 = 新放进来的"], await RowsAsync());
+        Assert.Contains(when == "queued" ? "识别结果已经换过" : "文件变过", ReadMessage(task));
+        File.Move(AcceptedAt(Longest), Path.Combine(album, Longest), overwrite: true);
+        ReplaceAccepted(album);
+        Assert.Contains("没有入库。请核对", await CommitAsync(await LoadAsync(album), "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+
+        async Task ElsewhereAsync()
+        {
+            var (away, respond) = (await RefillWithLookAlikesAsync(album), Website.RespondAsync);
+            Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "新放进来的"));
+            await IdentifyAsync(album, isScan: true);
+            Website.RespondAsync = respond;
+            File.Move(Path.Combine(album, Longest), AcceptedAt(Longest));
+            Write(Path.Combine(album, Longest), "占着位置的"); // 放回来的时候换掉
+            PutBack(album, away);
+        }
+    }
+
+    /// <summary>
+    /// 拦下来的那一份和存着的候选说的不是同一张：最长的那一首一样，别的都不一样，或者没有一首一样。那时在这里的两张都不是，候选也算换过一次，之后只有最长的那一首放了回来的还要核对。说的就是那时在这里的那一张的不算，照常入库。
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task CandidateThatWasNotThereWhenAnotherOneWasRefused_HasToBeWhole(bool isThere, bool isAllNew)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await IdentifyAsync(album);
+        string[] others = isAllNew ? [.. Others, Longest] : Others;
+        foreach (var name in others) File.Move(Path.Combine(album, name), AcceptedAt("第一张 " + name));
+        foreach (var name in others) Write(Path.Combine(album, name), $"{name}，另外几首，长得多，长得多，长得多，长得多，长得多，长得多");
+        var draft = await OpenAsync("dialog", album);
+        var away = await RefillWithLookAlikesAsync(album);
+        if (isThere) await IdentifyAsync(album); // 候选说的就是换上来的这一张
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        if (!isThere)
+        {
+            File.Move(isAllNew ? AcceptedAt("第一张 " + Longest) : Path.Combine(away, Longest), Path.Combine(album, Longest), overwrite: true);
+            ReplaceAccepted(album);
+        }
+        else Retag(Path.Combine(album, Others[0]));
+        var result = await CommitAsync(await LoadAsync(album), "batch");
+        if (isThere) Assert.Null(result);
+        else Assert.Contains("没有入库", result);
+        Assert.Equal(isThere ? 1 : 0, await CountMediasAsync());
+    }
+
+    /// <summary>看出换过、正要记到候选上的时候，文件夹刚好改了名，候选跟到了新的名字上。换过一次的事还是要记到它上面。</summary>
+    [Fact]
+    public async Task AlbumRenamedWhileTheRefusalIsRecorded_StillHasToBeWhole()
+    {
+        if (!CanProve) return;
+        var (album, renamed) = (At("专辑"), At("改了名字的专辑"));
+        WriteAlbum(album);
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        var away = await RefillWithLookAlikesAsync(album);
+        _beforeWriting = () => RenameAndFollowAsync(album, renamed);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        Assert.Null(_beforeWriting);
+        File.Move(Path.Combine(away, Longest), Path.Combine(renamed, Longest), overwrite: true);
+        ReplaceAccepted(renamed);
+        Assert.Contains("没有入库", await CommitAsync(await LoadAsync(renamed), "batch"));
+        Assert.Equal(["改了名字的专辑 = A"], await RowsAsync());
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>拦下来的时候别的程序正占着库，没能记到候选上。原因还是要告诉用户，不能只说处理失败；早就打开着的窗口照样要核对，原来的那个窗口也是。</summary>
+    [Theory]
+    [InlineData("dialog")]
+    [InlineData("list")]
+    public async Task RefusalThatCannotBeRecorded_StillTellsTheUserWhy(string how)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync(how, album);
+        var other = how == "list" ? await LoadAsync(album) : await OpenAsync(how, album);
+        var away = await RefillWithLookAlikesAsync(album);
+        _beforeWriting = () => throw DatabaseIsLocked();
+        Assert.Contains("不一样了，没有入库。请核对还是不是这部作品", await CommitAsync(draft, "batch"));
+        File.Move(Path.Combine(away, Longest), Path.Combine(album, Longest), overwrite: true);
+        ReplaceAccepted(album);
+        Assert.Contains("没有入库。请核对", await CommitAsync(other, "batch"));
+        Assert.Contains("没有入库。请核对", await CommitAsync(draft, "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 用户自己改过的候选，在对话框里另外识别了一次来入库，写进去之后存储没有答复，退了回来，原来的候选照原样放回去。没有看出换过，接上之后一点没有变的不用再问。
+    /// </summary>
+    [Theory]
+    [InlineData("none")]
+    [InlineData("reused place")]
+    [InlineData("")]
+    public async Task UsersOwnCandidate_IsNotDoubtedJustBecauseTheStorageWasLost(string identities)
+    {
+        if (identities.Length > 0) Mount(identities);
+        var song = Write(At("A.mp3"), "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await IdentifyAsync(song, isScan: true);
+        await EditAsync("A", "我改过的");
+        var draft = await OpenAsync("dialog", song);
+        _beforeCommitting = () => _storage.Hang(song);
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        _storage.Recover();
+        Assert.Equal(["A.mp3 = 我改过的"], await RowsAsync());
+        Assert.Null(await CommitAsync(await LoadAsync(song)));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>网络盘上拦下来过一次，整张又放了回来。之后播放过一次、重新挂载过、改了一首的名字，都不算变过，十首以外的也一样。</summary>
+    [Theory]
+    [InlineData("play 01")]
+    [InlineData("play 12")]
+    [InlineData("number")]
+    [InlineData("creation time")]
+    [InlineData("rename")]
+    public async Task DoubtedAlbumOnANetworkDrive_IsNotAskedForNothing(string what)
+    {
+        if (!CanProve || what is "number" or "creation time" && !OperatingSystem.IsLinux()) return; // 别的系统上，编号变了的是另一个文件
+        _storage.IsOnNetwork = true;
+        var album = At("专辑");
+        for (var i = 1; i <= 12; i++) Write(Path.Combine(album, $"{i:00}.mp3"), $"第一张，{i:00}，{new string('长', 40 - i)}");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        var away = await RefillWithLookAlikesAsync(album);
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        PutBack(album, away);
+        if (what.StartsWith("play")) Play(Path.Combine(album, $"{what[^2..]}.mp3"), Path.Combine(album, $"{what[^2..]}.mp3"));
+        else if (what == "rename") File.Move(Path.Combine(album, "12.mp3"), Path.Combine(album, "改过名.mp3"));
+        else ForgetIdentities(what);
+        Assert.Null(await CommitAsync(await LoadAsync(album), "batch"));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 文件夹在本机的磁盘上，里面的歌是链接，指向网络盘。拦下来过一次，整张又放了回来，之后网络盘重新接上，那边的编号变了。十首以内的不会当成换过，十首以外的也一样。
+    /// </summary>
+    [Theory]
+    [InlineData(10)]
+    [InlineData(12)]
+    public async Task DoubtedAlbumOfLinksToARemountedDrive_IsNotAskedForNothing(int count)
+    {
+        if (!OperatingSystem.IsLinux() || !CanProve) return;
+        var (isRemounted, album) = (false, At("专辑"));
+        _storage.Alter = (path, found) => Path.GetDirectoryName(path) == album && found.Identity?.Split(':', 4) is [var system, _, var index, var created]
+            ? found with { Identity = $"{system}:2f:{(isRemounted ? "f" : "")}{index}:{created}" } : found;
+        for (var i = 1; i <= count; i++) Write(Path.Combine(album, $"{i:00}.mp3"), $"第一张，{i:00}，{new string('长', 40 - i)}");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        var away = await RefillWithLookAlikesAsync(album);
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        PutBack(album, away);
+        isRemounted = true;
+        Assert.Null(await CommitAsync(await LoadAsync(album), "batch"));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>整个放了回来的、核对过的，再放进来一张封面不算变过。小说、压缩包旁边放了封面，按里面有什么算就成了图片，还是照原来的那一类比。</summary>
+    /// <param name="how">accepted 是核对过现在这一份的，back 是原来的整个放了回来。</param>
+    [Theory]
+    [InlineData("accepted", ".mp3")]
+    [InlineData("accepted", ".epub")]
+    [InlineData("accepted", ".zip")]
+    [InlineData("back", ".mp3")]
+    [InlineData("back", ".epub")]
+    [InlineData("back", ".zip")]
+    public async Task CoverAddedToAWorkThatHasToBeWhole_IsNotAChange(string how, string extension)
+    {
+        if (!CanProve) return;
+        var folder = At("作品");
+        foreach (var i in new[] { 1, 2, 3 }) Write(Path.Combine(folder, $"{i:00}{extension}"), $"第一张，{new string('长', 40 - i)}");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("form", folder);
+        var away = await RefillWithLookAlikesAsync(folder);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        if (how == "back") PutBack(folder, away);
+        else draft.IsFileAccepted = true;
+        Write(Path.Combine(folder, "cover.jpg"), "封面");
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 拦下来过一次、整张又放了回来的候选，用户改过资料。程序没有开着的时候文件夹改了名，候选要跟过去，入库的时候再问，不能留在已经没有了的名字上，旁边又另外登记一条。
+    /// </summary>
+    /// <param name="what">改名之前又做过什么。tagged 是给其中一首改了标签，played 是游戏玩过一次，设置变了。</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("tagged")]
+    [InlineData("played")]
+    public async Task DoubtedCandidate_FollowsARenameThatNobodyNoticed(string what)
+    {
+        if (!CanProve) return;
+        var (work, renamed) = (At("作品"), At("改了名字"));
+        if (what != "played") WriteAlbum(work);
+        else
+        {
+            Write(Path.Combine(work, "data.xp3"), "第一张" + new string('长', 2000));
+            Write(Path.Combine(work, "Game.exe"), "第一张，启动程序");
+            Write(Path.Combine(work, "config.ini"), "第一张，音量=5");
+        }
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (query, _) => Task.FromResult(query.FileName.Contains("说明") ? null : Answer("matched"));
+        await StageAsync(work, "我改过的");
+        var away = await RefillWithLookAlikesAsync(work);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(work)));
+        PutBack(work, away);
+        if (what == "tagged") Retag(Path.Combine(work, Others[0]));
+        if (what == "played") Write(Path.Combine(work, "config.ini"), "第一张，音量=8，全屏");
+        MoveFolder(work, renamed);
+        await ScanAllAsync();
+        Assert.Equal(["改了名字 = 我改过的"], await WorksAsync());
+        var result = await CommitAsync(await LoadAsync(renamed), "batch");
+        if (what == "") Assert.Null(result);
+        else Assert.Contains("现在的和识别时不完全一样，没有入库", result);
+    }
+
+    /// <summary>同上，在移动硬盘（FAT、exFAT）上，后台识别的，没有取过样本。原来的放了回来，一点没有变，只改了个名：入库之前还要核对，改名照样跟过去。</summary>
+    [Theory]
+    [InlineData(false, "reused name")]
+    [InlineData(true, "reused name")]
+    [InlineData(true, "renumbered folders")]
+    public async Task DoubtedCandidateOnAPortableDrive_FollowsARenameThatNobodyNoticed(bool isFolder, string identities)
+    {
+        Mount(identities);
+        var (path, renamed) = isFolder ? (At("专辑"), At("改了名字")) : (At("A.mp3"), At("改了名字.mp3"));
+        var song = Write(isFolder ? Path.Combine(path, "01.mp3") : path, "作品，第一张");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (query, _) => Task.FromResult(query.FileName.Contains("说明") ? null : Answer("matched"));
+        await IdentifyAsync(path, isScan: true);
+        await EditAsync("A", "我改过的");
+        var modified = File.GetLastWriteTimeUtc(song);
+        File.WriteAllText(song, "换上来的另一首，长得多");
+        Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(path)));
+        File.WriteAllText(song, "作品，第一张");
+        File.SetLastWriteTimeUtc(song, modified);
+        MoveFolder(path, renamed);
+        await ScanAllAsync();
+        Assert.Equal([$"{Path.GetFileName(renamed)} = 我改过的"], await WorksAsync());
+        Assert.Contains("没有入库", await CommitAsync(await LoadAsync(renamed)));
+    }
+
+    /// <summary>同上，监视收到了改名的通知；改名的是放着它的架子；网络盘重新挂载之后才改的名。</summary>
+    [Theory]
+    [InlineData("noticed", "none")]
+    [InlineData("noticed", "reused name")]
+    [InlineData("noticed shelf", "none")]
+    [InlineData("noticed shelf", "renumbered folders")]
+    [InlineData("remounted", "number")]
+    [InlineData("remounted", "creation time")]
+    public async Task DoubtedCandidate_FollowsEveryOtherWayOfRenaming(string how, string identities)
+    {
+        if (!CanProve || how == "remounted" && !OperatingSystem.IsLinux()) return; // 别的系统上，编号变了的是另一个文件
+        Mount(identities);
+        var (path, renamed) = how == "noticed shelf" ? (At("架子", "专辑"), At("新架子", "专辑")) : (At("专辑"), At("改了名字"));
+        var song = Write(Path.Combine(path, "01.mp3"), "作品，第一张");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (query, _) => Task.FromResult(query.FileName.Contains("说明") ? null : Answer("matched"));
+        await Runner.ExecuteTaskAsync(await ScanOnceAsync(path, Path.GetDirectoryName(path)), null);
+        await EditAsync("A", "我改过的");
+        var away = ReplaceWithLookAlike(song);
+        File.WriteAllText(song, "换上来的另一首，长得多");
+        Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(path)));
+        File.Move(away, song, overwrite: true);
+        var (from, to) = how == "noticed shelf" ? (Path.GetDirectoryName(path)!, Path.GetDirectoryName(renamed)!) : (path, renamed);
+        if (how != "remounted") await RenameAndFollowAsync(from, to);
+        else
+        {
+            Mount(identities, again: true);
+            MoveFolder(from, to);
+            await Monitor.AlignAsync(Folder, again: true, default);
+        }
+        Assert.Equal([$"{Path.GetRelativePath(Folder, renamed).Replace('\\', '/')} = 我改过的"], (await RowsAsync()).Where(row => row.Contains("我改过的")));
+    }
+
+    /// <summary>监视正要把候选对到新的名字上，另一个窗口里刚好拦下来、把换过一次的事记到了它上面。改名的通知只有这一次，不能因此留在原来的名字上，记下的也不能丢。</summary>
+    [Theory]
+    [InlineData("none")]
+    [InlineData("")]
+    public async Task RefusalRecordedWhileARenameIsFollowed_LosesNeither(string identities)
+    {
+        if (identities.Length > 0) Mount(identities);
+        else if (!CanProve) return;
+        var (song, renamed) = (Write(At("A.mp3"), "作品"), At("改了名字.mp3"));
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", song);
+        _beforeWriting = () => Use<PendingIdentificationService>().RunAsync(async s => { await s.DistrustAsync(draft.Source, found: null); return true; });
+        await RenameAndFollowAsync(song, renamed);
+        Assert.Equal(["改了名字.mp3 = A"], await RowsAsync());
+        Assert.True(SeenFile.HasToBeWhole(await Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(s => s.FullPath == renamed).Select(s => s.FileKey).SingleAsync())));
+    }
+
+    /// <summary>专辑等着入库，换成了另一张、点入库拦了下来，整张又放了回来。</summary>
+    /// <returns>放回来之后的专辑，和拦下来的那一份。</returns>
+    private async Task<(string Album, MediaDraft Draft)> RefuseOnceAsync()
+    {
+        var album = At("专辑");
+        WriteAlbum(album);
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        var away = await RefillWithLookAlikesAsync(album);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        PutBack(album, away);
+        return (album, draft);
+    }
+}

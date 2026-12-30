@@ -659,10 +659,15 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         Assert.Equal(reason == null ? [] : ["专辑"], (await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts.Select(d => d.Preview.Title));
         if (reason == null) return;
 
-        // 把原来的放回去就能入库
+        // 把原来的放回去就能入库。换上来的那一首还留在里面的，这样一张他没有见过，再核对一次
         File.Delete(track);
         File.Move(away, track);
         _storage.Alter = null;
+        if (change == "another track")
+        {
+            Assert.Equal("这个位置换过内容，现在的和识别时不完全一样，没有入库。请核对还是不是这部作品。", (await Batch.ApproveAsync((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts)).Items.Single().Message);
+            File.Delete(Path.Combine(album, "B.mp3"));
+        }
         Assert.Equal(1, (await Batch.ApproveAsync((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts)).Succeeded);
     }
 

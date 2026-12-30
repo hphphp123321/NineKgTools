@@ -489,10 +489,13 @@ public sealed partial class OneRecordTests
     /// <summary>
     /// 网络盘上，文件夹还是那一个，里面的每一首都换成了另一首，名字、长度和时间都一样，第一首又改过标签。取过样本的那一首对不上了，看上去像是只改过它。文件夹自己的标识没有变，别的几首的标识却都不一样，就是换过了。
     /// </summary>
+    /// <param name="isReplaced">没有换过、只改了第一首的标签的照常入库。</param>
     [Theory]
-    [InlineData("list", 3)]
-    [InlineData("batch", 14)]
-    public async Task SharedAlbumRefilledWithLookAlikesAndTagged_HasToBeChecked(string how, int count)
+    [InlineData("list", 3, true)]
+    [InlineData("batch", 14, true)]
+    [InlineData("list", 3, false)]
+    [InlineData("batch", 14, false)]
+    public async Task SharedAlbumRefilledWithLookAlikesAndTagged_HasToBeChecked(string how, int count, bool isReplaced)
     {
         if (!CanProve) return;
         _storage.IsOnNetwork = true;
@@ -500,12 +503,10 @@ public sealed partial class OneRecordTests
         for (var i = 1; i <= count; i++) File.SetLastWriteTimeUtc(Write(At("专辑", $"{i:D2}.wav"), $"第 {i:D2} 首，一样长，第一张"), time);
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
         var draft = await OpenAsync(how, At("专辑"));
-        var away = await RefillWithLookAlikesAsync(At("专辑"));
+        if (isReplaced) await RefillWithLookAlikesAsync(At("专辑"));
         Write(At("专辑", "01.wav"), "新的标签，" + File.ReadAllText(At("专辑", "01.wav")));
-        Assert.Contains("不一样了，没有入库", await CommitAsync(draft, how));
-        PutBack(At("专辑"), away);
-        Write(At("专辑", "01.wav"), "新的标签，" + File.ReadAllText(At("专辑", "01.wav")));
-        Assert.Null(await CommitAsync(await LoadAsync(At("专辑")), how));
+        if (isReplaced) Assert.Contains("不一样了，没有入库", await CommitAsync(draft, how));
+        else Assert.Null(await CommitAsync(draft, how));
     }
 
     /// <summary>存储不提供标识，等着入库的都取过样本。给放着它们的文件夹改名、打开入了库的，都不用读内容：没有标识可以记，挂载的云盘上一首首都读一遍要很久。</summary>

@@ -258,13 +258,16 @@ public class StorageProbe
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>见 <see cref="SeenFile.FindReplacement"/>。用户核对过的（<see cref="SeenFile.Accept"/>）逐个比，有一个变过的就不是了，见 <see cref="IsStill"/>。在限时的读取里调用。</summary>
-    /// <exception cref="UnreadableContentException">用户核对过的，没能读全里面的内容，看不出来。</exception>
+    /// <summary>见 <see cref="SeenFile.FindReplacement"/>。用户核对过的（<see cref="SeenFile.Accept"/>）、看出换过一次的（<see cref="SeenFile.Distrust"/>）逐个比，有一个变过的就不是了，见 <see cref="IsStill"/>。在限时的读取里调用。</summary>
+    /// <exception cref="UnreadableContentException">要逐个比的，没能读全里面的内容，看不出来。</exception>
     internal string? FindReplacement(string? seen, string? identity, string path, string moment = "识别", bool isQuick = false)
     {
-        if (!SeenFile.WasAccepted(seen)) return SeenFile.FindReplacement(seen, identity, path, Inspect, IsFirmAt(path, seen, identity), moment, isQuick);
-        var content = isQuick ? null : DescribeWithIdentity(path, isWhole: true, SeenFile.ReadCategory(seen)).Content is { IsPartial: false } read ? read : throw new UnreadableContentException(path);
-        return IsStill(seen!, identity, path, content) ? null : "这个位置的内容和你核对时不一样了";
+        if (SeenFile.WasAccepted(seen)) return IsStill(seen!, identity, path, isQuick ? null : ReadWhole()) ? null : "这个位置的内容和你核对时不一样了";
+        var isFirm = IsFirmAt(path, seen, identity);
+        var difference = SeenFile.FindReplacement(seen, identity, path, Inspect, isFirm, moment, isQuick);
+        return difference != null || isQuick || !SeenFile.HasToBeWhole(seen) || SeenFile.HasSameFiles(seen, ReadWhole(), isFirm ? identity : null) ? difference : $"这个位置换过内容，现在的和{moment}时不完全一样";
+
+        SourceContent ReadWhole() => DescribeWithIdentity(path, isWhole: true, SeenFile.ReadCategory(seen)).Content is { IsPartial: false } read ? read : throw new UnreadableContentException(path);
     }
 
     /// <summary>代表它的那一个文件，见 <see cref="FilesService.Look.Main"/>。</summary>
@@ -274,14 +277,14 @@ public class StorageProbe
         !found.IsFolder ? found : SeenFile.ReadLargest(seen) is { Name: { Length: > 0 } name } ? Inspect(Path.Combine(path, name)) : null;
 
     /// <summary>
-    /// 刚刚还读得到标识，现在读不到了，多半是存储出了问题：大小和时间都一样也核实不了还是不是它，和没有答复一样。一直都没有标识的不算。用户核对过的不用另外看，读不到标识的本来就不一样，直接请他核对。
+    /// 刚刚还读得到标识，现在读不到了，多半是存储出了问题：大小和时间都一样也核实不了还是不是它，和没有答复一样。一直都没有标识的不算。要整个都一样才算的不用另外看，读不到标识的本来就不一样，直接请用户核对。
     /// </summary>
     /// <param name="before">最后一次核对的时候看到的，见 <see cref="FilesService.Look.Main"/>。</param>
     /// <param name="now">来源现在的样子。</param>
     /// <exception cref="IOException">核实不了。</exception>
     internal void EnsureIdentified(FoundFile? before, FoundFile now, string path, string? seen)
     {
-        if (!SeenFile.WasAccepted(seen) && FileIdentity.IsProof(before?.Identity) && InspectMain(now, path, seen) is { State: PathState.Present, Identity: null }) throw new IOException($"刚才还读得到标识，现在读不到了: {path}");
+        if (!SeenFile.HasToBeWhole(seen) && FileIdentity.IsProof(before?.Identity) && InspectMain(now, path, seen) is { State: PathState.Present, Identity: null }) throw new IOException($"刚才还读得到标识，现在读不到了: {path}");
     }
 
     /// <summary>入库的那一下换成了另一个。库里原来的那一部跟过来的，也要还是它，和入库之前一样看：类型没有变的，里面的和它上面记着的对得上，用户核对过现在这一份的不用；类型变了的，认出它来的那个文件还在。在限时的读取里调用。</summary>

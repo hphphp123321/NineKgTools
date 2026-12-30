@@ -188,7 +188,7 @@ public sealed partial class OneRecordTests
         if (when == "queued") await ElsewhereAsync();
         await Runner.ExecuteTaskAsync(task, null);
         Assert.Equal(["A.mp3 = 另一首"], await RowsAsync());
-        Assert.Equal(before, await ReadRowAsync(song));
+        await AssertOnlyDoubtedAsync(before, song);
         Assert.False(IsSuccessful(task));
 
         async Task ElsewhereAsync()
@@ -205,6 +205,15 @@ public sealed partial class OneRecordTests
             File.Move(song, Path.Combine(away, "B.mp3"));
             File.Move(Path.Combine(away, "A.mp3"), song);
         }
+    }
+
+    /// <summary>候选一点不动，只记下它说的那一个已经换掉了，见 <see cref="SeenFile.Distrust"/>。</summary>
+    private async Task AssertOnlyDoubtedAsync((int Id, string Path, string? FileKey, int? Pending, DateTime? IdentifiedAt, string? Candidate) before, string path)
+    {
+        var now = await ReadRowAsync(path);
+        Assert.True(SeenFile.HasToBeWhole(now.FileKey));
+        now.FileKey = SeenFile.Trust(now.FileKey);
+        Assert.Equal(before, now);
     }
 
     /// <summary>
@@ -418,7 +427,7 @@ public sealed partial class OneRecordTests
         if (when == "queued") await ElsewhereAsync();
         await Runner.ExecuteTaskAsync(task, null);
         Assert.Equal(["专辑 = 第二张"], await RowsAsync());
-        Assert.Equal(before, await ReadRowAsync(album));
+        await AssertOnlyDoubtedAsync(before, album);
         Assert.False(IsSuccessful(task));
 
         async Task ElsewhereAsync()

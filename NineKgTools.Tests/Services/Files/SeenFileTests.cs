@@ -79,18 +79,64 @@ public sealed class SeenFileTests
         }
     }
 
-    /// <summary>已经看出换过一次、又没有取到样本的记下来，以后不能只凭大小和时间一样就当作它回来了。取到过样本的不用，核对清楚之后去掉。</summary>
+    /// <summary>已经看出换过一次的记下来，以后要整个都和那时一样才算放了回来。没有取到样本的，也不能只凭大小和时间一样就当作它回来了。核对清楚之后去掉。</summary>
     [Fact]
-    public void RecordThatWasReplacedOnce_IsMarkedUnlessItHasASample()
+    public void RecordThatWasReplacedOnce_IsMarkedUntilItIsImported()
     {
-        var (seen, unread) = (Album(), Album(""));
-        Assert.Equal(Album("A1"), SeenFile.Distrust(Album("A1")));
-        Assert.NotEqual(seen, SeenFile.Distrust(seen));
+        var (seen, unread, sampled) = (Album(), Album(""), Album("A1"));
+        foreach (var one in new[] { seen, unread, sampled })
+        {
+            var doubted = SeenFile.Distrust(one)!;
+            Assert.Equal((false, true, false), (SeenFile.HasToBeWhole(one), SeenFile.HasToBeWhole(doubted), SeenFile.WasAccepted(doubted)));
+            Assert.Equal(doubted, SeenFile.Distrust(doubted));
+            Assert.True(SeenFile.HasToBeWhole(SeenFile.Follow(doubted, new(OtherDisk, OtherShelf)))); // 改了名的跟过去还带着
+            Assert.Equal(SeenFile.Accept(one) is var accepted && one == sampled ? accepted : SeenFile.Accept(doubted), SeenFile.Accept(doubted));
+        }
+        Assert.Equal("A1", SeenFile.ReadSample(SeenFile.Distrust(sampled)));
         Assert.Equal(SeenFile.Distrust(seen), SeenFile.Distrust(unread));
         Assert.Equal("", SeenFile.ReadSample(SeenFile.Distrust(seen))); // 对别的来说，和没能取到样本的一样
         Assert.True(SeenFile.IsLike(SeenFile.Distrust(seen), Album("A1", identity: "linux:10:9:60000001:0")));
-        Assert.Equal((seen, unread), (SeenFile.Trust(SeenFile.Distrust(seen)), SeenFile.Trust(unread)));
+        Assert.Equal((seen, unread, sampled), (SeenFile.Trust(SeenFile.Distrust(seen)), SeenFile.Trust(unread), SeenFile.Trust(SeenFile.Distrust(sampled))));
         Assert.Null(SeenFile.Distrust(null));
+    }
+
+    /// <summary>来源上已经记着换过一次、要整个都一样的，之前打开的窗口里那一份说的多半是同一部，也照着算，中间给一首改过标签的也是。说的是别的的不算，来源上没有记着的不动。</summary>
+    [Fact]
+    public void DoubtThatIsAlreadyRecorded_AlsoCountsForAnEarlierLook()
+    {
+        var (seen, tagged, other) = (Album("A1"), Album("A1"), Album("A1"));
+        foreach (var size in new[] { 207, 208, 209 })
+        {
+            var (before, after) = (new FileStamp(size, Time).ToString(), new FileStamp(size + 100, Time).ToString());
+            if (size == 207) tagged = tagged.Replace(before, after);
+            other = other.Replace(before, after);
+        }
+        Assert.Equal(SeenFile.Distrust(seen), SeenFile.KeepDoubt(seen, SeenFile.Distrust(seen)));
+        Assert.Equal(SeenFile.Distrust(seen), SeenFile.KeepDoubt(seen, SeenFile.Accept(seen)));
+        Assert.Equal(SeenFile.Distrust(seen), SeenFile.KeepDoubt(seen, SeenFile.Distrust(Album()))); // 那一边没有取过样本
+        Assert.Equal(SeenFile.Distrust(tagged), SeenFile.KeepDoubt(tagged, SeenFile.Distrust(seen)));
+        Assert.Equal(seen, SeenFile.KeepDoubt(seen, SeenFile.Distrust(other)));
+        Assert.Equal(SeenFile.Accept(Album()), SeenFile.KeepDoubt(SeenFile.Accept(Album()), SeenFile.Accept(Album()))); // 本来就要整个都一样的不动
+        Assert.Equal(seen, SeenFile.KeepDoubt(seen, seen));
+        Assert.Equal(seen, SeenFile.KeepDoubt(seen, null));
+        Assert.Null(SeenFile.KeepDoubt(null, SeenFile.Distrust(seen)));
+    }
+
+    /// <summary>
+    /// 看出换过的时候别处还记着另一份：就是那一份的、说的多半是同一部的、那时在这里的明显不是它的，都算换过。说的就是那时在这里的那一个的不算。刚看出来就放了回来的，那一份照样算。
+    /// </summary>
+    [Fact]
+    public void RecordOfTheSamePlace_IsAlsoReplacedUnlessItIsWhatWasFound()
+    {
+        var (one, another, third) = (Album(), Album().Replace("60000001", "70000001"), Album());
+        foreach (var size in new[] { 207, 208, 209 }) (another, third) = (another.Replace(new FileStamp(size, Time).ToString(), new FileStamp(size - 100, Time).ToString()), third.Replace(new FileStamp(size, Time).ToString(), new FileStamp(size - 150, Time).ToString()));
+        Assert.NotEqual(one, another);
+        Assert.True(SeenFile.IsAlsoReplaced(one, one, one));
+        Assert.True(SeenFile.IsAlsoReplaced(SeenFile.Distrust(one), one, one));
+        Assert.True(SeenFile.IsAlsoReplaced(one, one, null));
+        Assert.False(SeenFile.IsAlsoReplaced(another, one, another));
+        Assert.False(SeenFile.IsAlsoReplaced(another, one, null));
+        Assert.True(SeenFile.IsAlsoReplaced(another, one, third));
     }
 
     /// <summary>用户核对过的逐个比，几首的大小和时间都一样时靠标识分清。一个只能抵一个，没有变过的不管先对哪一个都要对得上。</summary>

@@ -47,11 +47,26 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
         }
         // 新来源已从候选复制。已有来源使用事务内读到的分类和入口，避免回写过期值，识别时发现类型变了的除外。
         source.CorrectType(candidate);
-        source.FileKey = candidate.FileKey;
+        source.FileKey = discovery.KeepDoubt(candidate); // 识别的时候重新看过，原来的候选上记着的不算了，只有那之后才看出换过的算
         // 用户在界面上填的不记是谁识别的
         var saved = await WriteAsync(db, discovery, source, pending, media, draft.Match, candidate.Sight, isAutomatic: candidate.CheckedAt == null ? null : !candidate.IsRequested, ct);
         await transaction.CommitAsync(ct);
         return saved;
+    }
+
+    /// <summary>
+    /// 看出这个位置上换过，没有入库，或者没有识别，存着的候选上也要记下，不能只有那一个窗口知道：别的窗口里早就打开着的、刷新之后重新打开的，之后都要照 <see cref="SeenFile.Distrust"/> 说的核对。
+    /// 候选的版本不变，别的窗口里改选过、重新识别过的照旧。说的就是那时在这里的那一个的不动。
+    /// </summary>
+    /// <param name="refused">说的是哪个文件。可能是在对话框里刚识别的，后台这期间才登记，也可能正要记的时候改了名，来源跟着走了。</param>
+    /// <param name="found">那时在这里的是什么，没有看清的为空。</param>
+    internal async Task DistrustAsync(MediaSource refused, string? found)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        foreach (var source in await db.PendingIdentifications.Where(p => p.MediaSourceId == refused.Id || p.MediaSource!.FullPath == refused.FullPath).Select(p => new { p.MediaSource!.Id, p.MediaSource.FileKey }).ToListAsync())
+            if (SeenFile.IsAlsoReplaced(source.FileKey, refused.FileKey, found) && SeenFile.Distrust(source.FileKey) is var doubted && doubted != source.FileKey)
+                await db.MediaSources.Where(s => s.Id == source.Id).ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, doubted));
+        await transaction.CommitAsync();
     }
 
     /// <summary>把资料存成这条来源的候选，在写事务里调用。</summary>

@@ -33,6 +33,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>识别之后换过，用户核对的就是这一份，见 <see cref="Accept"/>。</summary>
     public bool IsAccepted { get; init; }
 
+    /// <summary>这个位置上已经看出换过一次了，见 <see cref="Distrust"/>。</summary>
+    public bool IsDoubtful { get; init; }
+
     /// <summary>没有一个个记下来的，合起来是什么样，见 <see cref="SourceContent.Rest"/>。没有剩下的为空。</summary>
     public OtherFiles? Others { get; init; }
 
@@ -49,19 +52,20 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     // 里面的文件名。Windows 上只改了大小写的还算那一个
     private static readonly StringComparer Names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    // 用户核对过的，类别后面有一个 !。还有没有一个个记下来的，接着 + 和它们合起来的样子。取过样本的再接着 # 和样本，一样长的有几个、各个文件名字的散列，都用 ~ 隔开
+    // 用户核对过的，类别后面有一个 !，看出换过一次的是 ?。还有没有一个个记下来的，接着 + 和它们合起来的样子。取过样本的再接着 # 和样本，一样长的有几个、各个文件名字的散列，都用 ~ 隔开
     private static SeenFile? Parse(string? seen) => seen?.Split('|', 7) is [var identity, var main, var category, var size, var files, var home, var name] &&
-        category.Split('#', 2) is [var whole, .. var extra] && whole.Split('+', 2) is [var type, .. var others] && Enum.TryParse<TopCategory>(type.TrimEnd('!'), out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
+        category.Split('#', 2) is [var whole, .. var extra] && whole.Split('+', 2) is [var type, .. var others] && Enum.TryParse<TopCategory>(type.TrimEnd('!', '?'), out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
         files.Split(',').Select(file => file.Split('@', 2)).Select(file => (Stamp: FileStamp.Parse(file[0]), Identity: file.ElementAtOrDefault(1))).ToArray() is { Length: > 0 } parts && parts.All(file => file.Stamp != null)
             ? new SeenFile(identity, main, kind, length, parts.Select(file => file.Stamp!.Value).ToArray(), parts.Select(file => file.Identity).ToArray(), home, name)
             {
                 IsAccepted = type.EndsWith('!'),
+                IsDoubtful = type.EndsWith('?'),
                 Others = OtherFiles.Parse(others.FirstOrDefault()),
                 Extra = extra is [var text] && text.Split('~') is [var print, var alike, .. var names] && int.TryParse(alike, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var count) ? new(print, count, names) : null
             } : null;
 
     /// <summary>保存的样子，和 <see cref="Parse"/> 对应。</summary>
-    public override string ToString() => string.Join('|', Identity, MainIdentity, $"{Category}{(IsAccepted ? "!" : "")}{(Others == null ? "" : $"+{Others}")}{(Extra == null ? "" : $"#{string.Join('~', [Extra.Print, $"{Extra.Alike:x}", .. Extra.Names])}")}", $"{Size:x}",
+    public override string ToString() => string.Join('|', Identity, MainIdentity, $"{Category}{(IsAccepted ? "!" : IsDoubtful ? "?" : "")}{(Others == null ? "" : $"+{Others}")}{(Extra == null ? "" : $"#{string.Join('~', [Extra.Print, $"{Extra.Alike:x}", .. Extra.Names])}")}", $"{Size:x}",
         string.Join(',', Files.Select((stamp, i) => Identities[i] == null ? $"{stamp}" : $"{stamp}@{Identities[i]}")), Home, Name);
 
     /// <summary>来源就是单个文件时，看到的是哪个文件。</summary>
@@ -146,16 +150,31 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     }
 
     /// <summary>
-    /// 这个位置上已经看出换过一次了。取过样本的、标识靠得住的，原来的放回来时认得出来，换上来的也认得出来。
-    /// 没有样本的，以后就算大小和时间又一样了，也说不清是不是它，要用户核对过才算。
+    /// 这个位置上已经看出换过一次了。以后要整个都是那时的样子才算放了回来，里面有一个变过的就要用户核对：放回来的可能只有最大的那一个，别的又换过了。
+    /// 取过样本的、标识靠得住的，原来的放回来时认得出来，换上来的也认得出来。没有样本的，以后就算大小和时间又一样了，也说不清是不是它，要用户核对过才算。
     /// </summary>
-    public static string? Distrust(string? seen) => Parse(seen) is { Extra: not { Print.Length: > 0 } } before ? (before with { Extra = new(Evidence.Lost, 0, []) }).ToString() : seen;
+    public static string? Distrust(string? seen) => Parse(seen) is { } before
+        ? (before with { IsDoubtful = !before.IsAccepted, Extra = before.Extra is { Print.Length: > 0 } ? before.Extra : new(Evidence.Lost, 0, []) }).ToString() : seen;
+
+    /// <summary>里面有一个变过的就要用户核对：他核对过的只是那一份，见 <see cref="Accept"/>，或者已经看出换过一次，见 <see cref="Distrust"/>。</summary>
+    public static bool HasToBeWhole(string? seen) => Parse(seen) is { IsAccepted: true } or { IsDoubtful: true };
+
+    /// <summary>
+    /// 一个位置上看出 <paramref name="refused"/> 换掉了，<paramref name="seen"/> 是不是也一样：就是它，说的多半是同一部，或者那时在这里的明显不是它。说的是那时在这里的那一个的不算。
+    /// </summary>
+    /// <param name="found">那时在这里的是什么，没有看清的为空。</param>
+    public static bool IsAlsoReplaced(string? seen, string? refused, string? found) =>
+        Trust(seen) == Trust(refused) || !IsSame(seen, found) && (MayBeSameWork(seen, refused, isFirm: false) || IsReplacedBy(seen, found));
+
+    /// <summary>已经记着换过一次的，说的多半又是同一部，这一份也算。中间改过标签、那时还没有拷完的，记下的不会一点不差。</summary>
+    /// <param name="recorded">记着换过一次的那一份。</param>
+    public static string? KeepDoubt(string? seen, string? recorded) => HasToBeWhole(recorded) && !HasToBeWhole(seen) && MayBeSameWork(seen, recorded, isFirm: false) ? Distrust(seen) : seen;
 
     /// <summary>
     /// 识别之后换过，用户看着现在的这一份，说还是这部作品。他点头的只是这一份，以后比的时候里面有一个变过的都不是它，见 <see cref="StorageProbe.FindReplacement"/>。
     /// 没能入库、又退回来的候选也带着，刷新了页面、重新启动之后也一样。
     /// </summary>
-    public static string? Accept(string? seen) => Parse(seen) is { } before ? (before with { IsAccepted = true }).ToString() : seen;
+    public static string? Accept(string? seen) => Parse(seen) is { } before ? (before with { IsAccepted = true, IsDoubtful = false }).ToString() : seen;
 
     /// <summary>见 <see cref="Accept"/>。</summary>
     public static bool WasAccepted(string? seen) => Parse(seen) is { IsAccepted: true };
@@ -164,8 +183,8 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     public static string? ReadHome(string? seen) => Parse(seen)?.Home is { Length: > 0 } home ? home : null;
 
     /// <summary>入了库的就是它，不用再记着换过、核对过，见 <see cref="Distrust"/> 和 <see cref="Accept"/>。</summary>
-    public static string? Trust(string? seen) => Parse(seen) is { } before && (before.IsAccepted || before.Extra is { Print: Evidence.Lost })
-        ? (before with { IsAccepted = false, Extra = before.Extra is { Print: Evidence.Lost } ? null : before.Extra }).ToString() : seen;
+    public static string? Trust(string? seen) => Parse(seen) is { } before && (before.IsAccepted || before.IsDoubtful || before.Extra is { Print: Evidence.Lost })
+        ? (before with { IsAccepted = false, IsDoubtful = false, Extra = before.Extra is { Print: Evidence.Lost } ? null : before.Extra }).ToString() : seen;
 
     /// <summary>还是那个文件，只是改了名、挪了位置，或者刚入库，记下它现在的标识。</summary>
     /// <param name="now">不知道的为空，记着的不动。</param>
@@ -445,13 +464,13 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>
     /// 看到的那些都还是原来的，有的又写长了，其余的是后来放进来的。登记的时候还没有写完、写完之后再看就是这样。
     /// 变过的要标识能证明还是它，而且没有变短，写完之后改了名字的也算。标识对不上的、不在了的都不算，标识证明不了的，分不清是写完了还是换成了别的。
-    /// 比全部的百分之一还小的不管：下载工具会在旁边放一个记着进度的文件，写完了自己删掉。用户核对过的不算，他看着的只是那时的样子。
+    /// 比全部的百分之一还小的不管：下载工具会在旁边放一个记着进度的文件，写完了自己删掉。用户核对过的不算，他看着的只是那时的样子。看出换过一次的也不算。
     /// </summary>
     /// <param name="identity">来源现在的标识。</param>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
     public static bool HasOnlyGrown(string? seen, string? identity, string path, Func<string, FoundFile> inspect)
     {
-        if (Parse(seen) is not { IsAccepted: false } before) return false;
+        if (HasToBeWhole(seen) || Parse(seen) is not { } before) return false;
         if (before.Name.Length == 0) return FileIdentity.IsSurelySame(before.Identity, identity) && FileStamp.Read(path)?.Size >= before.Files[0].Size;
         if (FileIdentity.IsCopy(before.Identity, identity)) return false;
         var pair = before.Pair(path, identity, inspect, spare: 100, isAsked: false, isFirm: false);

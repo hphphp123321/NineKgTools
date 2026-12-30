@@ -23,6 +23,9 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
     {
         /// <summary>登记时的标识，完整的。</summary>
         public string? Identity { get; } = SeenFile.ReadIdentity(FileKey);
+
+        /// <summary>见 <see cref="SourceService.SeenSource.Known"/>。</summary>
+        public string? Known { get; } = SeenFile.Trust(FileKey);
     }
 
     /// <param name="Moved">改过的记录原来的位置，和现在的位置。</param>
@@ -114,15 +117,15 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         await Parallel.ForEachAsync(lost.Where(source => source.IsFolder && !moves.ContainsKey(source) && owners[source.Key] == 1 && !FileIdentity.IsProof(source.Identity)),
             new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (source, token) =>
             {
-                if (await IsAsync(source.Path, () => SeenFile.HasKeptLargest(source.FileKey, source.Path, storage.Inspect), token)) return; // 里面还是原来的，只是编号变了
-                await FindAsync(source, now => FileIdentity.HasSameCreationTime(source.Identity, now), path => SeenFile.IsMovedTo(source.FileKey, path, storage.Inspect), token);
+                if (await IsAsync(source.Path, () => SeenFile.HasKeptLargest(source.Known, source.Path, storage.Inspect), token)) return; // 里面还是原来的，只是编号变了
+                await FindAsync(source, now => FileIdentity.HasSameCreationTime(source.Identity, now), path => SeenFile.IsMovedTo(source.Known, path, storage.Inspect), token);
             });
         // 重新挂载之后，网络盘上常常只剩编号或者创建时间对得上。原来的名字也没有了的，内容一点没有变才算。登记着别的地方不看，没有匹配上、用户也没有动过的会让开
         var renumbered = lost.Where(source => !moves.ContainsKey(source) && owners[source.Key] == 1 && FileIdentity.IsProof(source.Identity) && places.GetValueOrDefault(source.Path) == "").ToArray();
         var blank = renumbered.Length + likely.Count == 0 ? [] : (await SourceService.FindIdleAsync(db, SourceService.Inside(db, folder), ct)).Values.ToHashSet();
         var registered = sources.Where(source => !blank.Contains(source.Id)).Select(source => Locate(source.Path)).ToHashSet(Paths);
         await Parallel.ForEachAsync(renumbered, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (source, token) =>
-            await FindAsync(source, now => IsHalfKnown(source, now), path => !registered.Contains(path) && SeenFile.HasWholeContent(source.FileKey, path, source.IsFolder), token));
+            await FindAsync(source, now => IsHalfKnown(source, now), path => !registered.Contains(path) && SeenFile.HasWholeContent(source.Known, path, source.IsFolder), token));
         // 几条记录都像是到了同一个位置的，分不清是哪一条，都留在原处。没有匹配上、用户也没有动过的不和别的争
         var claimed = moves.ToLookup(move => move.Value, move => move.Key, Paths);
         foreach (var claims in likely.GroupBy(move => move.Value, Paths))
@@ -157,7 +160,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
                     var place = to + source.Path[from.Length..];
                     if (!places.ContainsKey(place)) await LookAsync([place]);
                     if (places.GetValueOrDefault(place) != source.Key && !(IsHalfKnown(source, identities.GetValueOrDefault(place)) &&
-                        await CheckAsync(place, () => SeenFile.HasWholeContent(source.FileKey, place, source.IsFolder), ct) != false)) continue;
+                        await CheckAsync(place, () => SeenFile.HasWholeContent(source.Known, place, source.IsFolder), ct) != false)) continue;
                     moves[source] = place;
                     break;
                 }
@@ -189,7 +192,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             var changed = displaced.Where(source => !gone.ContainsKey(source.Id) && !removed.Contains(source.Id) && !IsFormer(source.Path) && places.GetValueOrDefault(source.Path) is { Length: > 0 }).ToLookup(source => present.Contains(source.Key) && Paths.Equals(Path.GetDirectoryName(source.Path), folder));
             var replaced = new List<string>();
             foreach (var source in changed[true])
-                if (!await IsAsync(source.Path, () => SeenFile.HasSameStamp(source.FileKey, source.Path) && SeenFile.HasSameSample(source.FileKey, source.Path) != false, ct)) replaced.Add(source.Path); // 读不了内容的不算换过
+                if (!await IsAsync(source.Path, () => SeenFile.HasSameStamp(source.Known, source.Path) && SeenFile.HasSameSample(source.Known, source.Path) != false, ct)) replaced.Add(source.Path); // 读不了内容的不算换过
             if (isDoubtful == null) return new(moved, toRetry, [], replaced, skipped, []);
 
             // 登记时放着它的还是现在这个文件夹的，换过内容也还是它
@@ -406,10 +409,10 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         // 空着的不是它。看的时候正好有东西放了进来的，再看一眼
         if (file.State == PathState.Unknown && !(file.IsFolder && SourcePresence.IsEmpty(place)) && (file = storage.Inspect(place)).State == PathState.Unknown) throw new IOException($"暂时读不到: {place}");
         var isIt = file.State == PathState.Present && file.IsFolder == source.IsFolder &&
-            (source.Key.Length == 0 ? SourcePresence.Exists(source.Path) && known?.IsStillAt(place, file.Identity, storage) != false : FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.FileKey, place, file.IsFolder)
-                    : file.IsFolder && !FileIdentity.IsProof(file.Identity) && SeenFile.IsMovedTo(source.FileKey, place, storage.Inspect)
-                : file.IsFolder ? storage.FindReplacement(source.FileKey, file.Identity, place) == null
-                : FileIdentity.IsProof(file.Identity) || SeenFile.HasSameContent(source.FileKey, place));
+            (source.Key.Length == 0 ? SourcePresence.Exists(source.Path) && known?.IsStillAt(place, file.Identity, storage) != false : FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.Known, place, file.IsFolder)
+                    : file.IsFolder && !FileIdentity.IsProof(file.Identity) && SeenFile.IsMovedTo(source.Known, place, storage.Inspect)
+                : file.IsFolder ? storage.FindReplacement(source.Known, file.Identity, place) == null
+                : FileIdentity.IsProof(file.Identity) || SeenFile.HasSameContent(source.Known, place));
         return isIt ? file : null;
     }
 
@@ -463,7 +466,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var records = await db.MediaSources.Include(s => s.MediaBase).Where(s => ids.Contains(s.Id)).ToDictionaryAsync(s => s.Id, ct);
         var pending = (await db.PendingIdentifications.Where(p => ids.Contains(p.MediaSourceId)).Select(p => p.MediaSourceId).ToListAsync(ct)).ToHashSet();
-        var ready = moves.Where(move => records.TryGetValue(move.Key.Id, out var record) && (record.FullPath, record.FileKey) == (move.Key.Path, move.Key.FileKey))
+        var ready = moves.Where(move => records.TryGetValue(move.Key.Id, out var record) && (record.FullPath, SeenFile.Trust(record.FileKey)) == (move.Key.Path, move.Key.Known))
             .GroupBy(move => move.Value, Paths).Where(claims => claims.Count() == 1).ToDictionary(claims => claims.Key, claims => claims.Single().Key.Id, Paths);
         var targets = ready.Keys.ToArray();
         var taken = await db.MediaSources.AsNoTracking().Where(s => targets.Contains(s.FullPath)).Select(s => new { s.Id, s.FullPath }).ToListAsync(ct);

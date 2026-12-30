@@ -351,7 +351,6 @@ public class SingleSourceIdentificationTask : IExecutableTask
         else
         {
             await reporter.PhaseAsync("正在暂存识别结果", 90);
-            if (outcome.HasLeft) draft.Distrust(); // 这个位置上现在的不是它
             await SavePendingAsync();
             if (draft.Source.Revision is { MediaId: int id, Title: { } title, MediaType: { } mediaType })
                 return new IdentificationOutcome.Existing(id, title, mediaType);

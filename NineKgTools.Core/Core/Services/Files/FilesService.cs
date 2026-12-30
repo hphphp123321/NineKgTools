@@ -300,8 +300,8 @@ public partial class FilesService
         /// <summary>代表它的那一个文件：单个文件是它自己，文件夹是里面最大的那个。入库之前最后一次核对的时候才看。那时已经不是记着的那一个、靠别的大部分还在才算没有换过的为空，它说明不了什么。</summary>
         public FoundFile? Main { get; init; }
 
-        /// <summary>识别之后换过、用户核对过的，他看着的是哪一份，见 <see cref="SeenFile.Accept"/>。没有核对过的为空。</summary>
-        public string? Accepted { get; init; }
+        /// <summary>要整个都一样才算的，说的是哪一份，见 <see cref="SeenFile.HasToBeWhole"/>：用户核对过的是他看着的那一份，看出换过一次的是识别时的那一份。别的为空。</summary>
+        public string? Whole { get; init; }
 
         /// <summary>
         /// 看过之后改了名、移走了或者删掉了，放着它的文件夹改了名的也算。要能证明还在的那一级是那时的文件夹：存储断开时露出来的挂载点里只要有别的东西，看上去也像是只少了它。
@@ -427,6 +427,8 @@ public partial class FilesService
         {
             await LookNowAsync();
             (isStill, isReplaced, var conclusion) = await FollowAsync(path, look!, asked with { Trail = trail! }, baseline?.SourceId ?? 0, options, cancellationToken);
+            // 原来的候选还留着：没有识别成的，之后入库用的还是它
+            if (isReplaced && look!.File is { State: PathState.Present } && conclusion is not IdentificationOutcome.Renamed) await DistrustAsync(new() { FullPath = path, FileKey = asked.FileKey }, await _storage.SeeClearlyAsync(path, cancellationToken), lookedAt);
             if (conclusion != null) return conclusion;
         }
         // 先看库里的记录。已经有结论的不用访问磁盘，重扫大库时快得多，网络盘断开时也不受影响。
@@ -477,7 +479,11 @@ public partial class FilesService
         trail = trail?.To(path) ?? new(path, look!.Beside, baseline?.Moment ?? lookedAt);
         var isThere = look!.File is { State: PathState.Present };
         // 后台识别的时候，这里暂时放着的是另一个。登记的时候里面有什么，那一条上记着的最全
-        if (isNewer && isThere && _discovery.FindSight(source.Id) is { } its && await IsStillAsync(path, its with { FileKey = source.FileKey ?? its.FileKey }, cancellationToken) == false) return new IdentificationOutcome.Unavailable(ResultChanged);
+        if (isNewer && isThere && _discovery.FindSight(source.Id) is { } its && await IsStillAsync(path, its with { FileKey = SeenFile.Trust(source.FileKey) ?? its.FileKey }, cancellationToken) == false)
+        {
+            await DistrustAsync(source, await _storage.SeeClearlyAsync(path, cancellationToken), lookedAt);
+            return new IdentificationOutcome.Unavailable(ResultChanged);
+        }
         if (look is { Obstacle: { } obstacle, IsOutage: false }) return new IdentificationOutcome.Unavailable($"没有识别：{obstacle}。");
         // 后台的不取内容的样本：扫描一遍有几千部，挂载的云盘上每一部都要多花好几秒。旁边有用户刚刚点过的除外
         var described = look.IsOutage ? null : await DescribeAsync(source, look, takesPrint: !preservePending || _discovery.IsRequestedBeside(path), cancellationToken, isStill ? asked!.FileKey : null); // 已经看出换成了另一个的，识别的是现在的这一个，不能照点的时候的记
@@ -506,6 +512,7 @@ public partial class FilesService
         if (reporter != null) await reporter.InfoAsync("正在查询网站数据...", 50, path);
         var outcome = await _websiteService.IdentifyAsync(source, options, reporter, cancellationToken);
         var result = await SkipRenamedAsync(outcome with { HadResult = hadResult, Found = source });
+        if (result.HasLeft) await DistrustAsync(source, await _storage.SeeClearlyAsync(path, cancellationToken), _discovery.Tick()); // 这个位置上现在的不是它。没有匹配上的，原来的候选也还留着
         // 没有用上的不算问过
         if (result is IdentificationOutcome.NoMatch && query != null) _discovery.RecordAsked(path, query);
         return result;
@@ -785,6 +792,7 @@ public partial class FilesService
             : "入库的时候内容读不到了，看不出有没有换成另一个，没有入库。请检查它所在的存储有没有接上、是不是别的程序正占着，再试一次。");
         const string notice = "入库的时候，这个位置上换成了另一个，没有入库。请核对还是不是这部作品。";
         draft.ReportReplaced(notice, seen);
+        await DistrustAsync(draft.Source, seen, _discovery.Tick()); // 写进去之后读不到、退回来了才看出来的，候选上还没有记
         throw new MediaConflictException(notice) { IsFileReplaced = true, FoundFile = seen };
 
         // 留在库里的是第一次提交的，之后又提交的可能改过。说明过一次的再点几次也一样。已经有了结论，那里再换成什么都是入了库以后的事，不用再退
@@ -795,6 +803,24 @@ public partial class FilesService
             if (draft.Preview.Id == 0) draft.Accept(saved.Source, saved.MediaId.Value); // 表单每提交一次都是新的一份
             return draft.Preview.Id;
         }
+    }
+
+    /// <summary>
+    /// 看出这个位置上换过，没有入库，或者没有识别：不能只有这一个窗口知道，候选上也记下，以后都照着核对，见 <see cref="SeenFile.Distrust"/>。
+    /// 别的程序正占着库、没能写进去的，这次运行里照样记得，原因也照样告诉用户。
+    /// </summary>
+    /// <param name="refused">说的是哪个文件。</param>
+    /// <param name="found">那时在这里的是什么，没有看清的为空。</param>
+    /// <param name="moment">什么时候看出来的。</param>
+    private async Task DistrustAsync(MediaSource refused, string? found, long moment)
+    {
+        _discovery.RecordReplaced(refused, found, moment);
+        try
+        {
+            await using var scope = _serviceScopeFactory.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<PendingIdentificationService>().DistrustAsync(refused, found);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Log.Warning(ex, "看出这里换过，没能记到候选上: {Path}", refused.FullPath); }
     }
 
     private async Task EnsureSavedAsync(MediaDraft draft, int mediaId) => draft.EnsureSaved(draft.HasChanged ? await _mediaService.GetSimpleMediaAsync(mediaId) : null);
@@ -833,8 +859,13 @@ public partial class FilesService
             {
                 var (source, sight) = (draft.Source, draft.Source.Sight!);
                 if (source.Id > 0 && await _sourceService.FindPlaceAsync(source.Id, ct) is ({ } place, var recorded) && place != source.FullPath) draft.MoveTo(place, recorded);
-                else if (ex.Unconfirmed == null || !(await IsStillAsync(source.FullPath, sight, ct) ?? (sight.Print is { Length: > 0 } || sight.Print == "" && !ex.HasCandidate) && !SeenFile.IsReplacedBy(sight.FileKey, ex.Unconfirmed)) ||
-                    ex.Candidate is { } its && await IsStillAsync(source.FullPath, its, ct) == false) throw;
+                else if (ex.Unconfirmed == null) throw;
+                else if (!(await IsStillAsync(source.FullPath, sight, ct) ?? (sight.Print is { Length: > 0 } || sight.Print == "" && !ex.HasCandidate) && !SeenFile.IsReplacedBy(sight.FileKey, ex.Unconfirmed)) ||
+                    ex.Candidate is { } its && await IsStillAsync(source.FullPath, its, ct) == false)
+                {
+                    await DistrustAsync(source, await _storage.SeeClearlyAsync(source.FullPath, ct), _discovery.Tick()); // 这一次的，或者留着的候选，说的不是现在在这里的
+                    throw;
+                }
                 else draft.Confirm(ex.Unconfirmed);
             }
     }
@@ -864,9 +895,10 @@ public partial class FilesService
             draft.ReportConflict(existing.MediaId);
             throw;
         }
-        catch (MediaConflictException ex) when (ex.IsFileReplaced)
+        catch (MediaConflictException ex) when (ex.IsFileReplaced || ex.IsAnother)
         {
-            draft.ReportReplaced(ex.Message, ex.FoundFile);
+            if (ex.IsFileReplaced) draft.ReportReplaced(ex.Message, ex.FoundFile);
+            if (ex.IsAnother) await DistrustAsync(draft.Source, ex.FoundFile, _discovery.Tick());
             throw;
         }
         if (saved?.Source == null) throw new InvalidOperationException("媒体写入失败");
