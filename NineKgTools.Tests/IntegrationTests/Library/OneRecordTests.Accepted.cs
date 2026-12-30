@@ -720,6 +720,258 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 用户核对过的那一个，正要写进库里的那一下换成了另一个，存储又断开了。写进去之后再看的时候核实不了，不能当作已经入了库：退回来，接上之后换上来的要再核对，他核对过的放了回来、一直没有换过的直接入。
+    /// </summary>
+    /// <param name="how">怎样断开的：hang 是一直没有答复，hang inside 是列出里面有什么的时候没有答复，error 是报错，denied 是没有权限，unknown 是看不出那里有什么，gone 是只剩下空的挂载点。</param>
+    [Theory]
+    [InlineData("hang", false, true)]
+    [InlineData("hang", true, true)]
+    [InlineData("hang", true, false)]
+    [InlineData("hang inside", true, true)]
+    [InlineData("error", false, true)]
+    [InlineData("error", true, false)]
+    [InlineData("denied", true, true)]
+    [InlineData("unknown", false, true)]
+    [InlineData("gone", false, true)]
+    [InlineData("gone", true, false)]
+    public async Task AcceptedOneWhoseStorageIsLostWhileItIsWritten_GoesBackToPending(string how, bool isFolder, bool isReplaced)
+    {
+        if (!CanProve) return;
+        var (path, away) = (isFolder ? At("专辑") : At("A.mp3"), Folder + "-断开的");
+        var song = Write(isFolder ? At("专辑", "01.mp3") : path, "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", path);
+        ReplaceWithLookAlike(song);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        using var answer = new ManualResetEventSlim();
+        _beforeWriting = () =>
+        {
+            if (isReplaced) ReplaceAccepted(Path.GetDirectoryName(song)!, [Path.GetFileName(song)], "第三首");
+            if (how == "hang") _storage.Hang(path);
+            else if (how == "hang inside")
+            {
+                _storage.ListLimit = TimeSpan.FromSeconds(2);
+                _storage.AlterListing = source => { answer.Wait(); return source; };
+            }
+            else if (how is "error" or "denied") _storage.Failing = at => at != path ? null : how == "error" ? new IOException("网络名不再可用。") : new UnauthorizedAccessException("没有权限。");
+            else if (how == "unknown") _storage.Alter = (at, found) => at == path ? new FoundFile(PathState.Unknown, IsFolder: false, null) : found;
+            else
+            {
+                MoveFolder(Folder, away);
+                Directory.CreateDirectory(Folder);
+            }
+            return Task.CompletedTask;
+        };
+        draft.IsFileAccepted = true;
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        Assert.Equal(0, await CountMediasAsync());
+        _storage.Recover();
+        answer.Set();
+        SpinWait.SpinUntil(() => !_storage.IsStuck(path), TimeSpan.FromSeconds(10)); // 卡住的都返回了，存储才算恢复
+        (_storage.Failing, _storage.Alter, _storage.AlterListing) = (null, null, null);
+        if (how == "gone")
+        {
+            Directory.Delete(Folder);
+            MoveFolder(away, Folder);
+        }
+        Assert.Equal([$"{Path.GetFileName(path)} = A"], await WorksAsync());
+        if (isReplaced)
+        {
+            Assert.Contains("和你核对时不一样了，没有入库", await CommitAsync(await LoadAsync(path)));
+            File.Move(AcceptedAt(Path.GetFileName(song)), song, overwrite: true);
+        }
+        Assert.Null(await CommitAsync(await LoadAsync(path)));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>用户核对过的那一个，正要写进库里的那一下在同一个文件夹里改了名，作品跟到新的名字上。挪走了的退回来，库里不留一条打不开的记录，放了回来的再点一次就入库。</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task AcceptedOneRenamedOrTakenAwayWhileItIsWritten_LeavesNoBrokenRecord(bool isRenamed, bool isFolder)
+    {
+        if (!CanProve) return;
+        var (path, moved) = (At(isFolder ? "专辑" : "A.mp3"), isRenamed ? At(isFolder ? "新名字" : "B.mp3") : Folder + "-挪走的");
+        var song = Write(isFolder ? At("专辑", "01.mp3") : path, "作品");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", path);
+        ReplaceWithLookAlike(song);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        _beforeWriting = () => { MoveFolder(path, moved); return Task.CompletedTask; };
+        var result = await CommitAsync(draft);
+        if (!isRenamed)
+        {
+            Assert.Contains("没有入库", result);
+            Assert.Equal(0, await CountMediasAsync());
+            MoveFolder(moved, path);
+            moved = path;
+            result = await CommitAsync(await LoadAsync(path));
+        }
+        Assert.Null(result);
+        Assert.Equal([$"{Path.GetFileName(moved)} = A"], await RowsAsync());
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>用户核对过的那一个自己在另一块存储上（链接过去的、挂载在监视文件夹里的），放着它的文件夹好好的，写它的那一下它的存储没有答复。退回来的时候不能再去等它，不然整个文件夹都当作没有答复，旁边别的作品也跟着读不了。</summary>
+    [Fact]
+    public async Task AcceptedOneWhoseOwnStorageStopsAnswering_DoesNotHoldUpItsFolder()
+    {
+        if (!CanProve) return;
+        var (album, other) = (At("专辑"), Write(At("别的.mp3"), "别的作品"));
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        await RefillWithLookAlikesAsync(album);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        _storage.ListLimit = TimeSpan.FromSeconds(10);
+        using var answer = new ManualResetEventSlim();
+        _beforeWriting = () =>
+        {
+            _storage.Alter = (at, found) =>
+            {
+                if (SourcePresence.IsInside(album, at)) answer.Wait(TimeSpan.FromMinutes(1));
+                return found;
+            };
+            return Task.CompletedTask;
+        };
+        draft.IsFileAccepted = true;
+        var result = await CommitAsync(draft);
+        var isStuck = (_storage.IsStuck(album), _storage.IsStuck(other));
+        answer.Set();
+        Assert.Contains("没有入库", result);
+        Assert.Equal((true, false), isStuck);
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>放着用户核对过的那一个的文件夹单独在一块存储上，退回来的候选和别的一起批量入库，写它的那一下那块存储一直没有答复。它留下，同一批的别的照常入库。</summary>
+    [Fact]
+    public async Task ReturnedCandidateWhoseStorageIsLostInABatch_DoesNotHoldUpTheOthers()
+    {
+        if (!CanProve) return;
+        var (song, other) = (Write(At("另一块盘", "A.mp3"), "作品"), Write(At("别的.mp3"), "别的作品"));
+        Website.RespondAsync = (query, _) => Task.FromResult<WorkMetadata?>(query.FileName.Contains("别的") ? AudioWork("别的", "2") : AudioWork("A", "1"));
+        var draft = await OpenAsync("list", song);
+        await IdentifyAsync(other);
+        ReplaceWithLookAlike(song);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        _beforeWriting = LoseItAsync;
+        Assert.Contains("内容读不到了", await CommitAsync(draft));
+        _storage.Recover();
+        _beforeWriting = LoseItAsync;
+        var results = (await Root.GetRequiredService<PendingBatchService>().ApproveAsync([await LoadAsync(song), await LoadAsync(other)])).Items;
+        Assert.Equal([false, true], results.Select(item => item.Success));
+        Assert.Contains("内容读不到了", results[0].Message);
+        _storage.Recover();
+        Assert.Equal(1, await CountMediasAsync());
+        Assert.Null(await CommitAsync(await LoadAsync(song)));
+        Assert.Equal(["别的.mp3 = 别的", "另一块盘/A.mp3 = A"], await RowsAsync());
+        Assert.Equal(2, await CountMediasAsync());
+
+        Task LoseItAsync()
+        {
+            _storage.Hang(Path.GetDirectoryName(song)!);
+            return Task.CompletedTask;
+        }
+    }
+
+    /// <summary>
+    /// 库里原来的那一部挪到了这里，识别出来的就是它，不用核对。记录正要跟过来的那一下换过了，存储又断开了，核实不了。收藏不能就这样跟到没有看过的内容上：先放回原来的位置，接上之后换上来的要核对，原来的放了回来就跟过来。
+    /// </summary>
+    /// <param name="how">见 <see cref="AcceptedOneWhoseStorageIsLostWhileItIsWritten_GoesBackToPending"/>。</param>
+    [Theory]
+    [InlineData("hang", true)]
+    [InlineData("error", true)]
+    [InlineData("gone", true)]
+    [InlineData("gone", false)]
+    public async Task FormerWorkWhoseStorageIsLostWhileItFollows_IsPutBack(string how, bool isFolder)
+    {
+        if (!CanProve) return;
+        var (home, moved, away) = (At(isFolder ? "A" : "A.mp3"), At(isFolder ? "B" : "B.mp3"), Folder + "-断开的");
+        if (isFolder) WriteAlbum(home);
+        else Write(home, "作品，第一张");
+        string[] names = isFolder ? [Longest, .. Others] : ["B.mp3"], rows = [$"{Path.GetFileName(home)} = A", $"{Path.GetFileName(moved)} = A"];
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(Linked("A"));
+        await IdentifyAsync(home, isImported: true);
+        await FavoriteAllAsync();
+        MoveFolder(home, moved);
+        var draft = await OpenAsync("dialog", moved);
+        _beforeWriting = () =>
+        {
+            ReplaceAccepted(isFolder ? moved : Folder, names, "第三张，长一些");
+            if (how == "hang") _storage.Hang(moved);
+            else if (how == "error") _storage.Failing = at => at == moved ? new IOException("网络名不再可用。") : null;
+            else
+            {
+                MoveFolder(Folder, away);
+                Directory.CreateDirectory(Folder);
+            }
+            return Task.CompletedTask;
+        };
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        Assert.Equal(rows, await WorksAsync());
+        _storage.Recover();
+        _storage.Failing = null;
+        if (how == "gone")
+        {
+            Directory.Delete(Folder);
+            MoveFolder(away, Folder);
+        }
+        Assert.Contains("没有入库", await CommitAsync(await LoadAsync(moved)));
+        Assert.Equal(rows, await WorksAsync());
+        foreach (var name in names) File.Move(AcceptedAt(name), isFolder ? Path.Combine(moved, name) : moved, overwrite: true);
+        Assert.Null(await CommitAsync(await LoadAsync(moved)));
+        Assert.Equal(rows[1..], await WorksAsync());
+        Assert.Equal([(1, 1)], await FavoritesAsync());
+    }
+
+    /// <summary>同上，是后台识别、自动入库的。先放回原来的位置，新的位置上留一个候选。接上之后再识别一次，原来的放了回来的就跟过来，换上来的留着等用户核对。</summary>
+    [Theory]
+    [InlineData("hang", true)]
+    [InlineData("gone", true)]
+    [InlineData("gone", false)]
+    public async Task FormerAlbumWhoseStorageIsLostWhileItIsImportedAutomatically_IsPutBack(string how, bool isBack)
+    {
+        if (!CanProve) return;
+        var (home, moved, away) = (At("A"), At("B"), Folder + "-断开的");
+        WriteAlbum(home);
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(Linked("A"));
+        await IdentifyAsync(home, isImported: true);
+        await FavoriteAllAsync();
+        MoveFolder(home, moved);
+        _beforeWriting = () =>
+        {
+            ReplaceAccepted(moved, [Longest, .. Others], "第三张，长一些");
+            if (how == "hang") _storage.Hang(moved);
+            else
+            {
+                MoveFolder(Folder, away);
+                Directory.CreateDirectory(Folder);
+            }
+            return Task.CompletedTask;
+        };
+        await IdentifyAsync(moved, isImported: true);
+        Assert.Equal(["A = A", "B = A"], await WorksAsync());
+        _storage.Recover();
+        if (how == "gone")
+        {
+            Directory.Delete(Folder);
+            MoveFolder(away, Folder);
+        }
+        if (isBack) foreach (var name in Others.Prepend(Longest)) File.Move(AcceptedAt(name), Path.Combine(moved, name), overwrite: true);
+        await IdentifyAsync(moved, isImported: true);
+        Assert.Equal(isBack ? ["B = A"] : ["A = A", "B = A"], await WorksAsync());
+        Assert.Equal([(1, 1)], await FavoritesAsync());
+    }
+
+    /// <summary>
     /// 往网络盘上拷的时候先占好了地方，还没有写到的地方读出来都是 0。用户核对的时候看着的就是它，之后写进了内容，大小和时间都没有变，也不是他看着的那一个了。
     /// </summary>
     /// <param name="content">核对的时候是什么。前面一段已经写了、后面还是 0 的也一样。</param>

@@ -590,6 +590,7 @@ public partial class FilesService
     private async Task<(string? Name, bool IsTaken, bool IsUnread)> FindNewNameAsync(string path, int id, Sight sight, bool hasResult, CancellationToken ct, bool isReplaced = false)
     {
         var (folder, before) = (Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path))!, SeenFile.ReadIdentity(sight.FileKey) ?? sight.Look.File?.Identity);
+        if (_storage.IsStuck(path)) return default; // 它单独在一块没有答复的存储上（链接过去的、挂载在这里的），再去看它会等在那里，放着它的文件夹、旁边别的也跟着当作没有答复
         try
         {
             var (entries, isProven) = (await _storage.ListAsync(folder, Find, ct)).Value;
@@ -625,7 +626,7 @@ public partial class FilesService
                 if (spelling == path ? !hasOther : FileIdentity.IsSurelySame(before, there.Identity)) return ([(spelling, true, false)], true);
             }
             var (same, alike) = (new List<string>(), new List<(string, bool, bool)>());
-            foreach (var entry in StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Where(entry => !hasOther || entry != path)) // 已经看出不是它了，标识一样的是在原处改写过
+            foreach (var entry in StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Where(entry => (!hasOther || entry != path) && !_storage.IsStuck(entry))) // 已经看出不是它了，标识一样的是在原处改写过
                 if (_storage.Inspect(entry) is var now && FileIdentity.IsSurelySame(before, now.Identity)) same.Add(entry);
                 else if (IsAlike(entry, now) is var isAlike && (isAlike ?? spelling == null)) alike.Add((entry, now.Identity != null || before == null, isAlike == null));
             (string Name, bool IsClear, bool IsUnread)[] found = same.Count > 0 ? [.. same.Select(entry => (entry, true, false))] : [.. alike];
@@ -777,7 +778,7 @@ public partial class FilesService
         var seen = await _storage.SeeClearlyAsync(path, cancellationToken);
         var isBack = seen == null ? null : await IsItsOwnAsync(own, path, cancellationToken);
         if (isBack == true && !isAgain) return await CommitAsync(draft, isAgain: true, cancellationToken);
-        if (isBack != false) throw new MediaConflictException("入库的时候内容读不到了，看不出有没有换成另一个，没有入库。请等别的程序用完它，再试一次。");
+        if (isBack != false) throw new MediaConflictException("入库的时候内容读不到了，看不出有没有换成另一个，没有入库。请检查它所在的存储有没有接上、是不是别的程序正占着，再试一次。");
         const string notice = "入库的时候，这个位置上换成了另一个，没有入库。请核对还是不是这部作品。";
         draft.ReportReplaced(notice, seen);
         throw new MediaConflictException(notice) { IsFileReplaced = true, FoundFile = seen };

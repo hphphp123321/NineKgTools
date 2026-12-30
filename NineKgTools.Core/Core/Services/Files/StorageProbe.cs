@@ -31,7 +31,7 @@ public class StorageProbe
     /// <summary>
     /// 列出文件夹里的内容时，多久没有进展就当作没有答复。文件很多时本来就慢，只要还在一个个往下列就接着等，见 <see cref="Reporting"/>。
     /// </summary>
-    internal TimeSpan ListLimit { get; init; } = TimeSpan.FromMinutes(2);
+    internal TimeSpan ListLimit { get; set; } = TimeSpan.FromMinutes(2);
     internal TimeSpan RetryAfter { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>强制重新挂载之后，原来卡住的调用可能永远不返回，只能靠再试一次发现已经恢复，所以间隔不能无限加倍。</summary>
@@ -161,12 +161,23 @@ public class StorageProbe
         await ListAsync(path, () => See(path, takesPrint), ct) is (true, { } source) ? (true, source) : (false, null);
 
     /// <summary>这个位置现在是什么，用户看着它填资料、核对，记下来以后比，见 <see cref="SeenFile"/>。没有答复、不在了、没能读全，或者一直在换的为空。</summary>
-    internal async Task<string?> SeeAsync(string path, CancellationToken ct) =>
-        (await ListAsync(path, () => Inspect(path).State == PathState.Present ? See(path, takesPrint: true)?.FileKey : null, ct)).Value;
+    internal Task<string?> SeeAsync(string path, CancellationToken ct) => SeeAsync(path, isClear: false, ct);
 
     /// <summary>同上，请用户核对之前看的。他点头的只是这时在这里的这一个，要靠内容的样本来认、现在却读不了内容的，之后又换掉了就看不出来，所以也为空，等读得了再请他核对。</summary>
-    internal async Task<string?> SeeClearlyAsync(string path, CancellationToken ct) =>
-        await SeeAsync(path, ct) is { } seen && (await ListAsync(path, () => !SeenFile.IsUnread(seen, path), ct)).Value ? seen : null;
+    internal Task<string?> SeeClearlyAsync(string path, CancellationToken ct) => SeeAsync(path, isClear: true, ct);
+
+    private async Task<string?> SeeAsync(string path, bool isClear, CancellationToken ct)
+    {
+        try
+        {
+            return (await ListAsync(path, () => Inspect(path).State == PathState.Present && See(path, takesPrint: true)?.FileKey is { } seen && !(isClear && SeenFile.IsUnread(seen, path)) ? seen : null, ct)).Value;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Debug(ex, "看不清现在是什么: {Path}", path);
+            return null;
+        }
+    }
 
     /// <summary>
     /// 标识和内容是分开读的，中间可能换成了另一个，不能把两个文件的拼在一起记下来。前后两次的标识一样才算，不一样的重新看，最多看三遍。

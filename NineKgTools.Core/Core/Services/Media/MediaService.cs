@@ -364,8 +364,9 @@ public partial class MediaService
 
     /// <summary>
     /// 最后一次核对之后、写进去之前的那一下换成了另一个的，入库的说的就不是现在在这里的了。写事务一提交就看，封面还没有下载，之后再变的是入了库以后的事。
-    /// 多数时候还是核对时的那一个，看一眼就够了，看上去变过的照入库之前的办法再核对一遍。用户核对过的（他点头的只是那一份，专辑里别的几首换过了也不是）、库里原来的那一部跟过来的（带着收藏，不能跟错）每次都核对。不在了的、读不到的不算。
+    /// 多数时候还是核对时的那一个，看一眼就够了，看上去变过的照入库之前的办法再核对一遍。用户核对过的（他点头的只是那一份，专辑里别的几首换过了也不是）、库里原来的那一部跟过来的（带着收藏，不能跟错）每次都核对。
     /// 要比内容的样本、核对时还读得了、这时却读不了的，说不清是不是那一下换上来的：别的程序只是看一眼的马上就让开了，一直占着的当作换过，读得了再入库。
+    /// 不在了的、存储没有答复或者报错的多半没有换，不算。每次都要核对的那两种，这些也算说不清。
     /// </summary>
     /// <param name="former">跟过来的是库里原来的哪一部，不是的为空。</param>
     /// <returns>核对的时候在这里的是什么。没有换的为空。</returns>
@@ -373,24 +374,31 @@ public partial class MediaService
     {
         var (path, isStrict, known) = (source.FullPath, former != null || last.Look!.Accepted != null, former?.Original.IsFolder == source.IsFolder ? former.Original.FileKey : null);
         for (var tries = 1; ; tries++)
+        {
+            Exception? reason = null;
             try
             {
                 var (answered, now) = await _storage.ReadAsync(path, () => _storage.Inspect(path) is var found && IsLast(found) ? null : found);
-                if (!answered || now is not { State: PathState.Present }) return null;
-                (answered, var isReplaced) = await _storage.ListAsync(path, () => now.IsFolder != source.IsFolder || _storage.IsReplaced(last.Seen, known, now.Identity, path));
-                return answered && isReplaced ? last.Look : null;
+                if (answered && now == null) return null;
+                if (now is { State: PathState.Present })
+                {
+                    (answered, var isReplaced) = await _storage.ListAsync(path, () => now.IsFolder != source.IsFolder || _storage.IsReplaced(last.Seen, known, now.Identity, path));
+                    if (answered) return isReplaced ? last.Look : null;
+                }
             }
-            catch (UnreadableContentException) when (tries < 5) { await Task.Delay(200); }
-            catch (UnreadableContentException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { reason = ex; }
+            if (!isStrict && reason is not UnreadableContentException)
             {
-                Log.Information(ex, "入库之后读不到内容，看不出还是不是核对过的那一个: {Path}", path);
-                return last.Look! with { IsUnread = true };
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                Log.Debug(ex, "入库之后没能再核对一遍: {Path}", path);
+                Log.Debug(reason, "入库之后没能再核对一遍: {Path}", path);
                 return null;
             }
+            if (tries == 5)
+            {
+                Log.Information(reason, "入库之后读不到内容，看不出还是不是核对过的那一个: {Path}", path);
+                return last.Look! with { IsUnread = true };
+            }
+            await Task.Delay(200);
+        }
 
         // 取过样本的，大小和时间一点没有变也可能是碰巧一样长的另一个，要再读一遍才知道，不能算在这一眼里：挂载的云盘可能要好几秒
         bool IsLast(FoundFile now) => !isStrict && now.State == PathState.Present && now.IsFolder == source.IsFolder && last.Main is { State: PathState.Present } main && InspectMain(now, path, last.Seen) is { State: PathState.Present } it &&
