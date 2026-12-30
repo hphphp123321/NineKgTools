@@ -114,7 +114,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
         await Parallel.ForEachAsync(lost.Where(source => source.IsFolder && !moves.ContainsKey(source) && owners[source.Key] == 1 && !FileIdentity.IsProof(source.Identity)),
             new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (source, token) =>
             {
-                if (await IsAsync(source.Path, () => SeenFile.IsProven(source.FileKey, identity: null, source.Path, storage.Inspect), token)) return; // 里面还是原来的，只是编号变了
+                if (await IsAsync(source.Path, () => SeenFile.HasKeptLargest(source.FileKey, source.Path, storage.Inspect), token)) return; // 里面还是原来的，只是编号变了
                 await FindAsync(source, now => FileIdentity.HasSameCreationTime(source.Identity, now), path => SeenFile.IsMovedTo(source.FileKey, path, storage.Inspect), token);
             });
         // 重新挂载之后，网络盘上常常只剩编号或者创建时间对得上。原来的名字也没有了的，内容一点没有变才算。登记着别的地方不看，没有匹配上、用户也没有动过的会让开

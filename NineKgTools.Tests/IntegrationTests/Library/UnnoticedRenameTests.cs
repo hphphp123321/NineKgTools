@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
@@ -114,6 +115,60 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
         await UntilRowsAsync(rows);
         for (var id = 1; id <= rows.Length; id++) Assert.Null(await FindOccupantAsync(id));
         await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// Windows 上看 Samba 共享，往专辑里放张封面，文件夹报出来的创建时间就变了，像是换过。旁边有一份用硬链接做的副本（做种的常这样），里面就是同样的那几首，文件夹还留着原来的时间。
+    /// 原来的位置上里面最大的那一首还是它的，没有挪过，记录不能跑到副本上。
+    /// </summary>
+    /// <param name="what">one gone 是原来的那一张里删掉了一首，副本里还有。in use 是最大的那一首正被别的程序占着，比不了内容。</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("one gone")]
+    [InlineData("in use")]
+    public async Task AlbumStillInItsPlace_DoesNotGoToItsHardLinkedCopy(string what)
+    {
+        Mount("renumbered folders");
+        var (album, copy) = (At("专辑"), At("副本"));
+        foreach (var number in new[] { 1, 2, 3 }) Write(Path.Combine(album, $"0{number}.mp3"), new string('歌', 1000 - 100 * number));
+        await ImportAsync(album, "收藏的");
+        var seen = (await Use<MediaDbContext>().RunAsync(db => db.MediaSources.Select(s => s.FileKey).SingleAsync()))!;
+        output.WriteLine($"登记 {seen}");
+        var (created, mount) = (SeenFile.ReadIdentity(seen)!.Split(':')[3], _storage.Alter!);
+        Directory.CreateDirectory(copy);
+        foreach (var song in Directory.GetFiles(album)) File.Copy(song, Path.Combine(copy, Path.GetFileName(song)));
+        _storage.Alter = (path, found) =>
+        {
+            if (Path.GetDirectoryName(path) == copy && File.Exists(Path.Combine(album, Path.GetFileName(path)))) found = found with { Identity = FileIdentity.Read(Path.Combine(album, Path.GetFileName(path))) };
+            var now = mount(path, found);
+            return path == album ? now with { Identity = Shift(now.Identity!, TimeSpan.FromMinutes(5)) } : path == copy ? now with { Identity = $"{now.Identity![..now.Identity!.LastIndexOf(':')]}:{created}" } : now;
+        };
+        if (what == "one gone") File.Delete(Path.Combine(album, "03.mp3"));
+        await ReportAsync("放进来封面之后");
+        using (what == "in use" ? new FileStream(Path.Combine(album, "01.mp3"), FileMode.Open, FileAccess.Read, FileShare.None) : null) await FollowAsync();
+        Assert.Equal(["专辑 = 收藏的"], await RowsAsync());
+    }
+
+    /// <summary>FAT32 上没有在监听的时候，两张专辑互换了名字，最大的那一首长度和时间碰巧都一样，后台识别的又没有取过样本。看那一首的标识才知道原来的位置上已经不是它了。</summary>
+    [Fact]
+    public async Task AlbumsOfTheSameLengthSwappedWhileNotListening_KeepTheirOwnWorks()
+    {
+        Mount("renumbered folders");
+        foreach (var name in new[] { "E", "F" })
+        {
+            foreach (var (song, length) in new[] { ("01.mp3", 1000), ("02.mp3", name == "E" ? 500 : 600) })
+                File.SetLastWriteTimeUtc(Write(At(name, song), new string(name[0], length)), new DateTime(2024, 5, 6, 7, 8, 10, DateTimeKind.Utc));
+            await ImportAsync(At(name), $"专辑 {name}");
+        }
+        await Use<MediaDbContext>().RunAsync(async db =>
+        {
+            foreach (var source in await db.MediaSources.ToListAsync()) source.FileKey = Regex.Replace(source.FileKey!, "#[^|]*", "");
+            return await db.SaveChangesAsync();
+        });
+        Swap(At("E"), At("F"));
+        await ReportAsync("互换之后");
+        await FollowAsync();
+        Assert.Equal(["E = 专辑 F", "F = 专辑 E"], await RowsAsync());
     }
 
     /// <summary>

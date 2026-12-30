@@ -270,13 +270,13 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         (home == null || before.Files.Select((stamp, i) => (Stamp: stamp, Identity: before.GetIdentity(i))).All(file => now.MainFiles.Any(it => file.Stamp.Matches(it.Stamp) && !IsFirmlyAnother(file.Identity, it.Identity, home))));
 
     /// <summary>
-    /// 能证明就是看到的那一个，换掉之后又放了回来：标识一样，内容也没有变。标识证明不了的，取过样本的看样本，exFAT 上空出来的编号可能给了另一个。文件系统不提供标识、又没有取过样本时证明不了。
+    /// 能证明就是看到的那一个，换掉之后又放了回来：内容没有变，标识靠得住，或者取过的样本也一样。标识证明不了、又没有取过样本的不算：exFAT 上空出来的编号和创建时间会给另一个用，大小和时间也可能碰巧一样。
     /// </summary>
     public static bool IsProven(string? seen, string? identity, string path, Func<string, FoundFile> inspect)
     {
         if (Parse(seen) is not { } before || !before.HasLargest(path)) return false;
         var (then, now) = before.Name.Length == 0 ? (before.Identity, identity) : (before.MainIdentity, inspect(Path.Combine(path, before.Name)).Identity);
-        return FileIdentity.IsSurelySame(then, now) || (before.HasSameSample(path) ?? FileIdentity.IsSame(then, now));
+        return FileIdentity.IsSurelySame(then, now) || before.HasSameSample(path) == true;
     }
 
     /// <summary>两次看到的内容一样：代表作品的文件一个不多，一个不少，大小和修改时间都没有变。</summary>
@@ -355,6 +355,13 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <exception cref="IOException">没能读全里面的内容。</exception>
     public static bool IsMovedTo(string? seen, string path, Func<string, FoundFile> inspect) => Parse(seen) is { Name.Length: > 0 } before &&
         FileIdentity.IsSame(before.MainIdentity, inspect(Path.Combine(path, before.Name)).Identity) && HasSameContent(seen, path) && HasAll(seen, new PresentFiles(path, isFolder: true));
+
+    /// <summary>
+    /// 看到的那个文件夹还在这里，没有挪过：里面最大的那个大小和时间都没有变，取过的样本也一样，没有取过、现在读不到的标识一样。别的少了几个也是。
+    /// 文件夹自己的标识说不准时用它，不然旁边一份用硬链接做的副本更像是它。
+    /// </summary>
+    public static bool HasKeptLargest(string? seen, string path, Func<string, FoundFile> inspect) => Parse(seen) is { Name.Length: > 0 } before && before.HasLargest(path) &&
+        (before.HasSameSample(path) ?? FileIdentity.IsSame(before.MainIdentity, inspect(Path.Combine(path, before.Name)).Identity));
 
     /// <summary>内容和看到的完全一样：最大的那个大小和修改时间都没有变，其余的一个不少。</summary>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
