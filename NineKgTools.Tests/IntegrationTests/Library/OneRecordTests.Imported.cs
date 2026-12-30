@@ -324,6 +324,7 @@ public sealed partial class OneRecordTests
     /// <summary>
     /// 正要写进去的那一下，或者刚写进去的时候，改标签的软件重新存过，原来的留作了备份。作品还是原来的名字上的这一个，不能跟着备份走。换成说不清的名字的，不知道哪个才是，请用户核对，候选也留在原来的名字上。
     /// </summary>
+    /// <param name="identities">见 <see cref="RenameFixture.Mount"/>，都是证明不了的。刚识别的记着那时旁边有什么，从待入库列表里点的、核对过换上来的那一个的不知道，备份也可能早就在那里、现在的是换上来的另一首，请用户核对。</param>
     [Theory]
     [InlineData("A.mp3.bak", "list", false)]
     [InlineData("A.mp3.bak", "batch", false)]
@@ -332,9 +333,16 @@ public sealed partial class OneRecordTests
     [InlineData("A.mp3.bak", "list", true)]
     [InlineData("A.mp3.bak", "batch", true)]
     [InlineData("B.bak", "list", false)]
-    public async Task SongSavedWithABackupWhileItIsImported_KeepsItsRecord(string backup, string how, bool isAfterwards)
+    [InlineData("A.mp3.bak", "dialog", false, "none")]
+    [InlineData("A.mp3.bak", "task", false, "reused place")]
+    [InlineData("A.mp3.bak", "list", false, "none")]
+    [InlineData("A.bak", "batch", false, "reused place")]
+    [InlineData("A.mp3.bak", "accepted", false, "none")]
+    [InlineData("B.bak", "list", false, "reused name")]
+    public async Task SongSavedWithABackupWhileItIsImported_KeepsItsRecord(string backup, string how, bool isAfterwards, string identities = "")
     {
-        if (!CanProve) return;
+        if (identities.Length > 0) Mount(identities);
+        else if (!CanProve) return;
         var song = Write(At("A.mp3"), "第一首");
         Write(At("说明.txt"), "这里还有别的");
         await ImportWhileAsync(how, song, async () =>
@@ -344,7 +352,7 @@ public sealed partial class OneRecordTests
             Write(song, "改过标签的第一首");
         }, isAfterwards);
         Assert.Equal(["A.mp3 = A"], await RowsAsync());
-        Assert.Equal(backup == "B.bak" ? 0 : 1, await CountMediasAsync());
+        Assert.Equal(backup == "B.bak" || identities.Length > 0 && how is not ("dialog" or "task") ? 0 : 1, await CountMediasAsync());
     }
 
     /// <summary>正要写进去的那一下，原来的那一个改了名，原来的名字上又放进来另一个。作品跟着原来的那一个走，不用退回去，改名之后又改过标签的也一样。用户核对过换上来的那一个的，跟着他核对的那一个。</summary>
@@ -380,8 +388,11 @@ public sealed partial class OneRecordTests
     /// <summary>
     /// 识别的那一首改了名，换上来的这一首用户核对过，正要写进去的那一下又换掉了。要找的是他核对过的这一首，不是识别时的那一首。没有标识的存储上看样本，最容易认错。
     /// </summary>
-    [Fact]
-    public async Task AcceptedFileReplacedWhileItIsImported_DoesNotGoBackToTheFormerOne()
+    /// <param name="hasBackup">换上来的那一首旁边还有它的一份备份，和它一起放进来的。识别的时候那里没有它，也不能当成是正要写的那一下改标签的软件留的：现在的不是改过标签的那一首。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AcceptedFileReplacedWhileItIsImported_DoesNotGoBackToTheFormerOne(bool hasBackup)
     {
         Mount("none");
         var song = Write(At("A.mp3"), "作品");
@@ -390,6 +401,7 @@ public sealed partial class OneRecordTests
         var draft = await OpenAsync("dialog", song);
         MoveFolder(song, At("B.mp3"));
         Write(song, "换上来的更好的版本，长得多");
+        if (hasBackup) File.Copy(song, song + ".bak");
         Assert.NotNull(await CommitAsync(draft));
         draft.IsFileAccepted = true;
         _beforeWriting = () => { Write(song, "和这部作品没有关系的另一首，更长，长得多"); return Task.CompletedTask; };

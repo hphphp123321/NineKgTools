@@ -630,9 +630,10 @@ public partial class FilesService
                 else if (IsAlike(entry, now) is var isAlike && (isAlike ?? spelling == null)) alike.Add((entry, now.Identity != null || before == null, isAlike == null));
             (string Name, bool IsClear, bool IsUnread)[] found = same.Count > 0 ? [.. same.Select(entry => (entry, true, false))] : [.. alike];
             // 原来的名字上又有了、它自己成了 A.mp3.bak、A.bak 的，是改标签的软件留的备份，写好的放回了原来的名字上。早就在旁边的（硬链接、拷出来的一份）不是
-            // 换成别的媒体扩展名的是用户改了名。换成说不清的名字的，不知道他要的是哪一个，当作没有找到，请他核对
-            if (hasOther && (same.Count == 1 && sight.Look.HasOneName ? found : [.. found.Where(entry => sight.Trail.MayLeadTo(entry.Name))]) is [var (backup, _, _)] && IsSetAside(backup))
-                return IsBackup(backup) ? ([(path, true, false)], true) : ([], false);
+            // 换成别的媒体扩展名的是用户改了名。换成说不清的名字的，不知道他要的是哪一个，当作没有找到，请他核对。从待入库列表里点的不知道旁边原来有什么，备份是不是早就在也说不清
+            var (isMoved, isUnknown) = (same.Count == 1 && sight.Look.HasOneName, sight.Trail.Beside == null);
+            if (hasOther && (isMoved || isUnknown ? found : [.. found.Where(entry => sight.Trail.MayLeadTo(entry.Name))]) is [var (backup, _, _)] && IsSetAside(backup))
+                return IsBackup(backup) && (isMoved || !isUnknown) ? ([(path, true, false)], true) : ([], false);
             return (found, same.Count > 0);
         }
 
