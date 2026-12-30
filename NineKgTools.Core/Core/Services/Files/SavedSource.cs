@@ -211,6 +211,9 @@ internal sealed record SavedSource(MediaSource Source, MediaRemoval? Removal, bo
     /// </summary>
     public string? Seen => (Removal?.Replaced ?? Moved?.Replaced)?.Accepted ?? SeenFile.Distrust(Source.FileKey);
 
+    /// <summary>库里原来的那一部跟过来的，它上面原来记着的，见 <see cref="StorageProbe.IsReplaced"/>。单个文件变成了文件夹的比不了，为空。</summary>
+    public string? Former => Moved?.From is { } from && from.IsFolder == Source.IsFolder ? from.FileKey : null;
+
     /// <summary>见 <see cref="MediaRemoval.Used"/>。</summary>
     public UsedCandidate? Used => Removal?.Used ?? Moved?.Used;
 

@@ -55,8 +55,8 @@ public partial class FilesService
                 return (place, outcome.Instead);
             }
 
-            // 文件夹还是那一个的，换的是里面的，再看一遍：原来的可能放了回来，也可能只是那一下读不了内容。用户核对过的只认他看着的那几首，改了名跟过去的也要再比一遍
-            async Task<bool> IsAnotherAsync() => own.Source.IsFolder && (own.IsAccepted ? await IsItsOwnAsync(own, name, ct) != true : name == place && await IsStillAsync(place, sight, ct) != true);
+            // 文件夹还是那一个的，换的是里面的，再看一遍：原来的可能放了回来，也可能只是那一下读不了内容。用户核对过的只认他看着的那几首，库里原来的那一部跟过来的不能跟错，改了名跟过去的也要再比一遍
+            async Task<bool> IsAnotherAsync() => own.Source.IsFolder && (own.IsAccepted || own.Moved != null ? await IsItsOwnAsync(own, name, ct) != true : name == place && await IsStillAsync(place, sight, ct) != true);
 
             if (isTaken || name == null)
             {

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
@@ -50,6 +51,9 @@ public sealed partial class OneRecordTests
         source.Content = new SourceContent(0, new Dictionary<TopCategory, int>()) { IsPartial = true };
         return source;
     }
+
+    /// <summary>编号和各有几个收藏。</summary>
+    private Task<(int Id, int Favorites)[]> FavoritesAsync() => Use<MediaDbContext>().RunAsync(async db => (await db.Medias.Include(m => m.Favorites).ToListAsync()).Select(m => (m.Id, m.Favorites.Count)).ToArray());
 
     /// <summary>
     /// 用户核对过换上来的第二首，还没有入库又换了一次，大小和时间正好和识别时的那一首一样。FAT 和 exFAT 上空出来的编号、创建时间会给新放进来的用，标识一样也说明不了是原来的放了回来。
@@ -552,7 +556,7 @@ public sealed partial class OneRecordTests
         draft.IsFileAccepted = true;
         Assert.Null(await CommitAsync(draft));
         Assert.Equal(["B = A"], await RowsAsync());
-        Assert.Equal([(1, 1)], await Use<MediaDbContext>().RunAsync(async db => (await db.Medias.Include(m => m.Favorites).ToListAsync()).Select(m => (m.Id, m.Favorites.Count)).ToArray()));
+        Assert.Equal([(1, 1)], await FavoritesAsync());
     }
 
     /// <summary>同上，记录正要跟过来的那一下没能列全里面有什么，先放回了原来的位置上。用户已经核对过，一点没有变的，读得了之后不用再问，刷新了页面也直接跟过来。</summary>
@@ -577,7 +581,7 @@ public sealed partial class OneRecordTests
         _storage.AlterListing = null;
         Assert.Null(await CommitAsync(await LoadAsync(moved)));
         Assert.Equal(["B = A"], await RowsAsync());
-        Assert.Equal([(1, 1)], await Use<MediaDbContext>().RunAsync(async db => (await db.Medias.Include(m => m.Favorites).ToListAsync()).Select(m => (m.Id, m.Favorites.Count)).ToArray()));
+        Assert.Equal([(1, 1)], await FavoritesAsync());
     }
 
     /// <summary>说明过这里的和识别时不一样了，用户点了头，识别时的那一张又放了回来，不用再问还是不是它。可是它和库里原来的那一部也不一样，这件事还没有说过，收藏不能不说一声就跟过去。</summary>
@@ -600,6 +604,119 @@ public sealed partial class OneRecordTests
         draft.IsFileAccepted = true;
         Assert.Contains("库里的“A”移到了这里，但是", await CommitAsync(draft));
         Assert.Equal(["A = A"], await RowsAsync());
+    }
+
+    /// <summary>
+    /// 点头的时候在这里的是第三张，核对库里原来的位置时等了一会儿，识别时的那一张这时放了回来。一开始看到的和要入库的不是同一张，和库里原来那一部的关系要照最后的这一张看，不能照第三张作的决定跟过去。一直没有变的照常跟过来。
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IdentifiedAlbumThatIsBackWhileTheFormerPlaceIsChecked_IsNotTakenForTheFormerOne(bool isBack)
+    {
+        if (!CanProve) return;
+        var (album, moved) = (At("A"), At("B"));
+        WriteAlbum(album);
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(Linked("A"));
+        await IdentifyAsync(album, isImported: true);
+        await FavoriteAllAsync();
+        MoveFolder(album, moved);
+        await RefillWithLookAlikesAsync(moved);
+        var draft = await OpenAsync("dialog", moved);
+        foreach (var name in Others.Prepend(Longest)) File.Move(Path.Combine(moved, name), AcceptedAt(name));
+        Write(Path.Combine(moved, Longest), "完全不同的一首，长得多，长得多");
+        Assert.Contains("识别时不一样了", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        var look = _storage.PauseAt(album);
+        var committing = Task.Run(() => CommitAsync(draft));
+        await look.Reached;
+        if (isBack) foreach (var name in Others.Prepend(Longest)) File.Move(AcceptedAt(name), Path.Combine(moved, name), overwrite: true);
+        look.Continue();
+        var result = await committing;
+        if (isBack)
+        {
+            Assert.Contains("库里的“A”移到了这里，但是", result);
+            Assert.Equal(["A = A"], await RowsAsync());
+            draft.IsFileAccepted = true;
+            result = await CommitAsync(draft);
+        }
+        Assert.Null(result);
+        Assert.Equal(["B = A"], await RowsAsync());
+        Assert.Equal([(1, 1)], await FavoritesAsync());
+    }
+
+    /// <summary>
+    /// 同上，编号就是位置的存储上，库里原来的是只有一首歌的专辑，播放器选在外面。那一首拿了出来，成了单个文件，和专辑没有办法再比，靠的是当时看出来它就是那一首。点头的时候在这里的确实是，核对原来的位置时又在原处改写成了识别时的那一首，编号没有变，却不是库里的那一首了。
+    /// </summary>
+    [Fact]
+    public async Task OnlySongRewrittenWhileTheFormerPlaceIsChecked_DoesNotTakeTheRecord()
+    {
+        _storage.Alter = (path, found) => found with { Identity = found.Identity == null ? null : $"win:1:{(Path.GetExtension(path) switch { ".mp3" => 2, ".exe" => 5, _ => path == Folder ? 3 : 4 })}:1dc0a7b20000000" };
+        var (album, song, player) = (At("A"), At("B.mp3"), Write(At("播放器.exe"), "播放器"));
+        var inside = Write(Path.Combine(album, "01.mp3"), "库里原来的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(Linked("A"));
+        await IdentifyAsync(album, isImported: true);
+        await FavoriteAllAsync();
+        await ChooseAsync(1, player);
+        var modified = File.GetLastWriteTimeUtc(inside);
+        File.Move(inside, song);
+        Directory.Delete(album);
+        Write(song, "识别时的另一首，长一些");
+        var identified = File.GetLastWriteTimeUtc(song);
+        var draft = await OpenAsync("dialog", song);
+        Rewrite("库里原来的", modified);
+        Assert.Contains("识别时不一样了", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        var look = _storage.PauseAt(album);
+        var committing = Task.Run(() => CommitAsync(draft));
+        await look.Reached;
+        Rewrite("识别时的另一首，长一些", identified);
+        look.Continue();
+        Assert.Contains("没有入库", await committing);
+        Assert.Equal(["A = A"], await RowsAsync());
+        Rewrite("库里原来的", modified);
+        draft.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(["B.mp3 = A"], await RowsAsync());
+        Assert.Equal([(1, 1)], await FavoritesAsync());
+
+        void Rewrite(string content, DateTime time) => File.SetLastWriteTimeUtc(Write(song, content), time);
+    }
+
+    /// <summary>
+    /// 库里原来的那张专辑挪了地方，里面换过几首，和原来的比大部分还在，不用问就能跟过来。这时剩下的也换掉了：和识别时比大部分还在，和库里原来的比一首都没有了。写之前换的、正要写的那一下才换的都要问，收藏不能不说一声就跟过去。
+    /// </summary>
+    /// <param name="isLongestFirst">识别之前换的是最长的那一首，后来换的是别的几首。不是的话反过来。</param>
+    [Theory]
+    [InlineData("before", false)]
+    [InlineData("before", true)]
+    [InlineData("writing", false)]
+    [InlineData("writing", true)]
+    public async Task FormerAlbumWithNothingOfItsOwnLeft_DoesNotFollowWithoutTelling(string when, bool isLongestFirst)
+    {
+        if (!CanProve) return;
+        var (album, moved) = (At("A"), At("B"));
+        foreach (var (name, size) in Others.Append(Longest).Zip([30, 30, 40])) Write(Path.Combine(album, name), $"{name}，第一张{new string('，', size)}");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(Linked("A"));
+        await IdentifyAsync(album, isImported: true);
+        await FavoriteAllAsync();
+        MoveFolder(album, moved);
+        var (first, then) = isLongestFirst ? ([Longest], Others) : (Others, new[] { Longest });
+        ReplaceAccepted(moved, first, "第二张");
+        await IdentifyAsync(moved);
+        var draft = await LoadAsync(moved);
+        if (when == "before") ReplaceAccepted(moved, then);
+        else _beforeWriting = () => { ReplaceAccepted(moved, then); return Task.CompletedTask; };
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        Assert.Contains("A = A", await WorksAsync());
+        Assert.Equal([(1, 1)], await FavoritesAsync());
+        Assert.Contains("库里的“A”移到了这里，但是", await CommitAsync(draft = await LoadAsync(moved)));
+        draft.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(["B = A"], await WorksAsync());
+        Assert.Equal([(1, 1)], await FavoritesAsync());
     }
 
     /// <summary>

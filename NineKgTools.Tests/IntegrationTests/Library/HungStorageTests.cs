@@ -947,6 +947,32 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
         Assert.Equal([moved], await PathsAsync());
     }
 
+    /// <summary>同上，换的是用户选过的入口：移过来的时候还没有放好，确认原位置的时候才放了进来。照一开始看到的跟过来，入口就没有了。先不入库，再点一次时入口也跟过来。</summary>
+    [Fact]
+    public async Task EntryThatArrivesWhileTheOldLocationIsChecked_IsNotLost()
+    {
+        var (original, moved, away) = (Path.Combine(Nas, "专辑"), Path.Combine(Folder, "专辑"), Path.Combine(Folder, "还没有放好的.mp3"));
+        Directory.CreateDirectory(original);
+        await File.WriteAllTextAsync(Path.Combine(original, "01.mp3"), "很长的一段音频");
+        await File.WriteAllTextAsync(Path.Combine(original, "02.mp3"), "入口");
+        var draft = await StageAsync(original, "作品", Page);
+        await Use<FilesService>().RunAsync(s => s.CommitAsync(draft));
+        var source = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        await Use<SourceService>().RunAsync(async s => { await s.SetEntryFileAsync(source, Path.Combine(original, "02.mp3")); return true; });
+        File.Move(Path.Combine(original, "02.mp3"), away);
+        Directory.Move(original, moved);
+        draft = await StageAsync(moved, "作品", Page);
+        _storage.Failing = at =>
+        {
+            if (at == original && File.Exists(away)) File.Move(away, Path.Combine(moved, "02.mp3"));
+            return null;
+        };
+        Assert.Equal("要入库的文件刚刚变化过，没有入库。请稍后再试。", Assert.Single((await Batch.ApproveAsync([draft])).Items).Message);
+        Assert.Equal([original], await PathsAsync());
+        Assert.Equal(1, (await Batch.ApproveAsync((await Pending.RunAsync(s => s.LoadInboxAsync())).Drafts)).Succeeded);
+        Assert.Equal([(moved, Path.Combine(moved, "02.mp3"))], await Database.RunAsync(db => db.MediaSources.Select(s => new ValueTuple<string, string?>(s.FullPath, s.EntryFilePath)).ToArrayAsync()));
+    }
+
     /// <summary>
     /// 入库的专辑选过入口，现在只剩那一个文件，拿了出来。标识证明不了是同一个（FAT 和 exFAT 就是这样），要看内容，内容这时却读不了：看不出是不是它，不能让原来的记录跟过去，也不能另存一份。读得了之后，内容一样的才跟。
     /// </summary>

@@ -246,6 +246,12 @@ public class StorageProbe
         return IsStill(seen!, identity, path, content) ? null : "这个位置的内容和你核对时不一样了";
     }
 
+    /// <summary>入库的那一下换成了另一个。用户没有核对过、库里原来的那一部跟过来的，和它上面记着的也要对得上，和入库之前一样。在限时的读取里调用。</summary>
+    /// <param name="former">库里原来的那一部上面记着的，不是它跟过来的为空。</param>
+    /// <exception cref="UnreadableContentException">看不出来。</exception>
+    internal bool IsReplaced(string? seen, string? former, string? identity, string path) => FindReplacement(seen, identity, path) != null ||
+        former != null && !SeenFile.WasAccepted(seen) && FindReplacement(former, identity, path) != null;
+
     /// <summary>还是用户核对时看着的那一个，里面代表作品的一个都没有变，见 <see cref="SeenFile.IsStill"/>。在限时的读取里调用。</summary>
     /// <param name="content">里面现在有什么，连同各自的标识。这一次先不看里面的为空。</param>
     /// <exception cref="UnreadableContentException">要比内容的样本才分得清，现在却读不了。</exception>
