@@ -199,11 +199,16 @@ public class StorageProbe
     }
 
     /// <summary>
-    /// 取内容的样本，见 <see cref="SourceContent.Print"/>。标识就能证明是哪一个的不用。链接到另一块磁盘上的，放着它的文件夹说明不了那一块换过没有，标识靠不靠得住以后看不出来，也要取。在限时的读取里调用。
+    /// 取内容的样本，见 <see cref="SourceContent.Print"/>。标识就能证明是哪一个的不用。链接到另一块磁盘上的，放着它的文件夹说明不了那一块换过没有，标识靠不靠得住以后看不出来，也要取。
+    /// 文件夹就在本机的磁盘上、只有里面取样的那一个是这样的也一样。在限时的读取里调用。
     /// </summary>
-    internal SourceContent TakePrint(string path, string? identity, SourceContent content) =>
-        content.MainFiles is not [var largest, ..] || IsFirm(path, identity) && SeenFile.GetHome(identity, content.Home) != null ? content
+    internal SourceContent TakePrint(string path, string? identity, SourceContent content)
+    {
+        if (content.MainFiles is not [var largest, ..]) return content;
+        var isBeside = largest.Path.Length == 0 || FileIdentity.IsProof(largest.Identity) && !FileIdentity.IsOnAnotherDevice(identity, largest.Identity);
+        return isBeside && IsFirm(path, identity) && SeenFile.GetHome(identity, content.Home) != null ? content
             : content with { Print = ContentPrint.ReadBrief(Path.Combine(path, largest.Path), largest.Stamp.Size) ?? "" };
+    }
 
     /// <summary>标识证明得了是哪一个，自己也不会变：标识不一样的一定是另一个。网络盘上的会变，Linux 上别的不在磁盘上的也可能会。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
     internal bool IsFirm(string path, string? identity) => FileIdentity.IsProof(identity) && (Path.GetDirectoryName(path) ?? path) is var folder &&

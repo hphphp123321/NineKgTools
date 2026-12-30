@@ -167,21 +167,26 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>链接到另一块磁盘上的，放着它的文件夹说明不了那一块磁盘换过没有。那一块上的标识也靠得住，但是以后看不出来，所以取内容的样本，一样长的另一首认得出来。</summary>
+    /// <param name="what">file 是单个文件，folder 是整个文件夹，song 是文件夹就在本机的磁盘上、只有里面的那一首是链接。song, none 是链接到的存储不提供标识。</param>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task LinkedCandidateReplacedByALookAlike_HasToBeChecked(bool isFolder)
+    [InlineData("file", "list")]
+    [InlineData("folder", "list")]
+    [InlineData("song", "list")]
+    [InlineData("song", "batch")]
+    [InlineData("song, none", "list")]
+    public async Task LinkedCandidateReplacedByALookAlike_HasToBeChecked(string what, string how)
     {
         if (!OperatingSystem.IsLinux() || !CanProve) return;
-        var (path, song) = isFolder ? (At("专辑"), At("专辑", "01.mp3")) : (At("A.mp3"), At("A.mp3"));
+        var (path, song) = what == "file" ? (At("A.mp3"), At("A.mp3")) : (At("专辑"), At("专辑", "01.mp3"));
         // 链接到的在另一块磁盘上，设备号不一样
-        _storage.Alter = (place, found) => place != Folder && found.Identity?.Split(':', 4) is [var system, _, var index, var created] ? found with { Identity = $"{system}:811:{index}:{created}" } : found;
+        _storage.Alter = (place, found) => (what.StartsWith("song") ? place == song : place != Folder) && found.Identity?.Split(':', 4) is [var system, _, var index, var created]
+            ? found with { Identity = what.EndsWith("none") ? null : $"{system}:811:{index}:{created}" } : found;
         Write(song, "作品");
         Write(At("说明.txt"), "这里还有别的");
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
         await IdentifyAsync(path);
         var away = ReplaceWithLookAlike(song);
-        if (isFolder)
+        if (what == "folder")
         {
             var other = Folder + "-另一张";
             Write(Path.Combine(other, "01.mp3"), "");
@@ -189,9 +194,53 @@ public sealed partial class OneRecordTests
             Directory.Delete(path);
             MoveFolder(other, path);
         }
-        Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(path)));
+        Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(path), how));
+        Assert.Equal(0, await CountMediasAsync());
         File.Move(away, song, overwrite: true);
-        Assert.Null(await CommitAsync(await LoadAsync(path)));
+        Assert.Null(await CommitAsync(await LoadAsync(path), how));
+    }
+
+    /// <summary>同上，真的链接到另一块存储上，不用模拟。</summary>
+    [Fact]
+    public async Task SongReallyLinkedToAnotherDisk_HasToBeCheckedOnceItIsReplaced()
+    {
+        if (!OperatingSystem.IsLinux() || !CanProve || !Directory.Exists("/dev/shm")) return;
+        var elsewhere = Directory.CreateDirectory($"/dev/shm/{Path.GetFileName(Path.GetDirectoryName(Folder))}").FullName;
+        try
+        {
+            var (song, target, away) = (At("专辑", "01.mp3"), Path.Combine(elsewhere, "01.mp3"), Path.Combine(elsewhere, "原来的.mp3"));
+            Write(target, "作品");
+            Directory.CreateDirectory(At("专辑"));
+            File.CreateSymbolicLink(song, target);
+            if (!FileIdentity.IsOnAnotherDevice(FileIdentity.Read(At("专辑")), FileIdentity.Read(song))) return;
+            Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+            await IdentifyAsync(At("专辑"));
+            var modified = File.GetLastWriteTimeUtc(target);
+            File.Move(target, away);
+            File.SetLastWriteTimeUtc(Write(target, "别的"), modified);
+            Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(At("专辑"))));
+            Assert.Equal(0, await CountMediasAsync());
+            File.Move(away, target, overwrite: true);
+            Assert.Null(await CommitAsync(await LoadAsync(At("专辑"))));
+        }
+        finally { Directory.Delete(elsewhere, recursive: true); }
+    }
+
+    /// <summary>同上，没有换过，只是链接到的那一块盘重新接了一次，设备号和文件的编号都变了。说明不了换过，直接入库。</summary>
+    [Theory]
+    [InlineData("list")]
+    [InlineData("batch")]
+    public async Task LinkedSongOnADiskThatWasRemounted_IsImportedWithoutAsking(string how)
+    {
+        if (!OperatingSystem.IsLinux() || !CanProve) return;
+        var (song, isAgain) = (At("专辑", "01.mp3"), false);
+        _storage.Alter = (place, found) => place == song && found.Identity?.Split(':', 4) is [var system, _, var index, var created] ? found with { Identity = $"{system}:{(isAgain ? "821:f" : "811:")}{index}:{created}" } : found;
+        Write(song, "作品");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        await IdentifyAsync(At("专辑"));
+        isAgain = true;
+        Assert.Null(await CommitAsync(await LoadAsync(At("专辑")), how));
+        Assert.Equal(1, await CountMediasAsync());
     }
 
     /// <summary>没有在运行的时候，库里的一张专辑改了名，里面又换成了另一张，每一首的名字、长度和时间都一样。文件夹还是那一个，收藏也不能不声不响地跟到另一张上。原来的放回来之后照常跟过去。</summary>
