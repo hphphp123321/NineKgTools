@@ -60,6 +60,25 @@ public sealed class SeenFileTests
         Assert.Null(SeenFile.Follow(null, default));
     }
 
+    /// <summary>有十几首的专辑，十首以外的合起来记。改了名、挪了位置的照旧，整个拷到了新硬盘上的，它们的标识也都换了，以前记的不能留着，不然会当成换过。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ShortSongsOfAFollowedAlbum_KeepTheirIdentitiesOnlyWhereTheyStillHold(bool isCopied)
+    {
+        var seen = SeenFile.Distrust(SeenFile.Describe(Folder, Content("linux:10")))!;
+        var place = isCopied ? new PlaceKeys(OtherDisk, OtherShelf, Content("linux:20").MainFiles[0].Identity) : new PlaceKeys(Folder, OtherShelf, Content("linux:10").MainFiles[0].Identity);
+        Assert.True(SeenFile.HasSameFiles(SeenFile.Follow(seen, place), Content(isCopied ? "linux:20" : "linux:10")));
+        if (!isCopied) Assert.False(SeenFile.HasSameFiles(SeenFile.Follow(seen, place), Content("linux:20"))); // 没有拷过的，标识不一样就是另外几首
+
+        static SourceContent Content(string disk)
+        {
+            var (songs, copy) = (new List<MainFile>(), disk == "linux:20" ? 100 : 0);
+            for (var i = 1; i <= 12; i++) songs.Add(new($"{i:00}.mp3", new FileStamp(200 - i, Time), $"{disk}:{copy + i:x}:6000{copy + i:x4}:0"));
+            return new(2000, new Dictionary<TopCategory, int> { [TopCategory.Audio] = 12 }) { Chosen = TopCategory.Audio, MainFiles = songs[..10], Rest = songs[10..], Home = Shelf };
+        }
+    }
+
     /// <summary>已经看出换过一次、又没有取到样本的记下来，以后不能只凭大小和时间一样就当作它回来了。取到过样本的不用，核对清楚之后去掉。</summary>
     [Fact]
     public void RecordThatWasReplacedOnce_IsMarkedUnlessItHasASample()
@@ -110,7 +129,7 @@ public sealed class SeenFileTests
         if (what == "one less") now.RemoveAt(1);
         Assert.Equal(expected, SeenFile.HasSameFiles(SeenFile.Describe(Folder, Content(then)), Content(now)));
 
-        static SourceContent Content(IReadOnlyList<MainFile> files) => new(files.Count * 200, new Dictionary<TopCategory, int> { [TopCategory.Audio] = files.Count }) { MainFiles = files, Home = Shelf };
+        static SourceContent Content(IReadOnlyList<MainFile> files) => new(files.Count * 200, new Dictionary<TopCategory, int> { [TopCategory.Audio] = files.Count }) { Chosen = TopCategory.Audio, MainFiles = files, Home = Shelf };
     }
 
     /// <summary>大小、时间和标识要一次读到。先看了大小和时间，看标识之前在原处改写成了另一首的，标识还是那一个，也不能算没有变。</summary>

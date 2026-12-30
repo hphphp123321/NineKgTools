@@ -971,6 +971,176 @@ public sealed partial class OneRecordTests
         Assert.Equal([(1, 1)], await FavoritesAsync());
     }
 
+    /// <summary>
+    /// 同一种格式的只拿最长的十首代表这张专辑。用户核对过的要连其余的也没有变过才算：最短的那一首换成了另一首，长短不一样、都一样只有标识不同的，还有多了、少了一首的，都要再核对。只改了名、只放进来一张封面的不算变过。
+    /// </summary>
+    /// <param name="what">longer 是换成了长一些的，还是最短的那一首，alike 是长短和时间都一样。</param>
+    [Theory]
+    [InlineData(10, "longer", false)]
+    [InlineData(11, "longer", false)]
+    [InlineData(12, "longer", false)]
+    [InlineData(12, "longer", true)]
+    [InlineData(11, "alike", false)]
+    [InlineData(12, "alike", true)]
+    [InlineData(12, "added", false)]
+    [InlineData(12, "deleted", true)]
+    [InlineData(12, "renamed", false)]
+    [InlineData(12, "cover", true)]
+    [InlineData(12, "", false)]
+    public async Task ShortSongOfALongAlbumReplacedOnceItWasAccepted_HasToBeCheckedAgain(int count, string what, bool isWriting)
+    {
+        if (!CanProve) return;
+        var (album, last) = (At("专辑"), At("专辑", $"{count:00}.mp3"));
+        for (var i = 1; i <= count; i++) Write(At("专辑", $"{i:00}.mp3"), $"第 {i:00} 首，第一张{new string('。', (count - i) * 10)}");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        await RefillWithLookAlikesAsync(album);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        if (isWriting) _beforeWriting = () => { Change(); return Task.CompletedTask; };
+        else Change();
+        draft.IsFileAccepted = true;
+        var result = await CommitAsync(draft);
+        if (what is not ("renamed" or "cover" or ""))
+        {
+            Assert.Contains("没有入库", result);
+            Assert.Equal(0, await CountMediasAsync());
+            Assert.Equal(["专辑 = A"], await RowsAsync());
+            draft.IsFileAccepted = true;
+            result = await CommitAsync(draft);
+        }
+        Assert.Null(result);
+        Assert.Equal(1, await CountMediasAsync());
+
+        void Change()
+        {
+            if (what is "longer" or "alike") ReplaceAccepted(album, [Path.GetFileName(last)], what == "longer" ? "第三张，长一些" : "第三张");
+            if (what == "added") Write(At("专辑", "新的.mp3"), "短");
+            if (what == "deleted") File.Delete(last);
+            if (what == "renamed") File.Move(last, At("专辑", "改过名.mp3"));
+            if (what == "cover") Write(At("专辑", "封面.jpg"), "封面");
+        }
+    }
+
+    /// <summary>同上，分成十几卷的压缩包。卷多，每一卷都要还是那一个。</summary>
+    [Theory]
+    [InlineData("part12.rar", false)]
+    [InlineData("part12.rar", true)]
+    [InlineData("", false)]
+    public async Task PartOfAnAcceptedArchiveReplaced_HasToBeCheckedAgain(string what, bool isWriting)
+    {
+        if (!CanProve) return;
+        var folder = At("作品");
+        for (var i = 1; i <= 12; i++) Write(Path.Combine(folder, $"part{i:00}.rar"), $"第一张，第 {i:00} 卷，{new string('长', 40 - i)}");
+        var draft = await OpenAsync("form", folder);
+        await RefillWithLookAlikesAsync(folder);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        if (isWriting) _beforeWriting = () => { ReplaceWithLookAlike(Path.Combine(folder, what)); return Task.CompletedTask; };
+        else if (what.Length > 0) ReplaceWithLookAlike(Path.Combine(folder, what));
+        var result = await CommitAsync(draft);
+        if (what.Length > 0) Assert.Contains("没有入库", result);
+        else Assert.Null(result);
+        Assert.Equal(what.Length > 0 ? 0 : 1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 用户核对过的游戏，他打开玩了一下来核对，新多出来的存档和日志加起来只有一点点，不算内容又变了。记着的换过一个就要再核对，原来就有的设置改写过的分不清，也要。
+    /// </summary>
+    /// <param name="what">换过的是哪一个。played 是玩过一次。</param>
+    /// <param name="count">图片、声音和数据各有几个。多的时候启动程序和它们比很小，没有一个个记下来，设置变了也不算。少的时候一个个都记着，存档看上去像程序、带着缩略图的也认得出是多出来的。</param>
+    [Theory]
+    [InlineData("played", 12)]
+    [InlineData("Game.exe", 12)]
+    [InlineData("img/12.png", 12)]
+    [InlineData("audio/11.ogg", 12)]
+    [InlineData("played", 1)]
+    [InlineData("Game.exe", 1)]
+    [InlineData("data/01.pak", 1)]
+    [InlineData("config.ini", 1)]
+    [InlineData("large.pak", 1)]
+    public async Task AcceptedGame_IsNotAnotherOneJustBecauseItWasPlayed(string what, int count)
+    {
+        if (!CanProve) return;
+        var game = At("游戏");
+        void WriteGame(string which)
+        {
+            for (var i = 1; i <= count; i++)
+                foreach (var name in new[] { $"img/{i:00}.png", $"audio/{i:00}.ogg", $"data/{i:00}.pak" }) Write(Path.Combine(game, name), $"{which}，{name}，{new string('长', 2000 - i)}");
+            Write(Path.Combine(game, "Game.exe"), $"{which}，启动程序");
+            Write(Path.Combine(game, "config.ini"), "音量=5");
+        }
+        WriteGame("第一个");
+        var draft = await OpenAsync("form", game);
+        Directory.Move(game, game + "-原来的");
+        await Task.Delay(20);
+        WriteGame("换上来的");
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        if (what == "played")
+        {
+            foreach (var name in new[] { "save/file1.rpgsave", "log.txt" }) Write(Path.Combine(game, name), "存档");
+            if (count > 1) Write(Path.Combine(game, "config.ini"), "音量=8，全屏");
+            else foreach (var name in new[] { "save/save.bin", "savedata/data000.bmp" }) Write(Path.Combine(game, name), "存档");
+        }
+        else if (what is "config.ini" or "large.pak") Write(Path.Combine(game, what), what == "large.pak" ? new string('长', 2000) : "音量=8，全屏");
+        else ReplaceWithLookAlike(Path.Combine([game, .. what.Split('/')]));
+        draft.IsFileAccepted = true;
+        var result = await CommitAsync(draft);
+        if (what == "played") Assert.Null(result);
+        else Assert.Contains("你核对之后，这个位置的内容又变了", result);
+        Assert.Equal(what == "played" ? 1 : 0, await CountMediasAsync());
+    }
+
+    /// <summary>同上，存档比记着的最小的那一个大，把它从记着的三十个、同一种扩展名的十个里挤了出去。它还在那里，一点没有变。</summary>
+    [Theory]
+    [InlineData(10, "file1.rpgsave")]
+    [InlineData(2, "save01.dat")]
+    public async Task SaveLargerThanTheSmallestRememberedFile_IsStillJustPlaying(int count, string save)
+    {
+        if (!CanProve) return;
+        var game = At("游戏");
+        void WriteGame(string which)
+        {
+            Write(Path.Combine(game, "data", "main.pak"), $"{which}，{new string('长', 200000)}");
+            Write(Path.Combine(game, "Game.exe"), $"{which}，启动程序{new string('。', 3000)}");
+            for (var i = 1; i <= count; i++)
+                foreach (var name in new[] { $"img/{i:00}.png", $"audio/{i:00}.ogg", $"js/{i:00}.js" }) Write(Path.Combine(game, name), $"{which}，{name}，{new string('长', 300 + i)}");
+            for (var i = 1; i <= 10; i++) Write(Path.Combine(game, "data", $"map{i:00}.dat"), $"{which}，地图 {i:00}，{new string('长', 300 + i)}");
+        }
+        WriteGame("第一个");
+        var draft = await OpenAsync("form", game);
+        Directory.Move(game, game + "-原来的");
+        await Task.Delay(20);
+        WriteGame("换上来的");
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        Write(Path.Combine(game, "save", save), new string('存', 400)); // 不到全部的百分之一
+        draft.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>同上，专辑里带着一段现场的视频，就按视频算，歌不代表它。用户核对的时候看着的也有那些歌，换过一首也要再核对。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SongBesideAnAcceptedVideoReplaced_HasToBeCheckedAgain(bool isWriting)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Write(At("专辑", "现场.mp4"), "现场，第一张" + new string('。', 100));
+        var draft = await OpenAsync("form", album);
+        await RefillWithLookAlikesAsync(album);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        if (isWriting) _beforeWriting = () => { ReplaceAccepted(album); return Task.CompletedTask; };
+        else ReplaceAccepted(album);
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        Assert.Equal(0, await CountMediasAsync());
+        draft.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
     /// <summary>用户核对的时候标识证明得了是哪一个，之后换成了另外几首，长度和时间都一样，偏偏又读不到标识了。确认不了还是他看着的那一份，要再核对。核对过没有标识的这一份，就照这一份比。</summary>
     [Theory]
     [InlineData("before", false)]

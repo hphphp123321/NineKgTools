@@ -33,6 +33,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>识别之后换过，用户核对的就是这一份，见 <see cref="Accept"/>。</summary>
     public bool IsAccepted { get; init; }
 
+    /// <summary>没有一个个记下来的，合起来是什么样，见 <see cref="SourceContent.Rest"/>。没有剩下的为空。</summary>
+    public OtherFiles? Others { get; init; }
+
     /// <summary>大小和时间碰巧都一样的另一部，标识又说不清的，靠它们分得清。</summary>
     /// <param name="Print">最大的那个文件的样本，见 <see cref="SourceContent.Print"/>。没能取到的是空的文字，<see cref="Lost"/> 和什么都对不上。</param>
     /// <param name="Alike">和它一样大、时间也一样的一共有几个，见 <see cref="SourceContent.Alike"/>。</param>
@@ -46,18 +49,19 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     // 里面的文件名。Windows 上只改了大小写的还算那一个
     private static readonly StringComparer Names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    // 用户核对过的，类别后面有一个 !。取过样本的再接着 # 和样本，一样长的有几个、各个文件名字的散列，都用 ~ 隔开
+    // 用户核对过的，类别后面有一个 !。还有没有一个个记下来的，接着 + 和它们合起来的样子。取过样本的再接着 # 和样本，一样长的有几个、各个文件名字的散列，都用 ~ 隔开
     private static SeenFile? Parse(string? seen) => seen?.Split('|', 7) is [var identity, var main, var category, var size, var files, var home, var name] &&
-        category.Split('#', 2) is [var type, .. var extra] && Enum.TryParse<TopCategory>(type.TrimEnd('!'), out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
+        category.Split('#', 2) is [var whole, .. var extra] && whole.Split('+', 2) is [var type, .. var others] && Enum.TryParse<TopCategory>(type.TrimEnd('!'), out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
         files.Split(',').Select(file => file.Split('@', 2)).Select(file => (Stamp: FileStamp.Parse(file[0]), Identity: file.ElementAtOrDefault(1))).ToArray() is { Length: > 0 } parts && parts.All(file => file.Stamp != null)
             ? new SeenFile(identity, main, kind, length, parts.Select(file => file.Stamp!.Value).ToArray(), parts.Select(file => file.Identity).ToArray(), home, name)
             {
                 IsAccepted = type.EndsWith('!'),
+                Others = OtherFiles.Parse(others.FirstOrDefault()),
                 Extra = extra is [var text] && text.Split('~') is [var print, var alike, .. var names] && int.TryParse(alike, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var count) ? new(print, count, names) : null
             } : null;
 
     /// <summary>保存的样子，和 <see cref="Parse"/> 对应。</summary>
-    public override string ToString() => string.Join('|', Identity, MainIdentity, $"{Category}{(IsAccepted ? "!" : "")}{(Extra == null ? "" : $"#{string.Join('~', [Extra.Print, $"{Extra.Alike:x}", .. Extra.Names])}")}", $"{Size:x}",
+    public override string ToString() => string.Join('|', Identity, MainIdentity, $"{Category}{(IsAccepted ? "!" : "")}{(Others == null ? "" : $"+{Others}")}{(Extra == null ? "" : $"#{string.Join('~', [Extra.Print, $"{Extra.Alike:x}", .. Extra.Names])}")}", $"{Size:x}",
         string.Join(',', Files.Select((stamp, i) => Identities[i] == null ? $"{stamp}" : $"{stamp}@{Identities[i]}")), Home, Name);
 
     /// <summary>来源就是单个文件时，看到的是哪个文件。</summary>
@@ -90,6 +94,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         : new SeenFile(identity ?? "", largest.Identity ?? "", content.Category, content.Size, [.. files.Select(file => file.Stamp)], [.. files.Select(file => file == largest ? null : file.Identity)],
             GetHome(identity, content.Home) ?? "", largest.Path)
         {
+            Others = OtherFiles.Of(content.Rest.Where(content.IsCounted)),
             Extra = content.Print == null ? null : new(content.Print, content.Alike, largest.Path.Length == 0 ? [] : [.. files.Select(file => HashName(file.Path))])
         }.ToString();
 
@@ -174,7 +179,8 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
             Home = now.Home ?? before.Home,
             // 整个库拷到了新硬盘上的，里面的标识也都换了。以前记的再也对不上，留着的话会当成里面都换过了
             MainIdentity = isInsideKept ? before.MainIdentity : now.Main ?? "",
-            Identities = isInsideKept ? before.Identities : new string?[before.Files.Length]
+            Identities = isInsideKept ? before.Identities : new string?[before.Files.Length],
+            Others = isInsideKept ? before.Others : before.Others?.ForgetIdentities()
         }).ToString();
     }
 
@@ -291,22 +297,29 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     private static bool IsLost(string? then, string? now) => now == null && FileIdentity.IsProof(then);
 
     /// <summary>
-    /// 里面代表作品的文件一个都没有变。大小和时间一样、标识却说得清是另一个的也是换过了，标识读不到了的确认不了。一个只能抵一个：两个名字是同一个文件的（硬链接），换掉了一个，剩下的那一个不能抵两次。
+    /// 里面代表作品的文件一个都没有变，也没有多出来，没有一个个记下来的也是。大小和时间一样、标识却说得清是另一个的也是换过了，标识读不到了的确认不了。一个只能抵一个：两个名字是同一个文件的（硬链接），换掉了一个，剩下的那一个不能抵两次。
+    /// 游戏玩过一次会多出来一点存档、日志，不算变过。
     /// </summary>
     /// <param name="home">标识自己不会变时，来源现在的标识。这时标识不一样的就是另一个。会变的为空。</param>
     public static bool HasSameFiles(string? seen, SourceContent now, string? home = null)
     {
-        if (Parse(seen) is not { } before || before.Category != now.Category || before.Files.Length != now.MainFiles.Count) return false;
+        if (Parse(seen) is not { } before || before.Category != now.Chosen || now.MainFiles.Count == 0) return false;
         if (before.Name.Length == 0) return before.Files[0].Matches(now.MainFiles[0].Stamp); // 来源就是单个文件的，标识记在来源上，见 IsStill
+        // 多出来的存档可能比记着的大，把它们从最大的几个里挤了出去，所以到剩下的里面也找一遍
+        MainFile[] files = before.Category == TopCategory.Game ? [.. now.MainFiles, .. now.Rest] : [.. now.MainFiles];
         // 标识说不清的，对得上的可能不止一个。先来的占了别的唯一对得上的那一个时让它另找一个，不然没有变过的也会对错
-        var takenBy = Enumerable.Repeat(-1, now.MainFiles.Count).ToArray();
-        return Enumerable.Range(0, before.Files.Length).All(i => FindOne(i, new bool[takenBy.Length]));
+        var takenBy = Enumerable.Repeat(-1, files.Length).ToArray();
+        if (!Enumerable.Range(0, before.Files.Length).All(i => FindOne(i, new bool[files.Length]))) return false;
+        var matched = files.Where((_, at) => takenBy[at] >= 0).ToHashSet();
+        var (added, rest) = (now.MainFiles.Except(matched), now.Rest.Except(matched).Where(now.IsCounted));
+        if (before.Others == null) (added, rest) = (added.Concat(rest), []); // 那时一个剩下的都没有，现在的都是后来多出来的
+        return before.MayAdd([.. added]) && OtherFiles.AreSame(before.Others, OtherFiles.Of(rest), isFirm: home != null && !now.Rest.Any(file => FileIdentity.IsOnAnotherDevice(home, file.Identity)));
 
         bool FindOne(int i, bool[] tried)
         {
             for (var at = 0; at < takenBy.Length; at++)
             {
-                if (tried[at] || !MayBe(i, now.MainFiles[at])) continue;
+                if (tried[at] || !MayBe(i, files[at])) continue;
                 tried[at] = true;
                 if (takenBy[at] >= 0 && !FindOne(takenBy[at], tried)) continue;
                 takenBy[at] = i;
@@ -318,6 +331,10 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         bool MayBe(int i, MainFile it) => before.GetIdentity(i) is var then && before.Files[i].Matches(it.Stamp) && !IsLost(then, it.Identity) &&
             !FileIdentity.IsSurelyAnother(then, it.Identity) && !(home != null && IsFirmlyAnother(then, it.Identity, home));
     }
+
+    // 多出来的不算变过。游戏玩过一次会留下存档、日志，有的还带着缩略图，加起来不到全部的百分之一：用户打开游戏核对一下，不能就说内容又变了。压缩包旁边放的封面和说明也不算，和别的作品一样
+    private bool MayAdd(MainFile[] added) => added.Length == 0 || Category == TopCategory.Game && SizeOf(added) * 100 <= Size ||
+        Category == TopCategory.Unknown && added.All(file => MediaSourceExtensions.GetMediaTopCategory(file.Path) is TopCategory.Picture or TopCategory.Text);
 
     /// <summary>
     /// 能证明就是看到的那一个，换掉之后又放了回来：内容没有变，标识靠得住，或者取过的样本也一样。标识证明不了、又没有取过样本的不算：exFAT 上空出来的编号和创建时间会给另一个用，大小和时间也可能碰巧一样。

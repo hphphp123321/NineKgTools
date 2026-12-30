@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Media;
 using Serilog;
@@ -171,7 +172,7 @@ public class StorageProbe
     {
         try
         {
-            return (await ListAsync(path, () => Inspect(path).State == PathState.Present && See(path, takesPrint: true)?.FileKey is { } seen && !(isClear && SeenFile.IsUnread(seen, path)) ? seen : null, ct)).Value;
+            return (await ListAsync(path, () => Inspect(path).State == PathState.Present && See(path, takesPrint: true, isWhole: isClear)?.FileKey is { } seen && !(isClear && SeenFile.IsUnread(seen, path)) ? seen : null, ct)).Value;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -193,14 +194,15 @@ public class StorageProbe
     /// 单个文件的和大小、时间一次读到，文件夹的在两遍一样的内容中间读到，里面的文件也都还是那几个。编号也每次都不一样的存储，当作不提供标识。
     /// 在限时的读取里调用。
     /// </summary>
+    /// <param name="isWhole">见 <see cref="DescribeWithIdentity"/>。</param>
     /// <returns>三遍都在换的说不清是哪一个，为空。后来读不到标识的也是，多半是刚刚断开了，再看也没有用。</returns>
-    private MediaSource? See(string path, bool takesPrint)
+    private MediaSource? See(string path, bool takesPrint, bool isWhole = false)
     {
         var isFolder = Directory.Exists(path);
         var (before, last) = (Look(), default(SourceContent));
         for (var tries = 1; tries <= 3; tries++)
         {
-            var source = DescribeWithIdentity(path);
+            var source = DescribeWithIdentity(path, isWhole);
             // 在后一次看标识之前读：读的时候换了的不算数，读过之后 Samba 给的创建时间可能也变了
             if (takesPrint && source.Content is { } content) source.Content = TakePrint(path, before.Identity, content);
             var now = Look();
@@ -261,7 +263,7 @@ public class StorageProbe
     internal string? FindReplacement(string? seen, string? identity, string path, string moment = "识别", bool isQuick = false)
     {
         if (!SeenFile.WasAccepted(seen)) return SeenFile.FindReplacement(seen, identity, path, Inspect, IsFirmAt(path, seen, identity), moment, isQuick);
-        var content = isQuick ? null : DescribeWithIdentity(path).Content is { IsPartial: false } read ? read : throw new UnreadableContentException(path);
+        var content = isQuick ? null : DescribeWithIdentity(path, isWhole: true, SeenFile.ReadCategory(seen)).Content is { IsPartial: false } read ? read : throw new UnreadableContentException(path);
         return IsStill(seen!, identity, path, content) ? null : "这个位置的内容和你核对时不一样了";
     }
 
@@ -358,15 +360,18 @@ public class StorageProbe
     }
 
     /// <summary>按磁盘上现在的样子描述这个来源，里面的文件带着各自的标识。在限时的读取里调用。</summary>
-    internal MediaSource DescribeWithIdentity(string path)
+    /// <param name="isWhole">要整个都一样才算：不是一个个记下来的（<see cref="SourceContent.Rest"/>）多一些也读各自的标识，见 <see cref="OtherFiles.Many"/>。平常不多的时候才读，网络盘上慢。</param>
+    /// <param name="category">要和以前记下的比的，照那时的那一类挑：小说旁边后来放了一张封面，算出来的就是另一类了。没有时照现在有什么。</param>
+    internal MediaSource DescribeWithIdentity(string path, bool isWhole = false, TopCategory? category = null)
     {
         var source = Describe(path);
+        if (category is { } kind && source is { IsFolder: true, Content: { IsPartial: false } other } && other.Chosen != kind) source.Content = SourceContent.Read(source.FullPath, isFolder: true, kind);
         if (source.Content is not { MainFiles.Count: > 0 } content) return source;
-        source.Content = (source.IsFolder ? content.With(content.MainFiles.Select(file => IdentifyInside(source.FullPath, file)).ToArray()) : content) with
-        {
-            Home = Path.GetDirectoryName(source.FullPath) is { } folder ? Identify(folder) : null
-        };
+        if (source.IsFolder) content = content.With(IdentifyAll(content.MainFiles), content.Rest.Count <= (isWhole ? OtherFiles.Many : OtherFiles.Few) ? IdentifyAll(content.Rest) : content.Rest);
+        source.Content = content with { Home = Path.GetDirectoryName(source.FullPath) is { } folder ? Identify(folder) : null };
         return source;
+
+        MainFile[] IdentifyAll(IReadOnlyList<MainFile> files) => [.. Reporting(files).Select(file => IdentifyInside(source.FullPath, file))];
     }
 
     /// <summary>

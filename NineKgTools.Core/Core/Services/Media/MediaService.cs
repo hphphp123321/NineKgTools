@@ -421,7 +421,7 @@ public partial class MediaService
             try
             {
                 // 先读内容再核对。反过来的话，核对之后换上来的没有人看过，它的大小却会记到用户认定的这一份上
-                var content = isFinal && (acceptedFile != null || source is { FileKey: null, Content: null }) ? _storage.DescribeWithIdentity(source.FullPath).Content! : null;
+                var content = isFinal && (acceptedFile != null || source is { FileKey: null, Content: null }) ? _storage.DescribeWithIdentity(source.FullPath, isWhole: acceptedFile != null, SeenFile.ReadCategory(acceptedFile)).Content! : null;
                 found = _storage.Inspect(source.FullPath);
                 if (found.State != PathState.Present || found.IsFolder != source.IsFolder) return (new(found), null);
                 if (former != null)

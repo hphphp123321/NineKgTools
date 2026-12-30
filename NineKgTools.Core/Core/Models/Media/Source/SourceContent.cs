@@ -18,6 +18,15 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// </summary>
     internal IReadOnlyList<MainFile> MainFiles { get; init; } = [];
 
+    /// <summary>上面这些是按哪一类挑的。</summary>
+    internal TopCategory Chosen { get; init; }
+
+    /// <summary>没有挑进 <see cref="MainFiles"/> 的：同一类里剩下的，还有视频旁边的歌，封面、扫描图和字幕不算。游戏是剩下的全部。要合起来比的见 <see cref="IsCounted"/>。</summary>
+    internal IReadOnlyList<MainFile> Rest { get; init; } = [];
+
+    /// <summary>剩下的里面要合起来比的，见 <see cref="OtherFiles"/>。游戏里只看程序、图片、声音和视频：存档、日志和设置玩一次就会变，用户打开游戏核对一下，不能就说内容又变了。</summary>
+    internal bool IsCounted(MainFile file) => Chosen != TopCategory.Game || MediaSourceExtensions.GetMediaTopCategory(file.Path) is not (TopCategory.Unknown or TopCategory.Text);
+
     /// <summary>放着它的那个文件夹，见 <see cref="FileIdentity"/>。</summary>
     internal string? Home { get; init; }
 
@@ -82,20 +91,28 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         var chosen = category ?? content.Category;
         var main = LargestFirst(found.Where(f => chosen is TopCategory.Game or TopCategory.Unknown || f.Kind == chosen).Select(f => f.File)
             .GroupBy(f => Path.GetExtension(f.Path), StringComparer.OrdinalIgnoreCase).SelectMany(kind => LargestFirst(kind).Take(Kept))).Take(30).ToArray();
-        return content with { MainFiles = main, Alike = main is [var largest, ..] ? found.Count(f => largest.Stamp.Matches(f.File.Stamp)) : 0 };
+        var rest = found.Where(f => chosen switch
+        {
+            TopCategory.Game or TopCategory.Unknown => true,
+            TopCategory.Video => f.Kind is TopCategory.Video or TopCategory.Audio,
+            _ => f.Kind == chosen
+        }).Select(f => f.File).Except(main);
+        return content with { Chosen = chosen, MainFiles = main, Rest = [.. rest], Alike = main is [var largest, ..] ? found.Count(f => largest.Stamp.Matches(f.File.Stamp)) : 0 };
     }
 
-    /// <summary>代表作品的文件换成刚刚又看过一遍的。</summary>
-    /// <param name="files">还是那几个，有的又写了一些。</param>
-    internal SourceContent With(IReadOnlyList<MainFile> files) => this with
+    /// <summary>换成刚刚又看过一遍的。</summary>
+    /// <param name="main">还是那几个，有的又写了一些。</param>
+    /// <param name="rest">同上，剩下的那些。</param>
+    internal SourceContent With(IReadOnlyList<MainFile> main, IReadOnlyList<MainFile> rest) => this with
     {
-        Size = Size + files.Sum(f => f.Stamp.Size) - MainFiles.Sum(f => f.Stamp.Size),
-        MainFiles = LargestFirst(files).ToArray()
+        Size = Size + main.Concat(rest).Sum(f => f.Stamp.Size) - MainFiles.Concat(Rest).Sum(f => f.Stamp.Size),
+        MainFiles = LargestFirst(main).ToArray(),
+        Rest = rest
     };
 
-    /// <summary>代表作品的文件还是那几个，大小和时间都一样。</summary>
+    /// <summary>代表作品的文件还是那几个，大小和时间都一样，同一类里别的也是。</summary>
     /// <param name="byIdentity">标识也都没有变。</param>
-    internal bool HasSameFiles(SourceContent other, bool byIdentity = false) => !IsPartial && !other.IsPartial &&
+    internal bool HasSameFiles(SourceContent other, bool byIdentity = false) => !IsPartial && !other.IsPartial && (OtherFiles.Of(Rest.Where(IsCounted)), OtherFiles.Of(other.Rest.Where(other.IsCounted))) is var (mine, its) && (byIdentity ? mine == its : mine?.Stamps == its?.Stamps) &&
         MainFiles.Select(f => (f.Path, f.Stamp, byIdentity ? f.Identity : null)).SequenceEqual(other.MainFiles.Select(f => (f.Path, f.Stamp, byIdentity ? f.Identity : null)));
 
     // 一样大的按名字排，每次选出来的才是同样的几个
