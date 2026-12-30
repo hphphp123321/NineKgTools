@@ -76,7 +76,7 @@ public class StorageProbe
         (await ReadAsync(path, () => true, ct, patient: true)).Answered ? await ReadAsync(path, read, ListLimit, ct) : (false, default);
 
     /// <summary>多久看一次监视着的文件夹还在不在，见 <see cref="FolderMonitor"/>。</summary>
-    internal TimeSpan CheckInterval { get; init; } = TimeSpan.FromSeconds(5);
+    internal TimeSpan CheckInterval { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>开始监视的时候就在那里的，这么久以内还变过，多半正在往里写。</summary>
     internal TimeSpan WritingLimit { get; set; } = TimeSpan.FromMinutes(10);
