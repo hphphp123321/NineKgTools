@@ -21,6 +21,9 @@ internal sealed record OtherFiles(IReadOnlyList<OtherFile> Files, string? Digest
     /// <summary>同上，用户核对的时候。游戏里零碎的文件可能有几万个。</summary>
     public const int Many = 1000;
 
+    /// <summary>没有读过标识的多了就合起来记。正文就是它们的（见 <see cref="SeenFile.HasBodyBeside(string)"/>）要一个个看，再多才合起来：一本漫画可能有上千页。</summary>
+    public const int Most = 5000;
+
     /// <returns>没有剩下的为空。</returns>
     public static OtherFiles? Of(IEnumerable<MainFile> rest) => Of(rest.Select(OtherFile.Named));
 

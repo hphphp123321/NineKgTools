@@ -182,7 +182,7 @@ public sealed partial class OneRecordTests
     private static (string[] Names, string[] Beside) SplitWork(string what) => what.Split('|') is [var work, var beside]
         ? (work.Split(' ') is [var count, "本.epub" or "张图"] ? [.. Enumerable.Range(1, int.Parse(count)).Select(i => i.ToString("00") + (work.EndsWith("图") ? ".jpg" : ".epub"))] : work.Split(';'), beside.Split(';', StringSplitOptions.RemoveEmptyEntries)) : throw new ArgumentException(what);
 
-    private static int SizeOf(string beside) => beside is "工具.zip" or "特典.zip" or "很大的广告.jpg" ? 60000 : 1500;
+    private static int SizeOf(string beside) => beside is "工具.zip" or "特典.zip" or "很大的广告.jpg" ? 60000 : beside.StartsWith("特别大") ? 300000 : 1500;
 
     /// <summary>整个文件夹换成了同一个发布者的另一部，只有旁边附带的那一份还一模一样。从来没有看出换过的，不能因为它还在就入库。</summary>
     /// <param name="what">里面有什么，竖线后面的是没有换的。名字像临时文件、日志的也是作品。</param>
@@ -199,6 +199,7 @@ public sealed partial class OneRecordTests
     [InlineData("1.jpg;2.jpg;3.jpg;4.jpg|广告.mp4")]
     [InlineData("画集.pdf|广告.mp3")]
     [InlineData("70 本.epub|很大的广告.jpg")]
+    [InlineData("20 张图|特别大的广告.mp4")]
     [InlineData("~小说~.epub|官网.url")]
     [InlineData(".作品.zip|官网.url")]
     [InlineData("作品.log|官网.url")]
@@ -410,6 +411,38 @@ public sealed partial class OneRecordTests
         }
     }
 
+    /// <summary>短片旁边的剧照全都重新下载过，短片没有变，还是原来的：识别之后入库不用核对，入库之后给文件夹改了名，记录和收藏照样跟过去。标识证明不了的存储上只看内容，不能因为剧照有十几张、加起来有短片的六分之一，就当成换了另一部图集。</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("none")]
+    [InlineData("reused name")]
+    [InlineData("renumbered folders")]
+    public async Task MovieWhoseStillsWereDownloadedAgain_IsStillTheSame(string storage)
+    {
+        if (storage == "" && !CanProve) return;
+        if (storage != "") Mount(storage);
+        var (movie, renamed) = (At("电影"), At("改了名字"));
+        Write(At("说明.txt"), "这里还有别的");
+        Fill(movie, "正片.mp4", 70000);
+        DownloadStills("第一次");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        var draft = (await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(movie))).CreateDraft("A", TopCategory.Video);
+        DownloadStills("第二次下载的");
+        Assert.Null(await CommitAsync(draft));
+        await FavoriteAllAsync();
+        if (storage == "none") return; // 没有标识，没有监视的时候改了名的看不出来
+        DownloadStills("又下载了一次");
+        MoveFolder(movie, renamed);
+        await ScanAllAsync();
+        Assert.Equal(["改了名字 = A"], await WorksAsync());
+        Assert.Equal([(1, 1)], await FavoritesAsync());
+
+        void DownloadStills(string work)
+        {
+            for (var i = 1; i <= 12; i++) Fill(movie, $"extrafanart/{i:00}.jpg", 1000 + work.Length, work);
+        }
+    }
+
     /// <summary>图集里的每一张都一样大，修改时间也都一样，识别之后只是一起改了名，一张没有少，一张没有多：不用核对，几百张也不会卡住。</summary>
     [Theory]
     [InlineData("form", "花絮.mp4")]
@@ -474,6 +507,42 @@ public sealed partial class OneRecordTests
         Write("另一部");
         Assert.Contains("没有入库", await CommitAsync(draft));
         Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// FAT、exFAT 上入了库的专辑，程序没有开着的时候整理过，又给文件夹改了名：删掉一首、补上一首、重新编过号，最长的那一首改过标签，记录和收藏照样跟过去。
+    /// 正文在封面旁边的，整个换成了另一部，每一本都长了一点，正好和旁边那一本原来一样大，不能跟过去。
+    /// </summary>
+    [Theory]
+    [InlineData("reused name", ".mp3", "", true)]
+    [InlineData("reused name", ".epub", "封面.jpg", true)]
+    [InlineData("reused name", ".epub", "封面.jpg", false)]
+    [InlineData("renumbered folders", ".epub", "封面.jpg", true)]
+    [InlineData("renumbered folders", ".epub", "封面.jpg", false)]
+    [InlineData("renumbered folders", ".jpg", "花絮.mp4", false)]
+    public async Task WorkTidiedOnAPortableDrive_FollowsUnlessAllOfItWasReplaced(string storage, string extension, string beside, bool isTidied)
+    {
+        Mount(storage);
+        var (old, renamed, time) = (At("作品"), At("改了名字"), new DateTime(2026, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+        void Put(int i, int size, string work, int minute) => File.SetLastWriteTimeUtc(Fill(old, $"{i:00}{extension}", size, work), time.AddMinutes(isTidied ? minute : 0));
+        for (var i = 1; i <= 12; i++) Put(i, 3000 - i, "第一部", i);
+        if (beside != "") File.SetLastWriteTimeUtc(Fill(old, beside, 5000), time);
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        await ImportAsync(old, "A");
+        await FavoriteAllAsync();
+        if (isTidied)
+        {
+            File.Delete(Path.Combine(old, $"05{extension}"));
+            for (var i = 6; i <= 12; i++) File.Move(Path.Combine(old, $"{i:00}{extension}"), Path.Combine(old, $"{i - 1:00}{extension}"));
+            Put(12, 2500, "补上的", 90);
+            Put(1, 3050, "改过标签的第一部", 91);
+        }
+        else for (var i = 1; i <= 12; i++) Put(i, 3001 - i, "另一部", 0);
+        MoveFolder(old, renamed);
+        await ScanAllAsync();
+        Assert.Equal(isTidied ? ["改了名字 = A"] : ["作品 = A", "改了名字 = "], await WorksAsync());
+        Assert.Equal([(1, 1)], await FavoritesAsync());
     }
 
     /// <summary>
@@ -607,6 +676,78 @@ public sealed partial class OneRecordTests
         await ScanAllAsync();
         Assert.Equal(["作品 A = 作品 A", "作品 B = "], await WorksAsync());
         Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// FAT、exFAT 和不提供标识的存储上，标识证明不了是哪一个文件夹，改名、移动的时候要看内容。同一个发布者的两部，封面、说明、广告一模一样，收藏和改过的候选要跟着正文走：
+    /// 正文换成了另一部的不跟过去，原来的名字上放进来另一部的不能留在那里，和没有封面的专辑一样。
+    /// </summary>
+    /// <param name="storage">renumbered folders 是改一次名文件夹的编号就变，reused name 是编号和创建时间都没有变，见 <see cref="RenameFixture.Mount"/>。</param>
+    /// <param name="move">
+    /// renamed 是只改了名。replaced 是换了正文再改名。swapped 是两部互换了名字。refilled 是改了名，原来的名字上又放进来另一部。后面的 noticed 是每一次改名监视都收到了通知，那是系统说的，不用看内容。
+    /// swapped, missed 是互换名字时漏了第一次的通知，swapped, renamed 是互换的时候程序没有开着，之后第一部又改了名、收到了通知：说的是那里现在的那一部，要认出来是谁。
+    /// </param>
+    /// <param name="expected">最后哪些名字上登记着哪一部，没有匹配上的为空。</param>
+    [Theory]
+    [InlineData("renumbered folders", "renamed", "乙 = A")]
+    [InlineData("renumbered folders", "replaced", "乙 = |甲 = A")]
+    [InlineData("renumbered folders", "swapped", "乙 = A|甲 = B")]
+    [InlineData("renumbered folders", "refilled", "乙 = A|甲 = ")]
+    [InlineData("reused name", "renamed", "乙 = A")]
+    [InlineData("reused name", "replaced", "乙 = |甲 = A")]
+    [InlineData("reused name", "refilled", "乙 = A|甲 = ")]
+    [InlineData("none", "renamed, noticed", "乙 = A")]
+    [InlineData("none", "swapped, noticed", "乙 = A|甲 = B")]
+    [InlineData("renumbered folders", "swapped, missed", "乙 = A|甲 = B")]
+    [InlineData("renumbered folders", "swapped, renamed", "丙 = B|乙 = A")]
+    [InlineData("reused name", "swapped, renamed", "丙 = B|乙 = |甲 = A")]
+    [InlineData("none", "swapped, renamed", "丙 = |乙 = B|甲 = A")]
+    public async Task WorksThatShareACover_AreToldApartByWhatIsBesideIt(string storage, string move, string expected)
+    {
+        Mount(storage);
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        var number = 10;
+        foreach (var what in new[] { "作品.epub|封面.jpg", "作品.epub|比书大的封面.jpg", "作品.zip|说明.txt", "1.mp3;2.mp3;3.mp3;4.mp3|广告.mp4", "1.mp3;2.mp3;3.mp3|" })
+            foreach (var isStaged in new[] { false, true })
+            {
+                var ((names, beside), id) = (SplitWork(what), $"{++number}");
+                var (one, other, third) = (At(id + "甲"), At(id + "乙"), At(id + "丙"));
+                await AddAsync(one, "A");
+                if (move.StartsWith("swapped")) await AddAsync(other, "B");
+                if (!isStaged) await FavoriteAllAsync();
+                Thread.Sleep(15);
+                if (move == "replaced")
+                {
+                    foreach (var name in names) File.Delete(Path.Combine(one, name));
+                    Fill("B", one, names);
+                }
+                foreach (var (from, to) in move.StartsWith("swapped") ? new[] { (one, one + "临时"), (other, one), (one + "临时", other) } : [(one, other)])
+                    if (move.EndsWith("noticed") || move.EndsWith("missed") && from != one) await RenameAndFollowAsync(from, to);
+                    else MoveFolder(from, to);
+                if (move == "swapped, renamed") await RenameAndFollowAsync(one, third);
+                if (move == "refilled") Fill("B", one, [.. names, .. beside]);
+                await ScanAllAsync();
+                Assert.Equal((what, isStaged, expected), (what, isStaged, string.Join('|', (await RowsAsync()).Where(row => row.StartsWith(id)).Select(row => row[id.Length..].Replace(id, "")))));
+
+                async Task AddAsync(string folder, string work)
+                {
+                    Fill(work, folder, [.. names, .. beside]);
+                    if (isStaged) await StageAsync(folder, work + id);
+                    else await ImportAsync(folder, work + id);
+                }
+
+                // 旁边的一模一样，大小、时间也是
+                void Fill(string work, string folder, string[] files)
+                {
+                    foreach (var name in files)
+                    {
+                        var isBeside = beside.Contains(name);
+                        var path = OneRecordTests.Fill(folder, name, isBeside ? name.StartsWith("比书大") ? 30000 : 1500 : 9000 + (work == "A" ? 0 : 700) - Array.IndexOf(names, name) * 10, isBeside ? "一模一样" : work);
+                        File.SetLastWriteTimeUtc(path, new DateTime(2026, 1, 2, 3, isBeside ? 4 : work == "A" ? 10 : 20, 6 + 2 * Math.Max(0, Array.IndexOf(names, name)), DateTimeKind.Utc));
+                    }
+                }
+            }
     }
 
     /// <summary>

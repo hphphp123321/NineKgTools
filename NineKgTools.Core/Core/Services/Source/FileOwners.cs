@@ -263,7 +263,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         // 有更像的，就说不清是不是自己的了。标识说明是另一个文件夹的，一个不少都还在才是搬过来的它。刚改了名的也要有这样的把握，跟错了会指到别人的文件上
         if (alike.Length > 0) isUnchanged = false;
         if (isUnchanged && place.IsFolder && (place.OldPath != null || FileIdentity.IsCopy(before, now)))
-            isUnchanged = (await storage.ListAsync(place.Path, () => SeenFile.HasAll(place.FileKey, here), ct)).Value;
+            isUnchanged = (await storage.ListAsync(place.Path, () => SeenFile.HasAllAndBeside(place.FileKey, here), ct)).Value;
         return (true, isUnchanged, null);
 
         // 换上来的那一部单独登记了，登记的写法只有大小写不一样，见 SourceService.RespellAsync。以前的版本能把同一个登记两遍，也是这样，所以要看得出这里的不是应该在这里的那一条
@@ -288,7 +288,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
                 if (place.FindThere != null && (there = place.FindThere(other)) >= Match.Mostly) return Home.Swapped;
                 if (resident == Resident.Mine)
                 {
-                    isPartly = !SeenFile.HasAll(place.FileKey, now);
+                    isPartly = !SeenFile.HasAllAndBeside(place.FileKey, now);
                     return Home.Swapped;
                 }
                 return IsItselfAt(other) ? Home.Kept : Home.Replaced;

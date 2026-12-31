@@ -323,6 +323,7 @@ public sealed class OtherFilesTests
     [InlineData("notes", 3, false, true)]
     [InlineData("", 70, true, true)]
     [InlineData("other", 70, false, false)]
+    [InlineData("other", 1200, false, false)]
     public void TwoWorksWithTheSameNotes_AreToldApart(string what, int count, bool isLike, bool mayBeSame)
     {
         string See(bool isOther, string? folder = Folder) => SeenFile.Describe(folder, new(900000, new Dictionary<TopCategory, int> { [TopCategory.Text] = 1 })

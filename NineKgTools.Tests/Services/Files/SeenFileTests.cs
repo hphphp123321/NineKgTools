@@ -325,6 +325,47 @@ public sealed class SeenFileTests
     }
 
     /// <summary>
+    /// 小说旁边放着封面，代表作品的就是封面，说明不了是哪一部。只看内容来认的，怎样比都要看旁边的书：封面一模一样，书换成了大小差不多的另一本，不是它；封面比书还大的也是，不能因为封面占了大半就当成还在。
+    /// 上下两本删掉了一本的还是它，只是不再一点不差。
+    /// </summary>
+    [Theory]
+    [InlineData(90)]
+    [InlineData(9000)]
+    public void NovelWithACover_IsToldByTheBooksBesideIt(int cover)
+    {
+        var root = Directory.CreateTempSubdirectory("ninekg-test-").FullName;
+        try
+        {
+            var (folder, elsewhere) = (Directory.CreateDirectory(Path.Combine(root, "小说")).FullName, Directory.CreateDirectory(Path.Combine(root, "空的")).FullName);
+            Write("封面.jpg", cover);
+            Write("上.epub", 3000);
+            Write("下.epub", 2000);
+            var seen = SeenFile.Describe("", SourceContent.Read(folder, isFolder: true))!;
+            Check(Match.Exact);
+            File.Delete(Path.Combine(folder, "下.epub"));
+            Check(Match.Mostly);
+            Write("上.epub", 3010);
+            Check(Match.None);
+
+            void Check(Match expected)
+            {
+                var (here, isIt) = (new PresentFiles(folder, isFolder: true), expected != Match.None);
+                Assert.Equal(expected, SeenFile.Compare(seen, here));
+                Assert.Equal((isIt, isIt, isIt), (SeenFile.HasSameStamp(seen, folder), SeenFile.HasSameContent(seen, folder), SeenFile.HasAllAndBeside(seen, here)));
+                Assert.Equal(isIt, SeenFile.IsMostlyIn(seen, here, than: new(elsewhere, isFolder: true)));
+                Assert.Equal(isIt ? [expected == Match.Exact] : [], SeenFile.FindOwners(null, [seen], it => it, here).Select(owner => owner.IsWhole));
+            }
+
+            void Write(string name, int size)
+            {
+                File.WriteAllBytes(Path.Combine(folder, name), new byte[size]);
+                File.SetLastWriteTimeUtc(Path.Combine(folder, name), Time);
+            }
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    /// <summary>
     /// 专辑里取过样本的那一首现在正被占着：标识证明就是它的还在，说得清是另一个的、变短了的是换过了，别的说不清。
     /// </summary>
     [Theory]
