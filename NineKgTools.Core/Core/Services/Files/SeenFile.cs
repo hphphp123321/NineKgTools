@@ -197,7 +197,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     public static string? Follow(string? seen, PlaceKeys now)
     {
         if (Parse(seen) is not { } before) return now.Own ?? seen;
-        var isInsideKept = now.Own == null || !FileIdentity.IsProof(now.Own) || FileIdentity.IsSame(before.Identity, now.Own) || FileIdentity.IsSurelySame(before.MainIdentity, now.Main);
+        var isInsideKept = before.IsInsideKept(now);
         return (before with
         {
             Identity = now.Own ?? before.Identity,
@@ -206,8 +206,42 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
             MainIdentity = isInsideKept ? before.MainIdentity : now.Main ?? "",
             Identities = isInsideKept ? before.Identities : new string?[before.Files.Length],
             Others = isInsideKept ? before.Others : before.Others?.ForgetIdentities()
-        }).ToString();
+        }).Shorten().ToString();
     }
+
+    /// <summary>
+    /// 入库之前最后一次核对的时候看到的还是它，照它现在的标识记下，记号也留着。网络盘重新挂载过、放过里面的歌之后，它自己和最大的那个的标识都会变，别的变没变要一个个重新读：
+    /// 还照以前的，之后改了名就跟不过去；都不要了，别的换成大小和时间碰巧一样的就看不出来。
+    /// </summary>
+    /// <param name="read">里面现在有什么，连同各自的标识。都没有变的不用读。</param>
+    public static string? Renew(string? seen, PlaceKeys now, Func<SourceContent> read)
+    {
+        if (Parse(seen) is not { } before) return seen;
+        if (before.Name.Length == 0 || before.IsInsideKept(now)) return Follow(seen, now);
+        var left = read() is var content ? content.MainFiles.Concat(content.Rest).ToList() : [];
+        // 标识没有变的先对上，剩下的看大小和时间。改过的不知道是哪一个，为空
+        var files = before.ListAll().ToArray();
+        var kept = files.Select(file => Use(it => it.Stamp.Matches(file.Stamp) && FileIdentity.IsSame(file.Identity, it.Identity))).ToArray();
+        for (var i = 0; i < files.Length; i++) files[i].Identity = kept[i] ?? Use(it => it.Stamp.Matches(files[i].Stamp));
+        return (before with
+        {
+            Identity = now.Own!,
+            Home = now.Home ?? before.Home,
+            MainIdentity = now.Main ?? "",
+            Identities = [.. files.Take(before.Files.Length).Select((file, i) => i == 0 ? null : file.Identity)],
+            Others = before.Others is { Digest: null } others ? others with { Files = [.. others.Files.Select((file, i) => file with { Identity = files[before.Files.Length + i].Identity })] } : before.Others
+        }).ToString();
+
+        string? Use(Predicate<MainFile> isIt)
+        {
+            if (left.FindIndex(isIt) is not (>= 0 and var at)) return null;
+            var identity = left[at].Identity;
+            left.RemoveAt(at);
+            return identity;
+        }
+    }
+
+    private bool IsInsideKept(PlaceKeys now) => now.Own == null || !FileIdentity.IsProof(now.Own) || FileIdentity.IsSame(Identity, now.Own) || FileIdentity.IsSurelySame(MainIdentity, now.Main);
 
     /// <summary>
     /// 登记的时候放着它的，还是现在这个文件夹。是的话，里面叫这个名字的换过内容也还是它。存储断开时露出来的挂载点、同一个位置上轮流接的另一块盘，都是另一个文件夹，同名的不是一回事。

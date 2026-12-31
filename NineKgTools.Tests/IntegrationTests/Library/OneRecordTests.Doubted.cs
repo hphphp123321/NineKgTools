@@ -813,6 +813,70 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 网络盘上的专辑，识别之后放过最长的那一首，它和文件夹报出来的创建时间都变了。正要提交的那一下换成了另一张、别的窗口里看了出来，最长的放了回来，别的换成了长短、时间都一样的第三张。
+    /// 别的几首靠识别时记下的标识才分得清，入库的时候重新记的那一份里没有。退回来的候选上也要有。
+    /// </summary>
+    /// <param name="isElsewhere">是别的窗口里看出来的。不是的话，写进去之后自己看了出来，退回来之后最长的才放回来。</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PlayedAlbumReplacedWhileItIsWrittenOnANetworkDrive_IsNotKept(bool isElsewhere)
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        var longest = Path.Combine(album, Longest);
+        WriteAlbum(album);
+        _storage.IsOnNetwork = true;
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        var (other, away) = (await LoadAsync(album), "");
+        Play(longest, longest, album);
+        _beforeCommitting = () => Task.Run(async () =>
+        {
+            away = await RefillWithLookAlikesAsync(album);
+            if (!isElsewhere) return;
+            _beforeWriting = () => throw DatabaseIsLocked();
+            Assert.Contains("没有入库", await CommitAsync(other));
+            _beforeWriting = null;
+            PutLongestBack();
+        }).GetAwaiter().GetResult();
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        Assert.Equal(0, await CountMediasAsync());
+        if (!isElsewhere) PutLongestBack();
+        Assert.Contains("没有入库", await CommitAsync(await LoadAsync(album), "batch"));
+        Assert.Equal(0, await CountMediasAsync());
+
+        void PutLongestBack()
+        {
+            File.Move(Path.Combine(away, Longest), longest, overwrite: true);
+            ReplaceAccepted(album);
+        }
+    }
+
+    /// <summary>
+    /// 网络盘上的专辑，识别之后放过最长的那一首，最后一次核对的时候要把里面的标识重新读一遍，这时却没能列全。不能照一个都没有的记下来入库，那样换掉了别的几首就看不出来了，列得全了再入库。
+    /// </summary>
+    [Fact]
+    public async Task PlayedAlbumThatCannotBeListedAtTheLastLook_IsImportedOnceItCan()
+    {
+        if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        _storage.IsOnNetwork = true;
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", album);
+        Play(Path.Combine(album, Longest), Path.Combine(album, Longest), album);
+        _storage.AlterListing = ListNothing;
+        Assert.NotNull(await CommitAsync(draft));
+        Assert.Equal(0, await CountMediasAsync());
+        _storage.AlterListing = null;
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(1, await CountMediasAsync());
+        var seen = (await ReadRowAsync(album)).FileKey;
+        Assert.All(_storage.DescribeWithIdentity(album).Content!.MainFiles, file => Assert.Contains(file.Identity!, seen));
+    }
+
+    /// <summary>
     /// 别的窗口里已经看出换过了，还在读那里现在是什么，没有来得及说。这时最长的那一首放了回来，这一边刚好入库：也要整个都比，不能等那边读完了才算。
     /// </summary>
     [Theory]
@@ -906,6 +970,42 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 网络盘上的一张，早就打开着的窗口里拦下过原来的那一张，后台识别的是换上来的这一张，说的不是它。之后放过里面最长的那一首、重新挂载过，标识变了，内容一点没有变：
+    /// 照常入库，不能因为标识和拦下的时候记着的对不上，就每次都说刚刚变化过。
+    /// </summary>
+    /// <param name="changed">标识怎么变的，played 是放过一次。</param>
+    [Theory]
+    [InlineData("", "played")]
+    [InlineData("batch", "played")]
+    [InlineData("", "number")]
+    [InlineData("", "creation time")]
+    [InlineData("", "both")]
+    public async Task AlbumWhoseIdentitiesChangedAfterAnotherOneWasRefused_IsImported(string origin, string changed)
+    {
+        if (!CanProve || changed != "played" && (IsMac || OperatingSystem.IsWindows())) return; // 那两种系统上编号变了就是另一个文件
+        var album = At("专辑");
+        for (var i = 1; i <= 12; i++) Write(Path.Combine(album, $"{i:00}.mp3"), $"第一张，{i:00}，{new string('长', 40 - i)}");
+        Write(At("说明.txt"), "这里还有别的");
+        _storage.IsOnNetwork = true;
+        Website.RespondAsync = (query, _) => Task.FromResult(query.FileName.Contains("说明") ? null : Answer("matched"));
+        var former = await OpenAsync("dialog", album);
+        var away = await RefillWithLookAlikesAsync(album);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(former));
+        PutBack(album, away);
+        Write(Path.Combine(album, "03.mp3"), "换成了另一个版本");
+        // 过了十分钟，用户点过识别的那个文件夹里，后台识别的又不取样本了
+        ((ConcurrentDictionary<string, long>)typeof(SourceDiscovery).GetField("_requests", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Root.GetRequiredService<SourceDiscovery>())!).Clear();
+        await IdentifyAsync(album, isScan: true);
+        Assert.Contains("没有入库", await CommitAsync(former));
+        var longest = Path.Combine(album, "01.mp3");
+        if (changed == "played") Play(longest, longest, album);
+        else if (changed == "both") _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Shift(identity, TimeSpan.FromMinutes(-5), "f" + identity.Split(':')[2]) } : found;
+        else ForgetIdentities(changed);
+        Assert.Null(await CommitAsync(await LoadAsync(album), origin));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
     /// 没有匹配上的来源，表单里拦下来过一次，之后改了名、记录跟了过去。它没有候选，重新打开的表单说的是现在的这一份，给其中一首改了标签也不用再核对。
     /// </summary>
     /// <param name="how">scan 是没有在监视的时候改的，shelf 改的是放着它的架子。</param>
@@ -937,6 +1037,38 @@ public sealed partial class OneRecordTests
         Retag(Path.Combine(renamed, Others[0]));
         Assert.Null(await CommitAsync(later));
         Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 网络盘重新挂载之后标识变了，入库的那一下又断开了，核实不了，退了回来。候选记的是最后一次核对时的标识，不是识别时的：
+    /// 之后给其中一首改了标签，程序没有开着的时候文件夹又改了名，候选照样跟得过去，不能留在已经没有了的名字上。
+    /// </summary>
+    /// <param name="changed">重新挂载之后变了的是什么。</param>
+    [Theory]
+    [InlineData("number", true)]
+    [InlineData("creation time", true)]
+    [InlineData("both", true)]
+    [InlineData("both", false)]
+    public async Task CandidateReturnedOnceItsDriveWasRemounted_FollowsALaterRename(string changed, bool isTagged)
+    {
+        if (!CanProve || IsMac || OperatingSystem.IsWindows()) return; // 那两种系统上编号变了就是另一个文件
+        var (album, renamed) = (At("专辑"), At("改了名字的专辑"));
+        WriteAlbum(album);
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (query, _) => Task.FromResult(query.FileName.Contains("说明") ? null : Answer("matched"));
+        await IdentifyAsync(album, isScan: true);
+        await EditAsync("A", "我改过的");
+        var draft = await LoadAsync(album);
+        if (changed != "both") ForgetIdentities(changed);
+        else _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Shift(identity, TimeSpan.FromMinutes(-5), "f" + identity.Split(':')[2]) } : found;
+        _beforeCommitting = () => _storage.Failing = path => path == album ? new IOException("网络名不再可用。") : null;
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        _storage.Failing = null;
+        if (isTagged) Retag(Path.Combine(album, Others[^1]));
+        MoveFolder(album, renamed);
+        await ScanAllAsync();
+        Assert.Equal(["改了名字的专辑 = 我改过的"], await WorksAsync());
+        Assert.Null(await CommitAsync(await LoadAsync(renamed)));
     }
 
     /// <summary>

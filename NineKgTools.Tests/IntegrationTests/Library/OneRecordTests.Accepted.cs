@@ -356,13 +356,15 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
-    /// 网络盘重新接上之后文件的编号变了，内容没有变。用户点头之后正要写进库里的那一下别的程序占着它，读不了内容。单个文件和最后一次核对时的标识一样，直接入库。
-    /// 专辑要照他核对时看到的逐首比，标识对不上、看不出来的说读不到，不说换成了另一个，读得了之后不用再核对。
+    /// 网络盘重新接上之后文件的编号变了，内容没有变。用户点头之后正要写进库里的那一下别的程序占着它，读不了内容。和最后一次核对时的标识一样，直接入库。
+    /// 那一下又重新接上过一次的，标识对不上、看不出来的说读不到，不说换成了另一个，读得了之后不用再核对。
     /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AcceptedOneInUseAfterTheDriveWasRemounted_IsNotReportedAsReplaced(bool isFolder)
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task AcceptedOneInUseAfterTheDriveWasRemounted_IsNotReportedAsReplaced(bool isFolder, bool isAgain = false)
     {
         if (!CanProve || IsMac || OperatingSystem.IsWindows()) return; // 那两种系统上编号变了就是另一个文件
         _storage.IsOnNetwork = true;
@@ -373,13 +375,21 @@ public sealed partial class OneRecordTests
         ReplaceWithLookAlike(song);
         Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
         ForgetIdentities("number");
-        _beforeWriting = () => { busy = Hold(song); return Task.CompletedTask; };
+        _beforeWriting = () =>
+        {
+            busy = Hold(song);
+            if (isAgain) _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Shift(identity, TimeSpan.Zero, "e" + identity.Split(':')[2]) } : found;
+            return Task.CompletedTask;
+        };
         draft.IsFileAccepted = true;
         var result = await CommitAsync(draft);
-        if (isFolder) Assert.Contains("内容读不到了", result);
-        else Assert.Null(result);
         busy!.Dispose();
-        Assert.Null(await CommitAsync(draft));
+        if (!isAgain) Assert.Null(result);
+        else
+        {
+            Assert.Contains("内容读不到了", result);
+            Assert.Null(await CommitAsync(draft));
+        }
         Assert.Equal(1, await CountMediasAsync());
     }
 

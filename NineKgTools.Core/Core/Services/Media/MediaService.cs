@@ -256,7 +256,7 @@ public partial class MediaService
                 if (pending != null) PendingIdentificationService.EnsureReadable(pending);
                 var used = pending == null ? null : new UsedCandidate(pending, current!.FileKey, _sourceService.KeepSaved(current.Id));
                 // 核对之后监控又更新过来源上记着的，那时看到的比刚才核对的新。别的窗口里看出换过的，还没有登记过、那边写不进库里的只在内存里
-                if (recorded != null && current is { MediaBase: null } && current.FileKey != recorded || last != null && _sourceService.FindDoubt(source.FullPath, last.Seen, last.Look) != null) throw new MediaConflictException(JustChanged);
+                if (recorded != null && current is { MediaBase: null } && current.FileKey != recorded || last != null && _sourceService.FindDoubt(source.FullPath, last.Known, last.Look) != null) throw new MediaConflictException(JustChanged);
                 if (movedCandidate == null) _sourceService.EnsureNotDismissed(source, isKnown: current != null);
                 if (current == null && movedCandidate == null) await _sourceService.EnsureNotBeingRenamedAsync(source.FullPath, cancellationToken);
                 if (current == null) await _sourceService.EnsureNotKnownAsync(source.FullPath, cancellationToken, others);
@@ -361,6 +361,9 @@ public partial class MediaService
 
         /// <summary>同上，入库的时候照它记下。</summary>
         public PlaceKeys Keys { get; init; }
+
+        /// <summary>同 <see cref="Seen"/>，标识还是以前记着的。那时别的窗口里看出换过没有是照它看的，之后再看也要照它：标识换过的和那边记着的对不上，每次都会说刚刚变化过。</summary>
+        public string? Known { get; init; }
     }
 
     /// <summary>
@@ -456,7 +459,7 @@ public partial class MediaService
                 }
                 if (recorded != null && source.FileKey != null && recorded != seen && SeenFile.IsStill(recorded, found.Identity, source.FullPath, _storage.Inspect) &&
                     SeenFile.IsMoreAccurate(recorded, seen, new(source.FullPath, source.IsFolder))) seen = recorded;
-                // 换过一次的事也要跟着。写事务里照这一份再看一次，这里先看过，不会每次都到那时候才说刚刚变过
+                // 换过一次的事也要跟着。写事务里照这一份再看一次，见 CheckedFile.Known，这里先看过，不会每次都到那时候才说刚刚变过
                 seen = _sourceService.KeepDoubt(source.FullPath, SeenFile.Inherit(seen, former?.Former.Source.FileKey), moment);
                 var it = Remember(seen);
                 // 文件夹还是库里的那一个，里面的可能都换过了。FAT 上单个文件的标识、大小和时间都一样的，内容也可能和取过的样本不一样。用户没有看着现在的内容点过头的，收藏不能不说一声就跟到新的内容上
@@ -477,8 +480,10 @@ public partial class MediaService
 
             CheckedFile Remember(string? seen, long? size = null)
             {
-                var it = new CheckedFile(found, ReadEntry(source, entry), seen, size);
-                return !isFinal ? it : it with
+                if (!isFinal) return new CheckedFile(found, ReadEntry(source, entry), seen, size);
+                var (keys, known) = (_storage.ReadKeys(source.FullPath, seen, found.Identity, source.FullPath, isKnown: true).Keys, seen);
+                seen = SeenFile.Renew(seen, keys, () => _storage.DescribeWithIdentity(source.FullPath, SeenFile.HasToBeWhole(seen), seen).Content is { IsPartial: false } now ? now : throw new UnreadableContentException(source.FullPath));
+                return new CheckedFile(found, ReadEntry(source, entry), seen, size)
                 {
                     Look = new(null, File: found, HasOneName: FileIdentity.HasOneName(source.FullPath), IsFirm: _storage.IsFirm(source.FullPath, found.Identity))
                     {
@@ -486,7 +491,8 @@ public partial class MediaService
                         Whole = SeenFile.HasToBeWhole(seen) ? seen : null,
                         Moment = moment
                     },
-                    Keys = _storage.ReadKeys(source.FullPath, seen, found.Identity, source.FullPath, isKnown: true).Keys
+                    Keys = keys,
+                    Known = known
                 };
             }
         }, ct, list: true);
