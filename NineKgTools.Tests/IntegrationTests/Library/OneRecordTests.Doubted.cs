@@ -854,26 +854,47 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
-    /// 网络盘上的专辑，识别之后放过最长的那一首，最后一次核对的时候要把里面的标识重新读一遍，这时却没能列全。不能照一个都没有的记下来入库，那样换掉了别的几首就看不出来了，列得全了再入库。
+    /// Samba 上的专辑，识别之后放过最长的那一首，它和文件夹报出来的创建时间都变了。最后一次核对的时候要把里面的标识重新读一遍，这时却没能列全：不能照一个都没有的记下来入库，
+    /// 那样换掉了别的几首就看不出来了，列得全了再入库。
     /// </summary>
-    [Fact]
-    public async Task PlayedAlbumThatCannotBeListedAtTheLastLook_IsImportedOnceItCan()
+    /// <param name="isStable">NTFS 的编号证明得了还是它，创建时间变了也不用重新读，列不出来也照常入库。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PlayedAlbumThatCannotBeListedAtTheLastLook_IsImportedOnceItCan(bool isStable)
     {
-        if (!CanProve) return;
-        var album = At("专辑");
+        var (album, isPlayed, lists, numbers) = (At("专辑"), false, 0, new ConcurrentDictionary<string, int>());
+        var longest = Path.Combine(album, Longest);
         WriteAlbum(album);
         _storage.IsOnNetwork = true;
+        // 从识别起就是这样报的，不管这台机器上是什么存储
+        _storage.Alter = (path, found) =>
+        {
+            if (found.State != PathState.Present) return found;
+            var (number, second) = (numbers.GetOrAdd(path, _ => numbers.Count + 1), isPlayed && (path == album || path == longest) ? 9 : 5);
+            return found with { Identity = isStable ? $"win:1:{((long)number << 32) + 0x10000:x}:1dc0a7b2000000{second}" : $"linux:50:{number:x}:6000000{second}:0" };
+        };
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
         var draft = await OpenAsync("list", album);
-        Play(Path.Combine(album, Longest), Path.Combine(album, Longest), album);
-        _storage.AlterListing = ListNothing;
-        Assert.NotNull(await CommitAsync(draft));
-        Assert.Equal(0, await CountMediasAsync());
-        _storage.AlterListing = null;
-        Assert.Null(await CommitAsync(draft));
+        isPlayed = true;
+        _storage.AlterListing = source =>
+        {
+            lists++;
+            return ListNothing(source);
+        };
+        var result = await CommitAsync(draft);
+        if (isStable) Assert.Equal((null, 0), (result, lists));
+        else
+        {
+            Assert.NotNull(result);
+            Assert.Equal((1, 0), (lists, await CountMediasAsync()));
+            _storage.AlterListing = null;
+            Assert.Null(await CommitAsync(draft));
+        }
         Assert.Equal(1, await CountMediasAsync());
+        _storage.AlterListing = null;
         var seen = (await ReadRowAsync(album)).FileKey;
-        Assert.All(_storage.DescribeWithIdentity(album).Content!.MainFiles, file => Assert.Contains(file.Identity!, seen));
+        Assert.All(_storage.DescribeWithIdentity(album).Content!.MainFiles, file => Assert.Contains(isStable ? file.Identity!.Split(':')[2] : file.Identity!, seen));
     }
 
     /// <summary>

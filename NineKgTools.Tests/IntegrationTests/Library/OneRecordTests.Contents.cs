@@ -205,13 +205,13 @@ public sealed partial class OneRecordTests
     [InlineData("作品.log|官网.url")]
     public async Task WholeWorkReplacedButWhatIsBesideIt_IsNotImported(string what)
     {
-        var (names, beside) = SplitWork(what);
+        var ((names, beside), checks) = (SplitWork(what), 0);
         foreach (var storage in new[] { "", "none", "reused place" })
         {
             if (storage != "") Mount(storage);
             foreach (var isStaged in new[] { false, true })
             {
-                var folder = At($"作品 {storage}{(isStaged ? "，待入库" : "")}");
+                var folder = At($"作品{storage}{(isStaged ? "，待入库" : "")}"); // Windows 会去掉名字末尾的空格
                 foreach (var name in names) Fill(folder, name, 9000);
                 foreach (var name in beside) Fill(folder, name, SizeOf(name));
                 if (isStaged) await StageAsync(folder, "A");
@@ -219,9 +219,11 @@ public sealed partial class OneRecordTests
                 foreach (var name in names) File.Delete(Path.Combine(folder, name));
                 foreach (var name in names) Fill(folder, name, 9500, "另一部");
                 Assert.Contains("没有入库", await CommitAsync(draft));
+                checks++;
             }
             _storage.Alter = null;
         }
+        Assert.Equal((6, 0), (checks, await CountMediasAsync()));
     }
 
     /// <summary>
