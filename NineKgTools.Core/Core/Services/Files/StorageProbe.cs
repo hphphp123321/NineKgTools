@@ -260,14 +260,14 @@ public class StorageProbe
 
     /// <summary>见 <see cref="SeenFile.FindReplacement"/>。用户核对过的（<see cref="SeenFile.Accept"/>）、看出换过一次的（<see cref="SeenFile.Distrust"/>）逐个比，有一个变过的就不是了，见 <see cref="IsStill"/>。在限时的读取里调用。</summary>
     /// <exception cref="UnreadableContentException">要逐个比的，没能读全里面的内容，看不出来。</exception>
-    internal string? FindReplacement(string? seen, string? identity, string path, string moment = "识别", bool isQuick = false)
+    internal string? FindReplacement(string? seen, string? identity, string path, string moment = "识别", bool isQuick = false, bool isMoved = false)
     {
         if (SeenFile.WasAccepted(seen)) return IsStill(seen!, identity, path, isQuick ? null : ReadWhole()) ? null : "这个位置的内容和你核对时不一样了";
         var isFirm = IsFirmAt(path, seen, identity);
-        var difference = SeenFile.FindReplacement(seen, identity, path, Inspect, isFirm, moment, isQuick);
+        var difference = SeenFile.FindReplacement(seen, identity, path, Inspect, isFirm, moment, isQuick, isMoved);
         return difference != null || isQuick || !SeenFile.HasToBeWhole(seen) || SeenFile.HasSameFiles(seen, ReadWhole(), isFirm ? identity : null) ? difference : $"这个位置换过内容，现在的和{moment}时不完全一样";
 
-        SourceContent ReadWhole() => DescribeWithIdentity(path, isWhole: true, SeenFile.ReadCategory(seen)).Content is { IsPartial: false } read ? read : throw new UnreadableContentException(path);
+        SourceContent ReadWhole() => DescribeWithIdentity(path, isWhole: true, seen).Content is { IsPartial: false } read ? read : throw new UnreadableContentException(path);
     }
 
     /// <summary>代表它的那一个文件，见 <see cref="FilesService.Look.Main"/>。</summary>
@@ -363,18 +363,20 @@ public class StorageProbe
     }
 
     /// <summary>按磁盘上现在的样子描述这个来源，里面的文件带着各自的标识。在限时的读取里调用。</summary>
-    /// <param name="isWhole">要整个都一样才算：不是一个个记下来的（<see cref="SourceContent.Rest"/>）多一些也读各自的标识，见 <see cref="OtherFiles.Many"/>。平常不多的时候才读，网络盘上慢。</param>
-    /// <param name="category">要和以前记下的比的，照那时的那一类挑：小说旁边后来放了一张封面，算出来的就是另一类了。没有时照现在有什么。</param>
-    internal MediaSource DescribeWithIdentity(string path, bool isWhole = false, TopCategory? category = null)
+    /// <param name="isWhole">要整个都一样才算：没有挑进最大的几个里的（<see cref="SourceContent.Rest"/>）多一些也读各自的标识，见 <see cref="OtherFiles.Many"/>。平常不多的时候才读，网络盘上慢。</param>
+    /// <param name="seen">要和以前记下的比的，照那时的那一类挑：小说旁边后来放了一张封面，算出来的就是另一类了。没有时照现在有什么。</param>
+    internal MediaSource DescribeWithIdentity(string path, bool isWhole = false, string? seen = null)
     {
         var source = Describe(path);
-        if (category is { } kind && source is { IsFolder: true, Content: { IsPartial: false } other } && other.Chosen != kind) source.Content = SourceContent.Read(source.FullPath, isFolder: true, kind);
+        if (SeenFile.ReadCategory(seen) is { } kind && source is { IsFolder: true, Content: { IsPartial: false } other } && other.Chosen != kind) source.Content = SourceContent.Read(source.FullPath, isFolder: true, kind);
         if (source.Content is not { MainFiles.Count: > 0 } content) return source;
-        if (source.IsFolder) content = content.With(IdentifyAll(content.MainFiles), content.Rest.Count <= (isWhole ? OtherFiles.Many : OtherFiles.Few) ? IdentifyAll(content.Rest) : content.Rest);
+        // 剩下的只读要比的，很多的都不读。记着的可能就是它的总要读：那时最大的几个会让后来多出来的存档挤到这里，那时不多的后来也可能多了
+        var (isFew, seenFiles) = (content.Rest.Count(content.IsCounted) <= (isWhole ? OtherFiles.Many : OtherFiles.Few), SeenFile.ReadStamps(seen).ToLookup(stamp => stamp.Size));
+        if (source.IsFolder) content = content.With(IdentifyAll(content.MainFiles), IdentifyAll(content.Rest, file => isFew && content.IsCounted(file) || seenFiles[file.Stamp.Size].Any(file.Stamp.Matches)));
         source.Content = content with { Home = Path.GetDirectoryName(source.FullPath) is { } folder ? Identify(folder) : null };
         return source;
 
-        MainFile[] IdentifyAll(IReadOnlyList<MainFile> files) => [.. Reporting(files).Select(file => IdentifyInside(source.FullPath, file))];
+        MainFile[] IdentifyAll(IReadOnlyList<MainFile> files, Func<MainFile, bool>? isNeeded = null) => [.. Reporting(files).Select(file => isNeeded?.Invoke(file) == false ? file : IdentifyInside(source.FullPath, file))];
     }
 
     /// <summary>

@@ -395,7 +395,7 @@ public partial class SourceService
             if (Path.GetFileName(place) == Path.GetFileName(FullPath) && SeenFile.IsInSameFolder(FileKey, identity, storage.Identify(Path.GetDirectoryName(place)!)) == true) return true;
             if (isInKnownShelf && SeenFile.Compare(FileKey, new(place, IsFolder)) != Match.None) return true;
             // 用同一个引擎的游戏，最大的那个文件常常一模一样，标识说了是另一个的，里面的都要在
-            return FileIdentity.IsSurelyAnother(before, identity) ? SeenFile.HasWholeContent(Known, place, IsFolder) : storage.FindReplacement(Known, identity, place) == null;
+            return FileIdentity.IsSurelyAnother(before, identity) ? SeenFile.HasWholeContent(Known, place, IsFolder) : storage.FindReplacement(Known, identity, place, isMoved: true) == null;
         }
 
         /// <summary>那里的能证明就是它：标识是同一个，或者内容没有变，里面的一个不少。自己的名字没有变，放着它的又证明是登记时的那个文件夹的，换过内容也是。</summary>
@@ -1525,7 +1525,7 @@ public partial class SourceService
         return false;
 
         // 标识和里面的内容是分几次读的，读到一半可能就换成了另一个。核对前后各读一遍，不一样的不算数，不能把两个文件的拼在一起记下来
-        (MediaSource File, string? Entry)? See(MediaSource source) => Read(source) is { } now && SeenFile.HasOnlyGrown(source.FileKey, _storage.Inspect(path).Identity, path, _storage.Inspect) &&
+        (MediaSource File, string? Entry)? See(MediaSource source) => Read(source) is { } now && SeenFile.HasOnlyGrown(source.FileKey, _storage.Inspect(path).Identity, path, _storage.Inspect, source.InDatabase) &&
             Read(source) is { } again && (again.File.FileKey, again.Entry) == (now.File.FileKey, now.Entry) ? now : null;
 
         (MediaSource File, string? Entry)? Read(MediaSource source)

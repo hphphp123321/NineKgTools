@@ -415,10 +415,10 @@ public partial class MediaService
         }
 
         // 取过样本的，大小和时间一点没有变也可能是碰巧一样长的另一个，要再读一遍才知道，不能算在这一眼里：挂载的云盘可能要好几秒。
-        // 要整个都一样才算的，文件夹里别的也要看，单个文件标识证明得了、也没有改写过才算
+        // 要整个都一样才算的，文件夹里别的也要看，单个文件标识证明得了、也没有改写过才算。正文不是它的，它没有变也说明不了什么
         bool IsLast(FoundFile now) => former == null && now.State == PathState.Present && now.IsFolder == source.IsFolder && last.Look!.Main is { State: PathState.Present } main && _storage.InspectMain(now, path, seen) is { State: PathState.Present } it &&
             (SeenFile.HasToBeWhole(seen) ? !now.IsFolder && it.Stamp == main.Stamp && FileIdentity.IsSurelySame(main.Identity, it.Identity)
-                : FileIdentity.IsSurelySame(main.Identity, it.Identity) || it == main && SeenFile.ReadSample(seen) is null or "");
+                : !SeenFile.HasBodyBeside(seen) && (FileIdentity.IsSurelySame(main.Identity, it.Identity) || it == main && SeenFile.ReadSample(seen) is null or ""));
     }
 
     /// <summary>要入库的还是识别时的那个，或者用户核对过的那个。不是的话说明原因，不入库。</summary>
@@ -435,7 +435,7 @@ public partial class MediaService
             try
             {
                 // 先读内容再核对。反过来的话，核对之后换上来的没有人看过，它的大小却会记到用户认定的这一份上
-                var content = isFinal && (acceptedFile != null || source is { FileKey: null, Content: null }) ? _storage.DescribeWithIdentity(source.FullPath, isWhole: acceptedFile != null, SeenFile.ReadCategory(acceptedFile)).Content! : null;
+                var content = isFinal && (acceptedFile != null || source is { FileKey: null, Content: null }) ? _storage.DescribeWithIdentity(source.FullPath, isWhole: acceptedFile != null, acceptedFile).Content! : null;
                 found = _storage.Inspect(source.FullPath);
                 if (found.State != PathState.Present || found.IsFolder != source.IsFolder) return (new(found), null, false);
                 if (former != null)

@@ -411,7 +411,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
         var isIt = file.State == PathState.Present && file.IsFolder == source.IsFolder &&
             (source.Key.Length == 0 ? SourcePresence.Exists(source.Path) && known?.IsStillAt(place, file.Identity, storage) != false : FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.Known, place, file.IsFolder)
                     : file.IsFolder && !FileIdentity.IsProof(file.Identity) && SeenFile.IsMovedTo(source.Known, place, storage.Inspect)
-                : file.IsFolder ? storage.FindReplacement(source.Known, file.Identity, place) == null
+                : file.IsFolder ? storage.FindReplacement(source.Known, file.Identity, place, isMoved: true) == null
                 : FileIdentity.IsProof(file.Identity) || SeenFile.HasSameContent(source.Known, place));
         return isIt ? file : null;
     }

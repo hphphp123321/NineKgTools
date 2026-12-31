@@ -222,7 +222,7 @@ public partial class SourceService
         }
 
         // 文件夹还是那一个，里面的也可能都换过了
-        bool IsReplaced(SeenSource source) => source.FileKey == null ? source.IsAt(name, _storage.Inspect) == false : _storage.FindReplacement(source.Known, identity, name) != null;
+        bool IsReplaced(SeenSource source) => source.FileKey == null ? source.IsAt(name, _storage.Inspect) == false : _storage.FindReplacement(source.Known, identity, name, isMoved: true) != null;
 
         // 大小和时间碰巧一样的，标识说得清是另一个文件
         bool IsAnother(SeenSource source) => !source.IsFolder && FileIdentity.IsSurelyAnother(SeenFile.ReadIdentity(source.FileKey), identity);

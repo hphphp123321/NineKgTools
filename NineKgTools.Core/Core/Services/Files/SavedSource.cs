@@ -118,17 +118,17 @@ internal sealed record Sight(Trail Trail, FilesService.Look Look, string? FileKe
 
     /// <summary>
     /// 看上去这里的就是那时看到的那一个：标识能证明，或者大小、修改时间和内容的样本都一样。没有取过样本的，两首歌的长度和时间可能碰巧一样，还要有别的证据，见 <see cref="Trail"/>。
-    /// 要整个都一样才算的（<see cref="FilesService.Look.Whole"/>），标识证明了也要没有改写过。那时的标识靠得住、现在却读不到标识了的说不清，不算。在限时的读取里调用。
+    /// 要整个都一样才算的（<see cref="FilesService.Look.Whole"/>），单个文件标识证明了也要没有改写过，文件夹里面的找到之后再比。那时的标识靠得住、现在却读不到标识了的说不清，不算。在限时的读取里调用。
     /// </summary>
     /// <param name="identity">这里现在的标识。</param>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
-    public bool IsAt(string path, string? identity, bool isFolder) => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity) && (Look.Whole == null || SeenFile.HasSameStamp(FileKey, path)) ||
-        !(identity == null && FileIdentity.IsProof(SeenFile.ReadIdentity(FileKey))) && !FileIdentity.IsCopy(SeenFile.ReadIdentity(FileKey), identity) && !IsAnother(identity) && SeenFile.HasSameStamp(FileKey, path) && HasSamePrint(path) && (!isFolder || SeenFile.HasAll(FileKey, new PresentFiles(path, isFolder: true)));
+    public bool IsAt(string path, string? identity, bool isFolder) => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity) && (Look.Whole == null || isFolder || SeenFile.HasSameStamp(FileKey, path)) ||
+        !(identity == null && FileIdentity.IsProof(SeenFile.ReadIdentity(FileKey))) && !FileIdentity.IsCopy(SeenFile.ReadIdentity(FileKey), identity) && !IsAnother(identity) && SeenFile.HasSameStamp(FileKey, path) && HasSamePrint(path) && (!isFolder || SeenFile.HasAllAndBeside(FileKey, new PresentFiles(path, isFolder: true)));
 
     /// <summary>别的都像是它，取过的样本却比不了：现在读不了内容。在限时的读取里调用。</summary>
     /// <exception cref="IOException">没能读全里面的内容。</exception>
     public bool IsUnreadAt(string path, string? identity, bool isFolder) => Print is { Length: > 0 } && !FileIdentity.IsCopy(SeenFile.ReadIdentity(FileKey), identity) && !IsAnother(identity) &&
-        SeenFile.HasSameStamp(FileKey, path) && SeenFile.HasSameSample(FileKey, path) == null && (!isFolder || SeenFile.HasAll(FileKey, new PresentFiles(path, isFolder: true)));
+        SeenFile.HasSameStamp(FileKey, path) && SeenFile.HasSameSample(FileKey, path) == null && (!isFolder || SeenFile.HasAllAndBeside(FileKey, new PresentFiles(path, isFolder: true)));
 
     /// <summary>同 <see cref="IsAt"/>，而且不会是碰巧一样长的另一个：标识能证明，或者内容的样本也一样。</summary>
     public bool IsSurelyAt(string path, string? identity, bool isFolder) => IsAt(path, identity, isFolder) && (Print is { Length: > 0 } || FileIdentity.IsSurelySame(SeenFile.ReadIdentity(FileKey), identity));

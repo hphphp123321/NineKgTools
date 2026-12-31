@@ -695,6 +695,46 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 看出换过之后整张又放了回来的，再点一次就入库，不管来源上这期间又记成了什么：换过一次的事要跟到用来核对的那一份上，不能每次都说刚刚变化过。
+    /// </summary>
+    /// <param name="what">
+    /// unmatched 是没有匹配上、只登记着的，打开表单、对话框之后又放进来一张封面，监视把来源上记着的换成了现在的。locked 是候选早就打开在列表窗口里，也是这样，别的窗口里拦下来的时候库正被占着。
+    /// unknown 是较早留下的候选，没有记过是哪些文件，看出换过的是对话框里重新识别的那一份。
+    /// </param>
+    [Theory]
+    [InlineData("unmatched", "form")]
+    [InlineData("unmatched", "dialog")]
+    [InlineData("locked", "list")]
+    [InlineData("unknown", "list")]
+    [InlineData("unknown", "list", "none")]
+    public async Task AlbumPutBackWhole_IsImportedWhateverWasRecordedMeanwhile(string what, string how, string storage = "")
+    {
+        if (storage != "") Mount(storage);
+        else if (!CanProve) return;
+        var album = At("专辑");
+        WriteAlbum(album);
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(what == "unmatched" ? null : Answer("matched"));
+        await IdentifyAsync(album);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        if (what == "unknown") await Use<MediaDbContext>().RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, (string?)null)));
+        var draft = how == "list" ? await LoadAsync(album) : await OpenAsync(how, album);
+        var other = what == "locked" ? await LoadAsync(album) : what == "unknown" ? await OpenAsync("dialog", album) : draft;
+        if (what != "unknown")
+        {
+            Write(Path.Combine(album, "封面.jpg"), "封面");
+            await Use<SourceService>().RunAsync(s => s.RefreshSeenAsync(album, default));
+        }
+        var away = await RefillWithLookAlikesAsync(album);
+        if (storage != "") foreach (var song in Directory.GetFiles(album)) File.AppendAllText(song, "，长一些"); // 没有标识的，一样长的分不清
+        if (what == "locked") _beforeWriting = () => throw DatabaseIsLocked();
+        Assert.Contains("不一样了，没有入库", await CommitAsync(other));
+        _beforeWriting = null;
+        PutBack(album, away);
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
     /// 写进去之后看了四次都读不到，第五次刚好读到了，别的窗口里这时拦了下来，整张又放了回来，存储接着又断开。看够了次数就退回待入库，不能一直看下去。
     /// </summary>
     [Theory]
@@ -1280,16 +1320,31 @@ public sealed partial class OneRecordTests
         Assert.Equal(1, await CountMediasAsync());
     }
 
-    /// <summary>整个放了回来的、核对过的，再放进来一张封面不算变过。小说、压缩包旁边放了封面，按里面有什么算就成了图片，还是照原来的那一类比。</summary>
+    /// <summary>
+    /// 整个放了回来的、核对过的，再放进来一张封面、一份歌词不算变过。小说、压缩包旁边放了封面，按里面有什么算就成了图片，还是照原来的那一类比。
+    /// 放进来的是视频、歌、程序的，用户没有见过，这一份就不是他核对的那一份了。
+    /// </summary>
     /// <param name="how">accepted 是核对过现在这一份的，back 是原来的整个放了回来。</param>
     [Theory]
-    [InlineData("accepted", ".mp3")]
-    [InlineData("accepted", ".epub")]
-    [InlineData("accepted", ".zip")]
-    [InlineData("back", ".mp3")]
-    [InlineData("back", ".epub")]
-    [InlineData("back", ".zip")]
-    public async Task CoverAddedToAWorkThatHasToBeWhole_IsNotAChange(string how, string extension)
+    [InlineData("accepted", ".mp3", "cover.jpg")]
+    [InlineData("accepted", ".mp3", "lyrics.txt")]
+    [InlineData("accepted", ".epub", "cover.jpg")]
+    [InlineData("accepted", ".zip", "cover.jpg")]
+    [InlineData("back", ".mp3", "cover.jpg")]
+    [InlineData("back", ".epub", "cover.jpg")]
+    [InlineData("back", ".zip", "cover.jpg")]
+    [InlineData("accepted", ".mp3", "现场.mp4", true)]
+    [InlineData("accepted", ".mp3", "现场.mp4", true, true)]
+    [InlineData("back", ".mp3", "现场.mp4", true)]
+    [InlineData("back", ".mp3", "现场.mp4", true, true)]
+    [InlineData("accepted", ".mp3", "setup.exe", true)]
+    [InlineData("accepted", ".jpg", "现场.mp4", true, true)]
+    [InlineData("accepted", ".epub", "朗读.mp3", true)]
+    [InlineData("accepted", ".mp4", "特典.mp3", true)]
+    [InlineData("accepted", ".zip", "现场.mp4", true)]
+    [InlineData("accepted", ".mp3", "特典.zip", true)]
+    [InlineData("accepted", ".mp3", "小说.epub", true)]
+    public async Task FileAddedToAWorkThatHasToBeWhole_IsAChangeUnlessItIsACover(string how, string extension, string added, bool isChange = false, bool isWriting = false)
     {
         if (!CanProve) return;
         var folder = At("作品");
@@ -1300,8 +1355,53 @@ public sealed partial class OneRecordTests
         Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
         if (how == "back") PutBack(folder, away);
         else draft.IsFileAccepted = true;
-        Write(Path.Combine(folder, "cover.jpg"), "封面");
-        Assert.Null(await CommitAsync(draft));
+        if (isWriting) _beforeWriting = () => { Add(); return Task.CompletedTask; };
+        else Add();
+        var result = await CommitAsync(draft);
+        if (isChange)
+        {
+            Assert.Contains("请", result);
+            Assert.Equal(0, await CountMediasAsync());
+            draft.IsFileAccepted = true; // 看过现在这一份的
+            result = await CommitAsync(draft);
+        }
+        Assert.Null(result);
+        Assert.Equal(1, await CountMediasAsync());
+
+        void Add() => Write(Path.Combine(folder, added), "后来放进来的，比每一首都长" + new string('长', 80));
+    }
+
+    /// <summary>同上，里面的文件多，剩下的没有一个个记的。压缩包旁边放了封面，游戏玩过一次多了一张缩略图，也不算变过。几张图片旁边放了一页说明的也一样。</summary>
+    /// <param name="count">分成几卷，或者有几张图。</param>
+    /// <param name="storage">见 <see cref="RenameFixture.Mount"/>。没有标识的只记大小和时间。</param>
+    [Theory]
+    [InlineData("accepted", ".rar", 12, "none")]
+    [InlineData("back", ".rar", 70, "")]
+    [InlineData("accepted", ".png", 12, "none")]
+    [InlineData("accepted", ".png", 70, "none")]
+    [InlineData("back", ".png", 70, "")]
+    [InlineData("accepted", ".png", 1009, "")] // 玩过两次就超过一千个了
+    [InlineData("accepted", ".jpg", 3, "")]
+    public async Task FileAddedToAWorkOfManyFiles_IsNotAChange(string how, string extension, int count, string storage)
+    {
+        if (storage != "") Mount(storage);
+        else if (!CanProve) return;
+        var folder = At("作品");
+        for (var i = 1; i <= count; i++) Write(Path.Combine(folder, $"{i:0000}{extension}"), $"第一张，{new string('长', 2000 - i)}");
+        if (extension == ".png") foreach (var name in new[] { "Game.exe", "main.pak" }) Write(Path.Combine(folder, name), $"第一张，{name}{new string('长', 9000 - name.Length)}");
+        var draft = await OpenAsync("form", folder);
+        var away = await RefillWithLookAlikesAsync(folder);
+        foreach (var file in Directory.GetFiles(folder)) File.AppendAllText(file, "长一些");
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        if (how == "back") PutBack(folder, away);
+        for (var i = 1; i <= 3; i++) // 每次核对都打开玩一下，又多一张
+        {
+            Write(Path.Combine(folder, extension switch { ".rar" => $"封面{i}.jpg", ".jpg" => $"说明{i}.txt", _ => $"save/{i}.png" }), "放在旁边的");
+            draft.IsFileAccepted = how == "accepted";
+            if (i < 3 && how == "accepted") _beforeWriting = () => throw new MediaConflictException("别的原因没有入库");
+            if (await CommitAsync(draft) is not { } why) break;
+            Assert.Equal("别的原因没有入库", why);
+        }
         Assert.Equal(1, await CountMediasAsync());
     }
 

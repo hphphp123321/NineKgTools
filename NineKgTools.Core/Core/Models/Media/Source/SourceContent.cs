@@ -21,11 +21,8 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// <summary>上面这些是按哪一类挑的。</summary>
     internal TopCategory Chosen { get; init; }
 
-    /// <summary>没有挑进 <see cref="MainFiles"/> 的：同一类里剩下的，还有视频旁边的歌，封面、扫描图和字幕不算。游戏是剩下的全部。要合起来比的见 <see cref="IsCounted"/>。</summary>
+    /// <summary>没有挑进 <see cref="MainFiles"/> 的，剩下的全部。要比的见 <see cref="IsCounted"/>。</summary>
     internal IReadOnlyList<MainFile> Rest { get; init; } = [];
-
-    /// <summary>剩下的里面要合起来比的，见 <see cref="OtherFiles"/>。游戏里只看程序、图片、声音和视频：存档、日志和设置玩一次就会变，用户打开游戏核对一下，不能就说内容又变了。</summary>
-    internal bool IsCounted(MainFile file) => Chosen != TopCategory.Game || MediaSourceExtensions.GetMediaTopCategory(file.Path) is not (TopCategory.Unknown or TopCategory.Text);
 
     /// <summary>放着它的那个文件夹，见 <see cref="FileIdentity"/>。</summary>
     internal string? Home { get; init; }
@@ -40,6 +37,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
 
     /// <summary>每种扩展名取几个。</summary>
     internal const int Kept = 10;
+
+    /// <summary>一共最多取几个。</summary>
+    internal const int MostKept = 30;
 
     /// <summary>列到一半出错，只看到一部分文件。多半是存储在这时断开了。</summary>
     public bool IsPartial { get; internal init; }
@@ -68,7 +68,6 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// <param name="category">按哪一类挑代表作品的文件，默认按里面有什么决定。</param>
     public static SourceContent Read(string path, bool isFolder, TopCategory? category = null)
     {
-        var files = new Dictionary<TopCategory, int>();
         var size = 0L;
         var found = new List<(TopCategory Kind, MainFile File)>();
         try
@@ -77,7 +76,6 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
             {
                 if (!entry.Exists) continue;
                 var (kind, file) = (MediaSourceExtensions.GetMediaTopCategory(entry.Name), Follow(entry));
-                files[kind] = files.GetValueOrDefault(kind) + 1;
                 size += file.Length;
                 found.Add((kind, new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", FileStamp.Read(file))));
             }
@@ -85,20 +83,84 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             Log.Warning(ex, "没能读全来源的内容：{Path}", path);
-            return new SourceContent(0, files) { IsPartial = true };
+            return new SourceContent(0, CountKinds()) { IsPartial = true };
         }
-        var content = new SourceContent(size, files);
+        if (found.Exists(f => !IsSystemFile(f.File.Path))) found.RemoveAll(f => IsSystemFile(f.File.Path)); // 缩略图不能让一本小说算成图片
+        var content = new SourceContent(size, CountKinds());
         var chosen = category ?? content.Category;
-        var main = LargestFirst(found.Where(f => chosen is TopCategory.Game or TopCategory.Unknown || f.Kind == chosen).Select(f => f.File)
-            .GroupBy(f => Path.GetExtension(f.Path), StringComparer.OrdinalIgnoreCase).SelectMany(kind => LargestFirst(kind).Take(Kept))).Take(30).ToArray();
-        var rest = found.Where(f => chosen switch
+        var own = found.Where(f => chosen is TopCategory.Game or TopCategory.Unknown || f.Kind == chosen).Select(f => f.File).ToArray();
+        if (chosen == TopCategory.Unknown && own.Any(file => !IsCompanion(file.Path))) own = [.. own.Where(file => !IsCompanion(file.Path))];
+        var main = LargestFirst(own.GroupBy(f => Path.GetExtension(f.Path), StringComparer.OrdinalIgnoreCase).SelectMany(kind => LargestFirst(kind).Take(Kept))).Take(MostKept).ToArray();
+        return content with
         {
-            TopCategory.Game or TopCategory.Unknown => true,
-            TopCategory.Video => f.Kind is TopCategory.Video or TopCategory.Audio,
-            _ => f.Kind == chosen
-        }).Select(f => f.File).Except(main);
-        return content with { Chosen = chosen, MainFiles = main, Rest = [.. rest], Alike = main is [var largest, ..] ? found.Count(f => largest.Stamp.Matches(f.File.Stamp)) : 0 };
+            Chosen = chosen,
+            MainFiles = main,
+            Rest = [.. found.Select(f => f.File).Except(main)],
+            HasFewOwn = main.Length <= Few && main.Sum(f => f.Stamp.Size) * 2 < found.Sum(f => f.File.Stamp.Size),
+            Alike = main is [var largest, ..] ? found.Count(f => largest.Stamp.Matches(f.File.Stamp)) : 0
+        };
+
+        Dictionary<TopCategory, int> CountKinds() => found.CountBy(f => f.Kind).ToDictionary();
     }
+
+    /// <summary>
+    /// 剩下的里面，要整个都一样的时候才比的，见 <see cref="OtherFiles"/>。同一类里没有挑进去的，还有能单独算一部作品的：程序、视频、声音、压缩包、电子书。封面、扫描图、说明不算。
+    /// 分类是按里面有什么决定的，小说旁边放一张封面就算图片，几十张图旁边放一段广告就算视频，所以不太短的文字也比，视频不超过三段、又不到一半的（<see cref="HasFewOwn"/>），图片也比。
+    /// 游戏里只看程序、图片、声音和视频：存档、日志和设置玩一次就会变，用户打开游戏核对一下，不能就说内容又变了。
+    /// </summary>
+    internal bool IsCounted(MainFile file) => MayCount(Chosen, file, HasFewOwn);
+
+    /// <summary>可能要比的。</summary>
+    /// <param name="hasFewOwn">见 <see cref="HasFewOwn"/>，不知道时当作是。</param>
+    internal static bool MayCount(TopCategory chosen, MainFile file, bool hasFewOwn = true) => (chosen, GetKind(file.Path)) switch
+    {
+        (TopCategory.Game, var kind) => kind is not (TopCategory.Unknown or TopCategory.Text),
+        _ when IsCompanion(file.Path) || IsSystemFile(file.Path) => false,
+        var (own, kind) when kind == own => true,
+        (TopCategory.Video, TopCategory.Picture) => hasFewOwn,
+        (_, TopCategory.Picture) => false,
+        (_, TopCategory.Text) => IsBook(file.Path) || file.Stamp.Size >= Short,
+        _ => true
+    };
+
+    /// <summary>
+    /// 多出来的不算变过：封面、扫描图、字幕、歌词、说明、链接，系统和 NAS 自己放的。游戏玩过一次留下的存档、日志和截图也是，新的程序、声音和视频不是玩出来的，存档叫 .bin 的除外。
+    /// 本来就在、没有记下来的（<see cref="IsCounted"/>）都在这里面，不然没有变过的也会多出来。
+    /// </summary>
+    internal static bool MayAdd(TopCategory chosen, MainFile file) => (chosen, GetKind(file.Path)) switch
+    {
+        _ when IsCompanion(file.Path) || IsSystemFile(file.Path) => true,
+        (TopCategory.Game, var kind) => kind is TopCategory.Unknown or TopCategory.Text or TopCategory.Picture || Path.GetExtension(file.Path).Equals(".bin", StringComparison.OrdinalIgnoreCase),
+        var (own, kind) when kind == own => false,
+        (_, TopCategory.Picture) => true,
+        (_, TopCategory.Text) => !IsBook(file.Path),
+        _ => false
+    };
+
+    /// <summary>不到这么大的文字当作说明。</summary>
+    internal const int Short = 16 * 1024;
+
+    /// <summary>决定分类的不超过这么几个，代表作品的可能不是它们。</summary>
+    internal const int Few = 3;
+
+    /// <summary>决定分类的不超过 <see cref="Few"/> 个，又不到一半，例如一段广告旁边的图集。</summary>
+    internal bool HasFewOwn { get; private init; }
+
+    internal static TopCategory GetKind(string path) => MediaSourceExtensions.GetMediaTopCategory(path);
+
+    private static bool IsBook(string path) => Path.GetExtension(path).ToLowerInvariant() is ".epub" or ".mobi";
+
+    private static bool IsCompanion(string path) => Companions.Contains(Path.GetExtension(path));
+
+    // 字幕、歌词、站点资料、链接、播放列表和校验
+    private static readonly HashSet<string> Companions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt", ".smi", ".lrc", ".nfo", ".json", ".xml", ".yaml", ".yml", ".ini", ".opf", ".xmp", ".db", ".url", ".lnk", ".webloc", ".torrent",
+        ".cue", ".log", ".m3u", ".m3u8", ".pls", ".sfv", ".md5", ".sha1", ".sha256"
+    };
+
+    // macOS 在不认识的存储上给每个文件另外放一个 ._ 开头的
+    private static bool IsSystemFile(string path) => path.Split(Path.DirectorySeparatorChar) is var parts && (parts.Any(FilesService.IsReserved) || parts[^1].StartsWith("._") || parts[^1] is ".DS_Store" or ".directory" or ".nomedia");
 
     /// <summary>换成刚刚又看过一遍的。</summary>
     /// <param name="main">还是那几个，有的又写了一些。</param>
@@ -110,10 +172,14 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         Rest = rest
     };
 
-    /// <summary>代表作品的文件还是那几个，大小和时间都一样，同一类里别的也是。</summary>
+    /// <summary>代表作品的文件还是那几个，大小和时间都一样，剩下的里面要比的也是。</summary>
     /// <param name="byIdentity">标识也都没有变。</param>
-    internal bool HasSameFiles(SourceContent other, bool byIdentity = false) => !IsPartial && !other.IsPartial && (OtherFiles.Of(Rest.Where(IsCounted)), OtherFiles.Of(other.Rest.Where(other.IsCounted))) is var (mine, its) && (byIdentity ? mine == its : mine?.Stamps == its?.Stamps) &&
-        MainFiles.Select(f => (f.Path, f.Stamp, byIdentity ? f.Identity : null)).SequenceEqual(other.MainFiles.Select(f => (f.Path, f.Stamp, byIdentity ? f.Identity : null)));
+    internal bool HasSameFiles(SourceContent other, bool byIdentity = false)
+    {
+        return !IsPartial && !other.IsPartial && ListFiles(this).SetEquals(ListFiles(other)); // 列出来的先后不一定每次都一样
+
+        HashSet<(string, FileStamp, string?)> ListFiles(SourceContent content) => [.. content.MainFiles.Concat(content.Rest.Where(content.IsCounted)).Select(f => (f.Path, f.Stamp, byIdentity ? f.Identity : null))];
+    }
 
     // 一样大的按名字排，每次选出来的才是同样的几个
     private static IEnumerable<MainFile> LargestFirst(IEnumerable<MainFile> files) => files.OrderByDescending(f => f.Stamp.Size).ThenBy(f => f.Path, StringComparer.Ordinal);
