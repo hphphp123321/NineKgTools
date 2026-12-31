@@ -718,7 +718,6 @@ public sealed partial class OneRecordTests
                 await AddAsync(one, "A");
                 if (move.StartsWith("swapped")) await AddAsync(other, "B");
                 if (!isStaged) await FavoriteAllAsync();
-                Thread.Sleep(15);
                 if (move == "replaced")
                 {
                     foreach (var name in names) File.Delete(Path.Combine(one, name));
@@ -737,6 +736,7 @@ public sealed partial class OneRecordTests
                     Fill(work, folder, [.. names, .. beside]);
                     if (isStaged) await StageAsync(folder, work + id);
                     else await ImportAsync(folder, work + id);
+                    Thread.Sleep(15); // FAT 的创建时间只精确到 10 毫秒，挨着建的两个文件夹会一样，就看不出创建时间换过了
                 }
 
                 // 旁边的一模一样，大小、时间也是
