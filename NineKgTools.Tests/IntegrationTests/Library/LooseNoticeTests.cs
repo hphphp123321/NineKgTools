@@ -720,9 +720,13 @@ public sealed class LooseNoticeTests : RenameFixture
         var site = HoldSite(_ => AudioWork("作品", "1"));
         await StartAsync();
         var path = Write(At("作品.mp3"), "写了一半");
-        await ScanAsync(autoAdd);
-        var identifying = ExecuteQueuedAsync();
-        await site.UntilAskedAsync();
+        Task identifying;
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None)) // 一直开着写。机器很忙的时候扫描要好几秒，监视不能先当作写完了
+        {
+            await ScanAsync(autoAdd);
+            identifying = ExecuteQueuedAsync();
+            await site.UntilAskedAsync();
+        }
         WriteMore(path, "，又接着写完了");
         await UntilAsync(() => Monitor.GetStatus(Folder)!.ProcessedCount == 1);
         Assert.Equal(["作品.mp3"], QueuedNames());

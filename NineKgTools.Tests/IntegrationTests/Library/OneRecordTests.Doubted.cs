@@ -1580,7 +1580,7 @@ public sealed partial class OneRecordTests
     public async Task DoubtedCandidateOnAPortableDrive_FollowsARenameThatNobodyNoticed(bool isFolder, string identities)
     {
         Mount(identities);
-        var (path, renamed) = isFolder ? (At("专辑"), At("改了名字")) : (At("A.mp3"), At("改了名字.mp3"));
+        var (path, renamed) = isFolder ? (At("专辑"), At("改了名字")) : (At("A.mp3"), At("B.mp3")); // 真的在 FAT32 上跑时，新名字占的目录项一样多，编号才不变
         var song = Write(isFolder ? Path.Combine(path, "01.mp3") : path, "作品，第一张");
         Write(At("说明.txt"), "这里还有别的");
         Website.RespondAsync = (query, _) => Task.FromResult(query.FileName.Contains("说明") ? null : Answer("matched"));
@@ -1595,6 +1595,39 @@ public sealed partial class OneRecordTests
         await ScanAllAsync();
         Assert.Equal([$"{Path.GetFileName(renamed)} = 我改过的"], await WorksAsync());
         Assert.Contains("没有入库", await CommitAsync(await LoadAsync(renamed)));
+    }
+
+    /// <summary>
+    /// 同上，改名之后编号也变了：FAT32 上编号是目录项的位置，长一点的名字要多占几个。这时只剩创建时间、大小和修改时间对得上，碰巧都一样的另一首也是这样，不能凭这些就把用户改过的资料换到它上面。
+    /// 改过的候选留在原来的名字上，一点没有丢，新的名字另外登记。名字改了回来就又接上了，入库之前还是要核对。编号没有变的照样跟过去。
+    /// </summary>
+    /// <param name="identities">没有给的用磁盘自己的，storage-check 会在 NTFS、FAT32 和 exFAT 上各跑一遍，跟不跟看实际给的编号。</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("renumbered files")]
+    public async Task DoubtedSongRenamedToALongerName_FollowsOnlyWhenItsNumberStayed(string identities)
+    {
+        if (identities.Length > 0) Mount(identities);
+        var (song, renamed) = (Write(At("A.mp3"), "作品，第一张"), At("改了名字.mp3"));
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (query, _) => Task.FromResult(query.FileName.Contains("说明") ? null : Answer("matched"));
+        await IdentifyAsync(song, isScan: true);
+        await EditAsync("A", "我改过的");
+        var away = ReplaceWithLookAlike(song);
+        File.WriteAllText(song, "换上来的另一首，长得多");
+        Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(song)));
+        File.Move(away, song, overwrite: true);
+        MoveFolder(song, renamed);
+        var (before, after) = (SeenFile.ReadIdentity((await ReadRowAsync(song)).FileKey), _storage.Inspect(renamed).Identity);
+        output.WriteLine($"改名前后的标识：{before} → {after}");
+        await ScanAllAsync();
+        var hasFollowed = FileIdentity.IsSame(before, after);
+        Assert.Equal(hasFollowed ? ["改了名字.mp3 = 我改过的"] : ["A.mp3 = 我改过的", "改了名字.mp3 = A"], await WorksAsync());
+        if (identities.Length > 0) Assert.False(hasFollowed);
+        if (!hasFollowed) MoveFolder(renamed, song);
+        var result = await CommitAsync(await LoadAsync(hasFollowed ? renamed : song));
+        if (identities.Length == 0 && CanProve) Assert.Null(result); // 标识证明得了就是它，整个又放了回来
+        else Assert.Contains("没有入库", result);
     }
 
     /// <summary>同上，监视收到了改名的通知；改名的是放着它的架子；网络盘重新挂载之后才改的名。</summary>

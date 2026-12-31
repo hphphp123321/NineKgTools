@@ -198,7 +198,7 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
     private protected void Mount(string changed, bool again = false) => _storage.Alter = (path, found) =>
     {
         if (found.Identity is not { } identity || changed == "none") return found with { Identity = null };
-        var (parts, fat) = (identity.Split(':', 4), changed.StartsWith("reused") || changed == "renumbered folders");
+        var (parts, fat) = (identity.Split(':', 4), changed.StartsWith("reused") || changed.StartsWith("renumbered"));
         if (fat || changed.Length > 0 && OperatingSystem.IsWindows())
         {
             // 每个文件编一个号，里面没有用过几次的那一段。Windows 上互换名字时创建时间真的会换过来，只模拟别的变了的，要记着文件原来的
@@ -209,6 +209,7 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
             {
                 "reused place" => path, // 一个位置一个编号，同时在的不会有一样的
                 "renumbered folders" when Directory.Exists(path) => $"{path}|{file.Index}",
+                "renumbered files" => $"{path}|{file.Index}",
                 _ => null
             };
             var index = place == null ? file.Index : _seen.GetOrAdd("编号 " + place, _ => (Interlocked.Increment(ref _count), "")).Index;
