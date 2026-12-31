@@ -120,24 +120,40 @@ public sealed class SourceDiscovery
 
     /// <summary>
     /// 看出这个位置上换过，没有入库，或者没有识别。候选上也记着，这里另外记一份，只在内存里：还没有登记过的只打开在几个窗口里，没有候选可以记。
-    /// 几个窗口里说的可能不是同一份，先后看出来的都记着。
+    /// 几个窗口里说的可能不是同一份，先后看出来的都记着。看出来的时候先记一笔，看清楚现在是什么了再换成新的。
     /// </summary>
     /// <param name="refused">说的是哪个文件。</param>
     /// <param name="found">那时在这里的是什么，没有看清的为空。</param>
     /// <param name="moment">什么时候看出来的。</param>
-    internal void RecordReplaced(MediaSource refused, string? found, long moment) =>
-        _replaced.AddOrUpdate(Normalize(refused.FullPath), _ => [(moment, refused.FileKey, found)], (_, others) => [.. others.Where(one => one.Refused != refused.FileKey), (moment, refused.FileKey, found)]);
+    internal void RecordReplaced(MediaSource refused, string? found, long moment)
+    {
+        var it = (Moment: moment, Refused: SeenFile.Trust(refused.FileKey), found);
+        _replaced.AddOrUpdate(Normalize(refused.FullPath), _ => [it], (_, others) => [.. others.Where(one => one.Refused != it.Refused), it]);
+    }
 
     /// <summary>
     /// 这一份是在看出换过之前就看好的，那时在这里的又不是它，也要整个都一样才算，见 <see cref="SeenFile.Distrust"/>：窗口可能早就打开了，任务可能早就读好了文件。之后才去看的说的是那时的样子，不受影响。
-    /// 从候选打开的不知道是什么时候看的，照它登记的时候算。
     /// </summary>
-    internal string? KeepDoubt(MediaSource source)
+    /// <param name="moment">什么时候看的，见 <see cref="FindMoment"/>。</param>
+    internal string? KeepDoubt(string path, string? seen, long moment)
     {
-        var moment = source.Sight?.Moment ?? _saved.GetValueOrDefault(source.Id)?.Moment ?? 0;
-        return _replaced.GetValueOrDefault(Normalize(source.FullPath))?.Any(one => one.Moment > moment && SeenFile.IsAlsoReplaced(source.FileKey, one.Refused, one.Found)) == true
-            ? SeenFile.Distrust(source.FileKey) : source.FileKey;
+        var (here, identity) = (Normalize(path), SeenFile.ReadIdentity(seen));
+        return _replaced.Any(place => place.Value.Any(one => one.Moment > moment && IsHere(place.Key, one.Refused) && SeenFile.IsAlsoReplaced(seen, one.Refused, one.Found))) ? SeenFile.Distrust(seen) : seen;
+
+        // 标识证明得了说的是同一个的，那时叫别的名字也算
+        bool IsHere(string there, string? refused) => PathComparer.Equals(there, here) || FileIdentity.IsSurelySame(identity, SeenFile.ReadIdentity(refused));
     }
+
+    /// <summary>正在入库的，最后一次核对之后别的窗口里才看出这里换过，同上。核对的时候还不知道，没有整个都比。</summary>
+    /// <returns>要整个都和它一样才算。没有新看出来的、本来就是整个都比的为空。</returns>
+    internal string? FindDoubt(string path, string? seen, FilesService.Look? look) =>
+        look != null && !SeenFile.HasToBeWhole(seen) && KeepDoubt(path, seen, look.Moment) is var doubted && SeenFile.HasToBeWhole(doubted) ? doubted : null;
+
+    /// <summary>同上，已经写进库里、正要核对还是不是它的。标识证明不了的只能照当时的名字找，所以改名、跟到新的名字上之前先看。</summary>
+    internal SavedSource KeepDoubt(SavedSource own, string path) => FindDoubt(path, own.Seen, own.Replaced) is { } doubted ? own with { Replaced = own.Replaced! with { Whole = doubted } } : own;
+
+    /// <summary>这一份是什么时候看的。从候选打开的不知道，照它登记的时候算。没有记过是哪些文件的，入库的时候照现在有的比，就是现在。</summary>
+    internal long FindMoment(MediaSource source) => source.FileKey == null ? Tick() : source.Sight?.Moment ?? _saved.GetValueOrDefault(source.Id)?.Moment ?? 0;
 
     private readonly ConcurrentDictionary<int, (PendingRevision Pending, Worth Worth)> _identified = new();
 

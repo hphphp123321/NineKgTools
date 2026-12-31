@@ -311,9 +311,10 @@ public partial class SourceService
             (source.Id, source.EntryFilePath, source.FullPath, source.FileKey) = (0, SourcePresence.Rebase(source.EntryFilePath, source.FullPath, place), place, own.Source.FileKey);
             _dbContext.MediaSources.Add(source);
         }
+        own = _discovery.KeepDoubt(own, source.FullPath); // 只是读不到才退回来的，别的窗口里可能看出换过，那时候选还不在，没有地方可以记
         if (own is { IsUsers: true, Used: { } used } && !draft.IsStored && !_discovery.IsAutomatic(PendingRevision.Read(used.Pending)))
         {
-            source.FileKey = own.IsUnread ? used.FileKey : SeenFile.Distrust(used.FileKey);
+            source.FileKey = own is { IsUnread: true, Replaced.Whole: null } ? used.FileKey : SeenFile.Distrust(used.FileKey);
             return await PendingIdentificationService.RestoreAsync(_dbContext, source, used, ct);
         }
         source.FileKey = own.Seen ?? SeenFile.Distrust(source.FileKey);

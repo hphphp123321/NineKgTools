@@ -196,8 +196,9 @@ internal sealed record SavedSource(MediaSource Source, MediaRemoval? Removal, bo
     /// <summary>写进去的，或者跟过来的是哪一部。没有入库的为空。</summary>
     public int? MediaId => Removal?.MediaId ?? Moved?.MediaId;
 
-    /// <summary>见 <see cref="MediaRemoval.Replaced"/>。</summary>
-    public FilesService.Look? Replaced => Removal?.Replaced ?? Moved?.Replaced;
+    /// <summary>见 <see cref="MediaRemoval.Replaced"/>。之后又看出别的的，换成新的。</summary>
+    public FilesService.Look? Replaced { get => _replaced ?? Removal?.Replaced ?? Moved?.Replaced; init => _replaced = value; }
+    private readonly FilesService.Look? _replaced;
 
     /// <summary>入库的说的不是现在在这里的。</summary>
     public bool IsReplaced => Replaced != null;

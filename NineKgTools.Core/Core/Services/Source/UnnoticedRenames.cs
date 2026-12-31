@@ -14,7 +14,7 @@ namespace NineKgTools.Core.Services.Source;
 /// 重新挂载之后标识只剩一半对得上的，内容也要一点没有变，见 <see cref="IsHalfKnown"/>。认不准的留在原处，打开时由 <see cref="SourceService.FindOccupantAsync"/> 说明。
 /// 不区分大小写的存储上，只改了大小写的按原来的写法也找得到，看文件夹里列出来的是哪一种，见 <see cref="ReadSpellingsAsync"/>。
 /// </summary>
-internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
+internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, SourceDiscovery discovery)
 {
     private static readonly StringComparer Paths = SourceDiscovery.PathComparer;
 
@@ -494,7 +494,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage)
             var (record, from) = (records[id], old[id]);
             record.FullPath = from;
             if (entries.GetValueOrDefault(id) is { } entry && record.EntryFilePath == sources[id].EntryFilePath) record.EntryFilePath = entry;
-            SourceService.Relocate(record, place, keys.GetValueOrDefault(id), pending.Contains(id));
+            SourceService.Relocate(discovery, record, place, keys.GetValueOrDefault(id), pending.Contains(id));
             if (record.Classify(record.MediaBase != null, pending.Contains(id)) == SourceState.Unidentified && Path.GetFileName(from) != Path.GetFileName(place)) renamed.Add(place);
             Log.Information("没有在监听的时候改过名，库记录跟随到新路径: {OldPath} -> {NewPath}", from, place);
         }

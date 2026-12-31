@@ -40,6 +40,8 @@ public partial class FilesService
         var (first, hasMoved) = (own.Source.FullPath, false);
         for (var tries = 0; own.Source.Sight is { } sight && tries < 6; tries++)
         {
+            own = _discovery.KeepDoubt(own, own.Source.FullPath);
+            if (own.Replaced is { Whole: not null } doubted) sight = sight with { Look = sight.Look with { Whole = doubted.Whole } };
             // 监视、别的窗口可能已经把它对到了现在的名字上，也可能移除了，同时在识别它的另一个任务也可能留下了自己的
             if (await _sourceService.FindPathAsync(own.Source.Id, ct) is not { } place) return (own.Source.FullPath, GiveWay(SourceGone));
             if (place != own.Source.FullPath) (own, sight) = (own.MoveTo(place), sight with { Trail = sight.Trail.To(place) });
@@ -59,6 +61,9 @@ public partial class FilesService
 
             // 文件夹还是那一个的，换的是里面的，再看一遍：原来的可能放了回来，也可能只是那一下读不了内容。改了名跟过去的也要再比一遍
             async Task<bool> IsAnotherAsync() => own.Source.IsFolder && await IsItsOwnAsync(own, name, ct) != true;
+
+            // 这期间别的窗口里才看出换过的，从头再看一遍：标识一样的单个文件可能在原处改写过，文件夹里面的也没有整个都比
+            bool IsJustDoubted() => _discovery.KeepDoubt(own, place).Seen != own.Seen;
 
             if (isTaken || name == null)
             {
@@ -80,6 +85,7 @@ public partial class FilesService
                 case Settlement.Kept when own.IsReplaced && name != place: // 找到了它，那里另外登记的一条丢不得，过不去
                     if (await TakeBackAsync() is not { } outcome) continue;
                     return (place, outcome.Instead);
+                case Settlement.Kept when IsJustDoubted(): continue;
                 case Settlement.Kept: return (place, null);
                 case Settlement.Yielded or Settlement.Dismissed: // 移除之后用户又自己入了库的，也在那里
                     var (known, _) = await _sourceService.ReadForIdentificationAsync(name, ct);

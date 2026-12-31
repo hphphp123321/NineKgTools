@@ -237,7 +237,7 @@ public partial class SourceService
                 givingWay.AddRange(idle.Values);
                 var hasPending = await _dbContext.PendingIdentifications.AnyAsync(p => p.MediaSourceId == source.Id, ct);
                 Align(source, record);
-                Relocate(source, target, newKeys, hasPending);
+                Relocate(_discovery, source, target, newKeys, hasPending);
                 result = source.Classify(source.MediaBase != null, hasPending);
             }
 
@@ -257,7 +257,7 @@ public partial class SourceService
                     if (!taken.Add(path) && idle.GetValueOrDefault(path, child.Id) == child.Id) continue; // 照两种写法登记过的，占着的可能就是它自己
                     if (idle.Remove(path, out var other)) givingWay.Add(other);
                     Align(child, before);
-                    Relocate(child, path, keys, hasPending: true); // 自己的名字没有变，不用重新猜分类
+                    Relocate(_discovery, child, path, keys, before.HasPending);
                     nested++;
                 }
             }
@@ -321,18 +321,18 @@ public partial class SourceService
         async Task<bool> IsGoneAsync(string path) => (await _storage.ReadAsync(path, () => SourcePresence.Probe(path) == PathState.Missing && SourcePresence.CanInspectParent(path), ct, patient: true)).Value;
     }
 
-    /// <summary>还是那一个，只是位置变了。入口文件跟着换到新的位置下面。</summary>
+    /// <summary>还是那一个，只是位置变了。入口文件跟着换到新的位置下面。看出换过、那时没能记到候选上的，内存里是照原来的名字记的，换名字的时候一起记上，见 <see cref="SourceDiscovery.KeepDoubt(string, string, long)"/>。没有候选的不用记，之后再打开看的就是那时的样子。</summary>
     /// <param name="now">它现在的标识。看不出还是记着的那一个时为空，记着的不动，见 <see cref="StorageProbe.ReadKeys"/>。</param>
-    internal static void Relocate(MediaSource source, string path, PlaceKeys now, bool hasPending)
+    internal static void Relocate(SourceDiscovery discovery, MediaSource source, string path, PlaceKeys now, bool hasPending)
     {
         // 还没识别成功的单个文件：分类是按扩展名猜的，换了扩展名就要重新猜，接下来的识别才会去找对的站点。
         // 用户手动改过分类的（与按旧名字猜的不一致）保持不动。已入库和待确认的来源不改。
         if (!source.IsFolder && source.MediaBase == null && !hasPending &&
             source.PossibleTopCategory == MediaSourceExtensions.GetMediaTopCategory(source.FullPath))
             source.PossibleTopCategory = MediaSourceExtensions.GetMediaTopCategory(path);
+        source.FileKey = SeenFile.Follow(source.InDatabase || !hasPending ? source.FileKey : discovery.KeepDoubt(source.FullPath, source.FileKey, discovery.FindMoment(source)), now);
         source.EntryFilePath = SourcePresence.Rebase(source.EntryFilePath, source.FullPath, path);
         source.FullPath = path;
-        source.FileKey = SeenFile.Follow(source.FileKey, now);
     }
 
     /// <summary>核对磁盘之前读到的来源。之后写入时要再比较一次，中间可能又被移动、入库或者重新识别过。</summary>
@@ -607,7 +607,16 @@ public partial class SourceService
     internal void RecordSaved(MediaSource source, Sight? sight) => _discovery.RecordSaved(source, sight);
 
     /// <summary>见 <see cref="SourceDiscovery.KeepDoubt"/>。</summary>
-    internal string? KeepDoubt(MediaSource source) => _discovery.KeepDoubt(source);
+    internal string? KeepDoubt(string path, string? seen, long moment) => _discovery.KeepDoubt(path, seen, moment);
+
+    /// <summary>看出这个位置上换过，还在看清楚现在是什么，见 <see cref="SourceDiscovery.RecordReplaced"/>。</summary>
+    internal void RecordReplaced(MediaSource refused) => _discovery.RecordReplaced(refused, found: null, _discovery.Tick());
+
+    /// <summary>见 <see cref="SourceDiscovery.FindDoubt"/>。</summary>
+    internal string? FindDoubt(string path, string? seen, Files.FilesService.Look? look) => _discovery.FindDoubt(path, seen, look);
+
+    /// <summary>见 <see cref="SourceDiscovery.FindMoment"/>。</summary>
+    internal long FindMoment(MediaSource source) => _discovery.FindMoment(source);
 
     /// <summary>
     /// 同上，也不能已经用另一种大小写登记过。打开窗口、开始识别的时候看过一次，这之间别的窗口、别的任务可能刚刚登记了它。
@@ -950,9 +959,9 @@ public partial class SourceService
         foreach (var record in await registered.Include(s => s.MediaBase).ToListAsync(ct))
         {
             var path = folder + record.FullPath[spelling.Length..];
-            if (still.GetValueOrDefault(record.Id)?.Matches(record) != true || !taken.Add(path)) continue;
+            if (still.GetValueOrDefault(record.Id) is not { } seen || !seen.Matches(record) || !taken.Add(path)) continue;
             record.EntryFilePath = SourcePresence.Rebase(record.EntryFilePath, spelling, folder); // 选在来源外面、同一个架子里的也跟着改
-            Relocate(record, path, default, hasPending: true); // 凭据和分类都不动
+            Relocate(_discovery, record, path, default, seen.HasPending); // 凭据不动
             count++;
         }
         await _dbContext.SaveChangesAsync(ct);

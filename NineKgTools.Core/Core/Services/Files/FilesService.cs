@@ -300,8 +300,14 @@ public partial class FilesService
         /// <summary>代表它的那一个文件：单个文件是它自己，文件夹是里面最大的那个。入库之前最后一次核对的时候才看。那时已经不是记着的那一个、靠别的大部分还在才算没有换过的为空，它说明不了什么。</summary>
         public FoundFile? Main { get; init; }
 
-        /// <summary>要整个都一样才算的，说的是哪一份，见 <see cref="SeenFile.HasToBeWhole"/>：用户核对过的是他看着的那一份，看出换过一次的是识别时的那一份。别的为空。</summary>
+        /// <summary>
+        /// 要整个都一样才算的，说的是哪一份，见 <see cref="SeenFile.HasToBeWhole"/>：用户核对过的是他看着的那一份，看出换过一次的是识别时的那一份。别的为空。
+        /// 之后别的窗口里才看出换过的也记在这里，见 <see cref="SourceDiscovery.KeepDoubt(SavedSource, string)"/>。
+        /// </summary>
         public string? Whole { get; init; }
+
+        /// <summary>要入库的这一份是什么时候看的，见 <see cref="SourceDiscovery.FindMoment"/>。入库之前最后一次核对的时候才记。</summary>
+        public long Moment { get; init; }
 
         /// <summary>
         /// 看过之后改了名、移走了或者删掉了，放着它的文件夹改了名的也算。要能证明还在的那一级是那时的文件夹：存储断开时露出来的挂载点里只要有别的东西，看上去也像是只少了它。
@@ -758,7 +764,8 @@ public partial class FilesService
             var place = await _sourceService.FindPathAsync(last.Source.Id, cancellationToken);
             if (place == null || await _mediaService.GetMediaIdByFullPathAsync(place) != last.MediaId) draft.Committed = null; // 用户已经把这部作品移除了
             // 库里原来的那一部已经回到了原来的位置上的，说的不是这里的，接着退：这里的候选还要重新登记
-            else if (last.IsSettled || place != last.Moved?.From.FullPath && await IsItsOwnAsync(last, place, cancellationToken) == true) return await KeepAsync(last);
+            // 这期间别的窗口里看出换过的是照原来的名字记的，监视可能又把它对到了新的名字上
+            else if (last.IsSettled || place != last.Moved?.From.FullPath && await IsItsOwnAsync(_discovery.KeepDoubt(last, last.Source.FullPath), place, cancellationToken) == true) return await KeepAsync(last);
         }
         if (draft.Committed == null)
         {
@@ -825,7 +832,7 @@ public partial class FilesService
 
     private async Task EnsureSavedAsync(MediaDraft draft, int mediaId) => draft.EnsureSaved(draft.HasChanged ? await _mediaService.GetSimpleMediaAsync(mediaId) : null);
 
-    /// <summary>入库的时候换成过另一个的，现在在这里的就是入了库的那一个：原来的放了回来，或者记录已经跟着它走了。照 <see cref="SavedSource.Seen"/> 认。</summary>
+    /// <summary>入库的时候换成过另一个的，现在在这里的就是入了库的那一个：原来的放了回来，或者记录已经跟着它走了。照 <see cref="SavedSource.Seen"/> 认。看完的时候别的窗口里看出换过的，整个再比一遍。</summary>
     /// <param name="place">登记在哪里。</param>
     /// <returns>现在读不到、看不出来的为空。</returns>
     private async Task<bool?> IsItsOwnAsync(SavedSource own, string place, CancellationToken ct)
@@ -833,13 +840,19 @@ public partial class FilesService
         try
         {
             var source = own.MoveTo(place).Source;
-            var (answered, isIt) = await _storage.ListAsync(place, () =>
+            while (true)
             {
-                if (_storage.Inspect(place) is not { State: PathState.Present } now || now.IsFolder != source.IsFolder) return false;
-                _storage.EnsureIdentified(own.Replaced?.Main, now, place, own.Seen);
-                return !_storage.IsReplaced(own.Seen, own.Moved?.Former, source, now.Identity);
-            }, ct);
-            return answered ? isIt : null;
+                var seen = own.Seen;
+                var (answered, isIt) = await _storage.ListAsync(place, () =>
+                {
+                    if (_storage.Inspect(place) is not { State: PathState.Present } now || now.IsFolder != source.IsFolder) return false;
+                    _storage.EnsureIdentified(own.Replaced?.Main, now, place, seen);
+                    return !_storage.IsReplaced(seen, own.Moved?.Former, source, now.Identity);
+                }, ct);
+                if (!answered) return null;
+                own = _discovery.KeepDoubt(own, place);
+                if (!isIt || own.Seen == seen) return isIt;
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }

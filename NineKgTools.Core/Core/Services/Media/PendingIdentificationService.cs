@@ -47,7 +47,7 @@ public partial class PendingIdentificationService(MediaDbContext db, SourceDisco
         }
         // 新来源已从候选复制。已有来源使用事务内读到的分类和入口，避免回写过期值，识别时发现类型变了的除外。
         source.CorrectType(candidate);
-        source.FileKey = discovery.KeepDoubt(candidate); // 识别的时候重新看过，原来的候选上记着的不算了，只有那之后才看出换过的算
+        source.FileKey = discovery.KeepDoubt(candidate.FullPath, candidate.FileKey, discovery.FindMoment(candidate)); // 识别的时候重新看过，原来的候选上记着的不算了，只有那之后才看出换过的算
         // 用户在界面上填的不记是谁识别的
         var saved = await WriteAsync(db, discovery, source, pending, media, draft.Match, candidate.Sight, isAutomatic: candidate.CheckedAt == null ? null : !candidate.IsRequested, ct);
         await transaction.CommitAsync(ct);
