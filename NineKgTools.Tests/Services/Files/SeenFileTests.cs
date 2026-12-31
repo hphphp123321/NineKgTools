@@ -31,6 +31,7 @@ public sealed class SeenFileTests
     {
         var (seen, plain) = (Album(print), Album());
         Assert.Equal(print, SeenFile.ReadSample(seen));
+        if (print != null) Assert.Equal(print, SeenFile.ReadSample(seen.Replace("~1|", "~1~0A1B2C3D|"))); // 以前写下的后面还接着名字
         Assert.Equal((Folder, TopCategory.Audio, 600L), (SeenFile.ReadIdentity(seen), SeenFile.ReadCategory(seen), SeenFile.ReadSize(seen)));
         Assert.Equal(SeenFile.ReadLargest(plain), SeenFile.ReadLargest(seen));
         Assert.Equal(("01, 歌|曲.mp3", new FileMark(Song(1), new FileStamp(209, Time))), SeenFile.ReadLargest(seen));
@@ -276,6 +277,53 @@ public sealed class SeenFileTests
         finally { Directory.Delete(folder, recursive: true); }
     }
 
+    /// <summary>几段视频都一样大，旁边放着一张封面，识别之后只给视频改了名：封面本来就不记，不能当作是多出来的。</summary>
+    [Fact]
+    public void EpisodesOfTheSameSizeBesideACover_AreStillThereOnceRenamed()
+    {
+        var folder = Directory.CreateTempSubdirectory("ninekg-test-").FullName;
+        try
+        {
+            foreach (var name in Enumerable.Range(1, 6).Select(i => $"第{i}段.mp4").Append("封面.jpg"))
+            {
+                File.WriteAllBytes(Path.Combine(folder, name), new byte[name == "封面.jpg" ? 1500 : 9000]);
+                File.SetLastWriteTimeUtc(Path.Combine(folder, name), Time);
+            }
+            var seen = SeenFile.Describe("", SourceContent.Read(folder, isFolder: true));
+            foreach (var file in Directory.GetFiles(folder, "*.mp4")) File.Move(file, Path.Combine(folder, "新 " + Path.GetFileName(file)));
+            Assert.Null(SeenFile.FindReplacement(seen, null, folder, path => new(File.Exists(path) ? PathState.Present : PathState.Missing, IsFolder: false, null), isFirm: false));
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    /// <summary>NAS 的回收站就在专辑里面：原来的歌都删掉、换成了另一张，回收站里的名字、大小和时间都没有变，不能当作还在。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SongsMovedToTheRecycleBinInside_AreNotThereAnyMore(bool hasSample)
+    {
+        var folder = Directory.CreateTempSubdirectory("ninekg-test-").FullName;
+        try
+        {
+            void Write(int size)
+            {
+                foreach (var i in Enumerable.Range(1, 5))
+                {
+                    File.WriteAllBytes(Path.Combine(folder, $"{i}.mp3"), [.. Enumerable.Range(0, size - i).Select(at => (byte)(at * (size + i) % 251))]);
+                    File.SetLastWriteTimeUtc(Path.Combine(folder, $"{i}.mp3"), Time);
+                }
+            }
+            Write(9000);
+            var content = SourceContent.Read(folder, isFolder: true);
+            var seen = SeenFile.Describe("", hasSample ? content with { Print = ContentPrint.ReadBrief(Path.Combine(folder, "1.mp3"), 8999) } : content);
+            var bin = Directory.CreateDirectory(Path.Combine(folder, "#recycle")).FullName;
+            foreach (var file in Directory.GetFiles(folder)) File.Move(file, Path.Combine(bin, Path.GetFileName(file)));
+            Write(8000);
+            Assert.NotNull(SeenFile.FindReplacement(seen, null, folder, path => new(File.Exists(path) ? PathState.Present : PathState.Missing, IsFolder: false, null), isFirm: false));
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     /// <summary>
     /// 专辑里取过样本的那一首现在正被占着：标识证明就是它的还在，说得清是另一个的、变短了的是换过了，别的说不清。
     /// </summary>
@@ -336,6 +384,7 @@ public sealed class SeenFileTests
     [Theory]
     [InlineData("the longest one retagged", false)]
     [InlineData("the longest one deleted", false)]
+    [InlineData("the longest one deleted, renumbered", false)] // 也可能是换成了短一点、少一首的，说不清
     [InlineData("the longest one restored", false)] // 大小和时间一样，编号换了
     [InlineData("still being copied", false)]
     [InlineData("other songs", true)]
@@ -348,6 +397,7 @@ public sealed class SeenFileTests
         {
             "the longest one retagged" => [("02.mp3", 90, Song(2)), ("03.mp3", 80, Song(3)), ("01.mp3", 70, Song(7))],
             "the longest one deleted" => songs[1..],
+            "the longest one deleted, renumbered" => [("01.mp3", 90, null), ("02.mp3", 80, null)],
             "the longest one restored" => [("01.mp3", 100, Song(7)), .. songs[1..]],
             "still being copied" => [("01.mp3", 300, null), ("02.mp3", 200, null)],
             "other songs" => [("序曲.mp3", 130, Song(7)), ("终曲.mp3", 120, Song(8))],

@@ -31,7 +31,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     internal string? Print { get; init; }
 
     /// <summary>
-    /// 和最大的那个一样大、修改时间也一样的一共有几个，连它自己。取过样本的那一个不见了的时候，靠它分清是删掉了，还是整个换成了碰巧一样长的另一部。
+    /// 同一类里，和最大的那个一样大、修改时间也一样的一共有几个，连它自己。取过样本的那一个不见了的时候，靠它分清是删掉了，还是整个换成了碰巧一样长的另一部。
     /// </summary>
     internal int Alike { get; init; }
 
@@ -65,11 +65,14 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
 
     internal static IEnumerable<FileInfo> List(string folder) => StorageProbe.Reporting(new DirectoryInfo(folder).EnumerateFiles("*", Everything));
 
+    /// <summary>系统和 NAS 自己放的不算作品的，里面只有这些时除外。</summary>
+    internal static T[] DropSystemFiles<T>(T[] files, Func<T, string> read) => Array.FindAll(files, file => !IsSystemFile(read(file))) is { Length: > 0 } own ? own : files;
+
     /// <param name="category">按哪一类挑代表作品的文件，默认按里面有什么决定。</param>
     public static SourceContent Read(string path, bool isFolder, TopCategory? category = null)
     {
         var size = 0L;
-        var found = new List<(TopCategory Kind, MainFile File)>();
+        var files = new List<(TopCategory Kind, MainFile File)>();
         try
         {
             foreach (var entry in isFolder ? List(path) : [new FileInfo(path)])
@@ -77,16 +80,16 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
                 if (!entry.Exists) continue;
                 var (kind, file) = (MediaSourceExtensions.GetMediaTopCategory(entry.Name), Follow(entry));
                 size += file.Length;
-                found.Add((kind, new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", FileStamp.Read(file))));
+                files.Add((kind, new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", FileStamp.Read(file))));
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             Log.Warning(ex, "没能读全来源的内容：{Path}", path);
-            return new SourceContent(0, CountKinds()) { IsPartial = true };
+            return new SourceContent(0, CountKinds(files)) { IsPartial = true };
         }
-        if (found.Exists(f => !IsSystemFile(f.File.Path))) found.RemoveAll(f => IsSystemFile(f.File.Path)); // 缩略图不能让一本小说算成图片
-        var content = new SourceContent(size, CountKinds());
+        var found = DropSystemFiles([.. files], file => file.File.Path); // 缩略图不能让一本小说算成图片
+        var content = new SourceContent(size, CountKinds(found));
         var chosen = category ?? content.Category;
         var own = found.Where(f => chosen is TopCategory.Game or TopCategory.Unknown || f.Kind == chosen).Select(f => f.File).ToArray();
         if (chosen == TopCategory.Unknown && own.Any(file => !IsCompanion(file.Path))) own = [.. own.Where(file => !IsCompanion(file.Path))];
@@ -97,10 +100,10 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
             MainFiles = main,
             Rest = [.. found.Select(f => f.File).Except(main)],
             HasFewOwn = main.Length <= Few && main.Sum(f => f.Stamp.Size) * 2 < found.Sum(f => f.File.Stamp.Size),
-            Alike = main is [var largest, ..] ? found.Count(f => largest.Stamp.Matches(f.File.Stamp)) : 0
+            Alike = main is [var largest, ..] ? found.Count(f => f.Kind == GetKind(largest.Path) && largest.Stamp.Matches(f.File.Stamp)) : 0
         };
 
-        Dictionary<TopCategory, int> CountKinds() => found.CountBy(f => f.Kind).ToDictionary();
+        static Dictionary<TopCategory, int> CountKinds(IEnumerable<(TopCategory Kind, MainFile File)> files) => files.CountBy(file => file.Kind).ToDictionary();
     }
 
     /// <summary>
@@ -109,6 +112,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// 游戏里只看程序、图片、声音和视频：存档、日志和设置玩一次就会变，用户打开游戏核对一下，不能就说内容又变了。
     /// </summary>
     internal bool IsCounted(MainFile file) => MayCount(Chosen, file, HasFewOwn);
+
+    /// <summary>可能代表作品的，见 <see cref="MainFiles"/>：决定分类的那一类。</summary>
+    internal static bool MayLead(TopCategory chosen, MainFile file) => !IsSystemFile(file.Path) && (chosen == TopCategory.Game || GetKind(file.Path) == chosen && !(chosen == TopCategory.Unknown && IsCompanion(file.Path)));
 
     /// <summary>可能要比的。</summary>
     /// <param name="hasFewOwn">见 <see cref="HasFewOwn"/>，不知道时当作是。</param>

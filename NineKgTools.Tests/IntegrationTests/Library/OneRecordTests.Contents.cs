@@ -130,6 +130,7 @@ public sealed partial class OneRecordTests
     [Theory]
     [InlineData(".mp3", "封面.jpg", "added")]
     [InlineData(".mp3", "封面.jpg", "replaced")]
+    [InlineData(".mp3", "封面.jpg", "deleted")]
     [InlineData(".mp3", "台本.pdf", "replaced")]
     [InlineData(".mp3", "01.lrc", "deleted")]
     [InlineData(".mp3", "._01.mp3", "added")]
@@ -179,9 +180,9 @@ public sealed partial class OneRecordTests
 
     // 竖线前面的是作品，后面的是旁边的。“70 本.epub”“70 张图”是七十个，多得不逐个读标识
     private static (string[] Names, string[] Beside) SplitWork(string what) => what.Split('|') is [var work, var beside]
-        ? (work is "70 本.epub" or "70 张图" ? [.. Enumerable.Range(1, 70).Select(i => i.ToString("00") + (work == "70 张图" ? ".jpg" : ".epub"))] : work.Split(';'), beside.Split(';')) : throw new ArgumentException(what);
+        ? (work.Split(' ') is [var count, "本.epub" or "张图"] ? [.. Enumerable.Range(1, int.Parse(count)).Select(i => i.ToString("00") + (work.EndsWith("图") ? ".jpg" : ".epub"))] : work.Split(';'), beside.Split(';', StringSplitOptions.RemoveEmptyEntries)) : throw new ArgumentException(what);
 
-    private static int SizeOf(string beside) => beside is "工具.zip" or "特典.zip" or "很大的广告.jpg" ? 60000 : beside == "特别大的广告.jpg" ? 300000 : 1500;
+    private static int SizeOf(string beside) => beside is "工具.zip" or "特典.zip" or "很大的广告.jpg" ? 60000 : 1500;
 
     /// <summary>整个文件夹换成了同一个发布者的另一部，只有旁边附带的那一份还一模一样。从来没有看出换过的，不能因为它还在就入库。</summary>
     /// <param name="what">里面有什么，竖线后面的是没有换的。名字像临时文件、日志的也是作品。</param>
@@ -220,7 +221,292 @@ public sealed partial class OneRecordTests
             }
             _storage.Alter = null;
         }
+    }
+
+    /// <summary>
+    /// 里面的全都换过了，修改时间却都在同一秒：每一个都长了一点（或者短了一点），正好和旁边那一个原来一样大。不能因为大小和时间在别的名字上对得上就入库，正文在封面、花絮旁边的也一样。
+    /// 只是整理过的还是原来的，照常入库：一起改了名，其中几首改过标签、补了封面、另存成别的格式，删掉几首、补上几首之后重新编过号。只删掉了最大的再重新编过号，又都在同一秒的，和换成了短一点、少一首的分不清，也要核对。
+    /// </summary>
+    /// <param name="what">
+    /// 换成了另一部：shifted 是每一个都长一点，shrunk 是短一点。后面的 renamed 是名字也都换了，reformatted 是换了一种格式，fewer 是还少了几个，cut 是最大的两个没有了，huge 是特别大的一个没有了，led 是最大的那一个用的是别的格式，older 是头上或者末尾那一个的时间更早，moved 是旁边那个很大的附件没有换、只改了名，joined 是后来又放进来一个。
+    /// 整理过的，依次做：tagged 是最大的那一个改过标签，swapped 是换成了以前下载的另一份，middle 是中间的两个改过，covered 是最小的那一个加了封面、成了最大的，converted 是最大的那一个另存成别的格式，deleted 是删掉了最大的，added 是前面补上一首，后面的重新编过号，
+    /// closed 是只重新编过号，renamed 是一起改了名。改过、补上的时间是新的，以前下载的更早，kept 是改标签的软件留着原来的时间。own times 是本来就各不相同，不然都在同一秒。
+    /// </param>
+    /// <param name="how">scan 是后台识别的，没有取过样本。</param>
+    /// <param name="beside">旁边放着什么，没有换过。</param>
+    [Theory]
+    [InlineData("shifted", "form", ".png", 70)]
+    [InlineData("shifted", "form", ".png", 12)]
+    [InlineData("shifted", "form", ".mp3", 14)]
+    [InlineData("shifted", "form", ".mp3", 70)]
+    [InlineData("shifted", "scan", ".mp3", 14)]
+    [InlineData("shifted", "scan", ".mp3", 70)]
+    [InlineData("shifted", "form", ".jpg", 70, "花絮.mp4")]
+    [InlineData("shifted", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("shifted, renamed", "form", ".png", 70)]
+    [InlineData("shifted, renamed", "form", ".mp3", 14)]
+    [InlineData("shifted, renamed", "scan", ".mp3", 14)]
+    [InlineData("shifted, renamed", "scan", ".mp3", 70)]
+    [InlineData("shifted, renamed", "form", ".jpg", 70, "花絮.mp4")]
+    [InlineData("shifted, renamed", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("shifted, reformatted", "scan", ".mp3", 14)]
+    [InlineData("shifted, reformatted", "form", ".jpg", 12, "花絮.mp4")]
+    [InlineData("shifted, reformatted", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("shifted, huge", "form", ".mp3", 14)]
+    [InlineData("shifted, huge", "scan", ".mp3", 70)]
+    [InlineData("shifted, huge", "form", ".epub", 5, "封面.jpg")]
+    [InlineData("shifted, huge", "form", ".jpg", 70, "花絮.mp4")]
+    [InlineData("shrunk", "form", ".png", 70)]
+    [InlineData("shrunk", "form", ".png", 12)]
+    [InlineData("shrunk", "form", ".mp3", 14)]
+    [InlineData("shrunk", "form", ".mp3", 70)]
+    [InlineData("shrunk", "scan", ".mp3", 14)]
+    [InlineData("shrunk", "scan", ".mp3", 70)]
+    [InlineData("shrunk", "form", ".jpg", 70, "花絮.mp4")]
+    [InlineData("shrunk", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("shrunk, renamed", "form", ".png", 70)]
+    [InlineData("shrunk, renamed", "form", ".mp3", 14)]
+    [InlineData("shrunk, renamed", "scan", ".mp3", 14)]
+    [InlineData("shrunk, renamed", "scan", ".mp3", 70)]
+    [InlineData("shrunk, renamed", "form", ".jpg", 70, "花絮.mp4")]
+    [InlineData("shrunk, renamed", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("shrunk, reformatted", "scan", ".mp3", 14)]
+    [InlineData("shrunk, reformatted", "form", ".jpg", 12, "花絮.mp4")]
+    [InlineData("shrunk, reformatted", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("shrunk, huge", "form", ".mp3", 14)]
+    [InlineData("shrunk, huge", "scan", ".mp3", 70)]
+    [InlineData("shrunk, huge", "form", ".epub", 5, "封面.jpg")]
+    [InlineData("shrunk, huge", "form", ".jpg", 70, "花絮.mp4")]
+    [InlineData("shifted", "list", ".mp3", 3)]
+    [InlineData("shifted, led", "scan", ".mp3", 14)]
+    [InlineData("shifted, led", "scan", ".mp3", 70)]
+    [InlineData("shifted, led", "form", ".jpg", 24, "花絮.mp4")]
+    [InlineData("shifted, older", "scan", ".mp3", 14)]
+    [InlineData("shifted, older", "scan", ".mp3", 70)]
+    [InlineData("shrunk, older", "form", ".jpg", 24, "花絮.mp4")]
+    [InlineData("shifted, moved", "scan", ".mp3", 8, "播放器.zip")]
+    [InlineData("shifted, fewer", "form", ".png", 70)]
+    [InlineData("shifted, fewer", "scan", ".mp3", 14)]
+    [InlineData("shifted, fewer", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("shifted, cut", "form", ".png", 70)]
+    [InlineData("shifted, cut, renamed", "form", ".png", 12)]
+    [InlineData("shrunk, joined", "form", ".mp3", 14)]
+    [InlineData("shrunk, joined", "scan", ".mp3", 70)]
+    [InlineData("shrunk, joined", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("deleted, closed", "form", ".mp3", 14)]
+    [InlineData("deleted, closed", "scan", ".mp3", 70)]
+    [InlineData("deleted, closed", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("renamed", "form", ".png", 70)]
+    [InlineData("renamed", "scan", ".mp3", 14)]
+    [InlineData("renamed", "form", ".jpg", 70, "花絮.mp4")]
+    [InlineData("tagged", "form", ".mp3", 14)]
+    [InlineData("tagged, renamed", "form", ".mp3", 14)]
+    [InlineData("tagged, renamed", "form", ".mp3", 70)]
+    [InlineData("tagged, renamed", "scan", ".mp3", 14)]
+    [InlineData("tagged, renamed", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("middle, renamed", "scan", ".mp3", 14)]
+    [InlineData("middle, renamed", "scan", ".mp3", 70)]
+    [InlineData("tagged, middle, renamed", "form", ".mp3", 14)]
+    [InlineData("tagged, middle, renamed", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("kept, tagged", "form", ".mp3", 14)]
+    [InlineData("swapped, renamed", "form", ".mp3", 14)]
+    [InlineData("tagged, renamed", "form", ".zip", 8, "下载地址.url")]
+    [InlineData("swapped, renamed", "form", ".jpg", 70, "花絮.mp4")]
+    [InlineData("kept, tagged, renamed", "form", ".mp3", 14)]
+    [InlineData("kept, tagged, renamed", "form", ".mp3", 70)]
+    [InlineData("kept, tagged, renamed", "scan", ".mp3", 14)]
+    [InlineData("kept, tagged, renamed", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("kept, middle, renamed", "scan", ".mp3", 14)]
+    [InlineData("kept, tagged, middle, renamed", "form", ".mp3", 14)]
+    [InlineData("kept, tagged, middle, renamed", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("tagged", "scan", ".mp3", 70)]
+    [InlineData("tagged, renamed", "form", ".mp3", 14, "#recycle/删掉的.mp3")]
+    [InlineData("covered, renamed", "scan", ".mp3", 8)]
+    [InlineData("covered, renamed", "form", ".epub", 2, "封面.jpg")]
+    [InlineData("covered, renamed", "form", ".jpg", 70, "花絮.mp4")]
+    [InlineData("converted, renamed", "scan", ".mp3", 14)]
+    [InlineData("converted, renamed", "form", ".jpg", 12, "花絮.mp4")]
+    [InlineData("deleted, added", "form", ".mp3", 14)]
+    [InlineData("deleted, added", "scan", ".mp3", 14)]
+    [InlineData("deleted, added", "form", ".jpg", 70, "花絮.mp4")]
+    [InlineData("added", "form", ".mp3", 14)]
+    [InlineData("added", "scan", ".mp3", 14)]
+    [InlineData("added", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("tagged, added", "form", ".mp3", 14)]
+    [InlineData("tagged, added, renamed", "scan", ".mp3", 14)]
+    [InlineData("deleted, closed, own times", "form", ".mp3", 14)]
+    [InlineData("deleted, closed, own times", "form", ".mp3", 70)]
+    [InlineData("deleted, added, own times", "form", ".mp3", 14)]
+    [InlineData("tagged, added, renamed, own times", "form", ".mp3", 70)]
+    [InlineData("deleted, closed, own times", "scan", ".mp3", 14)]
+    [InlineData("deleted, closed, own times", "scan", ".mp3", 70)]
+    [InlineData("deleted, added, own times", "scan", ".mp3", 14)]
+    [InlineData("tagged, added, renamed, own times", "scan", ".mp3", 70)]
+    [InlineData("deleted, closed, own times", "form", ".epub", 12, "封面.jpg")]
+    [InlineData("tagged, added, own times", "form", ".jpg", 70, "花絮.mp4")]
+    public async Task FilesThatOnlyTradedTheirSizes_AreCheckedUnlessTheyWereTidied(string what, string how, string extension, int count, string beside = "")
+    {
+        var time = new DateTime(2026, 1, 2, 3, 4, 6, DateTimeKind.Utc);
+        var steps = what.Split(", ");
+        var (isKept, hasOwnTimes) = (steps.Contains("kept"), steps.Contains("own times"));
+        var isUnclear = steps[0] is "shifted" or "shrunk" || what == "deleted, closed";
+        foreach (var storage in new[] { "none", "reused place" })
+        {
+            Mount(storage);
+            var folder = At($"作品，{storage}");
+            string NameOf(int i) => $"{i:0000}{extension}";
+            var names = Enumerable.Range(1, count).Select(NameOf).Concat(extension == ".png" ? ["Game.exe", "main.pak"] : Array.Empty<string>()).ToList();
+            void Put(string name, int size, string work, int? minutes) => File.SetLastWriteTimeUtc(Fill(folder, name, size, work), time.AddMinutes(minutes ?? 0));
+            void Rename(string from, string to) => File.Move(Path.Combine(folder, from), Path.Combine(folder, to));
+            int SizeOf(int i) => i < count ? 2000 - i : 9000;
+            for (var i = 0; i < names.Count; i++) Put(names[i], SizeOf(i), "第一部", hasOwnTimes ? i : null);
+            if (beside != "") Put(beside, beside.EndsWith(".zip") ? 40000 : 5000, "旁边的", null);
+            if (steps.Contains("huge")) Put("特别大的" + extension, 3100, "第一部", null);
+            Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork(storage, storage.Length.ToString()));
+            if (how == "scan") await IdentifyAsync(folder, isScan: true);
+            var draft = how == "scan" ? await LoadAsync(folder) : await OpenAsync(how, folder);
+            foreach (var step in steps)
+                switch (step)
+                {
+                    case "shifted" or "shrunk":
+                        var more = (step == "shrunk" ? -1 : 1) * (what.Contains("cut") ? 2 : what.Contains("led") || what.Contains("older") || how == "scan" ? 1 : 3);
+                        for (var i = 0; i < names.Count; i++) Put(names[i], SizeOf(i) + more, "另一部", null);
+                        break;
+                    case "fewer": foreach (var name in names[(count - 3)..count]) File.Delete(Path.Combine(folder, name)); names.RemoveRange(count - 3, 3); break;
+                    case "cut": foreach (var name in names[count..]) File.Delete(Path.Combine(folder, name)); names.RemoveRange(count, names.Count - count); break;
+                    case "led": Rename(names[0], Path.ChangeExtension(names[0], extension == ".mp3" ? ".flac" : ".png")); break;
+                    case "older": File.SetLastWriteTimeUtc(Path.Combine(folder, names[steps[0] == "shrunk" ? count - 1 : 0]), time.AddDays(-30)); break;
+                    case "moved": Rename(beside, "新 " + beside); break;
+                    case "huge": File.Delete(Path.Combine(folder, "特别大的" + extension)); break;
+                    case "joined": Put("后来放进来的" + extension, 1200, "后来的", 300); break;
+                    case "reformatted": foreach (var name in names) Rename(name, Path.ChangeExtension(name, extension switch { ".mp3" => ".flac", ".jpg" => ".webp", _ => ".mobi" })); break;
+                    case "tagged": Put(names[0], SizeOf(0) + 50, "改过标签的第一部", isKept ? null : 100); break;
+                    case "swapped": Put(names[0], SizeOf(0) + 50, "以前下载的另一份", -1000); break;
+                    case "middle": foreach (var i in new[] { 5, 6 }) Put(names[i], SizeOf(i) + 60 + i, "改过标签的第一部", isKept ? null : 100 + i); break;
+                    case "covered": Put(names[count - 1], SizeOf(0) + 60, "加了封面的第一部", 100); break;
+                    case "converted":
+                        File.Delete(Path.Combine(folder, names[0]));
+                        Put(names[0] = Path.ChangeExtension(names[0], extension == ".mp3" ? ".m4a" : ".png"), SizeOf(0) + 60, "另存的第一部", 100);
+                        break;
+                    case "deleted": File.Delete(Path.Combine(folder, names[0])); names.RemoveAt(0); break;
+                    case "added" or "closed":
+                        foreach (var name in names) Rename(name, "临时 " + name);
+                        if (step == "added") Put("临时 补上的" + extension, 1500, "补上的", 200);
+                        names = [.. (step == "added" ? names.Prepend("补上的" + extension) : names).Select((name, i) => { Rename("临时 " + name, NameOf(i + 1)); return NameOf(i + 1); })];
+                        break;
+                    case "renamed": names = [.. names.Select(name => { Rename(name, "第一部 - " + name); return "第一部 - " + name; })]; break;
+                }
+            var result = await CommitAsync(draft);
+            if (isUnclear)
+            {
+                Assert.Contains("没有入库", result);
+                Assert.Equal(0, await CountMediasAsync());
+                draft.IsFileAccepted = true; // 用户看过，说还是这部作品
+                result = await CommitAsync(draft);
+            }
+            Assert.Null(result);
+            Assert.Equal(1, await CountMediasAsync());
+            await RemoveAsync(folder);
+        }
+    }
+
+    /// <summary>图集里的每一张都一样大，修改时间也都一样，识别之后只是一起改了名，一张没有少，一张没有多：不用核对，几百张也不会卡住。</summary>
+    [Theory]
+    [InlineData("form", "花絮.mp4")]
+    [InlineData("scan", "")]
+    public async Task HundredsOfFilesOfTheSameSize_AreStillThereOnceRenamed(string how, string beside)
+    {
+        var extension = how == "scan" ? ".mp3" : ".bmp";
+        foreach (var storage in new[] { "", "none", "reused place" })
+        {
+            if (storage != "") Mount(storage);
+            var folder = At($"作品{storage}");
+            foreach (var name in Enumerable.Range(1, 600).Select(i => $"{i:0000}{extension}").Append(beside).Where(name => name != ""))
+                File.SetLastWriteTimeUtc(Fill(folder, name, name == beside ? 90000 : 300), new DateTime(2026, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+            Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork(storage + "一", $"{storage.Length + 1}"));
+            if (how == "scan") await IdentifyAsync(folder, isScan: true);
+            var draft = how == "scan" ? await LoadAsync(folder) : await OpenAsync(how, folder);
+            foreach (var file in Directory.GetFiles(folder).Where(file => !file.EndsWith(".mp4"))) File.Move(file, Path.Combine(folder, "第一部 - " + Path.GetFileName(file)));
+            Assert.Null(await CommitAsync(draft));
+            Assert.Equal(1, await CountMediasAsync());
+            await RemoveAsync(folder);
+            _storage.Alter = null;
+        }
+    }
+
+    /// <summary>
+    /// 游戏里零碎的数据文件只记了最大的十个。识别之后更新过，程序和一个数据文件换成了新的，数据文件又一起改了名：没有记下来的那几个本来就有，不能当作是换上来的。
+    /// </summary>
+    [Theory]
+    [InlineData("none")]
+    [InlineData("reused place")]
+    public async Task GameUpdatedAndTidied_IsStillTheSame(string storage)
+    {
+        Mount(storage);
+        var (folder, time) = (At("游戏"), new DateTime(2026, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+        void Put(string name, int size, string work, int minutes = 0) => File.SetLastWriteTimeUtc(Fill(folder, name, size, work), time.AddMinutes(minutes));
+        Put("Game.exe", 6000, "第一版");
+        for (var i = 1; i <= 15; i++) Put($"{i:00}.dat", 2000 - i, "第一版");
+        var draft = await OpenAsync("form", folder);
+        Put("Game.exe", 6100, "第二版", 100);
+        Put("02.dat", 2100, "第二版", 100);
+        foreach (var file in Directory.GetFiles(folder, "*.dat")) File.Move(file, Path.Combine(folder, "数据 " + Path.GetFileName(file)));
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 小说旁边放着封面，识别之后先把书都删掉，再写成另一部的，名字、大小和修改时间都一样，编号也马上用上了刚空出来的。标识自己不会变的磁盘上，和专辑一样，不一样的就是另一个文件，要先核对。
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BooksWrittenOverTheOnesJustDeleted_AreNotImported(bool isStaged)
+    {
+        if (!CanProve) return;
+        var (folder, names) = (At("作品"), Enumerable.Range(1, 12).Select(i => $"{i:000}.epub").ToArray());
+        void Write(string work) { foreach (var name in names) File.SetLastWriteTimeUtc(Fill(folder, name, 9000, work), new DateTime(2026, 1, 2, 3, 4, 6, DateTimeKind.Utc)); }
+        Fill(folder, "封面.jpg", 1500);
+        Write("第一部");
+        if (isStaged) await StageAsync(folder, "A");
+        var draft = isStaged ? await LoadAsync(folder) : await OpenAsync("form", folder);
+        foreach (var name in names) File.Delete(Path.Combine(folder, name));
+        Write("另一部");
+        Assert.Contains("没有入库", await CommitAsync(draft));
         Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 用户核对过之后少了一个，旁边碰巧有一个大小和修改时间都一样的，却是另一类：少了一首歌，封面不能顶替它。确认之前少的、写进去的那一下少的，都要再核对。
+    /// </summary>
+    /// <param name="lost">少了的那一个。</param>
+    /// <param name="alike">和它一样大、时间也一样的。</param>
+    [Theory]
+    [InlineData("01.mp3;02.mp3", "02.mp3", "cover.jpg")]
+    [InlineData("01.mp3;02.mp3", "02.mp3", "cover.jpg", true)]
+    [InlineData("01.mp3;02.mp3", "02.mp3", "台本.txt")]
+    [InlineData("上.zip;下.zip", "下.zip", "作品.nfo")]
+    [InlineData("上.zip;下.zip", "下.zip", "封面.jpg", true)]
+    [InlineData("01.mp3;特典.zip", "特典.zip", "台本.pdf")]
+    [InlineData("Game.exe;data.pak;lib.dll", "lib.dll", "截图.png")]
+    [InlineData("Game.exe;data.pak;bgm.ogg", "bgm.ogg", "save.dat", true)]
+    public async Task FileMissingBesideOneOfAnotherKind_HasToBeCheckedAgain(string work, string lost, string alike, bool isWriting = false)
+    {
+        Mount("none");
+        var (folder, names, time) = (At("作品"), work.Split(';'), new DateTime(2026, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+        foreach (var name in names) Fill(folder, name, 7000);
+        var draft = await OpenAsync("form", folder);
+        foreach (var name in names) File.SetLastWriteTimeUtc(Fill(folder, name, name == lost ? 6000 : 9000, "另一部"), time);
+        File.SetLastWriteTimeUtc(Fill(folder, alike, 6000, "碰巧一样"), time);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        if (isWriting) _beforeWriting = () => { File.Delete(Path.Combine(folder, lost)); return Task.CompletedTask; };
+        else File.Delete(Path.Combine(folder, lost));
+        Assert.Contains("没有入库", await CommitAsync(draft));
+        Assert.Equal(0, await CountMediasAsync());
+        draft.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(1, await CountMediasAsync());
     }
 
     /// <summary>

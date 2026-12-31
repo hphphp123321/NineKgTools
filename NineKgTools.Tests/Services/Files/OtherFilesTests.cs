@@ -226,6 +226,33 @@ public sealed class OtherFilesTests
         Assert.True(SeenFile.HasSameFiles(SeenFile.Describe("", Game([File("a.exe", 600)], [File("b.ogg")])), Game([File("a.exe", 600)], [File("a.png"), File("b.ogg")])));
     }
 
+    /// <summary>少了一个，旁边碰巧大小、时间都一样的另一类不能顶替它，一个个记的和合起来记的都是。同一类的跨过第十个改了名的，还是它。</summary>
+    [Theory]
+    [InlineData(TopCategory.Audio, "02.mp3", "cover.jpg")]
+    [InlineData(TopCategory.Audio, "特典.zip", "台本.pdf")]
+    [InlineData(TopCategory.Unknown, "02.zip", "作品.nfo")]
+    [InlineData(TopCategory.Game, "02.dll", "截图.png")]
+    [InlineData(TopCategory.Game, "bgm.ogg", "片头.mp4")]
+    public void FileOfAnotherKind_DoesNotStandForTheOneThatIsGone(TopCategory category, string lost, string alike)
+    {
+        MainFile File(string name, long size) => new(name, new FileStamp(size, Time));
+        var extension = category switch { TopCategory.Audio => ".mp3", TopCategory.Game => ".exe", _ => ".zip" };
+        var isMain = lost.StartsWith("02");
+        SourceContent See(MainFile[] main, MainFile[] rest) => new(90000, new Dictionary<TopCategory, int> { [category] = 1 }) { Chosen = category, MainFiles = main, Rest = rest };
+        foreach (var many in new[] { 0, OtherFiles.Few + 1 })
+        {
+            MainFile[] others = [.. Enumerable.Range(1, many).Select(i => File($"旁边/{i:00}.ogg", 100 + i))];
+            var seen = SeenFile.Describe("", See([File("01" + extension, 900), .. isMain ? new[] { File(lost, 500) } : []], [.. isMain ? [] : new[] { File(lost, 500) }, File(alike, 500), .. others]));
+            Assert.True(SeenFile.HasSameFiles(seen, See([File("01" + extension, 900), .. isMain ? new[] { File(lost, 500) } : []], [.. isMain ? [] : new[] { File(lost, 500) }, File(alike, 500), .. others])));
+            Assert.False(SeenFile.HasSameFiles(seen, See([File("01" + extension, 900)], [File(alike, 500), .. others])));
+            if (isMain) Assert.True(SeenFile.HasSameFiles(seen, See([File("01" + extension, 900)], [File("改了名" + Path.GetExtension(lost), 500), File(alike, 500), .. others])));
+            // 换成了大小、时间都一样的另一类，合起来记着的也看得出来
+            var with = SeenFile.Describe("", See([File("01" + extension, 900)], [File("附赠.mp4", 500), .. others]));
+            Assert.True(SeenFile.HasSameFiles(with, See([File("01" + extension, 900)], [File("改了名.mp4", 500), .. others])));
+            Assert.False(SeenFile.HasSameFiles(with, See([File("01" + extension, 900)], [File("附赠.wav", 500), .. others])));
+        }
+    }
+
     /// <summary>说的就是那时在这里的那一份的不算换过，列出来的先后不一样也还是那一份。</summary>
     [Fact]
     public void SameSongsListedInAnotherOrder_AreTheSame()
@@ -233,6 +260,7 @@ public sealed class OtherFilesTests
         var songs = Enumerable.Range(1, 16).Select(i => Song(i)).ToArray();
         string See(IEnumerable<MainFile> rest) => SeenFile.Describe(Folder, Album(songs) with { Rest = [.. rest] })!;
         Assert.Equal(See(songs[10..]), See(songs[10..].Reverse()));
+        Assert.True(OtherFiles.AreSame(OtherFiles.Of(songs[10..]), OtherFiles.Of(songs[10..].Reverse().Select(song => song with { Path = "改了名 " + song.Path })))); // 叫什么名字不管
         Assert.False(SeenFile.IsAlsoReplaced(See(songs[10..]), "win:1:1:1||Audio|1|1:1||另一张.mp3", See(songs[10..].Reverse())));
     }
 
@@ -284,10 +312,12 @@ public sealed class OtherFilesTests
     /// <summary>
     /// 旁边放着一模一样的说明、广告的两部，光看两次记下的也分得清：不能把这一部的候选、移除过的事算到另一部上。压缩包写完了、又多了一卷的，大部分还在，可能是同一部。
     /// </summary>
-    /// <param name="what">other 是另一部，more 是多了一卷，cover 是只多了一张封面，notes 是说明多了三页，它们一模一样就够了，旁边的不用看。</param>
+    /// <param name="what">other 是另一部，shifted 是每一卷都换过了，正好和下一卷原来一样大，more 是多了一卷，cover 是只多了一张封面，notes 是说明多了三页，它们一模一样就够了，旁边的不用看。</param>
     [Theory]
     [InlineData("", 3, true, true)]
     [InlineData("other", 3, false, false)]
+    [InlineData("shifted", 3, false, false)]
+    [InlineData("shifted", 70, false, false)]
     [InlineData("more", 3, true, true)]
     [InlineData("cover", 3, true, true)]
     [InlineData("notes", 3, false, true)]
@@ -299,7 +329,7 @@ public sealed class OtherFilesTests
         {
             Chosen = TopCategory.Text,
             MainFiles = [new("说明.txt", new FileStamp(what == "notes" ? 90000 : 900, Time), "linux:10:50:60000050:0"), .. what == "notes" && isOther ? Enumerable.Range(1, 3).Select(i => new MainFile($"说明 {i}.txt", new FileStamp(800, Time))) : []],
-            Rest = [.. Enumerable.Range(1, what == "more" && isOther ? count + 1 : count).Select(i => new MainFile($"{i:00}.zip", new FileStamp(5000 + i + (what is "other" or "notes" && isOther ? 100 : 0), Time))),
+            Rest = [.. Enumerable.Range(1, what == "more" && isOther ? count + 1 : count).Select(i => new MainFile($"{i:00}.zip", new FileStamp(5000 + i + (!isOther ? 0 : what is "other" or "notes" ? 10000 : what == "shifted" ? 1 : 0), Time))),
                 .. what == "cover" && isOther ? new[] { new MainFile("封面.jpg", new FileStamp(3000, Time)) } : []]
         })!;
         var (one, other) = (See(isOther: false), See(isOther: true));
@@ -307,6 +337,45 @@ public sealed class OtherFilesTests
         Assert.Equal(isLike, SeenFile.IsSame(one, other));
         Assert.Equal(isLike, SeenFile.IsLike(See(isOther: false, folder: null), See(isOther: true, folder: null))); // 在两个位置上看到的，文件夹自己的标识说明不了
         Assert.Equal(mayBeSame, SeenFile.MayBeSameWork(one, other, isFirm: false));
+    }
+
+    /// <summary>
+    /// 两次记下的，修改时间全都是同一个。每一首都长了一点或者短了一点，正好和旁边那一首原来一样长的是另一张，不能把这一张的候选当成那一张的。一起改了名、最长的那一首改过标签、补上一首又重新编过号的，还可能是同一张。
+    /// </summary>
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("longer", false)]
+    [InlineData("shorter", false)]
+    [InlineData("longer, renamed", false)]
+    [InlineData("shorter, renamed", false)]
+    [InlineData("shorter, joined", false)] // 后来又放进来一首
+    [InlineData("renamed", true)]
+    [InlineData("tagged, renamed", true)] // 改标签的软件留着原来的时间
+    [InlineData("tagged later, renamed", true)]
+    [InlineData("added", true)]
+    public void TwoAlbumsOfTheSameTime_AreToldApart(string what, bool mayBeSame)
+    {
+        foreach (var count in new[] { 12, 70 }) // 七十首的，十首以外的合起来记
+        {
+            var songs = Enumerable.Range(1, count).Select(i => (Name: $"{i:00}.mp3", Size: 9000 - i * 10, Days: 0)).ToArray();
+            var later = songs.Select((song, i) => (Name: (what.Contains("renamed") ? "第一部 - " : "") + song.Name, Size: song.Size + (what.StartsWith("longer") ? 10 : what.StartsWith("shorter") ? -10 : what.StartsWith("tagged") && i == 0 ? 55 : 0), Days: what == "tagged later, renamed" && i == 0 ? 1 : 0));
+            if (what.EndsWith("joined")) later = later.Append((Name: "后来的.mp3", Size: 9500, Days: 1));
+            if (what == "added") later = songs.Append((Name: "", Size: 8945, Days: 1)).OrderBy(song => song.Name).Select((song, i) => (Name: $"{i + 1:00}.mp3", song.Size, song.Days));
+            var (one, other) = (See(songs), See(later));
+            Assert.Equal((mayBeSame, mayBeSame), (SeenFile.MayBeSameWork(one, other, isFirm: false), SeenFile.MayBeSameWork(other, one, isFirm: false)));
+            if (what == "renamed") Assert.True(SeenFile.MayBeSameWork(See(songs[..12]), other, isFirm: false)); // 先看到十二首，都拷完了又一起改了名
+        }
+        // 每一首都一样长、又一起改了名，还有一首改过的，标识能证明才算
+        foreach (var isProven in new[] { true, false })
+            Assert.Equal(isProven, SeenFile.MayBeSameWork(See(Twins(""), isProven), See(Twins("第一部 - "), isProven), isFirm: false));
+
+        static IEnumerable<(string, int, int)> Twins(string prefix) => Enumerable.Range(1, 12).Select(i => ($"{prefix}{i:00}.mp3", i == 12 && prefix != "" ? 9500 : 9000, 0));
+
+        static string See(IEnumerable<(string Name, int Size, int Days)> songs, bool isProven = false)
+        {
+            var files = songs.Select((song, i) => new MainFile(song.Name, new FileStamp(song.Size, Time.AddDays(song.Days)), isProven ? $"linux:10:{100 + i:x}:600000{i:00}:0" : null)).OrderByDescending(file => file.Stamp.Size).ToArray();
+            return SeenFile.Describe("", new(900000, new Dictionary<TopCategory, int> { [TopCategory.Audio] = files.Length }) { Chosen = TopCategory.Audio, MainFiles = files[..10], Rest = files[10..] })!;
+        }
     }
 
     /// <summary>保存在来源上，读出来的和写进去的一样。整个库拷到了新硬盘上的，标识也都换了，只留下大小和修改时间。</summary>

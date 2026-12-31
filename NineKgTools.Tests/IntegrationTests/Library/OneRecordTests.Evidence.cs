@@ -342,12 +342,13 @@ public sealed partial class OneRecordTests
     /// 存储不提供标识，等着入库的时候整张换成了另一张，叫别的名字，每一首的长度和时间却都一样。取过样本的那一首找不到了，别的光是一样长说明不了什么，要先核对。
     /// 只是删掉了第一首、改过它的标签、把名字都改整齐了的，还是原来那一张，直接入库。
     /// </summary>
-    /// <param name="what">other 是换成了另一张，fewer 是另一张还少几首。lead 是另一张里只有第一首叫别的名字，uneven 还是每一首的长度都不一样，第一首最长。</param>
+    /// <param name="what">other 是换成了另一张，fewer 是另一张还少几首。lead 是另一张里只有第一首叫别的名字，uneven 还是每一首的长度都不一样，第一首最长，covered 还有一张和第一首一样大、时间也一样的封面。</param>
     /// <param name="count">原来有几首。超过十首的，记下的不是全部。</param>
     [Theory]
     [InlineData("lead", "dialog", 3)]
     [InlineData("lead", "list", 14)]
     [InlineData("lead, uneven", "batch", 3)]
+    [InlineData("lead, uneven, covered", "dialog", 3)]
     [InlineData("other", "dialog", 3)]
     [InlineData("other", "list", 3)]
     [InlineData("other", "batch", 14)]
@@ -363,7 +364,8 @@ public sealed partial class OneRecordTests
     {
         Mount("none");
         var (time, first, isAnother) = (DateTime.UtcNow.AddDays(-1), At("专辑", "01.wav"), what is "other" or "fewer" || what.StartsWith("lead"));
-        for (var i = 1; i <= count; i++) File.SetLastWriteTimeUtc(Write(At("专辑", $"{i:D2}.wav"), $"第 {i:D2} 首，一样长，第一张" + new string('。', what.EndsWith("uneven") ? count - i : 0)), time);
+        for (var i = 1; i <= count; i++) File.SetLastWriteTimeUtc(Write(At("专辑", $"{i:D2}.wav"), $"第 {i:D2} 首，一样长，第一张" + new string('。', what.Contains("uneven") ? count - i : 0)), time);
+        if (what.EndsWith("covered")) File.SetLastWriteTimeUtc(Write(At("专辑", "cover.jpg"), File.ReadAllText(first)), time);
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
         var draft = await OpenAsync(how, At("专辑"));
         if (isAnother) await RefillWithLookAlikesAsync(At("专辑"), name => what.StartsWith("lead") && name != "01.wav" ? name : "新 " + name);
