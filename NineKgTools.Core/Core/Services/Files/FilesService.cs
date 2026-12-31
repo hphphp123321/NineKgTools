@@ -401,8 +401,11 @@ public partial class FilesService
     /// <returns>不能扫描这个文件夹的原因，可以时为空。</returns>
     internal async Task<string?> FindFolderObstacleAsync(string folder, CancellationToken ct = default)
     {
+        var startedAt = Stopwatch.GetTimestamp();
         var (answered, exists) = await _storage.ReadAsync(folder, () => Directory.Exists(folder), ct, patient: true);
-        return !answered ? StorageProbe.NoAnswer : exists ? null : "找不到这个文件夹";
+        if (exists) return null;
+        Log.Information("看不到要扫描的文件夹: {Folder}，存储{Answer}，等了 {Elapsed:0} 毫秒", folder, answered ? "说没有它" : "没有答复", Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+        return answered ? "找不到这个文件夹" : StorageProbe.NoAnswer;
     }
 
     /// <summary>只识别，不写媒体库。后台和交互预览共用同一次站点查询。</summary>

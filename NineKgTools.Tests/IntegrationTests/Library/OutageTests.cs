@@ -481,6 +481,7 @@ public sealed class OutageTests : LibraryFixture, IDisposable
     public async Task AddedWatchFolder_IsWatchedWhateverHappensToItsFirstScan(string what)
     {
         await AddAsync("专辑", "01.mp3");
+        if (what != "silent") (_storage.Limit, _storage.PatientLimit) = (new StorageProbe().Limit, new StorageProbe().PatientLimit); // 和平时一样长：机器很忙时一秒之内可能没有答复，那不是存储断开了
         if (what == "silent")
         {
             _storage.Hang(Nas);
@@ -495,10 +496,13 @@ public sealed class OutageTests : LibraryFixture, IDisposable
         await Tasks.ExecuteParentTaskAsync(Assert.Single(Queued<BatchSourceIdentificationTask>()).TaskId, null);
         Assert.Equal(["识别: 专辑", "识别: 别的作品.mp3"], QueuedNames());
         if (what == "one work cancelled") Assert.True(await Tasks.CancelByIdAsync(Queued<SingleSourceIdentificationTask>()[0].TaskId));
+        var left = QueuedNames();
         await UntilAsync(() => Monitor.GetStatus(Nas) is { IsRecovering: false });
         await File.WriteAllTextAsync(Path.Combine(Nas, "后来放进去的.mp3"), "test");
         await UntilAsync(() => QueuedNames().Contains("识别: 后来放进去的.mp3"));
-        await Monitor.StopAsync(Nas);
+        await Monitor.StopAsync(Nas); // 补上的扫描、正在进行的核对都做完
+        Assert.Equal(left.Append("识别: 后来放进去的.mp3").Order(), QueuedNames()); // 每一项只提交过一次
+        Assert.Single(Queued<BatchSourceIdentificationTask>());
     }
 
     [Theory]
