@@ -317,7 +317,9 @@ public class StorageProbe
     {
         isKnown |= FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen), identity);
         var isUnchanged = IsUnchanged();
-        var keys = new PlaceKeys(identity, IdentifyHome(path, identity), isUnchanged && SeenFile.ReadLargest(seen) is { Name: { Length: > 0 } name } ? Inspect(Path.Combine(path, name)).Identity : null);
+        // 看过它之后存储可能刚好断开，这时看到的是空的挂载点。它已经不在这里的，放着它的是哪一个文件夹说不清
+        var home = IdentifyHome(path, identity) is { } folder && Inspect(path).State == PathState.Present ? folder : null;
+        var keys = new PlaceKeys(identity, home, isUnchanged && SeenFile.ReadLargest(seen) is { Name: { Length: > 0 } name } ? Inspect(Path.Combine(path, name)).Identity : null);
         if (isKnown) return (keys, true);
         var isFirm = IsFirmAt(path, seen, identity, from);
         return isUnchanged && !(isFirm && SeenFile.IsAnother(seen, keys)) ? (keys, true) : (new(Own: null, isFirm ? keys.Home : null), false);

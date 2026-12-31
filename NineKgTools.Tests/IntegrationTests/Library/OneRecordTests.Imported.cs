@@ -904,6 +904,61 @@ public sealed partial class OneRecordTests
         Task<int> SubmitFormAsync(string title) => Use<FilesService>().RunAsync(s => s.CommitAsync(form.CreateDraft(title, TopCategory.Audio)));
     }
 
+    /// <summary>
+    /// 核对的时候刚刚看完它，就换成了长度和时间都一样的另一首，存储又接着断开，只剩下空的挂载点。没有入库，接上之后再点一次也看得出换过：放着它的不能记成挂载点，不然标识不一样会当作是重新编过号。
+    /// </summary>
+    /// <param name="look">提交的时候第几次看它。</param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task SongReplacedBeforeItsStorageVanishes_HasToBeCheckedOnceItIsBack(int look)
+    {
+        if (!CanProve) return;
+        var (song, looks) = (Write(At("A.mp3"), "作品"), 0);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", song);
+        _storage.Alter = (path, found) =>
+        {
+            if (path != song || Interlocked.Increment(ref looks) != look) return found;
+            ReplaceWithLookAlike(song);
+            MoveFolder(Folder, Folder + "-detached");
+            Directory.CreateDirectory(Folder);
+            return found;
+        };
+        Assert.Contains("找不到要入库的文件，没有入库", await CommitAsync(draft));
+        _storage.Alter = null;
+        MoveFolder(Folder, Folder + "-mount");
+        MoveFolder(Folder + "-detached", Folder);
+        Assert.Contains("不一样了，没有入库。请核对", await CommitAsync(await LoadAsync(song)));
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>同上，文件没有换，存储断开了一下马上又接上，照常入库。放着它的还记着原来的文件夹，不能记成那一下看到的挂载点，不然以后换掉了、改了名就认不准。</summary>
+    [Fact]
+    public async Task SongImportedWhileItsStorageIsLostForAMoment_StillKnowsItsFolder()
+    {
+        if (!CanProve) return;
+        var (song, looks) = (Write(At("A.mp3"), "作品"), 0);
+        var home = FileIdentity.Read(Folder);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched"));
+        var draft = await OpenAsync("list", song);
+        _storage.Alter = (path, found) =>
+        {
+            if (path != song || Interlocked.Increment(ref looks) != 2) return found;
+            MoveFolder(Folder, Folder + "-detached");
+            Directory.CreateDirectory(Folder);
+            return found;
+        };
+        _beforeWriting = () =>
+        {
+            MoveFolder(Folder, Folder + "-mount");
+            MoveFolder(Folder + "-detached", Folder);
+            return Task.CompletedTask;
+        };
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(home, SeenFile.ReadHome((await ReadRowAsync(song)).FileKey));
+    }
+
     /// <summary>刚刚入了库，存储就没有答复了。核实不了的退回待入库，也不能让用户一直等着。接上之后再点一次就入库。</summary>
     /// <param name="how">dialog 是刚刚在对话框里识别的，还记得放着它的文件夹那时是哪些，退回去之前要去看它们还在不在。</param>
     [Theory]
