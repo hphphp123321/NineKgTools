@@ -365,6 +365,57 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 用户核对过的游戏，音乐换成了一段大小和修改时间都一样的视频，排在原来的位置上：不是同一类的，要再核对，不管旁边的图片是一个个记的还是合起来记的。音乐只是改了名的不用。
+    /// </summary>
+    [Theory]
+    [InlineData(60, "片头.mp4")]
+    [InlineData(61, "片头.mp4")]
+    [InlineData(60, "片头.mp4", true)]
+    [InlineData(61, "片头.mp4", true)]
+    [InlineData(60, "改了名.ogg")]
+    [InlineData(61, "改了名.ogg", true)]
+    public async Task MusicSwappedForAVideoOnceTheGameWasChecked_HasToBeCheckedAgain(int count, string now, bool isWriting = false)
+    {
+        Mount("none");
+        var (folder, time) = (At("作品"), new DateTime(2026, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+        void Put(string name, int size, string work) => File.SetLastWriteTimeUtc(Fill(folder, name, size, work), time);
+        void PutAll(string work, int more)
+        {
+            Put("Game.exe", 9000 + more, work);
+            Put("bgm.ogg", 8000 + more, work);
+            for (var i = 1; i <= count; i++) Put($"图/{i:00}.png", 3000 - i + more, work);
+        }
+        PutAll("第一部", 0);
+        var draft = await OpenAsync("form", folder);
+        PutAll("另一部", 500);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        if (isWriting) _beforeWriting = () => { Swap(); return Task.CompletedTask; };
+        else Swap();
+        var result = await CommitAsync(draft);
+        if (now == "片头.mp4")
+        {
+            Assert.Contains("没有入库", result);
+            Assert.Equal(0, await CountMediasAsync());
+            draft.IsFileAccepted = true;
+            result = await CommitAsync(draft);
+        }
+        Assert.Null(result);
+        Assert.Equal(1, await CountMediasAsync());
+
+        void Swap()
+        {
+            _beforeWriting = null;
+            if (now == "改了名.ogg") File.Move(Path.Combine(folder, "bgm.ogg"), Path.Combine(folder, now));
+            else
+            {
+                File.Delete(Path.Combine(folder, "bgm.ogg"));
+                Put(now, 8500, "一段视频");
+            }
+        }
+    }
+
+    /// <summary>
     /// 里面的全都换过了，修改时间却都在同一秒：每一个都长了一点（或者短了一点），正好和旁边那一个原来一样大。不能因为大小和时间在别的名字上对得上就入库，正文在封面、花絮旁边的也一样。
     /// 只是整理过的还是原来的，照常入库：一起改了名，其中几首改过标签、补了封面、另存成别的格式，删掉几首、补上几首之后重新编过号。只删掉了最大的再重新编过号，又都在同一秒的，和换成了短一点、少一首的分不清，也要核对。
     /// </summary>

@@ -363,6 +363,15 @@ public sealed class OtherFilesTests
         Assert.False(SeenFile.HasBodyBeside(SeenFile.Describe("", new(900000, new Dictionary<TopCategory, int> { [TopCategory.Text] = 70 }) { Chosen = TopCategory.Text, MainFiles = pages[..10], Rest = pages[10..] })));
     }
 
+    /// <summary>两次记下的，代表作品的里面有一个换成了大小和修改时间都一样的另一类，不是同一份。</summary>
+    [Fact]
+    public void MusicAndAVideoOfTheSameSize_AreNotTheSame()
+    {
+        static string See(string music) => SeenFile.Describe(Folder, new(9000, new Dictionary<TopCategory, int> { [TopCategory.Game] = 2 }) { Chosen = TopCategory.Game, MainFiles = [new("Game.exe", new FileStamp(8000, Time)), new(music, new FileStamp(1000, Time))] })!;
+        Assert.Equal((true, true), (SeenFile.HasSameFiles(See("bgm.ogg"), See("改了名.ogg")), SeenFile.IsSame(See("bgm.ogg"), See("改了名.ogg"))));
+        Assert.Equal((false, false), (SeenFile.HasSameFiles(See("bgm.ogg"), See("片头.mp4")), SeenFile.IsSame(See("bgm.ogg"), See("片头.mp4"))));
+    }
+
     /// <summary>
     /// 两次记下的，修改时间全都是同一个。每一首都长了一点或者短了一点，正好和旁边那一首原来一样长的是另一张，不能把这一张的候选当成那一张的。一起改了名、最长的那一首改过标签、补上一首又重新编过号的，还可能是同一张。
     /// </summary>

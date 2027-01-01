@@ -480,7 +480,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         var records = Enumerable.Range(0, then.Length).ToLookup(i => then[i].Stamp);
         // 合起来记着的，剩下的要正好是那些。没有变过的先照原来的次序对上，不然大小、时间碰巧都一样的，抵掉的可能是另一种
         for (var i = 0; before.Others?.Digest != null && i < Math.Min(before.Files.Length, now.MainFiles.Count); i++)
-            if (files[i].Stamp == then[i].Stamp && files[i].Identity == then[i].Identity) Pair(i, i);
+            if (files[i].Stamp == then[i].Stamp && files[i].Identity == then[i].Identity && MayBe(i, i)) Pair(i, i);
         foreach (var isExact in new[] { true, false })
             foreach (var at in needed)
                 if (takenBy[at] < 0 && records[files[at].Stamp].FirstOrDefault(i => fileOf[i] < 0 && (!isExact || files[at].Identity == then[i].Identity) && MayBe(i, at), -1) is >= 0 and var record) Pair(record, at);
@@ -541,7 +541,13 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     }
 
     /// <summary>两次看到的内容一样：代表作品的文件一个不多，一个不少，大小和修改时间都没有变。</summary>
-    public static bool HasSameFiles(string? one, string? other) => Parse(one) is { } mine && Parse(other) is { } its && mine.Files.Length == its.Files.Length && Except(mine.Files, its.Files).Length == 0 && mine.SharesBodyWith(its);
+    public static bool HasSameFiles(string? one, string? other)
+    {
+        if (Parse(one) is not { } mine || Parse(other) is not { } its || mine.Files.Length != its.Files.Length || !mine.SharesBodyWith(its)) return false;
+        if (mine.Name.Length == 0 || its.Name.Length == 0) return Except(mine.Files, its.Files).Length == 0; // 单个文件是哪一类，只看它自己不一定知道
+        var there = its.ListMain().ToLookup(file => file.Kind, file => file.Stamp);
+        return mine.ListMain().GroupBy(file => file.Kind, file => file.Stamp).All(same => Except(same, there[same.Key]).Length == 0);
+    }
 
     /// <summary>
     /// 两次在同一个位置上看到的，光看记下的就能确认是同一个：标识能证明，或者大小、时间和样本都一样。
@@ -552,9 +558,8 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         var (isSure, hasSameSample) = (FileIdentity.IsSurelySame(ReadIdentity(one), ReadIdentity(other)), ContentPrint.IsSame(ReadSample(one), ReadSample(other)));
         if (Parse(one) is not { Name.Length: > 0 } mine || Parse(other) is not { Name.Length: > 0 } its) return isSure || hasSameSample == true && HasSameFiles(one, other);
         if (hasSameSample == false || !isSure && hasSameSample == null || mine.Files.Length != its.Files.Length || !mine.SharesBodyWith(its)) return false;
-        var rest = its.Files.Select((stamp, i) => (Stamp: stamp, Identity: its.GetIdentity(i))).ToList();
-        return mine.Files.Select((stamp, i) => (Stamp: stamp, Identity: mine.GetIdentity(i)))
-            .All(file => rest.FindIndex(it => it.Stamp.Matches(file.Stamp) && (file.Identity is not { Length: > 0 } || it.Identity is not { Length: > 0 } || FileIdentity.IsSame(file.Identity, it.Identity))) is >= 0 and var at && rest.Remove(rest[at]));
+        var rest = its.ListMain().ToList();
+        return mine.ListMain().All(file => rest.FindIndex(it => it.IsAlike(file) && (file.Identity is not { Length: > 0 } || it.Identity is not { Length: > 0 } || FileIdentity.IsSame(file.Identity, it.Identity))) is >= 0 and var at && rest.Remove(rest[at]));
     }
 
     /// <summary>
