@@ -461,7 +461,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         var there = body.Select(file => file.Kind).Distinct().SelectMany(kind => files[kind]).ToArray();
         var identities = new Dictionary<MainFile, string?>(ReferenceEqualityComparer.Instance); // 用得着的才读，读过的不再读
         var match = new StampMatch(body, there.Select(OtherFile.Named));
-        match.FindByStamp((i, at) => body[i].Identity == null || !(isAnother ?? FileIdentity.IsSurelyAnother)(body[i].Identity, Identify(there[at])));
+        match.FindByStamp((i, at) => !IsAnother(body[i], there[at]));
         if (Others.Digest == null && !match.Gone.Any() || !IsChanged()) return false;
         if (identify == null) return true;
         // 改写过的，标识证明得了还是它
@@ -475,13 +475,16 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
             return new BodyChange(kept, sizes, Others.Digest != null ? sizes : Sum(match.Gone), Sum(match.Left.Select(at => there[at]).Concat(others).Select(OtherFile.Of)), more + SizeOfNewLoose()).IsReplaced();
         }
 
-        // 代表作品的同一类，还在的和那时没有的各有多大。名字没有变、标识证明得了还是它的，是改过标签、又写长了。合起来记的看不出是哪几个，只看一共多了多少
+        // 代表作品的同一类，还在的和那时没有的各有多大。名字没有变、标识证明得了还是它的，是改过标签、又写长了；标识说得清是另一个的，名字一样也是换上来的。合起来记的看不出是哪几个，只看一共多了多少
         (long Kept, long More) SplitOwn()
         {
-            var (own, then) = (SizeOf(files[Category]), ListOwn().ToArray());
-            if (Others.Digest != null && Others.Sizes.TryGetValue(Category, out var size)) return (Math.Min(own, size + SizeOf(Files)), Math.Max(0, own - size - SizeOf(Files)));
-            var fresh = Except(files[Category], then).Where(file => !then.Any(one => one.Name == StampMatch.HashName(file.Path) || one.Identity != null && FileIdentity.IsSurelySame(one.Identity, Identify(file)))).ToArray();
-            return (own - SizeOf(fresh), SizeWithoutCovers(fresh));
+            var (own, then) = (files[Category].ToArray(), ListOwn().ToArray());
+            if (Others.Digest != null && Others.Sizes.TryGetValue(Category, out var size)) return (Math.Min(SizeOf(own), size + SizeOf(Files)), Math.Max(0, SizeOf(own) - size - SizeOf(Files)));
+            var same = new StampMatch(then, own.Select(OtherFile.Named));
+            same.FindAlike((i, at) => !IsAnother(then[i], own[at]));
+            same.FindRewritten((i, at) => !IsAnother(then[i], own[at]), (i, at) => FileIdentity.IsSurelySame(then[i].Identity, Identify(own[at])));
+            var fresh = same.Left.Select(at => own[at]).ToArray();
+            return (SizeOf(own) - SizeOf(fresh), SizeWithoutCovers(fresh));
         }
 
         // 那时没有的图片和很短的文字。多得合起来记了的，也只看一共多了多少
@@ -498,6 +501,8 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
             var pictures = files.Where(file => SourceContent.GetKind(file.Path) == TopCategory.Picture).ToArray();
             return SizeOf(files) - (pictures.Length > SourceContent.Few ? 0 : SizeOf(pictures));
         }
+
+        bool IsAnother(OtherFile then, MainFile file) => then.Identity != null && (isAnother ?? FileIdentity.IsSurelyAnother)(then.Identity, Identify(file));
 
         string? Identify(MainFile file)
         {
@@ -755,14 +760,19 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
         static bool IsTakenOver(SeenFile one, SeenFile other)
         {
-            if (!one.HasBodyBeside() || one.Category != other.Category || one.Others!.Sizes.Keys.All(kind => kind == one.Category || kind == TopCategory.Unknown)) return false; // 压缩包没有了，多半是解开了
+            if (!one.HasBodyBeside() || one.Category != other.Category) return false;
             var (body, sizes) = (one.Others!.Sizes.Where(kind => kind.Key != one.Category).ToDictionary(), other.Others?.Sizes ?? []);
             if ((one.Others.Digest ?? other.Others?.Digest) != null && sizes.Keys.Any(one.Others.Sizes.ContainsKey)) return false; // 合起来记的，还有这几种的看不出变了多少
             var match = new StampMatch(one.ListBeside(), other.ListBeside());
             match.FindByStamp((_, _) => true);
-            var names = one.ListOwn().Select(file => file.Name).ToHashSet();
-            var fresh = SizeOf(Except(other.ListOwn(), one.ListOwn()).Where(file => !names.Contains(file.Name)));
+            var (own, now) = (one.ListOwn().ToArray(), other.ListOwn().ToArray());
+            var same = new StampMatch(own, now);
+            same.FindAlike(MayBe);
+            same.FindRewritten(MayBe, (i, at) => FileIdentity.IsSurelySame(own[i].Identity, now[at].Identity));
+            var fresh = SizeOf(same.Left.Select(at => now[at]));
             return new BodyChange(SizeOf(other.ListOwn()) - fresh, body, one.Others.Digest != null ? body : Sum(match.Gone), new Dictionary<TopCategory, long>(), fresh).IsReplaced();
+
+            bool MayBe(int i, int at) => !FileIdentity.IsSurelyAnother(own[i].Identity, now[at].Identity); // 名字一样，标识说得清是另一个的，是换上来的
         }
 
         static Dictionary<TopCategory, long> Sum(IEnumerable<OtherFile> files) => files.GroupBy(file => file.Kind).ToDictionary(same => same.Key, SizeOf);

@@ -56,6 +56,16 @@ internal sealed class StampMatch
             if (IsGone(i) && Enumerable.Range(0, _now.Length).FirstOrDefault(at => !_isTaken[at] && isIt(i, at), -1) is >= 0 and var at) Take(i, at);
     }
 
+    /// <summary>还没有找到的里面，改写过的：名字没有变，或者标识证明得了还是它。</summary>
+    /// <param name="mayBe">名字一样的可能还是它。标识说得清是另一个的不是。</param>
+    /// <param name="isIt">标识证明就是它。</param>
+    public void FindRewritten(Func<int, int, bool> mayBe, Func<int, int, bool> isIt)
+    {
+        var all = Enumerable.Range(0, _files.Length).ToArray();
+        Find(isIt, all.Where(i => _files[i].Identity is { Length: > 0 }));
+        Find((i, at) => _files[i].Name != null && _files[i].Name == _now[at].Name && mayBe(i, at), all);
+    }
+
     /// <summary>大小和时间没有变的，不管叫什么名字。一点不差的先对上，时间差一两秒的在后面。</summary>
     /// <param name="mayBe">第几个可能是现在的第几个：标识说得清是另一个的不是。</param>
     /// <param name="files">要找第几个，默认全都找。一样大的可能有几千个，不用找的先说好，不然每一个都要和所有的比一遍。</param>

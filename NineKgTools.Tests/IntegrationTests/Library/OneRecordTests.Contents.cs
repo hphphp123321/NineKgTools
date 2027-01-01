@@ -537,33 +537,36 @@ public sealed partial class OneRecordTests
         }
     }
 
-    /// <summary>开头的广告没有动，第一部自己的预告片和几首歌删掉了，换成了另一部的一段视频，比预告片小一点、大一点：要核对。</summary>
+    /// <summary>开头的广告没有动，第一部自己的预告片和几首歌删掉了，换成了另一部的一段视频，比预告片小一点、大一点，名字碰巧一样的也是，连大小和时间都一样的也是：要核对。</summary>
     [Theory]
-    [InlineData(19000)]
-    [InlineData(21000)]
-    public async Task TrailerAndSongsReplacedByAnotherVideo_IsNotImported(int size)
+    [InlineData(19000, "另一部.mp4")]
+    [InlineData(21000, "另一部.mp4")]
+    [InlineData(21000, "预告.mp4")]
+    [InlineData(19000, "预告.mp4")]
+    [InlineData(20000, "预告.mp4")]
+    public async Task TrailerAndSongsReplacedByAnotherVideo_IsNotImported(int size, string now)
     {
         if (!CanProve) return;
         var folder = At("作品");
         Fill(folder, "广告.mp4", 30000);
         var trailer = Fill(folder, "预告.mp4", 20000);
         for (var i = 1; i <= 6; i++) Fill(folder, $"歌/{i:00}.mp3", 10000 + i);
-        var draft = await OpenAsync("form", folder);
-        File.Delete(trailer);
+        var (draft, time) = (await OpenAsync("form", folder), File.GetLastWriteTimeUtc(trailer));
+        File.Move(trailer, Folder + "-原来的预告.mp4"); // 留着，编号不会马上给新的用
         DeleteFolder(Path.Combine(folder, "歌"));
-        Fill(folder, "另一部.mp4", size, "另一部");
+        Fill(folder, now, size, "另一部");
+        if (size == 20000) File.SetLastWriteTimeUtc(trailer, time);
         Assert.Contains("没有入库", await CommitAsync(draft));
     }
 
     /// <summary>
-    /// 几首歌、几段视频没有换，旁边的台本、原声删掉了，只是整理过，不用核对：歌又改过标签（又改了名、一首另存替换的也是），视频也删掉了一段，NAS 和系统自己放了很大的缩略图，用户放了字幕和它用的字体、种子、几份歌词、一张高清的封面、几张扫描图、附赠的压缩包、一段 PV，补上了一首。旁边本来有几十张扫描图，一起删掉一张的也是。歌还是大头。
+    /// 几首歌、几段视频没有换，旁边的台本、原声删掉了，只是整理过，不用核对：歌又改过标签（又改了名的也是），视频也删掉了一段，NAS 和系统自己放了很大的缩略图，用户放了字幕和它用的字体、种子、几份歌词、一张高清的封面、几张扫描图、附赠的压缩包、一段 PV，补上了一首。旁边本来有几十张扫描图，一起删掉一张的也是。歌还是大头。
     /// 标识证明不了的存储上又给文件夹改了名，记录和收藏照样跟过去。
     /// </summary>
     /// <param name="what">又做了什么，别的是放进来的。</param>
     [Theory]
     [InlineData(".mp3", "台本.pdf", "tagged")]
     [InlineData(".mp3", "台本.pdf", "tagged and renamed")]
-    [InlineData(".mp3", "台本.pdf", "saved again")]
     [InlineData(".mp4", "原声.flac", "one deleted")]
     [InlineData(".mp3", "台本.pdf", "@eaDir/*.mp3/SYNOAUDIO_01APIC_03.jpg")]
     [InlineData(".mp3", "台本.pdf", "#recycle/台本.pdf")]
@@ -592,7 +595,7 @@ public sealed partial class OneRecordTests
             Assert.Equal(1, await CountMediasAsync());
             await RemoveAsync(folder);
         }
-        if (what.StartsWith("tagged") || what is "saved again" or "one deleted") return; // 大小变过的、少了的，光看内容认不准，留在原处
+        if (what.StartsWith("tagged") || what == "one deleted") return; // 大小变过的、少了的，光看内容认不准，留在原处
         foreach (var storage in new[] { "renumbered folders", "reused name" })
         {
             Mount(storage);
@@ -622,12 +625,34 @@ public sealed partial class OneRecordTests
                     File.AppendAllText(song, "新标签");
                     if (what != "tagged") File.Move(song, song.Replace(".mp3", " 曲名.mp3"));
                 }
-            else if (what == "saved again") Retag(Path.Combine(folder, "01.mp3"));
             else if (what == "one deleted") File.Delete(Path.Combine(folder, "01.mp4"));
             else if (what == "one scan deleted") File.Delete(Path.Combine(folder, "扫描图", "01.jpg"));
             else if (what.Contains('*')) for (var i = 1; i <= 5; i++) Fill(folder, what.Replace("*", $"{i}"), what.EndsWith("txt") ? 1400 : what.StartsWith('@') ? 30000 : 8000);
             else Fill(folder, what, what switch { "04.mp3" => 50000, "封面.jpg" or "特典.zip" or "PV.mp4" => 20000, "README" => 100, _ => 90000 });
         }
+    }
+
+    /// <summary>
+    /// 旁边的台本删掉了，三首歌里又有一首改过标签，用的是会换掉文件的软件：标识说得清是另一个文件，和换成了另一部里同名的分不清，核对一次。只是一首短的，剩下的还是大头，不用。
+    /// </summary>
+    [Theory]
+    [InlineData("02.mp3", true)]
+    [InlineData("片尾.mp3", false)]
+    public async Task SongSavedAgainBesideWhatWasRemoved_IsCheckedOnceWhenItIsMostOfTheWork(string song, bool isAsked)
+    {
+        if (!CanProve) return;
+        var folder = At("作品");
+        Fill(folder, "01.mp3", 60000);
+        Fill(folder, "02.mp3", 50000);
+        Fill(folder, "片尾.mp3", 20000);
+        Fill(folder, "台本.pdf", 24000);
+        var draft = await OpenAsync("form", folder);
+        File.Delete(At("作品", "台本.pdf"));
+        Retag(At("作品", song));
+        Assert.Equal(isAsked, await CommitAsync(draft) != null);
+        draft.IsFileAccepted = isAsked;
+        if (isAsked) Assert.Null(await CommitAsync(draft));
+        Assert.Equal(1, await CountMediasAsync());
     }
 
     /// <summary>一段 PV 旁边的几首歌都改过标签，在原处写的，标识证明得了还是它们：不是换成了别的歌，不用核对。</summary>

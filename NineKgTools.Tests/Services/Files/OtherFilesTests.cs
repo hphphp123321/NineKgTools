@@ -345,23 +345,31 @@ public sealed class OtherFilesTests
     }
 
     /// <summary>
-    /// 一段广告旁边放着十二张图，后来再看，广告一模一样，图换成了另一部的：同一类的另一段视频、几首歌也是。图没有了、没有别的，旁边的压缩包解开成了一段视频，还可能是同一部。
+    /// 一段广告旁边放着十二张图，后来再看，广告一模一样，图换成了另一部的：同一类的另一段视频、几首歌也是，比广告小一点的也是。图没有了、没有别的，旁边的压缩包解开成了一段视频，还可能是同一部。
+    /// 广告旁边还有一段预告片的，预告片改过标签还是它，标识说得清是另一个的，名字一样也是另一部的。
     /// </summary>
     [Theory]
     [InlineData(".jpg", "正片.mp4", false)]
+    [InlineData(".jpg", "短片.mp4", false, 30000)]
     [InlineData(".jpg", "主题曲.mp3", false)]
     [InlineData(".jpg", "", true)]
     [InlineData(".zip", "正片.mp4", true)]
-    public void PicturesThatBecameAnotherKind_AreAnotherWork(string extension, string now, bool mayBeSame)
+    [InlineData(".jpg", "预告.mp4", true, 52000, "linux:10:50:60000050:0")]
+    [InlineData(".jpg", "预告.mp4", true, 52000, null)]
+    [InlineData(".jpg", "预告.mp4", false, 52000, "linux:10:51:60000051:0")]
+    [InlineData(".jpg", "预告.mp4", false, 50000, "linux:10:51:60000051:0")]
+    public void PicturesThatBecameAnotherKind_AreAnotherWork(string extension, string now, bool mayBeSame, int size = 50000, string? identity = "")
     {
         static string See(MainFile[] others) => SeenFile.Describe(Folder, new(900000, new Dictionary<TopCategory, int> { [TopCategory.Video] = 1 })
         {
             Chosen = TopCategory.Video,
-            MainFiles = [.. others.Where(file => file.Path.EndsWith(".mp4")), new("广告.mp4", new FileStamp(900, Time))],
+            MainFiles = [.. others.Where(file => file.Path.EndsWith(".mp4")).Append(new("广告.mp4", new FileStamp(50000, Time.AddDays(1)))).OrderByDescending(file => file.Stamp.Size)],
             Rest = [.. others.Where(file => !file.Path.EndsWith(".mp4"))],
             HasFewOwn = true
         })!;
-        var (one, other) = (See([.. Enumerable.Range(1, 12).Select(i => new MainFile($"{i:00}{extension}", new FileStamp(5000 + i, Time)))]), See(now == "" ? [] : [new(now, new FileStamp(50000, Time))]));
+        var trailer = new MainFile("预告.mp4", new FileStamp(50000, Time), "linux:10:50:60000050:0");
+        var (one, other) = (See([.. Enumerable.Range(1, 12).Select(i => new MainFile($"{i:00}{extension}", new FileStamp(5000 + i, Time))), .. now == trailer.Path ? new[] { trailer } : []]),
+            See(now == "" ? [] : [new(now, new FileStamp(size, Time), identity == "" ? null : identity)]));
         Assert.Equal((mayBeSame, mayBeSame), (SeenFile.MayBeSameWork(one, other, isFirm: false), SeenFile.MayBeSameWork(other, one, isFirm: false)));
     }
 
