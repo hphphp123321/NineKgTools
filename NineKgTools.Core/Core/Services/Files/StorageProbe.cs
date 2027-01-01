@@ -265,7 +265,7 @@ public class StorageProbe
         if (FindDetached(seen, path) is var (name, isSure))
         {
             // 改了名的，标识证明得了还是那个文件夹，看得到的又都是它的，就跟过去，不用等它接上。别的照看得到的比。入库之前都会再核对
-            if (isMoved && FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen), identity) && SeenFile.HasNothingNew(seen, new(path, isFolder: true))) return null;
+            if (isMoved && FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen), identity) && SeenFile.HasNothingNew(seen, identity, path, Inspect, IsFirmAt(path, seen, identity))) return null;
             if (!isMoved) return isSure ? throw new DetachedStorageException(Path.Combine(path, name), name) : $"作品里面的“{name}”原来在另一块存储上，可能没有接上（接好之后再试），也可能已经不用了，现在里面和{moment}时不一样";
         }
         if (SeenFile.WasAccepted(seen)) return IsStill(seen!, identity, path, isQuick ? null : ReadWhole()) ? null : "这个位置的内容和你核对时不一样了";

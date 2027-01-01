@@ -570,6 +570,130 @@ public sealed partial class OneRecordTests
         Assert.DoesNotContain("改了名字 = 我改过的", await WorksAsync());
     }
 
+    /// <summary>
+    /// 第二碟在里面单独挂载的存储上，断开着。本机上第一碟的六首全部换成了另一张的，名字、大小和修改时间都一样，标识说得清是别的文件，文件夹又改了名：看得到的都不是它的了，记录和收藏不能跟过去，扫描两遍、第二碟接回来之后也一样，新的名字另外识别。
+    /// 第一碟没有换过的马上跟过去，只有一条。
+    /// </summary>
+    /// <param name="longest">最长的那一首在第几碟。在第二碟的，接回来之后看得出还是那张专辑，只是第一碟换过。</param>
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(1, false, false)]
+    [InlineData(2, true, false)]
+    public async Task VisibleDiscReplacedByAnotherOfTheSameSizesAndTimes_DoesNotFollow(int longest, bool isStaged, bool isReplaced = true)
+    {
+        if (!CanProve) return;
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        var (folder, renamed, disc) = (At("作品"), At("改了名字"), At("作品", "CD1"));
+        var body = MountDisc(folder);
+        if (longest == 2) Fill(body, "07.mp3", 12000);
+        if (isStaged) await StageAsync(folder, "我改过的");
+        else await ImportAsync(folder, "我改过的");
+        await FavoriteAllAsync();
+        var away = Detach(body);
+        if (isReplaced)
+        {
+            MoveFolder(disc, Folder + "-原来的第一碟");
+            foreach (var song in new DirectoryInfo(Folder + "-原来的第一碟").GetFiles())
+                File.SetLastWriteTimeUtc(Fill(disc, song.Name, (int)song.Length / 3, "另一张"), song.LastWriteTimeUtc);
+        }
+        MoveFolder(folder, renamed);
+        for (var again = 0; again < 2; again++)
+        {
+            await ScanAllAsync();
+            if (isReplaced) Assert.Contains("作品 = 我改过的", await WorksAsync());
+            else Assert.Equal(["改了名字 = 我改过的"], await WorksAsync());
+        }
+        Attach(Path.Combine(renamed, "CD2"), away);
+        await ScanAllAsync();
+        if (isReplaced && longest == 1) await IdentifyAsync(renamed); // 里面只有分碟的文件夹，扫描不会当成作品，由监视、用户自己来
+        if (!isReplaced) Assert.Equal(["改了名字 = 我改过的"], await WorksAsync());
+        else if (longest == 1) Assert.Equal(["作品 = 我改过的", "改了名字 = "], (await WorksAsync()).Order(StringComparer.Ordinal));
+        if (!isStaged) Assert.Equal([1], (await FavoritesAsync()).Select(media => media.Favorites));
+    }
+
+    /// <summary>
+    /// 游戏的语音在里面单独挂载的存储上，断开着。最大的是数据包，看不出是哪一类，平常和存档一样，变了不算。它换成了另一个游戏的，大小和时间都一样，文件夹又改了名：不能跟过去。
+    /// 没有换过的、打过补丁还是那个文件的马上跟过去，多出来的存档不算。
+    /// </summary>
+    [Theory]
+    [InlineData("replaced")]
+    [InlineData("played")]
+    [InlineData("patched")]
+    public async Task VisibleGameDataReplacedWhileItsVoicesWereLost_DoesNotFollow(string what)
+    {
+        if (!CanProve) return;
+        Write(At("说明.txt"), "这里还有别的");
+        var (folder, renamed) = (At("游戏"), At("改了名字"));
+        var data = Fill(folder, "data.xp3", 12000);
+        Fill(folder, "Game.exe", 3000);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"voice/{i:00}.ogg", 7000 - i);
+        _storage.Nested = At("游戏", "voice");
+        await StageAsync(folder, "我改过的");
+        Detach(At("游戏", "voice"));
+        if (what == "replaced")
+        {
+            var time = File.GetLastWriteTimeUtc(data);
+            File.Move(data, Folder + "-原来的.xp3");
+            File.SetLastWriteTimeUtc(Fill(folder, "data.xp3", 12000, "另一个"), time);
+        }
+        else if (what == "patched") File.AppendAllText(data, "补丁");
+        Fill(folder, "存档1.sav", 300);
+        MoveFolder(folder, renamed);
+        for (var again = 0; again < 2; again++)
+        {
+            await ScanAllAsync();
+            Assert.Equal(what == "replaced", (await WorksAsync()).Contains("游戏 = 我改过的"));
+            Assert.Equal(what != "replaced", (await WorksAsync()).Contains("改了名字 = 我改过的"));
+        }
+    }
+
+    /// <summary>第二碟断开着，里面有最长的那一首。本机上第一碟有一首改过标签，长了一点，还是那个文件；文件夹又改了名：看得到的都是它的，马上跟过去，不用等接回来。</summary>
+    [Fact]
+    public async Task VisibleSongRetaggedWhileADiscWasLost_StillFollows()
+    {
+        if (!CanProve) return;
+        Write(At("说明.txt"), "这里还有别的");
+        var (folder, renamed) = (At("作品"), At("改了名字"));
+        var body = MountDisc(folder);
+        Fill(body, "07.mp3", 12000);
+        await StageAsync(folder, "我改过的");
+        Detach(body);
+        File.AppendAllText(At("作品", "CD1", "03.mp3"), "标签");
+        MoveFolder(folder, renamed);
+        await ScanAllAsync();
+        Assert.Equal(["改了名字 = 我改过的"], await WorksAsync());
+    }
+
+    /// <summary>最长的那一首链接到不提供标识的存储上，识别的时候取过样本。第二碟断开着，那一首换成了一样长、时间也一样的另一首，文件夹又改了名：样本不一样，不跟过去。没有换过的跟过去。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LinkedSongReplacedWhileADiscWasLost_DoesNotFollow(bool isReplaced)
+    {
+        if (!CanProve) return;
+        Write(At("说明.txt"), "这里还有别的");
+        var (folder, renamed, song) = (At("作品"), At("改了名字"), Fill(Folder + "-别处", "00.mp3", 12000));
+        var body = MountDisc(folder);
+        DeleteFolder(At("作品", "CD1"));
+        if (!TryLink(At("作品", "00.mp3"), song)) return;
+        _storage.Alter = (path, found) => Path.GetFileName(path) == "00.mp3" ? found with { Identity = null } : found;
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "站点上的"));
+        await IdentifyAsync(folder);
+        Assert.NotEqual("", SeenFile.ReadSample((await ReadRowAsync(folder)).FileKey) ?? "");
+        Detach(body);
+        if (isReplaced)
+        {
+            var time = File.GetLastWriteTimeUtc(song);
+            File.SetLastWriteTimeUtc(Write(song, new string('另', 12000)), time);
+        }
+        MoveFolder(folder, renamed);
+        await ScanAllAsync();
+        Assert.Equal(isReplaced ? ["作品 = 站点上的", "改了名字 = 站点上的"] : ["改了名字 = 站点上的"], (await WorksAsync()).Where(row => row.EndsWith("站点上的")).Order(StringComparer.Ordinal)); // 换上来的另外识别
+    }
+
     /// <summary>标识证明不了的存储上（Windows 上的 Samba），里面那一块断开着的时候文件夹改了名，扫描过一遍：看得到的都没有变，记录和收藏马上跟过去，挂载点里残留着几个也一样，接回来之后还是那一条。</summary>
     [Theory]
     [InlineData(false)]

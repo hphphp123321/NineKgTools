@@ -114,9 +114,35 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>同上，有没有。</summary>
     public static bool HasApart(string? seen) => ReadApart(seen).Links != null;
 
-    /// <summary>现在里面要比的那些都一个个记着，没有新的。</summary>
-    public static bool HasNothingNew(string? seen, PresentFiles now) => Parse(seen) is { } before && now.Read(before.Category) is var content &&
-        Except(content.MainFiles.Concat(content.Rest).Where(file => SourceContent.MayCount(before.Category, file) && !before.IsLoose(file)), before.ListAll()).Length == 0;
+    // 现在看得到的里面要比的。游戏里最大的多半是数据包，看不出是哪一类，平常和存档一样不比，它原来的名字上的那一个要比
+    private MainFile[] ListThere(SourceContent now) => [.. now.MainFiles.Concat(now.Rest).Where(file => (file.Path == Name || SourceContent.MayCount(Category, file)) && !IsLoose(file))];
+
+    /// <summary>
+    /// 有一部分读不到的时候，剩下看得到的都是它的：那时都一个个记着，没有新的，也没有换过。大小和时间碰巧都一样，标识或者取过的样本却说得清是另一个的，是换上来的。
+    /// </summary>
+    /// <param name="identity">来源现在的标识。</param>
+    /// <param name="isFirm">见 <see cref="StorageProbe.IsFirmAt"/>。</param>
+    /// <exception cref="UnreadableContentException">没能读全里面的内容。</exception>
+    public static bool HasNothingNew(string? seen, string? identity, string path, Func<string, FoundFile> inspect, bool isFirm)
+    {
+        if (Parse(seen) is not { } before) return false;
+        var now = SourceContent.Read(path, isFolder: true, before.Category);
+        if (now.IsPartial) throw new UnreadableContentException(path);
+        var (files, there) = (before.ListAll().ToArray(), before.ListThere(now));
+        var (match, identities) = (new StampMatch(files, there.Select(OtherFile.Of)), new Dictionary<int, string?>());
+        match.FindAlike((i, at) => !IsAnother(i, at) && (i > 0 || before.IsSampleOf(Path.Combine(path, there[at].Path)) != false));
+        return !match.Left.Any();
+
+        bool IsAnother(int i, int at) => files[i].Identity is { Length: > 0 } then && (isFirm ? IsFirmlyAnother(then, Identify(at), identity) : FileIdentity.IsSurelyAnother(then, Identify(at)));
+
+        // 用得着的才读，可能有上千个
+        string? Identify(int at)
+        {
+            if (identities.TryGetValue(at, out var now)) return now;
+            StorageProbe.Report();
+            return identities[at] = inspect(Path.Combine(path, there[at].Path)).Identity;
+        }
+    }
 
     /// <summary>看到的时候就有这样的一个，叫什么名字不管。合起来记的看不出来。</summary>
     public static bool HasStamp(string? seen, MainFile file) => Parse(seen)?.ListAll().Any(one => one.IsAlike(OtherFile.Of(file))) == true;
