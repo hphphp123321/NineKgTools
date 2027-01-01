@@ -39,9 +39,7 @@ internal static class FileIdentity
 
             if (OperatingSystem.IsMacOS())
             {
-                var error = RuntimeInformation.ProcessArchitecture == Architecture.X64
-                    ? StatIntel(path, out var stat) : StatArm(path, out stat);
-                if (error != 0) return default;
+                if (ReadMac(path) is not { } stat) return default;
                 return (stat.Inode == 0 || stat.BirthSeconds <= 0 ? null : $"mac:{stat.Device:x}:{stat.Inode:x}:{stat.BirthSeconds:x}:{stat.BirthNanos:x}",
                     ToStamp(stat.Size, stat.ModifiedSeconds, stat.ModifiedNanos));
             }
@@ -77,6 +75,21 @@ internal static class FileIdentity
         return !handle.IsInvalid && GetFileInformationByHandle(handle, out var info) && info.Volume != 0 ? $"win:{info.Volume:x}:0" : null;
     }
 
+    /// <summary>在哪一块存储上，格式同 <see cref="GetDevice"/>。不提供创建时间、没有标识的也知道，挂载在 Linux 上的 NFS 常常就是这样。读不到时为空。</summary>
+    public static string? ReadDevice(string path)
+    {
+        try
+        {
+            if (OperatingSystem.IsLinux()) return LinuxStat.Read(path) is { } s ? $"linux:{s.Device:x}" : null;
+            if (OperatingSystem.IsWindows()) return GetDevice(ReadVolume(path) + ":0");
+            return OperatingSystem.IsMacOS() && ReadMac(path) is { } stat ? $"mac:{stat.Device:x}" : null;
+        }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException or IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+    }
+
+    /// <summary>标识里说的是哪一块存储。设备号重新挂载、重新启动之后会变，只在同一段时间里比。</summary>
+    public static string? GetDevice(string? identity) => Split(identity) is { } file ? $"{file.System}:{file.Device}" : null;
+
     /// <summary>
     /// 只有这一个名字：没有别的硬链接，自己也不是链接。文件夹没有硬链接，不是链接就是。标识一样、又只有一个名字的，登记在别的名字上的那一条说的一定也是它。
     /// </summary>
@@ -94,11 +107,13 @@ internal static class FileIdentity
     private static uint CountNames(string path)
     {
         if (OperatingSystem.IsLinux()) return LinuxStat.Read(path, isFresh: true)?.Names ?? 0;
-        if (OperatingSystem.IsMacOS()) return (RuntimeInformation.ProcessArchitecture == Architecture.X64 ? StatIntel(path, out var stat) : StatArm(path, out stat)) == 0 ? stat.Names : 0u;
+        if (OperatingSystem.IsMacOS()) return ReadMac(path)?.Names ?? 0u;
         if (!OperatingSystem.IsWindows()) return 0;
         using var handle = Hold(path);
         return !handle.IsInvalid && GetFileInformationByHandle(handle, out var info) ? info.Names : 0;
     }
+
+    private static MacStat? ReadMac(string path) => (RuntimeInformation.ProcessArchitecture == Architecture.X64 ? StatIntel(path, out var stat) : StatArm(path, out stat)) == 0 ? stat : null;
 
     // 和 FileStamp.Read 换算得一样，不然同一个文件前后两次读到的对不上
     private static FileStamp ToStamp(long size, long seconds, long nanos) =>

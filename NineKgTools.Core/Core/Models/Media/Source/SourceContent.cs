@@ -27,6 +27,18 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// <summary>放着它的那个文件夹，见 <see cref="FileIdentity"/>。</summary>
     internal string? Home { get; init; }
 
+    /// <summary>里面有的文件夹在另一块存储上，见 <see cref="ApartFolder"/>。都在一起的没有。</summary>
+    internal IReadOnlyList<ApartFolder> Apart { get; init; } = [];
+
+    /// <summary>要比的里面，链接过来的那些。</summary>
+    internal IReadOnlyList<MainFile> Linked { get; init; } = [];
+
+    /// <summary>上面这些里，有的在另一块存储上。以后指向的位置读不到了的是断开了，不是删掉了，见 <see cref="Broken"/>。</summary>
+    internal bool IsLinkedApart { get; init; }
+
+    /// <summary>要比的里面，链接还在、指向的位置却读不到的，大小和时间是链接自己的。指向文件夹的链接断开之后也在这里。指着作品自己里面的不算，那是里面的没有了。</summary>
+    internal IReadOnlyList<MainFile> Broken { get; init; } = [];
+
     /// <summary>最大的那个文件的内容样本，见 <see cref="ContentPrint.ReadBrief"/>。用户点的识别才取，标识就能证明是哪一个的也不取。没有取的为空，没能读到的是空的文字。</summary>
     internal string? Print { get; init; }
 
@@ -72,7 +84,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     public static SourceContent Read(string path, bool isFolder, TopCategory? category = null)
     {
         var size = 0L;
-        var files = new List<(TopCategory Kind, MainFile File)>();
+        var (files, linked, broken) = (new List<(TopCategory Kind, MainFile File)>(), new List<MainFile>(), new List<MainFile>());
         try
         {
             foreach (var entry in isFolder ? List(path) : [new FileInfo(path)])
@@ -81,6 +93,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
                 var (kind, file) = (MediaSourceExtensions.GetMediaTopCategory(entry.Name), Follow(entry));
                 size += file.Length;
                 files.Add((kind, new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", FileStamp.Read(file))));
+                if (!isFolder || !entry.Attributes.HasFlag(FileAttributes.ReparsePoint) || entry.LinkTarget is not { } target) continue; // 云盘还没有下载下来的也带着这个标记，不是链接
+                if (!ReferenceEquals(file, entry)) linked.Add(files[^1].File);
+                else if (!SourcePresence.IsInside(path, Path.GetFullPath(target, entry.DirectoryName!))) broken.Add(files[^1].File);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -98,6 +113,8 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         return content with
         {
             Chosen = chosen,
+            Linked = [.. linked.Where(file => MayCount(chosen, file))],
+            Broken = [.. broken.Where(file => MayCount(chosen, file))],
             MainFiles = main,
             Rest = [.. found.Select(f => f.File).Except(main)],
             HasFewOwn = SizeOf(own) * 2 < SizeOf(found.Select(f => f.File)) || main.Length <= Few && pictures.Length >= Kept && SizeOf(pictures) * 4 >= SizeOf(main),
@@ -193,6 +210,14 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     // 一样大的按名字排，每次选出来的才是同样的几个
     private static IEnumerable<MainFile> LargestFirst(IEnumerable<MainFile> files) => files.OrderByDescending(f => f.Stamp.Size).ThenBy(f => f.Path, StringComparer.Ordinal);
 }
+
+/// <summary>
+/// 作品里面的这个文件夹在另一块存储上：那一块单独挂载在这里，或者它是一个链接。作品自己的文件夹还读得到、这里面的却没有了的时候，靠它分清是删掉了，还是那一块没有接上，见 <see cref="StorageProbe.FindDetached"/>。
+/// </summary>
+/// <param name="Path">挂载点、链接自己的位置，相对来源的路径。</param>
+/// <param name="Device">是哪一块，见 <see cref="FileIdentity.ReadDevice"/>。</param>
+/// <param name="Size">里面一共多大。</param>
+internal readonly record struct ApartFolder(string Path, string Device, long Size);
 
 /// <param name="Path">相对来源的路径，来源就是单个文件时为空。</param>
 /// <param name="Identity">见 <see cref="FileIdentity"/>。只有文件夹里面的才记，来源自己的另外有。</param>

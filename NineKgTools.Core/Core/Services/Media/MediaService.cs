@@ -418,10 +418,10 @@ public partial class MediaService
         }
 
         // 取过样本的，大小和时间一点没有变也可能是碰巧一样长的另一个，要再读一遍才知道，不能算在这一眼里：挂载的云盘可能要好几秒。
-        // 要整个都一样才算的，文件夹里别的也要看，单个文件标识证明得了、也没有改写过才算。正文不是它的，它没有变也说明不了什么
+        // 要整个都一样才算的，文件夹里别的也要看，单个文件标识证明得了、也没有改写过才算。正文不是它的、有的放在另一块存储上的，它没有变也说明不了什么
         bool IsLast(FoundFile now) => former == null && now.State == PathState.Present && now.IsFolder == source.IsFolder && last.Look!.Main is { State: PathState.Present } main && _storage.InspectMain(now, path, seen) is { State: PathState.Present } it &&
             (SeenFile.HasToBeWhole(seen) ? !now.IsFolder && it.Stamp == main.Stamp && FileIdentity.IsSurelySame(main.Identity, it.Identity)
-                : !SeenFile.HasBodyBeside(seen) && (FileIdentity.IsSurelySame(main.Identity, it.Identity) || it == main && SeenFile.ReadSample(seen) is null or ""));
+                : !SeenFile.HasBodyBeside(seen) && !SeenFile.HasApart(seen) && (FileIdentity.IsSurelySame(main.Identity, it.Identity) || it == main && SeenFile.ReadSample(seen) is null or ""));
     }
 
     /// <summary>要入库的还是识别时的那个，或者用户核对过的那个。不是的话说明原因，不入库。</summary>
@@ -467,10 +467,16 @@ public partial class MediaService
                     _storage.FindReplacement(known, found.Identity, source.FullPath, "入库") is { } difference)
                     return (it, $"库里的“{former.Title}”移到了这里，但是{difference}，没有入库。请核对还是不是这部作品，是的话原来的记录会跟过来。", FindReplacement() != null);
                 return (it, FindReplacement() is { } replacement
-                    ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。") : null, true);
+                    ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。") : null, _storage.FindDetached(source.FileKey, source.FullPath) == null); // 里面单独挂载的可能没有接上，说不清的不记成换过，接回来还是它
 
                 string? FindReplacement() => FindIn(source.FileKey) ?? (SeenFile.HasToBeWhole(seen) && !SeenFile.HasToBeWhole(source.FileKey) ? FindIn(seen) : null);
                 string? FindIn(string? one) => _storage.FindReplacement(one, found.Identity, source.FullPath, isManual ? "填写" : "识别", isQuick: !isFinal);
+            }
+            catch (DetachedStorageException ex)
+            {
+                Log.Warning(ex, "没能核对要入库的内容: {Path}", source.FullPath);
+                var (fact, advice) = DetachedStorageException.Explain(ex.Name);
+                throw new MediaConflictException($"{fact}，没有入库。{advice}。");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

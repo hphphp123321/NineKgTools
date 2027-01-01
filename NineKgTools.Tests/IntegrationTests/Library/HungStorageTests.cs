@@ -73,10 +73,37 @@ internal sealed class HungStorage : StorageProbe
     /// <summary>改写读到的结果，模拟系统报错、文件系统不提供标识。</summary>
     public Func<string, FoundFile, FoundFile>? Alter { get; set; }
 
-    internal override FoundFile Inspect(string path) => Alter?.Invoke(path, base.Inspect(path)) ?? base.Inspect(path);
+    internal override FoundFile Inspect(string path)
+    {
+        var found = Alter?.Invoke(path, base.Inspect(path)) ?? base.Inspect(path);
+        return IsNested(path) ? found with { Identity = Separate(found.Identity) } : found;
+    }
 
-    internal override string? Identify(string folder) => folder == ReusedRoot ? Reused + ":1dc0a7b20000000"
-        : Alter == null ? base.Identify(folder) : Alter(folder, new FoundFile(PathState.Present, IsFolder: true, base.Identify(folder))).Identity;
+    internal override string? Identify(string folder)
+    {
+        var identity = folder == ReusedRoot ? Reused + ":1dc0a7b20000000" : Alter == null ? base.Identify(folder) : Alter(folder, new FoundFile(PathState.Present, IsFolder: true, base.Identify(folder))).Identity;
+        return IsNested(folder) ? Separate(identity) : identity;
+    }
+
+    /// <summary>单独挂载在作品里面的另一块存储。断开之后露出来的挂载点和外面的在一起，那时为空。</summary>
+    public string? Nested { get; set; }
+
+    /// <summary>也在那一块上的，一个个链接过去的文件、文件夹。</summary>
+    public string[] Linked { get; set; } = [];
+
+    /// <summary>它的设备号。重新启动、重新挂载之后可能会变。</summary>
+    public string NestedDevice { get; set; } = "77";
+
+    private bool IsNested(string path) => Nested is { } folder && SourcePresence.IsInside(folder, path) || Linked.Any(link => SourcePresence.IsInside(link, path));
+
+    private string? Separate(string? identity) => identity?.Split(':') is [var system, _, .. var rest] ? string.Join(':', [system, NestedDevice, .. rest]) : null;
+
+    // 照改写过的标识说。不提供标识的也说得出来，NFS 就是这样
+    internal override string? ReadDevice(string path)
+    {
+        var device = (Alter == null ? null : FileIdentity.GetDevice(Alter(path, new FoundFile(PathState.Present, Directory.Exists(path), FileIdentity.Read(path))).Identity)) ?? base.ReadDevice(path);
+        return IsNested(path) ? Separate(device) : device;
+    }
 
     /// <summary>
     /// 这个监视文件夹照 Windows 上 exFAT 的样子编号：编号就是位置，移走之后在原处新建的用同一个，创建时间也沿用刚空出来的名字的。一直开着的那一个移走之后，自己的编号就变了。

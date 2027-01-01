@@ -262,6 +262,12 @@ public class StorageProbe
     /// <exception cref="UnreadableContentException">要逐个比的，没能读全里面的内容，看不出来。</exception>
     internal string? FindReplacement(string? seen, string? identity, string path, string moment = "识别", bool isQuick = false, bool isMoved = false)
     {
+        if (FindDetached(seen, path) is var (name, isSure))
+        {
+            // 改了名的，标识证明得了还是那个文件夹，看得到的又都是它的，就跟过去，不用等它接上。别的照看得到的比。入库之前都会再核对
+            if (isMoved && FileIdentity.IsSurelySame(SeenFile.ReadIdentity(seen), identity) && SeenFile.HasNothingNew(seen, new(path, isFolder: true))) return null;
+            if (!isMoved) return isSure ? throw new DetachedStorageException(Path.Combine(path, name), name) : $"作品里面的“{name}”原来在另一块存储上，可能没有接上（接好之后再试），也可能已经不用了，现在里面和{moment}时不一样";
+        }
         if (SeenFile.WasAccepted(seen)) return IsStill(seen!, identity, path, isQuick ? null : ReadWhole()) ? null : "这个位置的内容和你核对时不一样了";
         var isFirm = IsFirmAt(path, seen, identity);
         var difference = SeenFile.FindReplacement(seen, identity, path, Inspect, isFirm, moment, isQuick, isMoved);
@@ -269,6 +275,60 @@ public class StorageProbe
 
         SourceContent ReadWhole() => DescribeWithIdentity(path, isWhole: true, seen).Content is { IsPartial: false } read ? read : throw new UnreadableContentException(path);
     }
+
+    /// <summary>
+    /// 作品里面有的放在另一块存储上，那一块现在没有接上。单独断开了的，作品自己的文件夹照样读得到，那一块上的没有了，和删掉了一模一样，要看它原来的位置上现在是什么：
+    /// 还在那一块上的，少了的是真的删掉了。挂载点、链接自己也没有了的，是用户不要了。不再挂载着、差不多还是那么多的，是拷过来了。还挂载着、指着另外一块的，可能是重新启动之后设备号变了，里面还有东西就照里面有什么比。
+    /// 不再挂载着，空的，或者只有一个占位的文件、指向的位置不在了的链接，是没有接上。在限时的读取里调用。
+    /// </summary>
+    /// <returns>是作品里面的哪一个，相对作品的文件夹。都接着的为空。IsSure 为 false 的说不清：那里还有几个文件，可能是挂载之前就留在那里的，也可能是不再用那一块、换成了别的。</returns>
+    internal (string Name, bool IsSure)? FindDetached(string? seen, string path)
+    {
+        var (apart, links) = SeenFile.ReadApart(seen);
+        var unclear = default((string, bool)?);
+        foreach (var (name, device, size) in apart)
+        {
+            var folder = Path.Combine(path, name);
+            if (Inspect(folder).State == PathState.Missing) continue;
+            var (now, outside) = (ReadDevice(folder), ReadDevice(Path.GetDirectoryName(folder)!));
+            if (now == device && now != outside) continue;
+            var (content, isApart) = (SourceContent.Read(folder, isFolder: true, SeenFile.ReadCategory(seen)), now != null && now != outside);
+            var there = content.MainFiles.Concat(content.Rest).Sum(file => file.Stamp.Size);
+            // 容器里挂载进来的文件夹，宿主机上的存储没有接上时，挂载进来的是宿主机上的空文件夹。链接指着的挂载点也可能在第三块盘上，所以要多一些才算
+            if (isApart ? there * (new DirectoryInfo(folder).LinkTarget != null ? 2 : 100) >= size : there * 10 >= size * 9) continue;
+            if (!isApart && there * 100 < size) return (name, true);
+            unclear ??= (name, false);
+        }
+        // 一个个链接过来的没有另外记，看有没有新断开的，改过名字的文件夹链接也是。登记的时候就是断开的不算，那时记的也是链接自己的大小和时间
+        if (links != null && SourceContent.Read(path, isFolder: true, SeenFile.ReadCategory(seen)).Broken is var broken && broken.Count > links) return ((broken.FirstOrDefault(file => !SeenFile.HasStamp(seen, file)) ?? broken[0]).Path, true);
+        return unclear;
+    }
+
+    /// <summary>见 <see cref="FindDetached"/>。</summary>
+    /// <param name="isStrict">说不清的也当作没有接上。</param>
+    /// <returns>都接着。说不清的为 false。</returns>
+    /// <exception cref="DetachedStorageException">没有接上，少了的不知道还在不在。</exception>
+    internal bool EnsureAttached(string? seen, string path, bool isStrict = false)
+    {
+        if (FindDetached(seen, path) is not var (name, isSure)) return true;
+        return isSure || isStrict ? throw new DetachedStorageException(Path.Combine(path, name), name) : false;
+    }
+
+    /// <summary>同上，限时看。</summary>
+    /// <returns>没有答复、读不到的为 false。</returns>
+    internal async Task<bool> EnsureAttachedAsync(string? seen, string path, bool isStrict, CancellationToken ct)
+    {
+        if (!SeenFile.HasApart(seen)) return true;
+        try { return (await ListAsync(path, () => { EnsureAttached(seen, path, isStrict); return true; }, ct)).Value; }
+        catch (Exception ex) when (ex is not DetachedStorageException && ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Information(ex, "里面有的放在另一块存储上，现在读不到: {Path}", path);
+            return false;
+        }
+    }
+
+    /// <summary>在哪一块存储上，见 <see cref="FileIdentity.ReadDevice"/>。测试用它模拟单独挂载在里面的。</summary>
+    internal virtual string? ReadDevice(string path) => FileIdentity.ReadDevice(path);
 
     /// <summary>代表它的那一个文件，见 <see cref="FilesService.Look.Main"/>。</summary>
     /// <param name="found">来源自己。</param>
@@ -298,6 +358,7 @@ public class StorageProbe
     /// <exception cref="UnreadableContentException">要比内容的样本才分得清，现在却读不了。</exception>
     internal bool IsStill(string seen, string? identity, string path, SourceContent? content)
     {
+        EnsureAttached(seen, path);
         var isFirm = IsFirmAt(path, seen, identity);
         return SeenFile.IsStill(seen, identity, path, Inspect, isFirm) && (content == null || SeenFile.HasSameFiles(seen, content, isFirm ? identity : null));
     }
@@ -373,12 +434,34 @@ public class StorageProbe
         if (SeenFile.ReadCategory(seen) is { } kind && source is { IsFolder: true, Content: { IsPartial: false } other } && other.Chosen != kind) source.Content = SourceContent.Read(source.FullPath, isFolder: true, kind);
         if (source.Content is not { MainFiles.Count: > 0 } content) return source;
         // 剩下的只读要比的，很多的都不读。记着的可能就是它的总要读：那时最大的几个会让后来多出来的存档挤到这里，那时不多的后来也可能多了
+        if (source.IsFolder) content = FindApart(source.FullPath, content); // 读标识要花好一会儿，趁刚刚列完先看好
         var (isFew, seenFiles) = (content.Rest.Count(content.IsCounted) <= (isWhole ? OtherFiles.Many : OtherFiles.Few), SeenFile.ReadStamps(seen).ToLookup(stamp => stamp.Size));
         if (source.IsFolder) content = content.With(IdentifyAll(content.MainFiles), IdentifyAll(content.Rest, file => isFew && content.IsCounted(file) || seenFiles[file.Stamp.Size].Any(file.Stamp.Matches)));
         source.Content = content with { Home = Path.GetDirectoryName(source.FullPath) is { } folder ? Identify(folder) : null };
         return source;
 
         MainFile[] IdentifyAll(IReadOnlyList<MainFile> files, Func<MainFile, bool>? isNeeded = null) => [.. Reporting(files).Select(file => isNeeded?.Invoke(file) == false ? file : IdentifyInside(source.FullPath, file))];
+    }
+
+    /// <summary>里面哪些在另一块存储上：单独挂载的、链接过去的文件夹，一个个链接过来的文件。</summary>
+    private SourceContent FindApart(string path, SourceContent content)
+    {
+        if (ReadDevice(path) is not { } own) return content;
+        var (devices, apart) = (new Dictionary<string, string?> { [""] = own }, new SortedDictionary<string, string>(StringComparer.Ordinal));
+        // 有几千个文件夹的，只看里面放得最多的那些
+        var folders = content.MainFiles.Concat(content.Rest.Where(content.IsCounted)).GroupBy(file => Path.GetDirectoryName(file.Path)!)
+            .OrderByDescending(folder => folder.Sum(file => file.Stamp.Size)).Take(OtherFiles.Many).Select(folder => folder.Key);
+        foreach (var folder in Reporting(folders))
+            for (var at = folder; at != ""; at = Path.GetDirectoryName(at)!)
+                if (IsApart(at)) apart[at] = Find(at)!;
+        return content with
+        {
+            Apart = [.. apart.Select(folder => new ApartFolder(folder.Key, folder.Value, content.MainFiles.Concat(content.Rest).Where(file => file.Path.StartsWith(folder.Key + Path.DirectorySeparatorChar, StringComparison.Ordinal)).Sum(file => file.Stamp.Size)))],
+            IsLinkedApart = Reporting(content.Linked.Take(OtherFiles.Few)).Any(file => IsApart(file.Path))
+        };
+
+        bool IsApart(string at) => Find(at) is { } device && Find(Path.GetDirectoryName(at)!) is { } outside && device != outside;
+        string? Find(string at) => devices.TryGetValue(at, out var device) ? device : devices[at] = ReadDevice(Path.Combine(path, at));
     }
 
     /// <summary>

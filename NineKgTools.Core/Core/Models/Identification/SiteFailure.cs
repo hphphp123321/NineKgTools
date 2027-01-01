@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using NineKgTools.Core.Services.Files;
 
 namespace NineKgTools.Core.Models.Identification;
 
@@ -29,6 +30,7 @@ public enum SiteProblem
 }
 
 /// <summary>一次识别里某个站点的失败，或者作品所在的存储读不到。随来源保存，界面据此说明原因，下次扫描也据此重试。</summary>
+/// <param name="Site">存储读不到的没有站点，只有作品里面的一个文件夹读不到时，是它的名字。</param>
 /// <param name="Status">站点返回的错误状态码。没有收到答复时为空。</param>
 public sealed record SiteFailure(string Site, SiteProblem Problem, int? Status = null)
 {
@@ -52,7 +54,7 @@ public sealed record SiteFailure(string Site, SiteProblem Problem, int? Status =
 
     private static string Join(IEnumerable<SiteFailure> failures, bool withAdvice)
     {
-        var parts = failures.GroupBy(f => (f.Problem, f.Status)).OrderByDescending(g => g.Count()).Select(group =>
+        var parts = failures.GroupBy(f => (f.Problem, f.Status, HasName: f.Site.Length > 0)).OrderByDescending(g => g.Count()).Select(group =>
         {
             var (fact, advice) = Explain(string.Join("、", group.Select(f => f.Site).Distinct()), group.Key.Problem, group.Key.Status);
             return withAdvice ? $"{fact}，{advice}" : fact;
@@ -69,7 +71,7 @@ public sealed record SiteFailure(string Site, SiteProblem Problem, int? Status =
         (SiteProblem.Rejected, >= 500) => ($"{sites} 暂时出错（{status}）", "请过一会儿再试"),
         (SiteProblem.Rejected, _) => ($"{sites} 拒绝了请求（{status}）", "请检查代理和站点设置"),
         (SiteProblem.Unreadable, _) => ($"{sites} 返回的内容读不懂", "可能被代理或登录页拦截"),
-        (SiteProblem.Storage, _) => ("所在的存储读不到", "请检查 NAS 或硬盘有没有接上"),
+        (SiteProblem.Storage, _) => sites.Length > 0 ? DetachedStorageException.Explain(sites) : ("所在的存储读不到", "请检查 NAS 或硬盘有没有接上"),
         _ => ($"处理 {sites} 的资料时出错", "详情见日志")
     };
 }

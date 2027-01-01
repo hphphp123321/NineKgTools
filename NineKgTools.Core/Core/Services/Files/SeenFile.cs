@@ -39,6 +39,12 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary><see cref="Files"/> 各是哪一类、各叫什么名字（<see cref="StampMatch.HashName"/>）。来源就是单个文件时没有记。</summary>
     public (TopCategory Kind, string? Name)[] Labels { get; init; } = [];
 
+    /// <summary>里面有的文件夹在另一块存储上，见 <see cref="ApartFolder"/>。</summary>
+    public IReadOnlyList<ApartFolder> Apart { get; init; } = [];
+
+    /// <summary>里面有的放在另一块存储上，包括一个个链接过去的文件（<see cref="SourceContent.IsLinkedApart"/>）时，那时就断开着的链接有几个。都在一起的为空。</summary>
+    public int? Links { get; init; }
+
     /// <summary>没有挑进最大的几个里的，见 <see cref="SourceContent.Rest"/>。没有剩下的为空。</summary>
     public OtherFiles? Others { get; init; }
 
@@ -54,21 +60,23 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     // 里面的文件名。Windows 上只改了大小写的还算那一个
     private static readonly StringComparer Names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    // 用户核对过的，类别后面有一个 !，看出换过一次的是 ?。除了最大的几个还有剩下的，接着 + 和它们，见 OtherFiles。取过样本的再接着 # 和样本，还有一样长的有几个，用 ~ 隔开
+    // 用户核对过的，类别后面有一个 !，看出换过一次的是 ?。里面有的放在另一块存储上的接着 > 和那时断开着几个链接，是单独挂载的、链接过去的文件夹的，每一个再接着 > 和它的位置，@ 后面是哪一块、一共多大。除了最大的几个还有剩下的，接着 + 和它们，见 OtherFiles。取过样本的再接着 # 和样本，还有一样长的有几个，用 ~ 隔开
     private static SeenFile? Parse(string? seen) => seen?.Split('|', 7) is [var identity, var main, var category, var size, var files, var home, var name] &&
-        category.Split('#', 2) is [var whole, .. var extra] && whole.Split('+', 2) is [var type, .. var others] && Enum.TryParse<TopCategory>(type.TrimEnd('!', '?'), out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
+        category.Split('#', 2) is [var whole, .. var extra] && whole.Split('+', 2) is [var head, .. var others] && head.Split('>') is [var type, .. var apart] && Enum.TryParse<TopCategory>(type.TrimEnd('!', '?'), out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
         OtherFiles.ReadAll(files, kind) is { } parts
             ? new SeenFile(identity, main, kind, length, parts.Select(file => file.Stamp).ToArray(), parts.Select(file => file.Identity).ToArray(), home, name)
             {
                 Labels = parts.Select(file => (file.Kind, file.Name)).ToArray(),
                 IsAccepted = type.EndsWith('!'),
                 IsDoubtful = type.EndsWith('?'),
+                Apart = [.. apart.Select(folder => folder.Split('@')).Where(folder => folder.Length == 3).Select(folder => new ApartFolder(Uri.UnescapeDataString(folder[0]), folder[1], long.TryParse(folder[2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var bytes) ? bytes : 0))],
+                Links = apart.FirstOrDefault(link => !link.Contains('@')) is { } links && int.TryParse(links, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var broken) ? broken : null,
                 Others = OtherFiles.Parse(others.FirstOrDefault()),
                 Extra = extra is [var text] && text.Split('~') is [var print, var alike, ..] && int.TryParse(alike, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var count) ? new(print, count) : null
             } : null;
 
     /// <summary>保存的样子，和 <see cref="Parse"/> 对应。</summary>
-    public override string ToString() => string.Join('|', Identity, MainIdentity, $"{Category}{(IsAccepted ? "!" : IsDoubtful ? "?" : "")}{(Others == null ? "" : $"+{Others}")}{(Extra == null ? "" : $"#{Extra.Print}~{Extra.Alike:x}")}", $"{Size:x}",
+    public override string ToString() => string.Join('|', Identity, MainIdentity, $"{Category}{(IsAccepted ? "!" : IsDoubtful ? "?" : "")}{(Links is { } links ? $">{links:x}" : "")}{string.Concat(Apart.Select(folder => $">{Uri.EscapeDataString(folder.Path)}@{folder.Device}@{folder.Size:x}"))}{(Others == null ? "" : $"+{Others}")}{(Extra == null ? "" : $"#{Extra.Print}~{Extra.Alike:x}")}", $"{Size:x}",
         Name.Length == 0 ? OtherFiles.Write(Files.Zip(Identities)) : string.Join(',', ListMain().Select((file, i) => file with { Identity = Identities[i] })), Home, Name);
 
     /// <summary>来源就是单个文件时，看到的是哪个文件。</summary>
@@ -96,18 +104,33 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>一个个记着的，不知道时没有。</summary>
     public static IEnumerable<FileStamp> ReadStamps(string? seen) => Parse(seen)?.ListAll().Select(file => file.Stamp) ?? [];
 
+    /// <summary>看到的时候里面哪些在另一块存储上，见 <see cref="Apart"/> 和 <see cref="Links"/>。</summary>
+    public static (IReadOnlyList<ApartFolder> Folders, int? Links) ReadApart(string? seen) => Parse(seen) is { } before ? (before.Apart, before.Links) : ([], null);
+
+    /// <summary>同上，有没有。</summary>
+    public static bool HasApart(string? seen) => ReadApart(seen).Links != null;
+
+    /// <summary>现在里面要比的那些都一个个记着，没有新的。</summary>
+    public static bool HasNothingNew(string? seen, PresentFiles now) => Parse(seen) is { } before && now.Read(before.Category) is var content &&
+        Except(content.MainFiles.Concat(content.Rest).Where(file => SourceContent.MayCount(before.Category, file)), before.ListAll().Select(file => file.Stamp)).Length == 0;
+
+    /// <summary>看到的时候就有这样的一个，叫什么名字不管。合起来记的看不出来。</summary>
+    public static bool HasStamp(string? seen, MainFile file) => Parse(seen)?.ListAll().Any(one => one.IsAlike(OtherFile.Of(file))) == true;
+
     /// <summary>看到的时候按里面的内容算是哪一类，不知道时为空。</summary>
     public static TopCategory? ReadCategory(string? seen) => Parse(seen)?.Category;
 
     /// <returns>没能读全内容时为空。</returns>
     public static string? Describe(string? identity, SourceContent? content) => content?.MainFiles is not [var largest, ..] files ? null
-        : (new SeenFile(identity ?? "", largest.Identity ?? "", content.Category, content.Size, [.. files.Select(file => file.Stamp)], [.. files.Select(file => file == largest ? null : file.Identity)],
+        : new SeenFile(identity ?? "", largest.Identity ?? "", content.Category, content.Size, [.. files.Select(file => file.Stamp)], [.. files.Select(file => file == largest ? null : file.Identity)],
             GetHome(identity, content.Home) ?? "", largest.Path)
         {
             Labels = largest.Path.Length == 0 ? [] : [.. files.Select(file => (SourceContent.GetKind(file.Path), StampMatch.HashName(file.Path)))],
+            Apart = content.Apart,
+            Links = content.IsLinkedApart || content.Apart.Count > 0 ? content.Broken.Count : null,
             Others = OtherFiles.Of(content.Rest.Where(content.IsCounted)),
             Extra = content.Print == null ? null : new(content.Print, content.Alike)
-        }).Shorten().ToString();
+        }.Shorten().ToString();
 
     // 没有读过标识的多了就合起来记。正文在旁边的要一个个看，不合起来
     private SeenFile Shorten() => Others is { Files.Count: > OtherFiles.Few } others && others.Files.All(file => file.Identity == null) && !(others.Files.Count <= OtherFiles.Most && HasBodyBeside(isStrict: true)) ? this with { Others = others.Shorten() } : this;
@@ -1025,6 +1048,16 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
 /// <summary>大小和时间都没有变，要比内容的样本才分得清还是不是它，现在却读不了内容：没有权限，或者别的程序占着。和没有取过样本的不一样，不能当成没有变过，等读得了再看。</summary>
 internal sealed class UnreadableContentException(string path) : IOException($"读不到内容，看不出还是不是它: {path}");
+
+/// <summary>作品的文件夹读得到，里面有的放在另一块存储上，那一块没有接上，见 <see cref="StorageProbe.FindDetached"/>。</summary>
+/// <param name="name">露出来的是里面的哪一个，相对作品的文件夹。</param>
+internal sealed class DetachedStorageException(string path, string name) : IOException($"识别时看到的文件所在的存储没有接上: {path}")
+{
+    public string Name { get; } = name;
+
+    /// <summary>给用户看的。不再用那一块存储的，也说明怎样才能接着做。</summary>
+    public static (string Fact, string Advice) Explain(string name) => ($"作品里面的“{name}”所在的存储没有接上", "请恢复连接后重试，不再用那一块的，先删掉这个空的文件夹或者断开的链接");
+}
 
 /// <summary>一个位置上现在的标识，记录跟过来的时候照它记下，见 <see cref="SeenFile.Follow"/>。</summary>
 /// <param name="Own">来源自己的。看不出还是不是记着的那一个的为空。</param>

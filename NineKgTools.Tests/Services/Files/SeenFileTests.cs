@@ -40,6 +40,26 @@ public sealed class SeenFileTests
         Assert.Equal(seen, SeenFile.Follow(seen, new(Folder, Shelf, Song(1))));
     }
 
+    /// <summary>里面有的文件夹在另一块存储上，记着它们的位置，名字里什么字符都可能有；有链接过来的也记着。用户核对过、看出换过、跟到了别处、入了库的也都留着，别的照样读得出来。</summary>
+    [Fact]
+    public void FilesOnAnotherStorage_AreReadBackAsTheyWereWritten()
+    {
+        ApartFolder[] apart = [new(Path.Combine("正文 #1+2|a,b@c>d%&", "第1话~"), "linux:2a", 15006), new("CD2", "win:fc27c867", 0)];
+        MainFile[] books = [.. Enumerable.Range(1, 3).Select(i => new MainFile($"{i}.epub", new FileStamp(5000 + i, Time), Song(i)))];
+        string See(ApartFolder[] others, bool hasLinks) => SeenFile.Describe(Folder, new(600, new Dictionary<TopCategory, int> { [TopCategory.Audio] = 1 }) { Chosen = TopCategory.Audio, MainFiles = [new("主题曲.mp3", new FileStamp(900, Time), Song(4))], Rest = [.. books, new("封面.jpg", new FileStamp(700, Time), Song(5))], Home = Shelf, Alike = 1, Print = "A1", Apart = others, IsLinkedApart = hasLinks, Broken = [.. books.Take(2)] })!;
+        var (seen, plain) = (See(apart, hasLinks: true), See([], hasLinks: false));
+        Assert.Equal((false, false, true, true), (SeenFile.HasApart(plain), SeenFile.HasApart(null), SeenFile.HasApart(seen), SeenFile.HasApart(See([], hasLinks: true))));
+        foreach (var later in new[] { seen, SeenFile.Accept(seen), SeenFile.Distrust(seen), SeenFile.Trust(SeenFile.Accept(seen)), SeenFile.Follow(seen, new(Folder, OtherShelf)) })
+        {
+            Assert.Equal(apart, SeenFile.ReadApart(later).Folders);
+            Assert.Equal(2, SeenFile.ReadApart(later).Links);
+        }
+        Assert.Equal((seen, true, true), (SeenFile.Trust(SeenFile.Accept(seen)), SeenFile.WasAccepted(SeenFile.Accept(seen)), SeenFile.HasBodyBeside(seen)));
+        Assert.Equal(("A1", TopCategory.Audio, 600L, ("主题曲.mp3", new FileMark(Song(4), new FileStamp(900, Time)))), (SeenFile.ReadSample(seen), SeenFile.ReadCategory(seen), SeenFile.ReadSize(seen), SeenFile.ReadLargest(seen)!.Value));
+        Assert.Equal(SeenFile.ReadStamps(plain), SeenFile.ReadStamps(seen));
+        Assert.True(SeenFile.IsSame(seen, plain));
+    }
+
     /// <summary>改了名、挪了位置的，记下现在的标识和放着它的文件夹。整个库拷到了新硬盘上的，里面的标识也都换了，以前记的不能留着，不然会当成里面都换过了。FAT 上只是文件夹自己的编号变了，里面的没有变。</summary>
     [Fact]
     public void FollowedRecord_OnlyKeepsIdentitiesThatStillHold()

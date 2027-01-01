@@ -100,6 +100,16 @@ public class SiteFailureTests : LibraryFixture
         Assert.Equal("连不上 DLsite、Bangumi；Steam 暂时出错（503）", SiteFailure.Summarize(all));
     }
 
+    /// <summary>有的是整个存储读不到，有的只是作品里面单独挂载的文件夹没有接上，分开说，后一种写出是哪一个。</summary>
+    [Fact]
+    public void StorageFailures_NameTheFoldersInsideTheWorks()
+    {
+        SiteFailure[] all = [SiteFailure.Storage, SiteFailure.Storage with { Site = "CD2" }, SiteFailure.Storage with { Site = "正文" }];
+        Assert.Equal("作品里面的“CD2、正文”所在的存储没有接上；所在的存储读不到", SiteFailure.Summarize(all));
+        Assert.Equal("所在的存储读不到，请检查 NAS 或硬盘有没有接上。", SiteFailure.Describe(all[..1]));
+        Assert.Equal("作品里面的“CD2”所在的存储没有接上，请恢复连接后重试，不再用那一块的，先删掉这个空的文件夹或者断开的链接。", SiteFailure.Describe(all[1..2]));
+    }
+
     [Fact]
     public async Task AllSitesOffline_SourceStaysWithEverySiteNamedAndIsClearedOnceItSucceeds()
     {

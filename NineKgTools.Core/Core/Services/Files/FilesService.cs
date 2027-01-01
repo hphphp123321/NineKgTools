@@ -276,8 +276,16 @@ public partial class FilesService
         _discovery.RecordRequest(path);
         var lookedAt = _discovery.Tick();
         var look = await LookAsync(path, filter: false, mustExist: false, cancellationToken, listsNames: true);
-        source = look.IsOutage || await DescribeAsync(source, look, takesPrint: true, cancellationToken) is not { } described
-            ? throw new MediaConflictException($"不能手动添加：{StorageProbe.NoAnswer}。") : described;
+        try
+        {
+            source = look.IsOutage || await DescribeAsync(source, look, takesPrint: true, cancellationToken) is not { } described
+                ? throw new MediaConflictException($"不能手动添加：{StorageProbe.NoAnswer}。") : described;
+        }
+        catch (DetachedStorageException ex)
+        {
+            var (fact, advice) = DetachedStorageException.Explain(ex.Name);
+            throw new MediaConflictException($"不能手动添加：{fact}。{advice}。");
+        }
         _discovery.RecordLook(path, lookedAt);
         source.Sight = new(new(path, look.Beside, lookedAt), look, source.FileKey, lookedAt);
         if (source.Id == 0) source.Distinct = await _sourceService.EnsureNotKnownAsync(path, cancellationToken);
@@ -372,6 +380,7 @@ public partial class FilesService
     /// </summary>
     /// <param name="asked">用户点的时候看到的。现在读不了内容、取不到样本的，那时、以前登记的时候取过的还留着，不然换上来的一样长的另一个，读得了之后也看不出来了。</param>
     /// <returns>存储没有答复时为空。</returns>
+    /// <exception cref="DetachedStorageException">里面有的放在另一块存储上，现在没有接上，看到的只是一部分。</exception>
     private async Task<MediaSource?> DescribeAsync(MediaSource source, Look look, bool takesPrint, CancellationToken ct, string? asked = null)
     {
         var (answered, found) = await _storage.DescribeAsync(source.FullPath, ct, takesPrint);
@@ -381,7 +390,7 @@ public partial class FilesService
             if ((await LookAsync(source.FullPath, filter: false, mustExist: true, ct)).Obstacle != null) return null;
             (answered, found) = await _storage.DescribeAsync(source.FullPath, ct, takesPrint);
         }
-        if (!answered) return null;
+        if (!answered || !await _storage.EnsureAttachedAsync(asked, source.FullPath, isStrict: true, ct) || !await _storage.EnsureAttachedAsync(source.InDatabase ? null : source.FileKey, source.FullPath, isStrict: false, ct)) return null;
         if (source.Id == 0)
         {
             (found!.Revision, found.FileKey) = (source.Revision, SeenFile.KeepSample(found.FileKey, asked));
@@ -494,9 +503,10 @@ public partial class FilesService
             return new IdentificationOutcome.Unavailable(ResultChanged);
         }
         if (look is { Obstacle: { } obstacle, IsOutage: false }) return new IdentificationOutcome.Unavailable($"没有识别：{obstacle}。");
+        var (described, unread) = (default(MediaSource), new IdentificationOutcome.SitesFailed(path, source.Id, [SiteFailure.Storage]) { HadResult = hadResult });
         // 后台的不取内容的样本：扫描一遍有几千部，挂载的云盘上每一部都要多花好几秒。旁边有用户刚刚点过的除外
-        var described = look.IsOutage ? null : await DescribeAsync(source, look, takesPrint: !preservePending || _discovery.IsRequestedBeside(path), cancellationToken, isStill ? asked!.FileKey : null); // 已经看出换成了另一个的，识别的是现在的这一个，不能照点的时候的记
-        var unread = new IdentificationOutcome.SitesFailed(path, source.Id, [SiteFailure.Storage]) { HadResult = hadResult };
+        try { described = look.IsOutage ? null : await DescribeAsync(source, look, takesPrint: !preservePending || _discovery.IsRequestedBeside(path), cancellationToken, isStill ? asked!.FileKey : null); } // 已经看出换成了另一个的，识别的是现在的这一个，不能照点的时候的记
+        catch (DetachedStorageException ex) { unread = unread with { Failures = [SiteFailure.Storage with { Site = ex.Name }] }; }
         // 只是更新已入库作品的资料时用不到文件，其余的等存储恢复后再试，和站点没有答复一样处理。
         if (described == null && source.MediaBase == null) return await SkipRenamedAsync(unread);
         // 看的时候又换掉了，刚才核对的不是这一个，再来一次。标识证明不了的样本、文件夹里面的和点的时候的不一样，要再核对一遍：也可能只是又写进来了一些
@@ -589,7 +599,14 @@ public partial class FilesService
     /// <summary>见 <see cref="Sight.IsStillAt"/>。没有答复、读不到的也是说不清。</summary>
     private async Task<bool?> IsStillAsync(string path, Sight sight, CancellationToken ct)
     {
-        try { return (await _storage.ListAsync(path, () => sight.IsStillAt(path, _storage.Identify(path), _storage.Inspect), ct)).Value; }
+        try
+        {
+            return (await _storage.ListAsync(path, () =>
+            {
+                _storage.EnsureAttached(sight.FileKey, path, isStrict: true); // 里面有的没有接上，剩下的当然和那时不一样
+                return sight.IsStillAt(path, _storage.Identify(path), _storage.Inspect);
+            }, ct)).Value;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 

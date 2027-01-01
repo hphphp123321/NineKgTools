@@ -1533,6 +1533,7 @@ public partial class SourceService
             var (state, isFolder, identity) = _storage.Inspect(path);
             if (state == PathState.Unknown) throw new IOException("现在读不到");
             if (state == PathState.Missing || isFolder != source.IsFolder) return null;
+            if (!_storage.EnsureAttached(source.FileKey, path)) return null; // 里面单独挂载的没有接上，不能把剩下的当成写完之后的
             var file = _storage.DescribeWithIdentity(path);
             if (file.Content is not { IsPartial: false } content) throw new IOException("没能读全里面的内容");
             // 以前取过内容的样本的，也换成写完之后的。别的程序正占着、读不了的过一会儿再来，不能把原来的弄丢了
