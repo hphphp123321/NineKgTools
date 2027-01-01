@@ -31,6 +31,7 @@ read only = no
 guest ok = yes
 guest only = yes
 force user = nobody
+directory mask = 0777
 [body]
 copy = library
 path = /body
@@ -97,7 +98,7 @@ for attempt in {1..3000}; do
         echo 'The share is still mounted, the server refuses to list the folder in it.'
         touch "$SMB_WORK/body-deny.done"
     elif taken body-allow; then
-        sudo chmod 755 "$SMB_WORK/body/pages"
+        sudo chmod 777 "$SMB_WORK/body/pages"
         touch "$SMB_WORK/body-allow.done"
     fi
     for request in "$SMB_WORK"/put-*.mp3; do
