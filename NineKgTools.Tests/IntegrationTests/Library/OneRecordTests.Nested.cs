@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
@@ -115,6 +116,396 @@ public sealed partial class OneRecordTests
         Assert.Null(await CommitAsync(draft));
         Assert.Equal(["作品 = 我改过的", "别的.mp3 = 别的"], await RowsAsync());
         Assert.Equal((before.Id, 2), ((await ReadRowAsync(folder)).Id, await CountMediasAsync()));
+    }
+
+    /// <summary>测不测得了没有权限的样子：Windows 上的权限不是这样设的，root 什么都列得出来。</summary>
+    private static bool CanDeny => !OperatingSystem.IsWindows() && Environment.UserName != "root";
+
+    private static void SetMode(string folder, UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+    {
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(folder, mode);
+    }
+
+    /// <summary>
+    /// 正文所在的文件夹还在、也还接着，只是没有权限看里面有什么：和删掉了不一样，不入库，同一批的别的照常。这时扫描过、重新识别过，候选和记着的都不变。恢复之后再入库，只有一条。本机上的文件夹也一样。
+    /// </summary>
+    /// <param name="where">mounted 是正文在里面单独挂载的存储上，beside 是就在本机上，chapters 是里面的三话都看不了。</param>
+    /// <param name="mode">还剩下什么权限：只能进去、列不出来，只列得出名字、进不去，什么都没有。</param>
+    [Theory]
+    [InlineData("mounted", false, UnixFileMode.UserExecute)]
+    [InlineData("mounted", true, UnixFileMode.UserExecute)]
+    [InlineData("mounted", false, UnixFileMode.UserRead)]
+    [InlineData("mounted, chapters", false, UnixFileMode.None)]
+    [InlineData("beside", false, UnixFileMode.UserExecute)]
+    [InlineData("beside", true, UnixFileMode.UserExecute)]
+    [InlineData("beside", false, UnixFileMode.UserRead)]
+    [InlineData("beside", true, UnixFileMode.None)]
+    [InlineData("beside, chapters", false, UnixFileMode.UserExecute)]
+    [InlineData("beside, chapters", false, UnixFileMode.UserRead)]
+    public async Task BodyThatCannotBeListed_IsNotTakenAsRemoved(string where, bool isWriting, UnixFileMode mode)
+    {
+        if (!CanProve || !CanDeny) return;
+        var (folder, other) = (At("作品"), Write(At("别的.mp3"), "别的作品"));
+        var body = MountBody(folder);
+        if (!where.StartsWith("mounted")) _storage.Nested = null;
+        await StageAsync(folder, "我改过的");
+        await StageAsync(other, "别的");
+        var (draft, before, denied) = (await LoadAsync(folder), await ReadRowAsync(folder), where.EndsWith("chapters") ? Directory.GetDirectories(body) : [body]);
+        var notice = "没有权限读取作品里面的“正文" + (where.EndsWith("chapters") ? Path.DirectorySeparatorChar + "第" : "”");
+        void Deny() => Array.ForEach(denied, part => SetMode(part, mode));
+        try
+        {
+            if (isWriting) _beforeWriting = () => { Deny(); return Task.CompletedTask; };
+            else Deny();
+            var items = (await Root.GetRequiredService<PendingBatchService>().ApproveAsync([draft, await LoadAsync(other)])).Items;
+            Assert.Equal([false, true], items.Select(item => item.Success));
+            Assert.Contains(isWriting ? "内容读不到了" : notice, items[0].Message);
+
+            Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "站点上的"));
+            await ScanAllAsync();
+            await IdentifyAsync(folder);
+            Assert.False(await Use<SourceService>().RunAsync(s => s.RefreshSeenAsync(folder, default)));
+            Assert.Contains("不能手动添加：" + notice, (await Assert.ThrowsAsync<MediaConflictException>(() => Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(folder)))).Message);
+            Assert.Equal((before.Id, before.FileKey), ((await ReadRowAsync(folder)).Id, (await ReadRowAsync(folder)).FileKey));
+            Assert.Equal(["作品 = 我改过的", "别的.mp3 = 别的"], await RowsAsync());
+            Assert.Equal(1, await CountMediasAsync());
+        }
+        finally { Array.ForEach(denied, part => SetMode(part)); }
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(["作品 = 我改过的", "别的.mp3 = 别的"], await RowsAsync());
+        Assert.Equal(2, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 正文链接到别处的文件夹，或者是一本本链接过去的。那里后来没有权限进去了，链接指着的在不在都不知道：同上。
+    /// </summary>
+    /// <param name="isTarget">是指着的文件夹自己没有权限，不然是放着它的那一个。</param>
+    /// <param name="isApart">别处在另一块存储上。说的也是没有权限，不能叫用户去恢复连接、删掉链接。</param>
+    [Theory]
+    [InlineData("folder", true, false)]
+    [InlineData("folder", false, false)]
+    [InlineData("files", false, false)]
+    [InlineData("folder", true, true)]
+    [InlineData("folder", false, true)]
+    [InlineData("files", false, true)]
+    public async Task LinkedBodyThatCannotBeListed_IsNotTakenAsRemoved(string what, bool isTarget, bool isApart)
+    {
+        if (!CanProve || !CanDeny) return;
+        var (folder, target) = (At("作品"), Path.Combine(Folder + "-别处", "私人", "正文"));
+        Fill(folder, "广告.mp4", 3000);
+        for (var i = 1; i <= 6; i++) Fill(target, $"{i:00}.epub", 9000 + i);
+        if (what == "folder") Directory.CreateSymbolicLink(At("作品", "正文"), target);
+        else for (var i = 1; i <= 6; i++) File.CreateSymbolicLink(At("作品", $"{i:00}.epub"), Path.Combine(target, $"{i:00}.epub"));
+        if (isApart && what == "folder") _storage.Nested = At("作品", "正文");
+        else if (isApart) _storage.Linked = [.. Enumerable.Range(1, 6).Select(i => At("作品", $"{i:00}.epub"))];
+        await StageAsync(folder, "我改过的");
+        var denied = isTarget ? target : Path.GetDirectoryName(target)!;
+        SetMode(denied, UnixFileMode.None);
+        try { Assert.Contains(what == "folder" ? "没有权限读取作品里面的“正文”，没有入库" : ".epub”，没有入库", await CommitAsync(await LoadAsync(folder))); }
+        finally { SetMode(denied); }
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>两碟的专辑，第二碟单独挂载着、还接着，只是整个没有权限看：和没有接上一样，要等。最长的那一首在第一碟里，好好的。</summary>
+    [Fact]
+    public async Task SecondDiscThatCannotBeListed_WaitsUntilItCan()
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("专辑");
+        var disc = MountDisc(folder);
+        await StageAsync(folder, "我改过的");
+        SetMode(disc, UnixFileMode.UserExecute);
+        try { Assert.Contains("没有权限读取作品里面的“CD2”，没有入库", await CommitAsync(await LoadAsync(folder))); }
+        finally { SetMode(disc); }
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>挂载点自己不让别人看，免得没有接上的时候写到里面去。那一块断开了，说的还是没有接上，改权限没有用。</summary>
+    [Fact]
+    public async Task ClosedMountPointThatCannotBeListed_IsSaidToBeDetached()
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("作品");
+        var body = MountBody(folder);
+        await StageAsync(folder, "我改过的");
+        var away = Detach(body);
+        SetMode(body, UnixFileMode.None);
+        try { Assert.Contains(NotAttached("正文"), await CommitAsync(await LoadAsync(folder))); }
+        finally { SetMode(body); }
+        Attach(body, away);
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+    }
+
+    /// <summary>三话里只有一话没有权限看，别的都还是它的，认得出来：照常入库，也能重新填。入库的大小、记下的内容都是整部的，监视不会照剩下的重新记。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OneChapterThatCannotBeListed_DoesNotStopTheImport(bool isApart)
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("作品");
+        var chapter = Path.Combine(MountBody(folder), "第2话");
+        if (!isApart) _storage.Nested = null;
+        await StageAsync(folder, "我改过的");
+        var before = (await ReadRowAsync(folder)).FileKey;
+        SetMode(chapter, UnixFileMode.UserExecute);
+        try
+        {
+            await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(folder));
+            Assert.Null(await CommitAsync(await LoadAsync(folder)));
+            Assert.False(await Use<SourceService>().RunAsync(s => s.RefreshSeenAsync(folder, default)));
+        }
+        finally { SetMode(chapter); }
+        Assert.Equal((before, 1), ((await ReadRowAsync(folder)).FileKey, await CountMediasAsync()));
+    }
+
+    /// <summary>游戏里最大的是数据包，看不出是哪一类。后来多出来一个没有权限看的文件夹，看到过的一个都没有少：能重新填，也能入库。</summary>
+    [Fact]
+    public async Task GameBesideAFolderThatCannotBeListed_CanBeFilledInAgain()
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("游戏");
+        Fill(folder, "data.xp3", 60000);
+        Fill(folder, "Game.exe", 6000);
+        for (var i = 1; i <= 4; i++) Fill(folder, $"bgm/{i:00}.ogg", 3000 + i);
+        await StageAsync(folder, "我改过的");
+        var denied = Directory.CreateDirectory(At("游戏", "存档")).FullName;
+        SetMode(denied, UnixFileMode.None);
+        try
+        {
+            await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(folder));
+            Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        }
+        finally { SetMode(denied); }
+    }
+
+    /// <summary>用户核对过的，入库的时候有一部分没有权限看：不能说又变过了、再请他核对一次。恢复之后照常入库。</summary>
+    [Fact]
+    public async Task CheckedWorkOfWhichAPartCannotBeListed_IsNotToBeCheckedAgain()
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("作品");
+        var body = MountBody(folder);
+        _storage.Nested = null;
+        var draft = await OpenAsync("form", folder);
+        DrawBody(body, 12, 3500, "第二套");
+        _storage.Nested = null;
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        SetMode(body, UnixFileMode.UserExecute);
+        try { Assert.Contains("没有权限读取作品里面的“正文”，没有入库", await CommitAsync(draft)); }
+        finally { SetMode(body); }
+        Assert.Equal(0, await CountMediasAsync());
+        draft.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(draft));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>用户核对过的一个都没有少，里面又多出来一个没有权限看的文件夹：照他说的入库。</summary>
+    [Fact]
+    public async Task CheckedWorkBesideAFolderThatCannotBeListed_IsImported()
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("作品");
+        for (var i = 1; i <= 3; i++) Fill(folder, $"{i:00}.mp3", 9000 + i);
+        var draft = await OpenAsync("form", folder);
+        foreach (var song in Directory.GetFiles(folder)) File.Delete(song);
+        for (var i = 1; i <= 3; i++) Fill(folder, $"{i:00}.mp3", 8000 + i, "另一张");
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        var denied = Directory.CreateDirectory(At("作品", "私人")).FullName;
+        SetMode(denied, UnixFileMode.None);
+        try { Assert.Null(await CommitAsync(draft)); }
+        finally { SetMode(denied); }
+    }
+
+    /// <summary>等着确认的那一部删掉了，同一个名字放进来另一部，里面有一个没有权限看的文件夹：看得到的照常识别、重新填，不能一直卡在旧的那一份上。</summary>
+    [Fact]
+    public async Task AnotherWorkBesideAFolderThatCannotBeListed_CanBeIdentified()
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("作品");
+        for (var i = 1; i <= 3; i++) Fill(folder, $"{i:00}.mp3", 9000 + i);
+        await StageAsync(folder, "旧的资料");
+        DeleteFolder(folder);
+        for (var i = 1; i <= 4; i++) Fill(folder, $"新 {i:00}.mp3", 8000 + i, "另一张");
+        var denied = Directory.CreateDirectory(At("作品", "私人")).FullName;
+        SetMode(denied, UnixFileMode.None);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "站点上的"));
+        try
+        {
+            await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(folder));
+            await IdentifyAsync(folder);
+            Assert.Equal(["作品 = 站点上的"], await RowsAsync());
+        }
+        finally { SetMode(denied); }
+    }
+
+    /// <summary>三首歌都还在，旁边的歌词本没有了，又多出来一个没有权限看的文件夹：歌词本可能在它里面，不入库。那是别人私有的、他自己也看不了的话，可以照现在的重新填。</summary>
+    [Fact]
+    public async Task BookletThatMayBeInADeniedFolder_LeavesAWayOut()
+    {
+        if (!CanProve || !CanDeny) return;
+        var (folder, denied) = (At("专辑"), At("专辑", "私人"));
+        for (var i = 1; i <= 3; i++) Fill(folder, $"{i:00}.mp3", 30000 + i);
+        Fill(folder, "歌词本.pdf", 12000);
+        await StageAsync(folder, "我改过的");
+        Directory.CreateDirectory(denied);
+        File.Move(At("专辑", "歌词本.pdf"), Path.Combine(denied, "歌词本.pdf"));
+        SetMode(denied, UnixFileMode.None);
+        try
+        {
+            Assert.Contains("没有权限读取作品里面的“私人”，没有入库", await CommitAsync(await LoadAsync(folder)));
+            await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(folder));
+        }
+        finally { SetMode(denied); }
+    }
+
+    /// <summary>
+    /// 同一个发布者的两部，开头的广告一模一样，标识证明不了，其中一部里有一个一直都没有权限看的文件夹。程序没有开着的时候互换了名字：打开的时候说得出那里现在是谁的。
+    /// </summary>
+    [Theory]
+    [InlineData("none")]
+    [InlineData("reused place")]
+    public async Task SwappedWorksOfWhichOneHasADeniedFolder_AreToldApart(string storage)
+    {
+        if (!CanDeny) return;
+        Mount(storage);
+        foreach (var (name, size) in new[] { ("甲", 20000), ("乙", 26000) })
+        {
+            File.SetLastWriteTimeUtc(Fill(At(name), "广告.mp4", 3000), new DateTime(2026, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+            Fill(At(name), $"{name}.epub", size, name);
+            if (name == "甲") SetMode(Directory.CreateDirectory(At(name, "私人")).FullName, UnixFileMode.None);
+            await ImportAsync(At(name), name + "的资料");
+        }
+        MoveFolder(At("甲"), At("临时"));
+        MoveFolder(At("乙"), At("甲"));
+        MoveFolder(At("临时"), At("乙"));
+        try { Assert.Equal(("乙的资料", "甲的资料"), (await FindOccupantAsync(1), await FindOccupantAsync(2))); }
+        finally { SetMode(At("乙", "私人")); }
+    }
+
+    /// <summary>没有匹配上的，里面的大部分没有权限看的时候又识别一次：和存储没有接上一样处理，写着是哪一个，恢复之后再扫描一遍就有结果。</summary>
+    [Fact]
+    public async Task UnmatchedWorkOfWhichAPartCannotBeListed_IsIdentifiedOnceItCan()
+    {
+        if (!CanProve || !CanDeny) return;
+        var (folder, disc) = (At("专辑"), At("专辑", "CD1"));
+        MountDisc(folder);
+        _storage.Nested = null;
+        Fill(folder, "序曲.mp3", 100);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        await IdentifyAsync(folder);
+        SetMode(disc, UnixFileMode.UserExecute);
+        try
+        {
+            await IdentifyAsync(folder);
+            Assert.False((await Use<SourceService>().RunAsync(s => s.FindSettledAsync([folder], default)))[folder]); // 补扫的时候还要再试
+            Assert.Equal("没有权限读取作品里面的“CD1”", SiteFailure.Summarize((await Use<MediaDbContext>().RunAsync(db => db.MediaSources.SingleAsync())).SiteFailures!)); // 待识别列表里写的
+        }
+        finally { SetMode(disc); }
+        var before = Website.Calls;
+        await ScanAllAsync();
+        Assert.Null((await Use<MediaDbContext>().RunAsync(db => db.MediaSources.SingleAsync())).SiteFailures);
+        Assert.Equal(before + 1, Website.Calls);
+    }
+
+    /// <summary>正文有五千多页，多得合起来记，整个没有权限看：同上。</summary>
+    [Fact]
+    public async Task ThousandsOfPagesThatCannotBeListed_AreNotTakenAsRemoved()
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("作品");
+        var body = MountBody(folder, OtherFiles.Most + 1);
+        _storage.Nested = null;
+        await StageAsync(folder, "我改过的");
+        SetMode(body, UnixFileMode.UserExecute);
+        try { Assert.Contains("没有权限读取作品里面的“正文”，没有入库", await CommitAsync(await LoadAsync(folder))); }
+        finally { SetMode(body); }
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+    }
+
+    /// <summary>排着队等识别的时候，正文没有权限看了：不能说已经换掉了，写着是哪一个，之后再试。</summary>
+    [Fact]
+    public async Task QueuedWorkOfWhichAPartCannotBeListed_IsNotTakenAsReplaced()
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("作品");
+        var body = MountBody(folder);
+        _storage.Nested = null;
+        var task = await SubmitAsync(folder);
+        SetMode(body, UnixFileMode.UserExecute);
+        try { await Runner.ExecuteTaskAsync(task, null); }
+        finally { SetMode(body); }
+        Assert.Equal("没有权限读取作品里面的“正文”", SiteFailure.Summarize((await Use<MediaDbContext>().RunAsync(db => db.MediaSources.SingleAsync())).SiteFailures!));
+    }
+
+    /// <summary>入了库的，监视照写完之后的重新记的时候正好没有权限：不能把剩下的当成全部，大小也会变小。</summary>
+    [Fact]
+    public async Task ImportedWorkOfWhichAPartCannotBeListed_IsNotRecordedAgain()
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("作品");
+        var body = MountBody(folder);
+        _storage.Nested = null;
+        await ImportAsync(folder, "作品");
+        var before = (await ReadRowAsync(folder)).FileKey;
+        SetMode(body, UnixFileMode.UserExecute);
+        try { Assert.False(await Use<SourceService>().RunAsync(s => s.RefreshSeenAsync(folder, default))); }
+        finally { SetMode(body); }
+        Assert.Equal(before, (await ReadRowAsync(folder)).FileKey);
+    }
+
+    /// <summary>作品的文件夹自己没有权限看，不能当成空的。</summary>
+    [Fact]
+    public void FolderThatCannotBeListed_IsNotEmpty()
+    {
+        if (!CanDeny) return;
+        var folder = At("作品");
+        MountBody(folder);
+        foreach (var mode in new[] { UnixFileMode.None, UnixFileMode.UserExecute, UnixFileMode.UserRead })
+        {
+            SetMode(folder, mode);
+            try { Assert.True(SourceContent.Read(folder, isFolder: true).IsPartial); }
+            finally { SetMode(folder); }
+        }
+        Assert.Equal((13, false), (SourceContent.Read(folder, isFolder: true).FileCount, SourceContent.Read(folder, isFolder: true).IsPartial));
+
+        var song = Path.GetDirectoryName(Fill(At("专辑"), "01.mp3", 100))!; // 里面只有文件，列得出名字
+        SetMode(song, UnixFileMode.UserRead);
+        try { Assert.Throws<UnauthorizedAccessException>(() => SourceContent.List(song).Count()); }
+        finally { SetMode(song); }
+    }
+
+    /// <summary>
+    /// 识别之前就没有权限看的文件夹，从来都不知道里面有什么；NAS 自己放缩略图的也一样：之后删掉了别的，照常入库，不用先去改它的权限。
+    /// 正文在移动硬盘上，接到 Mac 上过，系统在里面放了一个没有权限看的；用文件管理器删掉了一大半，它们进了别人看不到的回收站，是他自己删的。都照常入库。
+    /// </summary>
+    [Theory]
+    [InlineData("没有权限", true)]
+    [InlineData("@eaDir", false)]
+    [InlineData("正文/.Spotlight-V100", false)]
+    [InlineData("正文/.Trash-1000", false)]
+    public async Task FolderThatIsNotPartOfTheWork_DoesNotStopTheImportWhenItCannotBeListed(string name, bool isDeniedFirst)
+    {
+        if (!CanProve || !CanDeny) return;
+        var (folder, denied) = (At("作品"), At("作品", name));
+        var body = MountBody(folder);
+        if (!name.StartsWith("正文")) _storage.Nested = null;
+        if (isDeniedFirst) SetMode(Directory.CreateDirectory(denied).FullName, UnixFileMode.None);
+        try
+        {
+            await StageAsync(folder, "我改过的");
+            if (!isDeniedFirst) Directory.CreateDirectory(denied);
+            if (name.EndsWith("1000")) foreach (var picture in Directory.GetFiles(body, "*.jpg", SearchOption.AllDirectories).Take(8)) File.Move(picture, Path.Combine(denied, Path.GetFileName(picture)));
+            SetMode(denied, UnixFileMode.None);
+            if (!name.StartsWith("正文")) DeleteFolder(body);
+            Assert.Null(await CommitAsync(await LoadAsync(folder)));
+            Assert.Equal(1, await CountMediasAsync());
+        }
+        finally { SetMode(denied); }
     }
 
     /// <summary>用户对着现在的内容核对过了，入库的时候正文所在的存储断开：不能拿剩下的那一段广告再请他核对一次，等接回来。</summary>
@@ -383,6 +774,37 @@ public sealed partial class OneRecordTests
             else File.Move(returned, lost);
         }
         Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>登记的时候就有一首的链接是断开的。之后把它删掉了、接好了、改了名，同时另一首的存储断开：断开的一共还是那么多，也要看得出是哪一首新断开的，等它接回来。</summary>
+    [Theory]
+    [InlineData("deleted")]
+    [InlineData("repaired")]
+    [InlineData("renamed")]
+    [InlineData("untouched")]
+    public async Task LinkThatBrokeWhileAnOldOneWasTidied_IsWaitedFor(string what)
+    {
+        if (!CanProve) return;
+        var (folder, away) = (At("专辑"), Folder + "-另一块存储");
+        for (var i = 1; i <= 6; i++) Fill(folder, $"{i:00}.mp3", 9000 - i);
+        for (var i = 7; i <= 9; i++)
+            if (!TryLink(At("专辑", $"{i:00}.mp3"), Fill(away, $"{i:00}.mp3", 7000 - i))) return;
+        _storage.Linked = [At("专辑", "07.mp3"), At("专辑", "08.mp3"), At("专辑", "09.mp3")];
+        void Lose(int i) => File.Move(Path.Combine(away, $"{i:00}.mp3"), Path.Combine(away, $"{i:00} 断开了"));
+        void Return(int i) => File.Move(Path.Combine(away, $"{i:00} 断开了"), Path.Combine(away, $"{i:00}.mp3"));
+        Lose(9);
+        await StageAsync(folder, "我改过的");
+        var before = (await ReadRowAsync(folder)).FileKey;
+        if (what == "deleted") File.Delete(At("专辑", "09.mp3"));
+        else if (what == "repaired") Return(9);
+        else if (what == "renamed") File.Move(At("专辑", "09.mp3"), At("专辑", "第 9 首.mp3"));
+        Lose(8);
+        Assert.Contains(NotAttached("08.mp3"), await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal((before, 0), ((await ReadRowAsync(folder)).FileKey, await CountMediasAsync()));
+        Return(8);
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(["专辑 = 我改过的"], await RowsAsync());
         Assert.Equal(1, await CountMediasAsync());
     }
 
@@ -781,19 +1203,51 @@ public sealed partial class OneRecordTests
         Assert.Equal(0, await CountMediasAsync());
     }
 
-    /// <summary>长篇漫画，本机上有六十话，番外放在里面单独挂载的存储上，比别的都小。只断开那一块，也要等接回来。</summary>
-    [Fact]
-    public async Task SmallPartBesideSixtyChaptersWasLost_IsWaitedFor()
+    /// <summary>长篇漫画，本机上有很多话，每一话一个文件夹，番外放在里面单独挂载的存储上，比别的都小。只断开那一块，也要等接回来。都在本机上的照常入库。</summary>
+    [Theory]
+    [InlineData(60, true)]
+    [InlineData(999, true)]
+    [InlineData(1000, true)]
+    [InlineData(1000, false)]
+    public async Task SmallPartBesideManyChaptersWasLost_IsWaitedFor(int chapters, bool isApart)
     {
         Mount("none");
         var (folder, body) = (At("漫画"), At("漫画", "番外"));
-        for (var chapter = 1; chapter <= 60; chapter++) Fill(folder, $"第{chapter:00}话/01.jpg", 300 + chapter);
+        for (var chapter = 1; chapter <= chapters; chapter++) Fill(folder, $"第{chapter:0000}话/01.jpg", 300 + chapter % 100);
         Fill(body, "01.jpg", 200);
-        _storage.Nested = body;
+        if (isApart) _storage.Nested = body;
         await StageAsync(folder, "我改过的");
-        Detach(body);
-        Assert.Contains(NotAttached("番外"), await CommitAsync(await LoadAsync(folder)));
-        Assert.Equal(0, await CountMediasAsync());
+        Assert.Equal(isApart, SeenFile.HasApart((await ReadRowAsync(folder)).FileKey));
+        if (isApart)
+        {
+            var away = Detach(body);
+            Assert.Contains(NotAttached("番外"), await CommitAsync(await LoadAsync(folder)));
+            Assert.Equal(0, await CountMediasAsync());
+            Attach(body, away);
+        }
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>有很多首是链接过来的，前面的都在同一块盘上，只有最后一首在另一块存储上，它断开了要等接回来。</summary>
+    [Theory]
+    [InlineData(50)]
+    [InlineData(51)]
+    public async Task LastOfManyLinksWasLost_IsWaitedFor(int count)
+    {
+        if (!CanProve) return;
+        var (folder, away) = (At("专辑"), Folder + "-别处");
+        Fill(folder, "最长的.mp3", 9000);
+        for (var i = 1; i <= count; i++)
+            if (!TryLink(At("专辑", $"{i:00}.mp3"), Fill(away, $"{i:00}.mp3", 300 + i))) return;
+        var last = new DirectoryInfo(folder).EnumerateFiles().Where(song => song.LinkTarget != null).Last().Name; // 列出来的先后不一定是名字的先后
+        _storage.Linked = [At("专辑", last)];
+        await StageAsync(folder, "我改过的");
+        File.Move(Path.Combine(away, last), Path.Combine(away, "断开了"));
+        Assert.Contains(NotAttached(last), await CommitAsync(await LoadAsync(folder)));
+        File.Move(Path.Combine(away, "断开了"), Path.Combine(away, last));
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(1, await CountMediasAsync());
     }
 
     /// <summary>正文链接到 NAS 上的文件夹。重新启动之后 NAS 的设备号变了，用户又删掉了很大的那一种格式，留下来的只有一点：看不出是不是断开了，请用户核对，他说还是这部作品就入库，不能一直卡着。</summary>

@@ -1,3 +1,4 @@
+using System.IO.Enumeration;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Services.Files;
 using Serilog;
@@ -27,17 +28,14 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// <summary>放着它的那个文件夹，见 <see cref="FileIdentity"/>。</summary>
     internal string? Home { get; init; }
 
-    /// <summary>里面有的文件夹在另一块存储上，见 <see cref="ApartFolder"/>。都在一起的没有。</summary>
+    /// <summary>里面有的在另一块存储上，见 <see cref="ApartFolder"/>。都在一起的没有。</summary>
     internal IReadOnlyList<ApartFolder> Apart { get; init; } = [];
 
     /// <summary>要比的里面，链接过来的那些。</summary>
     internal IReadOnlyList<MainFile> Linked { get; init; } = [];
 
-    /// <summary>上面这些里，有的在另一块存储上。以后指向的位置读不到了的是断开了，不是删掉了，见 <see cref="Broken"/>。</summary>
-    internal bool IsLinkedApart { get; init; }
-
-    /// <summary>要比的里面，链接还在、指向的位置却读不到的，大小和时间是链接自己的。指向文件夹的链接断开之后也在这里。指着作品自己里面的不算，那是里面的没有了。</summary>
-    internal IReadOnlyList<MainFile> Broken { get; init; } = [];
+    /// <summary>看得到它，却不知道里面有什么的，见 <see cref="HiddenPart"/>。链接只算要比的，大小和时间是链接自己的。指着作品自己里面的不算，那是里面的没有了。</summary>
+    internal IReadOnlyList<HiddenPart> Hidden { get; init; } = [];
 
     /// <summary>最大的那个文件的内容样本，见 <see cref="ContentPrint.ReadBrief"/>。用户点的识别才取，标识就能证明是哪一个的也不取。没有取的为空，没能读到的是空的文字。</summary>
     internal string? Print { get; init; }
@@ -62,8 +60,54 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     public TopCategory Category => new[] { TopCategory.Game, TopCategory.Video, TopCategory.Audio, TopCategory.Picture, TopCategory.Text }
         .FirstOrDefault(Files.ContainsKey, TopCategory.Unknown);
 
-    // 没有权限的子文件夹跳过，不影响其他的。
-    private static readonly EnumerationOptions Everything = new() { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = true };
+    /// <summary>逐个列出里面全部的文件。没有权限的文件夹跳过，不影响其他的。</summary>
+    private sealed class FileLister(string folder) : FileSystemEnumerator<FileInfo?>(folder, new() { RecurseSubdirectories = true, AttributesToSkip = 0, IgnoreInaccessible = true })
+    {
+        private readonly HashSet<string> _left = [Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder))]; // 还没有列完的，还有列出来是空的：有的 NFS 打得开，列的时候才说没有权限，看上去也是空的
+        private readonly HashSet<string> _unseen = []; // 列得出名字，却看不到是什么样的，放着它们的是这些
+        private bool _isEmpty = true;
+
+        /// <summary>都走完了之后，哪些没有权限。</summary>
+        public IEnumerable<string> Denied => _left.Select(FindDenied).OfType<string>().Concat(_unseen);
+
+        protected override bool ShouldIncludeEntry(ref FileSystemEntry entry)
+        {
+            _isEmpty = false;
+            return !entry.IsDirectory;
+        }
+
+        protected override FileInfo? TransformEntry(ref FileSystemEntry entry)
+        {
+            try { return (FileInfo)entry.ToFileSystemInfo(); }
+            catch (UnauthorizedAccessException) when (entry.Directory.Length > entry.RootDirectory.Length)
+            {
+                _unseen.Add(entry.Directory.ToString());
+                return null;
+            }
+        }
+
+        protected override bool ShouldRecurseIntoEntry(ref FileSystemEntry entry)
+        {
+            _left.Add(entry.ToFullPath());
+            return true;
+        }
+
+        protected override void OnDirectoryFinished(ReadOnlySpan<char> directory)
+        {
+            if (!_isEmpty) _left.Remove(directory.ToString());
+            _isEmpty = true;
+        }
+
+        // 再列一次：空的、正在列的时候删掉了又放进来的不是。放着它的文件夹进不去的，是外面的那一个没有权限
+        private static string? FindDenied(string folder)
+        {
+            try { return !SourcePresence.IsDenied(folder) ? null : Path.GetDirectoryName(folder) is { } outer && !CanEnter(outer) ? outer : folder; }
+            catch (IOException) { return null; }
+        }
+
+        // 问一个没有的名字，答得出没有就是进得去。别的用户的 sshfs、rclone 连自己是什么样的都不让看，光看它分不清是谁没有权限
+        private static bool CanEnter(string folder) => SourcePresence.Probe(Path.Combine(folder, Path.GetRandomFileName())) == PathState.Missing;
+    }
 
     /// <summary>链接自己的大小和修改时间没有意义，要看它指向的文件。指向的文件读不到时只能看链接。</summary>
     internal static FileInfo Follow(FileInfo file)
@@ -75,7 +119,17 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         catch (IOException) { return file; }
     }
 
-    internal static IEnumerable<FileInfo> List(string folder) => StorageProbe.Reporting(new DirectoryInfo(folder).EnumerateFiles("*", Everything));
+    /// <param name="denied">哪些文件夹没有权限看，放在这里。不用知道的为空。</param>
+    internal static IEnumerable<FileInfo> List(string folder, HashSet<string>? denied = null)
+    {
+        using var files = new FileLister(folder);
+        while (files.MoveNext())
+        {
+            StorageProbe.Report();
+            if (files.Current is { } file) yield return file;
+        }
+        denied?.UnionWith(files.Denied);
+    }
 
     /// <summary>系统和 NAS 自己放的不算作品的，里面只有这些时除外。</summary>
     internal static T[] DropSystemFiles<T>(T[] files, Func<T, string> read) => Array.FindAll(files, file => !IsSystemFile(read(file))) is { Length: > 0 } own ? own : files;
@@ -84,19 +138,25 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     public static SourceContent Read(string path, bool isFolder, TopCategory? category = null)
     {
         var size = 0L;
-        var (files, linked, broken) = (new List<(TopCategory Kind, MainFile File)>(), new List<MainFile>(), new List<MainFile>());
+        var (files, linked, hidden, denied) = (new List<(TopCategory Kind, MainFile File)>(), new List<MainFile>(), new List<(MainFile File, string Target, bool IsDenied)>(), new HashSet<string>());
         try
         {
-            foreach (var entry in isFolder ? List(path) : [new FileInfo(path)])
+            foreach (var entry in isFolder ? List(path, denied) : [new FileInfo(path)])
             {
                 if (!entry.Exists) continue;
                 var (kind, file) = (MediaSourceExtensions.GetMediaTopCategory(entry.Name), Follow(entry));
+                var one = new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", FileStamp.Read(file));
+                if (isFolder && entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && entry.LinkTarget is { } target) // 云盘还没有下载下来的也带着这个标记，不是链接
+                {
+                    var isDenied = ReferenceEquals(file, entry) && IsDenied(entry);
+                    if (!ReferenceEquals(file, entry)) linked.Add(one);
+                    else if (isDenied || !SourcePresence.IsInside(path, Path.GetFullPath(target, entry.DirectoryName!))) hidden.Add((one, target, isDenied));
+                    if (isDenied) continue; // 不知道指着的是什么，不能把链接自己当成里面的一个文件
+                }
                 size += file.Length;
-                files.Add((kind, new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", FileStamp.Read(file))));
-                if (!isFolder || !entry.Attributes.HasFlag(FileAttributes.ReparsePoint) || entry.LinkTarget is not { } target) continue; // 云盘还没有下载下来的也带着这个标记，不是链接
-                if (!ReferenceEquals(file, entry)) linked.Add(files[^1].File);
-                else if (!SourcePresence.IsInside(path, Path.GetFullPath(target, entry.DirectoryName!))) broken.Add(files[^1].File);
+                files.Add((kind, one));
             }
+            if (denied.Any(folder => Path.GetRelativePath(path, folder) == ".")) throw new UnauthorizedAccessException($"没有权限列出里面有什么: {path}");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
@@ -114,12 +174,21 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         {
             Chosen = chosen,
             Linked = [.. linked.Where(file => MayCount(chosen, file))],
-            Broken = [.. broken.Where(file => MayCount(chosen, file))],
+            Hidden = [.. hidden.Where(link => MayCount(chosen, link.File)).Select(link => new HiddenPart(link.File.Path, link.Target, link.IsDenied)), .. denied.Select(folder => Path.GetRelativePath(path, folder)).Where(folder => !IsSystemFile(folder)).Select(folder => new HiddenPart(folder, Target: null, IsDenied: true))],
             MainFiles = main,
             Rest = [.. found.Select(f => f.File).Except(main)],
             HasFewOwn = SizeOf(own) * 2 < SizeOf(found.Select(f => f.File)) || main.Length <= Few && pictures.Length >= Kept && SizeOf(pictures) * 4 >= SizeOf(main),
             Alike = main is [var largest, ..] ? found.Count(f => f.Kind == GetKind(largest.Path) && largest.Stamp.Matches(f.File.Stamp)) : 0
         };
+
+        // 链接指着的位置进不去，还在不在都不知道
+        static bool IsDenied(FileInfo link)
+        {
+            try { _ = File.GetAttributes(link.ResolveLinkTarget(true)?.FullName ?? link.FullName); }
+            catch (UnauthorizedAccessException) { return true; }
+            catch (IOException) { }
+            return false;
+        }
 
         static Dictionary<TopCategory, int> CountKinds(IEnumerable<(TopCategory Kind, MainFile File)> files) => files.CountBy(file => file.Kind).ToDictionary();
 
@@ -215,12 +284,22 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
 }
 
 /// <summary>
-/// 作品里面的这个文件夹在另一块存储上：那一块单独挂载在这里，或者它是一个链接。作品自己的文件夹还读得到、这里面的却没有了的时候，靠它分清是删掉了，还是那一块没有接上，见 <see cref="StorageProbe.FindDetached"/>。
+/// 作品里面的这个文件夹在另一块存储上：那一块单独挂载在这里，或者它是一个链接。作品自己的文件夹还读得到、这里面的却没有了的时候，靠它分清是删掉了，还是那一块没有接上，见 <see cref="StorageProbe.FindHidden"/>。
 /// </summary>
-/// <param name="Path">挂载点、链接自己的位置，相对来源的路径。</param>
+/// <param name="Path">挂载点、链接自己的位置，相对来源的路径。一个个链接过去的文件不分别记，只有一条空的。</param>
 /// <param name="Device">是哪一块，见 <see cref="FileIdentity.ReadDevice"/>。</param>
 /// <param name="Size">里面一共多大。</param>
 internal readonly record struct ApartFolder(string Path, string Device, long Size);
+
+/// <summary>作品里面看得到它、却不知道里面有什么的：没有权限看的文件夹，指向的位置现在没有了、没有权限看的链接，指向文件夹的也是。</summary>
+/// <param name="Path">它自己的位置，相对来源的路径。</param>
+/// <param name="Target">链接上写着指向哪里。不是链接的为空。</param>
+/// <param name="IsDenied">是没有权限。</param>
+internal readonly record struct HiddenPart(string Path, string? Target, bool IsDenied = false)
+{
+    /// <summary>记在来源上的，只留散列。断开的链接改了名字，指着的还是那里；另外一个刚刚断开的，指着的是别处。</summary>
+    public string Key => StampMatch.Hash(Target ?? Path + System.IO.Path.DirectorySeparatorChar);
+}
 
 /// <param name="Path">相对来源的路径，来源就是单个文件时为空。</param>
 /// <param name="Identity">见 <see cref="FileIdentity"/>。只有文件夹里面的才记，来源自己的另外有。</param>

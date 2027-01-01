@@ -217,6 +217,15 @@ internal static class SourcePresence
         return false;
     }
 
+    /// <summary>没有权限列出里面有什么。空的、列得出来的不是。</summary>
+    /// <exception cref="IOException">别的原因读不到。</exception>
+    public static bool IsDenied(string folder)
+    {
+        try { _ = Directory.EnumerateFileSystemEntries(folder).Any(); }
+        catch (UnauthorizedAccessException) { return true; }
+        return false;
+    }
+
     /// <summary>文件夹读得到，里面什么都没有。</summary>
     public static bool IsEmpty(string folder)
     {

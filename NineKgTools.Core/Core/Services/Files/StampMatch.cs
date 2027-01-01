@@ -180,9 +180,9 @@ internal sealed class StampMatch
     {
         var name = Path.GetFileName(path);
         return Hash(OperatingSystem.IsWindows() ? name.ToUpperInvariant() : name)[..NameLength] + Hash(Path.GetExtension(name).ToUpperInvariant())[..4];
-
-        static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)), 0, 4);
     }
+
+    internal static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)), 0, 4);
 
     private const int NameLength = 8;
 

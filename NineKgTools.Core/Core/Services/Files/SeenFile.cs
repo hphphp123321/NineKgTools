@@ -39,11 +39,11 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary><see cref="Files"/> 各是哪一类、各叫什么名字（<see cref="StampMatch.HashName"/>）。来源就是单个文件时没有记。</summary>
     public (TopCategory Kind, string? Name)[] Labels { get; init; } = [];
 
-    /// <summary>里面有的文件夹在另一块存储上，见 <see cref="ApartFolder"/>。</summary>
+    /// <summary>里面有的在另一块存储上，见 <see cref="ApartFolder"/>。</summary>
     public IReadOnlyList<ApartFolder> Apart { get; init; } = [];
 
-    /// <summary>里面有的放在另一块存储上，包括一个个链接过去的文件（<see cref="SourceContent.IsLinkedApart"/>）时，那时就断开着的链接有几个。都在一起的为空。</summary>
-    public int? Links { get; init; }
+    /// <summary>那时就不知道里面有什么的，见 <see cref="HiddenPart.Key"/>。以后还是这样的不是刚刚断开的、刚刚没有了权限的。</summary>
+    public IReadOnlyList<string> Hidden { get; init; } = [];
 
     /// <summary>代表作品的说明不了是哪一部时（<see cref="HasBodyBeside(string)"/>），那时还有哪些图片和很短的文字（<see cref="SourceContent.IsLoose"/>）：平常不用比，旁边的都没有了的时候才知道有没有多出来的。那时一个都没有的记着是空的，没有记过的为 null。</summary>
     public OtherFiles? Loose { get; init; }
@@ -63,7 +63,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     // 里面的文件名。Windows 上只改了大小写的还算那一个
     private static readonly StringComparer Names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    // 用户核对过的，类别后面有一个 !，看出换过一次的是 ?。里面有的放在另一块存储上的接着 > 和那时断开着几个链接，是单独挂载的、链接过去的文件夹的，每一个再接着 > 和它的位置，@ 后面是哪一块、一共多大。除了最大的几个还有剩下的，接着 + 和它们，见 OtherFiles，还有 Loose 的用 & 隔开。取过样本的再接着 # 和样本，还有一样长的有几个，用 ~ 隔开
+    // 用户核对过的，类别后面有一个 !，看出换过一次的是 ?。那时有不知道里面有什么的接着 > 和它们，用逗号隔开。有的在另一块存储上的，每一个再接着 > 和它的位置，@ 后面是哪一块、一共多大。除了最大的几个还有剩下的，接着 + 和它们，见 OtherFiles，还有 Loose 的用 & 隔开。取过样本的再接着 # 和样本，还有一样长的有几个，用 ~ 隔开
     private static SeenFile? Parse(string? seen) => seen?.Split('|', 7) is [var identity, var main, var category, var size, var files, var home, var name] &&
         category.Split('#', 2) is [var whole, .. var extra] && whole.Split('+', 2) is [var head, .. var others] && head.Split('>') is [var type, .. var apart] && Enum.TryParse<TopCategory>(type.TrimEnd('!', '?'), out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
         OtherFiles.ReadAll(files, kind) is { } parts
@@ -73,14 +73,14 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
                 IsAccepted = type.EndsWith('!'),
                 IsDoubtful = type.EndsWith('?'),
                 Apart = [.. apart.Select(folder => folder.Split('@')).Where(folder => folder.Length == 3).Select(folder => new ApartFolder(Uri.UnescapeDataString(folder[0]), folder[1], long.TryParse(folder[2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var bytes) ? bytes : 0))],
-                Links = apart.FirstOrDefault(link => !link.Contains('@')) is { } links && int.TryParse(links, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var broken) ? broken : null,
+                Hidden = apart.FirstOrDefault(part => !part.Contains('@'))?.Split(',') ?? [],
                 Others = OtherFiles.Parse(others.FirstOrDefault()?.Split('&')[0]),
                 Loose = others.FirstOrDefault()?.Split('&').ElementAtOrDefault(1) is { } loose ? OtherFiles.Parse(loose) ?? new([], null) : null,
                 Extra = extra is [var text] && text.Split('~') is [var print, var alike, ..] && int.TryParse(alike, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var count) ? new(print, count) : null
             } : null;
 
     /// <summary>保存的样子，和 <see cref="Parse"/> 对应。</summary>
-    public override string ToString() => string.Join('|', Identity, MainIdentity, $"{Category}{(IsAccepted ? "!" : IsDoubtful ? "?" : "")}{(Links is { } links ? $">{links:x}" : "")}{string.Concat(Apart.Select(folder => $">{Uri.EscapeDataString(folder.Path)}@{folder.Device}@{folder.Size:x}"))}{(Others == null ? "" : $"+{Others}")}{(Loose == null ? "" : $"&{Loose}")}{(Extra == null ? "" : $"#{Extra.Print}~{Extra.Alike:x}")}", $"{Size:x}",
+    public override string ToString() => string.Join('|', Identity, MainIdentity, $"{Category}{(IsAccepted ? "!" : IsDoubtful ? "?" : "")}{(Hidden.Count == 0 ? "" : $">{string.Join(',', Hidden)}")}{string.Concat(Apart.Select(folder => $">{Uri.EscapeDataString(folder.Path)}@{folder.Device}@{folder.Size:x}"))}{(Others == null ? "" : $"+{Others}")}{(Loose == null ? "" : $"&{Loose}")}{(Extra == null ? "" : $"#{Extra.Print}~{Extra.Alike:x}")}", $"{Size:x}",
         Name.Length == 0 ? OtherFiles.Write(Files.Zip(Identities)) : string.Join(',', ListMain().Select((file, i) => file with { Identity = Identities[i] })), Home, Name);
 
     /// <summary>来源就是单个文件时，看到的是哪个文件。</summary>
@@ -108,14 +108,43 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>一个个记着的，不知道时没有。</summary>
     public static IEnumerable<FileStamp> ReadStamps(string? seen) => Parse(seen)?.ListAll().Select(file => file.Stamp) ?? [];
 
-    /// <summary>看到的时候里面哪些在另一块存储上，见 <see cref="Apart"/> 和 <see cref="Links"/>。</summary>
-    public static (IReadOnlyList<ApartFolder> Folders, int? Links) ReadApart(string? seen) => Parse(seen) is { } before ? (before.Apart, before.Links) : ([], null);
+    /// <summary>看到的时候里面哪些在另一块存储上，见 <see cref="Apart"/>。</summary>
+    public static IReadOnlyList<ApartFolder> ReadApart(string? seen) => Parse(seen)?.Apart ?? [];
 
     /// <summary>同上，有没有。</summary>
-    public static bool HasApart(string? seen) => ReadApart(seen).Links != null;
+    public static bool HasApart(string? seen) => ReadApart(seen).Count > 0;
+
+    /// <summary>那时还知道里面有什么，现在不知道了的。</summary>
+    /// <exception cref="IOException">列到一半出错，不知道还有没有。</exception>
+    public static IEnumerable<HiddenPart> ListHidden(string? seen, SourceContent now) => now.IsPartial ? throw new IOException("没能读全里面的内容") : Parse(seen)?.ListHidden(now) ?? [];
+
+    private IEnumerable<HiddenPart> ListHidden(SourceContent now) => now.Hidden.Where(part => !Hidden.Contains(part.Key));
+
+    /// <summary>那时看到的大部分没有了，又没有别的，和删掉了一模一样，现在却有文件夹没有权限看：多半就在它里面。又有了别的，是换成了另一部。</summary>
+    /// <param name="isAnew">用户要照现在的重新识别、重新填。代表作品的都还在就行，旁边的没有了也不拦着他。</param>
+    /// <exception cref="HiddenPartException">说不清还在不在。</exception>
+    public static void EnsureVisible(string? seen, SourceContent now, bool isAnew = false)
+    {
+        if (Parse(seen) is not { } before || before.FindDenied(now) == null || Except(before.ListThere(now), before.ListAll()).Length > 0) return;
+        before.EnsureVisible(now, before.HasBodyBeside() && !isAnew ? before.ListBeside() : before.ListAll());
+    }
+
+    // 大部分都还在的认得出来，少了的不用管。body 是看其中的哪些
+    private void EnsureVisible(SourceContent now, IEnumerable<OtherFile> body)
+    {
+        if (FindDenied(now) is not { } name) return;
+        if (Others?.Digest != null ? !HasSameDigest(now) : SizeOf(Except(body, now.MainFiles.Concat(now.Rest).Select(OtherFile.Of))) * 2 > SizeOf(body)) throw new HiddenPartException(name, isDenied: true);
+    }
 
     // 现在看得到的里面要比的。游戏里最大的多半是数据包，看不出是哪一类，平常和存档一样不比，它原来的名字上的那一个要比
     private MainFile[] ListThere(SourceContent now) => [.. now.MainFiles.Concat(now.Rest).Where(file => (file.Path == Name || SourceContent.MayCount(Category, file)) && !IsLoose(file))];
+
+    // 那时还看得到，现在没有权限看的
+    private string? FindDenied(SourceContent now) => ListHidden(now).FirstOrDefault(part => part.IsDenied).Path;
+
+    /// <summary>少了一些，又有文件夹没有权限看，少了的可能就在它里面：不能把剩下的当成全部。</summary>
+    public static bool MayMiss(string? seen, SourceContent now) => Parse(seen) is { } before && before.FindDenied(now) != null &&
+        !((before.Others?.Digest == null || before.HasSameDigest(now)) && Except(before.ListAll(), now.MainFiles.Concat(now.Rest).Select(OtherFile.Of)).Length == 0);
 
     /// <summary>
     /// 有一部分读不到的时候，剩下看得到的都是它的：那时都一个个记着，没有新的，也没有换过。大小和时间碰巧都一样，标识或者取过的样本却说得清是另一个的，是换上来的。
@@ -144,9 +173,6 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         }
     }
 
-    /// <summary>看到的时候就有这样的一个，叫什么名字不管。合起来记的看不出来。</summary>
-    public static bool HasStamp(string? seen, MainFile file) => Parse(seen)?.ListAll().Any(one => one.IsAlike(OtherFile.Of(file))) == true;
-
     /// <summary>看到的时候按里面的内容算是哪一类，不知道时为空。</summary>
     public static TopCategory? ReadCategory(string? seen) => Parse(seen)?.Category;
 
@@ -157,7 +183,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
         {
             Labels = largest.Path.Length == 0 ? [] : [.. files.Select(file => (SourceContent.GetKind(file.Path), StampMatch.HashName(file.Path)))],
             Apart = content.Apart,
-            Links = content.IsLinkedApart || content.Apart.Count > 0 ? content.Broken.Count : null,
+            Hidden = [.. content.Hidden.Select(part => part.Key).Distinct().Order(StringComparer.Ordinal)],
             Others = OtherFiles.Of(content.Rest.Where(content.IsCounted)),
             Extra = content.Print == null ? null : new(content.Print, content.Alike)
         }.Remember(content).Shorten().ToString();
@@ -387,11 +413,15 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <param name="inspect">标识能证明的，改写过也还是它，说得清是另一个的不是。</param>
     /// <param name="isFirm">见 <see cref="StorageProbe.IsFirm"/>，这时标识不一样的就是另一个：先删掉再写的，马上又会用上刚空出来的编号。</param>
     /// <exception cref="UnreadableContentException">没能读全里面的内容。</exception>
+    /// <exception cref="HiddenPartException">没有换成别的，可是多半在没有权限看的文件夹里，不是删掉了。</exception>
     private bool IsBodyReplaced(string path, string? identity, Func<string, FoundFile> inspect, bool isFirm)
     {
         if (!HasBodyBeside()) return false;
         var now = SourceContent.Read(path, isFolder: true, Category);
-        return IsBodyReplaced(now.IsPartial ? throw new UnreadableContentException(path) : now, file => inspect(Path.Combine(path, file.Path)).Identity, isFirm ? (then, there) => IsFirmlyAnother(then, there, identity) : null);
+        if (now.IsPartial) throw new UnreadableContentException(path);
+        if (IsBodyReplaced(now, file => inspect(Path.Combine(path, file.Path)).Identity, isFirm ? (then, there) => IsFirmlyAnother(then, there, identity) : null)) return true;
+        EnsureVisible(now, ListBeside());
+        return false;
     }
 
     /// <summary>标识说明不了、全靠内容来认的时候，旁边的换过了。</summary>
@@ -1162,14 +1192,20 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 /// <summary>大小和时间都没有变，要比内容的样本才分得清还是不是它，现在却读不了内容：没有权限，或者别的程序占着。和没有取过样本的不一样，不能当成没有变过，等读得了再看。</summary>
 internal sealed class UnreadableContentException(string path) : IOException($"读不到内容，看不出还是不是它: {path}");
 
-/// <summary>作品的文件夹读得到，里面有的放在另一块存储上，那一块没有接上，见 <see cref="StorageProbe.FindDetached"/>。</summary>
-/// <param name="name">露出来的是里面的哪一个，相对作品的文件夹。</param>
-internal sealed class DetachedStorageException(string path, string name) : IOException($"识别时看到的文件所在的存储没有接上: {path}")
+/// <summary>作品的文件夹读得到，里面有一部分却不知道还在不在：放在另一块存储上，那一块没有接上，或者没有权限列出来，见 <see cref="StorageProbe.FindHidden"/>。</summary>
+/// <param name="name">是里面的哪一个，相对作品的文件夹。</param>
+/// <param name="isDenied">没有权限。</param>
+internal sealed class HiddenPartException(string name, bool isDenied) : IOException($"作品里面有一部分读不到: {name}，{(isDenied ? "没有权限" : "存储没有接上")}")
 {
     public string Name { get; } = name;
+    public bool IsDenied { get; } = isDenied;
 
-    /// <summary>给用户看的。不再用那一块存储的，也说明怎样才能接着做。</summary>
-    public static (string Fact, string Advice) Explain(string name) => ($"作品里面的“{name}”所在的存储没有接上", "请恢复连接后重试，不再用那一块的，先删掉这个空的文件夹或者断开的链接");
+    /// <summary>给用户看的。</summary>
+    public (string Fact, string Advice) Explain() => Explain(Name, IsDenied);
+
+    /// <summary>不再用那一块存储的，也说明怎样才能接着做。没有权限的不能这样说，里面的多半都还在。</summary>
+    public static (string Fact, string Advice) Explain(string name, bool isDenied) => isDenied ? ($"没有权限读取作品里面的“{name}”", "请检查它的权限，能读取之后再试")
+        : ($"作品里面的“{name}”所在的存储没有接上", "请恢复连接后重试，不再用那一块的，先删掉这个空的文件夹或者断开的链接");
 }
 
 /// <summary>一个位置上现在的标识，记录跟过来的时候照它记下，见 <see cref="SeenFile.Follow"/>。</summary>

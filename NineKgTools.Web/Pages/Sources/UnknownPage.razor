@@ -62,7 +62,7 @@
                                        OnClick="RetryFailedAsync">
                                 全部重试
                             </MudButton>
-                            @if (failed.Any(s => s.SiteFailures!.Any(f => f.Problem != SiteProblem.Storage)))
+                            @if (failed.Any(s => s.SiteFailures!.Any(f => !f.IsStorage)))
                             {
                                 <MudButton Variant="Variant.Outlined" Color="Color.Inherit"
                                            StartIcon="@Icons.Material.Filled.VpnLock"

@@ -281,9 +281,9 @@ public partial class FilesService
             source = look.IsOutage || await DescribeAsync(source, look, takesPrint: true, cancellationToken) is not { } described
                 ? throw new MediaConflictException($"不能手动添加：{StorageProbe.NoAnswer}。") : described;
         }
-        catch (DetachedStorageException ex)
+        catch (HiddenPartException ex)
         {
-            var (fact, advice) = DetachedStorageException.Explain(ex.Name);
+            var (fact, advice) = ex.Explain();
             throw new MediaConflictException($"不能手动添加：{fact}。{advice}。");
         }
         _discovery.RecordLook(path, lookedAt);
@@ -380,7 +380,7 @@ public partial class FilesService
     /// </summary>
     /// <param name="asked">用户点的时候看到的。现在读不了内容、取不到样本的，那时、以前登记的时候取过的还留着，不然换上来的一样长的另一个，读得了之后也看不出来了。</param>
     /// <returns>存储没有答复时为空。</returns>
-    /// <exception cref="DetachedStorageException">里面有的放在另一块存储上，现在没有接上，看到的只是一部分。</exception>
+    /// <exception cref="HiddenPartException">里面有一部分没有接上、没有权限读取，看到的只是剩下的。</exception>
     private async Task<MediaSource?> DescribeAsync(MediaSource source, Look look, bool takesPrint, CancellationToken ct, string? asked = null)
     {
         var (answered, found) = await _storage.DescribeAsync(source.FullPath, ct, takesPrint);
@@ -390,10 +390,12 @@ public partial class FilesService
             if ((await LookAsync(source.FullPath, filter: false, mustExist: true, ct)).Obstacle != null) return null;
             (answered, found) = await _storage.DescribeAsync(source.FullPath, ct, takesPrint);
         }
-        if (!answered || !await _storage.EnsureAttachedAsync(asked, source.FullPath, isStrict: true, ct) || !await _storage.EnsureAttachedAsync(source.InDatabase ? null : source.FileKey, source.FullPath, isStrict: false, ct)) return null;
+        var recorded = source.InDatabase ? null : source.FileKey;
+        if (!answered || !await _storage.EnsureVisibleAsync(asked, source.FullPath, isStrict: true, ct) || !await _storage.EnsureVisibleAsync(recorded, source.FullPath, isStrict: false, ct)) return null;
+        if (found!.Content is { IsPartial: false } content) foreach (var seen in new[] { asked, recorded }) SeenFile.EnsureVisible(seen, content, isAnew: true);
         if (source.Id == 0)
         {
-            (found!.Revision, found.FileKey) = (source.Revision, SeenFile.KeepSample(found.FileKey, asked));
+            (found.Revision, found.FileKey) = (source.Revision, SeenFile.KeepSample(found.FileKey, asked));
             return found;
         }
         source.Content = found.Content;
@@ -506,7 +508,7 @@ public partial class FilesService
         var (described, unread) = (default(MediaSource), new IdentificationOutcome.SitesFailed(path, source.Id, [SiteFailure.Storage]) { HadResult = hadResult });
         // 后台的不取内容的样本：扫描一遍有几千部，挂载的云盘上每一部都要多花好几秒。旁边有用户刚刚点过的除外
         try { described = look.IsOutage ? null : await DescribeAsync(source, look, takesPrint: !preservePending || _discovery.IsRequestedBeside(path), cancellationToken, isStill ? asked!.FileKey : null); } // 已经看出换成了另一个的，识别的是现在的这一个，不能照点的时候的记
-        catch (DetachedStorageException ex) { unread = unread with { Failures = [SiteFailure.Storage with { Site = ex.Name }] }; }
+        catch (HiddenPartException ex) { unread = unread with { Failures = [new(ex.Name, ex.IsDenied ? SiteProblem.Denied : SiteProblem.Storage)] }; }
         // 只是更新已入库作品的资料时用不到文件，其余的等存储恢复后再试，和站点没有答复一样处理。
         if (described == null && source.MediaBase == null) return await SkipRenamedAsync(unread);
         // 看的时候又换掉了，刚才核对的不是这一个，再来一次。标识证明不了的样本、文件夹里面的和点的时候的不一样，要再核对一遍：也可能只是又写进来了一些
@@ -603,7 +605,7 @@ public partial class FilesService
         {
             return (await _storage.ListAsync(path, () =>
             {
-                _storage.EnsureAttached(sight.FileKey, path, isStrict: true); // 里面有的没有接上，剩下的当然和那时不一样
+                _storage.EnsureVisible(sight.FileKey, path, isStrict: true); // 里面有的没有接上，剩下的当然和那时不一样
                 return sight.IsStillAt(path, _storage.Identify(path), _storage.Inspect);
             }, ct)).Value;
         }
@@ -990,11 +992,11 @@ public partial class FilesService
     
     private static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "@eaDir", "@Recycle", "@Recently-Snapshot", "#recycle", "#snapshot", "$RECYCLE.BIN", "System Volume Information", "lost+found"
+        "@eaDir", "@Recycle", "@Recently-Snapshot", "#recycle", "#snapshot", "$RECYCLE.BIN", ".Trash", ".Trashes", "System Volume Information", "lost+found"
     };
 
     /// <summary>NAS 和系统自己用的文件夹，例如缩略图、回收站和快照。</summary>
-    internal static bool IsReserved(string path) => ReservedNames.Contains(Path.GetFileName(Path.TrimEndingDirectorySeparator(path)));
+    internal static bool IsReserved(string path) => Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) is var name && (ReservedNames.Contains(name) || name.StartsWith(".Trash-", StringComparison.Ordinal)); // Linux 上别的盘的回收站，后面是用户的编号
 
     /// <summary>作品文件夹里的一个文件是系统、NAS 自己放的，或者在忽略列表里，不算作品的内容。</summary>
     internal bool IsIgnoredInside(string folder, string file) => IsIgnoredInside(_config.Files, folder, file);
@@ -1003,7 +1005,7 @@ public partial class FilesService
     internal static bool IsIgnoredInside(FilesConfig? config, string folder, string file)
     {
         var parts = Path.GetRelativePath(folder, file).Split(Path.DirectorySeparatorChar);
-        return parts.Any(ReservedNames.Contains) || (config?.IgnoredFiles ?? []).Contains(parts[^1], StringComparer.OrdinalIgnoreCase) ||
+        return parts.Any(IsReserved) || (config?.IgnoredFiles ?? []).Contains(parts[^1], StringComparer.OrdinalIgnoreCase) ||
                (config?.IgnoredPatterns ?? []).Any(pattern => MatchesPattern(parts[^1], pattern));
     }
 

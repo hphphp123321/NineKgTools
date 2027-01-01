@@ -26,7 +26,10 @@ public enum SiteProblem
     Unreadable,
 
     /// <summary>不是站点的问题：作品所在的存储没有答复，或者读不到，还没有轮到查询站点。</summary>
-    Storage
+    Storage,
+
+    /// <summary>同上，作品里面的一个文件夹没有权限读取。</summary>
+    Denied
 }
 
 /// <summary>一次识别里某个站点的失败，或者作品所在的存储读不到。随来源保存，界面据此说明原因，下次扫描也据此重试。</summary>
@@ -36,6 +39,10 @@ public sealed record SiteFailure(string Site, SiteProblem Problem, int? Status =
 {
     /// <summary>作品所在的存储读不到。</summary>
     internal static SiteFailure Storage { get; } = new("", SiteProblem.Storage);
+
+    /// <summary>不是站点的问题，能读到了就再试。</summary>
+    [JsonIgnore]
+    public bool IsStorage => Problem is SiteProblem.Storage or SiteProblem.Denied;
 
     public static SiteFailure From(string site, Exception exception) => exception switch
     {
@@ -71,7 +78,7 @@ public sealed record SiteFailure(string Site, SiteProblem Problem, int? Status =
         (SiteProblem.Rejected, >= 500) => ($"{sites} 暂时出错（{status}）", "请过一会儿再试"),
         (SiteProblem.Rejected, _) => ($"{sites} 拒绝了请求（{status}）", "请检查代理和站点设置"),
         (SiteProblem.Unreadable, _) => ($"{sites} 返回的内容读不懂", "可能被代理或登录页拦截"),
-        (SiteProblem.Storage, _) => sites.Length > 0 ? DetachedStorageException.Explain(sites) : ("所在的存储读不到", "请检查 NAS 或硬盘有没有接上"),
+        (SiteProblem.Storage or SiteProblem.Denied, _) => sites.Length > 0 ? HiddenPartException.Explain(sites, problem == SiteProblem.Denied) : ("所在的存储读不到", "请检查 NAS 或硬盘有没有接上"),
         _ => ($"处理 {sites} 的资料时出错", "详情见日志")
     };
 }

@@ -467,15 +467,15 @@ public partial class MediaService
                     _storage.FindReplacement(known, found.Identity, source.FullPath, "入库") is { } difference)
                     return (it, $"库里的“{former.Title}”移到了这里，但是{difference}，没有入库。请核对还是不是这部作品，是的话原来的记录会跟过来。", FindReplacement() != null);
                 return (it, FindReplacement() is { } replacement
-                    ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。") : null, _storage.FindDetached(source.FileKey, source.FullPath) == null); // 里面单独挂载的可能没有接上，说不清的不记成换过，接回来还是它
+                    ? $"{replacement}，没有入库。" + (isManual ? "填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。" : "请核对还是不是这部作品。") : null, _storage.FindHidden(source.FileKey, source.FullPath) == null); // 里面单独挂载的可能没有接上，说不清的不记成换过，接回来还是它
 
                 string? FindReplacement() => FindIn(source.FileKey) ?? (SeenFile.HasToBeWhole(seen) && !SeenFile.HasToBeWhole(source.FileKey) ? FindIn(seen) : null);
                 string? FindIn(string? one) => _storage.FindReplacement(one, found.Identity, source.FullPath, isManual ? "填写" : "识别", isQuick: !isFinal);
             }
-            catch (DetachedStorageException ex)
+            catch (HiddenPartException ex)
             {
                 Log.Warning(ex, "没能核对要入库的内容: {Path}", source.FullPath);
-                var (fact, advice) = DetachedStorageException.Explain(ex.Name);
+                var (fact, advice) = ex.Explain();
                 throw new MediaConflictException($"{fact}，没有入库。{advice}。");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

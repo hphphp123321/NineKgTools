@@ -40,23 +40,30 @@ public sealed class SeenFileTests
         Assert.Equal(seen, SeenFile.Follow(seen, new(Folder, Shelf, Song(1))));
     }
 
-    /// <summary>里面有的文件夹在另一块存储上，记着它们的位置，名字里什么字符都可能有；有链接过来的也记着。用户核对过、看出换过、跟到了别处、入了库的也都留着，别的照样读得出来。</summary>
+    /// <summary>
+    /// 里面有的文件夹在另一块存储上，记着它们的位置，名字里什么字符都可能有；一个个链接过来的也记着。那时就断开着的链接、没有权限列出来的文件夹，以后还是那样的认得出来，链接改了名字也是，别的是新的。
+    /// 用户核对过、看出换过、跟到了别处、入了库的也都留着，别的照样读得出来。
+    /// </summary>
     [Fact]
     public void FilesOnAnotherStorage_AreReadBackAsTheyWereWritten()
     {
-        ApartFolder[] apart = [new(Path.Combine("正文 #1+2|a,b@c>d%&", "第1话~"), "linux:2a", 15006), new("CD2", "win:fc27c867", 0)];
+        ApartFolder[] apart = [new("", "linux:2b", 0), new(Path.Combine("正文 #1+2|a,b@c>d%&", "第1话~"), "linux:2a", 15006), new("CD2", "win:fc27c867", 0)];
+        HiddenPart[] hidden = [new("07.mp3", "/别处/07.mp3"), new("没有权限", Target: null, IsDenied: true)];
         MainFile[] books = [.. Enumerable.Range(1, 3).Select(i => new MainFile($"{i}.epub", new FileStamp(5000 + i, Time), Song(i)))];
-        string See(ApartFolder[] others, bool hasLinks) => SeenFile.Describe(Folder, new(600, new Dictionary<TopCategory, int> { [TopCategory.Audio] = 1 }) { Chosen = TopCategory.Audio, MainFiles = [new("主题曲.mp3", new FileStamp(900, Time), Song(4))], Rest = [.. books, new("封面.jpg", new FileStamp(700, Time), Song(5))], Home = Shelf, Alike = 1, Print = "A1", Apart = others, IsLinkedApart = hasLinks, Broken = [.. books.Take(2)] })!;
-        var (seen, plain) = (See(apart, hasLinks: true), See([], hasLinks: false));
-        Assert.Equal((false, false, true, true), (SeenFile.HasApart(plain), SeenFile.HasApart(null), SeenFile.HasApart(seen), SeenFile.HasApart(See([], hasLinks: true))));
+        string See(ApartFolder[] others, HiddenPart[] unread) => SeenFile.Describe(Folder, new(600, new Dictionary<TopCategory, int> { [TopCategory.Audio] = 1 }) { Chosen = TopCategory.Audio, MainFiles = [new("主题曲.mp3", new FileStamp(900, Time), Song(4))], Rest = [.. books, new("封面.jpg", new FileStamp(700, Time), Song(5))], Home = Shelf, Alike = 1, Print = "A1", Apart = others, Hidden = unread })!;
+        var (seen, plain) = (See(apart, hidden), See([], []));
+        Assert.Equal((false, false, true, true, false), (SeenFile.HasApart(plain), SeenFile.HasApart(null), SeenFile.HasApart(seen), SeenFile.HasApart(See(apart[..1], [])), SeenFile.HasApart(See([], hidden))));
+        var now = new SourceContent(0, new Dictionary<TopCategory, int>()) { MainFiles = [.. books.Take(2)], Hidden = [new("第 7 首.mp3", "/别处/07.mp3"), new("08.mp3", "/别处/08.mp3"), .. hidden, new(Path.Combine("CD1", "没有权限"), Target: null, IsDenied: true)] };
         foreach (var later in new[] { seen, SeenFile.Accept(seen), SeenFile.Distrust(seen), SeenFile.Trust(SeenFile.Accept(seen)), SeenFile.Follow(seen, new(Folder, OtherShelf)) })
         {
-            Assert.Equal(apart, SeenFile.ReadApart(later).Folders);
-            Assert.Equal(2, SeenFile.ReadApart(later).Links);
+            Assert.Equal(apart, SeenFile.ReadApart(later));
+            Assert.Equal(["08.mp3", Path.Combine("CD1", "没有权限")], SeenFile.ListHidden(later, now).Select(part => part.Path));
         }
         Assert.Equal((seen, true, true), (SeenFile.Trust(SeenFile.Accept(seen)), SeenFile.WasAccepted(SeenFile.Accept(seen)), SeenFile.HasBodyBeside(seen)));
         Assert.Equal(("A1", TopCategory.Audio, 600L, ("主题曲.mp3", new FileMark(Song(4), new FileStamp(900, Time)))), (SeenFile.ReadSample(seen), SeenFile.ReadCategory(seen), SeenFile.ReadSize(seen), SeenFile.ReadLargest(seen)!.Value));
         Assert.Equal(SeenFile.ReadStamps(plain), SeenFile.ReadStamps(seen));
+        Assert.Equal(now.Hidden, SeenFile.ListHidden(plain, now));
+        Assert.Throws<IOException>(() => SeenFile.ListHidden(seen, now with { IsPartial = true })); // 列到一半出错，不知道还有没有
         Assert.True(SeenFile.IsSame(seen, plain));
     }
 

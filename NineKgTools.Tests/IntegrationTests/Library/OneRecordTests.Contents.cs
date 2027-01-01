@@ -140,6 +140,7 @@ public sealed partial class OneRecordTests
     [InlineData(".mp3", "._01.mp3", "deleted")]
     [InlineData(".mp3", "@eaDir/01.mp3", "added")]
     [InlineData(".mp3", "#recycle/删掉的.mp3", "added")]
+    [InlineData(".mp3", ".Trash-1000/files/删掉的.mp3", "added")]
     [InlineData(".mp4", "01.ass", "added")]
     [InlineData(".mp4", "01.ass", "replaced")]
     [InlineData(".mp4", "剧照.jpg", "replaced")]
