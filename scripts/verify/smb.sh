@@ -91,6 +91,14 @@ for attempt in {1..3000}; do
         [[ -z $(ls -A "$body") && -n $(ls -A "$SMB_WORK/body") ]]
         echo 'Detached the share inside the work. Its folder is still there, the mount point is empty.'
         touch "$SMB_WORK/body-detach.done"
+    elif taken body-deny; then
+        sudo chmod 000 "$SMB_WORK/body/pages"
+        if ls "$body/pages"; then exit 1; fi
+        echo 'The share is still mounted, the server refuses to list the folder in it.'
+        touch "$SMB_WORK/body-deny.done"
+    elif taken body-allow; then
+        sudo chmod 755 "$SMB_WORK/body/pages"
+        touch "$SMB_WORK/body-allow.done"
     fi
     for request in "$SMB_WORK"/put-*.mp3; do
         if [[ ! -f $request || -f $request.done ]]; then continue; fi

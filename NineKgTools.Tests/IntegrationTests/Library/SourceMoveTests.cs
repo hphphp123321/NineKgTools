@@ -944,31 +944,36 @@ public class SourceMoveTests : LibraryFixture
         Assert.Equal((candidate, staged.MediaBaseJson), (pending.MediaSource!.FullPath, pending.MediaBaseJson));
     }
 
-    /// <summary>作品的文件夹在本机上，里面只有一段广告，正文在单独挂载进来的共享里。只卸载共享的时候文件夹照样读得到：不入库，候选留着，挂载回来再入库，只有一条。</summary>
+    /// <summary>
+    /// 作品的文件夹在本机上，里面只有一段广告，正文在单独挂载进来的共享里。共享还挂着、服务器上不让列里面的文件夹了，或者只卸载了共享，作品的文件夹照样读得到：不入库，候选留着，说清是哪一种。都恢复之后再入库，只有一条。
+    /// </summary>
     [Fact]
     public async Task SmbRemount_WorkWhoseBodyIsOnTheShare_WaitsUntilItIsBack()
     {
-        var (work, body) = (Path.Combine(SmbWork, "work"), Path.Combine(SmbWork, "work", "body"));
+        var (work, body, pages) = (Path.Combine(SmbWork, "work"), Path.Combine(SmbWork, "work", "body"), Path.Combine(SmbWork, "work", "body", "pages"));
         await RequestAsync("body-attach");
         await File.WriteAllTextAsync(Path.Combine(work, "ad.mp4"), "ad");
-        for (var i = 1; i <= 12; i++) await File.WriteAllTextAsync(Path.Combine(body, $"{i:00}.jpg"), new string('x', 3000 + i));
+        Directory.CreateDirectory(pages);
+        for (var i = 1; i <= 12; i++) await File.WriteAllTextAsync(Path.Combine(pages, $"{i:00}.jpg"), new string('x', 3000 + i));
         var manual = await Files.RunAsync(s => s.BeginManualAddAsync(work));
         await Files.RunAsync(s => s.SavePendingAsync(manual.CreateDraft("我改过的标题", TopCategory.Picture)));
         var staged = await Database.RunAsync(db => db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync());
-        Assert.Equal("body", Assert.Single(SeenFile.ReadApart(staged.MediaSource!.FileKey).Folders).Path);
+        Assert.Equal("body", Assert.Single(SeenFile.ReadApart(staged.MediaSource!.FileKey)).Path);
         async Task<MediaDraft> LoadAsync() => (await Use<PendingIdentificationService>().RunAsync(s => s.LoadDraftAsync(staged.MediaSourceId)))!;
 
-        await RequestAsync("body-detach");
-        Assert.Empty(Directory.GetFiles(body));
-        var draft = await LoadAsync();
-        Assert.Contains("作品里面的“body”所在的存储没有接上", (await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.CommitAsync(draft)))).Message);
-        Assert.Equal(0, await Database.RunAsync(db => db.Medias.CountAsync()));
-        var kept = await Database.RunAsync(db => db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync());
-        Assert.Equal((staged.Id, staged.MediaBaseJson, staged.MediaSource.FileKey), (kept.Id, kept.MediaBaseJson, kept.MediaSource!.FileKey));
+        foreach (var (lose, restore, why) in new[] { ("body-deny", "body-allow", "没有权限读取作品里面的“body/pages”"), ("body-detach", "body-reattach", "作品里面的“body”所在的存储没有接上") })
+        {
+            await RequestAsync(lose);
+            var waiting = await LoadAsync();
+            Assert.Contains(why, (await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.CommitAsync(waiting)))).Message);
+            Assert.Equal(0, await Database.RunAsync(db => db.Medias.CountAsync()));
+            var kept = await Database.RunAsync(db => db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync());
+            Assert.Equal((staged.Id, staged.MediaBaseJson, staged.MediaSource.FileKey), (kept.Id, kept.MediaBaseJson, kept.MediaSource!.FileKey));
+            await RequestAsync(restore);
+            Assert.Equal(12, Directory.GetFiles(pages).Length);
+        }
 
-        await RequestAsync("body-reattach");
-        Assert.Equal(12, Directory.GetFiles(body).Length);
-        draft = await LoadAsync();
+        var draft = await LoadAsync();
         await Files.RunAsync(s => s.CommitAsync(draft));
         var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
         Assert.Equal(("我改过的标题", staged.MediaSourceId), (media.Title, media.Source!.Id));

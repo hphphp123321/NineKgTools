@@ -559,6 +559,23 @@ public sealed partial class OneRecordTests
         Assert.Contains("没有入库", await CommitAsync(draft));
     }
 
+    /// <summary>同上，预告片还是原来的那一个，只是改过标签，在原处写的：只是整理过，照常入库。</summary>
+    [Theory]
+    [InlineData("form")]
+    [InlineData("staged")]
+    public async Task SongsRemovedBesideARetaggedTrailer_IsStillTheSame(string how)
+    {
+        if (!CanProve) return;
+        var folder = At("作品");
+        Fill(folder, "广告.mp4", 30000);
+        var trailer = Fill(folder, "预告.mp4", 20000);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"歌/{i:00}.mp3", 10000 + i);
+        var draft = await OpenAsync(how, folder);
+        File.AppendAllText(trailer, "标签长了一些");
+        DeleteFolder(Path.Combine(folder, "歌"));
+        Assert.Null(await CommitAsync(draft));
+    }
+
     /// <summary>
     /// 几首歌、几段视频没有换，旁边的台本、原声删掉了，只是整理过，不用核对：歌又改过标签（又改了名的也是），视频也删掉了一段，NAS 和系统自己放了很大的缩略图，用户放了字幕和它用的字体、种子、几份歌词、一张高清的封面、几张扫描图、附赠的压缩包、一段 PV，补上了一首。旁边本来有几十张扫描图，一起删掉一张的也是。歌还是大头。
     /// 标识证明不了的存储上又给文件夹改了名，记录和收藏照样跟过去。
