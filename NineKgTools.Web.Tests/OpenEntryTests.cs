@@ -97,6 +97,7 @@ public sealed class OpenEntryTests : WebTest
         {
             Toasts.Clear();
             _launcher.Opened.Clear();
+            page.WaitForAssertion(() => Assert.False(FindOpenButton(page)?.HasAttribute("disabled") ?? true)); // 上次没有打开的，页面正在重新读取
             await page.InvokeAsync(() => FindOpenButton(page)!.Click());
             page.WaitForAssertion(() => Assert.True(_launcher.Opened.Count > 0 || Toasts.ShownSnackbars.Any()));
             return _launcher.Opened.Count > 0 ? null : Toasts.ShownSnackbars.First().Message;

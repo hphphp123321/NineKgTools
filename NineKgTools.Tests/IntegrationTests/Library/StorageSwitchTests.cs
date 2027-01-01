@@ -519,7 +519,9 @@ public sealed class StorageSwitchTests(ITestOutputHelper output) : MountFixture(
         await UntilAsync(() => Volatile.Read(ref subscribed) > before && !IsRecovering && Monitor.FindWatched(Folder) != null);
         await Monitor.AlignAsync(Folder, again: true, default);
         _storage.CheckInterval = TimeSpan.FromSeconds(10); // 测试里一秒看一次，机器忙的时候改名的通知晚到一两秒，就当成系统没有通知了
-        await RenameAsync(("作品.mp3", "改过的名字.mp3"), ("专辑", "专辑 改名"));
+        // macOS 上别的通知安静三秒之后会再核对一遍，这时改名的通知还没有到的话，专辑先跟了过去，里面换过的那一首照标识认不出来，留在原处。所以先等前面的都过去，专辑最先改
+        if (IsMac) await Task.Delay(6000);
+        await RenameAsync(("专辑", "专辑 改名"), ("作品.mp3", "改过的名字.mp3"));
         await UntilRowsAsync("别的 1.mp3 = 别的 1", "别的 2.mp3 = 别的 2", "专辑 改名 = 专辑", "专辑 改名/02.mp3 = 单曲", "改过的名字.mp3 = 作品");
         await Monitor.StopAsync(Folder);
     }
