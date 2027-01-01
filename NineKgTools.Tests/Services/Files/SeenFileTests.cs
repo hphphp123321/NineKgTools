@@ -385,6 +385,28 @@ public sealed class SeenFileTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
+    /// <summary>游戏更新过一版，程序和音乐的大小都只差一点，还像是它。音乐换成了差不多大的视频的不像。</summary>
+    [Theory]
+    [InlineData(".ogg", Match.Like)]
+    [InlineData(".mp4", Match.None)]
+    public void GameUpdatedALittle_IsOnlyAlikeWhenItsFilesAreOfTheSameKinds(string extension, object expected)
+    {
+        var folder = Directory.CreateTempSubdirectory("ninekg-test-").FullName;
+        try
+        {
+            Write("Game.exe", 9000);
+            for (var i = 1; i <= 3; i++) Write($"{i}.ogg", 8000 + i);
+            var seen = SeenFile.Describe("", SourceContent.Read(folder, isFolder: true));
+            foreach (var file in Directory.GetFiles(folder)) File.Delete(file);
+            Write("Game.exe", 9100);
+            for (var i = 1; i <= 3; i++) Write($"{i}{extension}", 8050 + i);
+            Assert.Equal(expected, SeenFile.Compare(seen, new PresentFiles(folder, isFolder: true)));
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+
+        void Write(string name, int size) => File.WriteAllBytes(Path.Combine(folder, name), new byte[size]);
+    }
+
     /// <summary>
     /// 专辑里取过样本的那一首现在正被占着：标识证明就是它的还在，说得清是另一个的、变短了的是换过了，别的说不清。
     /// </summary>

@@ -326,6 +326,42 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 游戏的程序没有动，音乐都换成了大小和修改时间一样的视频，程序没有开着的时候文件夹又改了名：标识证明不了的，不能当作还是那些音乐跟过去。音乐只是一起改了名的照样跟。
+    /// </summary>
+    [Theory]
+    [InlineData("form", ".mp4")]
+    [InlineData("staged", ".mp4")]
+    [InlineData("form", ".ogg")]
+    [InlineData("staged", ".ogg")]
+    public async Task GameWhoseMusicBecameVideos_DoesNotFollow(string by, string now)
+    {
+        Mount("renumbered folders");
+        var (one, other, time) = (At("甲"), At("乙"), new DateTime(2026, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+        void Put(string folder, string name, int size) => File.SetLastWriteTimeUtc(Fill(folder, name, size), time);
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        Put(one, "Game.exe", 9000);
+        for (var i = 1; i <= 3; i++) Put(one, $"{i}.ogg", 8000 + i);
+        if (by == "staged") await StageAsync(one, "我改过的");
+        else await ImportAsync(one, "我改过的");
+        await FavoriteAllAsync();
+        MoveFolder(one, other);
+        for (var i = 1; i <= 3; i++)
+            if (now == ".ogg") File.Move(Path.Combine(other, $"{i}.ogg"), Path.Combine(other, $"第 {i} 首.ogg"));
+            else
+            {
+                File.Delete(Path.Combine(other, $"{i}.ogg"));
+                Put(other, $"{i}{now}", 8000 + i);
+            }
+        for (var again = 0; again < 2; again++)
+        {
+            await ScanAllAsync();
+            Assert.Equal(now == ".ogg" ? ["乙 = 我改过的"] : ["乙 = ", "甲 = 我改过的"], await WorksAsync());
+            if (by == "form") Assert.Equal([1], (await FavoritesAsync()).Select(media => media.Favorites));
+        }
+    }
+
+    /// <summary>
     /// 同上，两套图多得都合起来记，广告一模一样。程序没有开着的时候互换了名字，之后第一个名字又改了、监视收到了通知：各自的记录、收藏跟着自己的图走，不能换到另一套上。没有标识的存储上看不出来，都留在原来的名字上。
     /// </summary>
     /// <param name="ad">广告有多少个字。比所有的图加起来还大的也一样，它说明不了是哪一部。</param>
