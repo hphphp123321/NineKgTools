@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Files;
@@ -942,6 +943,87 @@ public sealed partial class OneRecordTests
                     }
                 }
             }
+    }
+
+    /// <summary>
+    /// 同上，甲乙两个文件夹的标识固定下来，不看运气。程序没有开着的时候互换了名字，之后甲（那里现在是第二部）又改名叫丙，监视收到了通知。第一部其实到了乙那里，第二部到了丙那里，跟不跟过去看凭据：
+    /// 编号和创建时间都是它的，或者只剩创建时间是它的、正文也对得上，跟过去，只跟一次。创建时间不是它的，就算编号是也说不清，留在原来的名字上。哪一种都不能把用户改过的资料、收藏换到另一部上。
+    /// </summary>
+    /// <param name="same">换了名字之后，标识里还是它自己的有哪些。disk 是用磁盘自己的，storage-check 会在 NTFS、FAT32 和 exFAT 上各跑一遍，跟不跟看实际给的标识。</param>
+    [Theory]
+    [InlineData("number, creation time")]
+    [InlineData("creation time")]
+    [InlineData("number")]
+    [InlineData("")]
+    [InlineData("disk")]
+    public async Task SwappedFoldersThatShareACover_FollowOnlyWhatIsTheirs(string same)
+    {
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        var folders = new ConcurrentDictionary<string, string>(); // 哪个名字上的文件夹，标识固定是什么
+        var (number, followed) = (0, 0);
+        _log!.Written = entry => { if (entry.RenderMessage() is var text && text.StartsWith("没有在监听的时候改过名") && text.Split("->") is [var from, var to] && from.Contains('甲') && to.Contains('乙')) Interlocked.Increment(ref followed); };
+        if (same != "disk")
+        {
+            Mount("renumbered folders"); // 文件夹改了名，里面的文件的标识不变
+            var mounted = _storage.Alter!;
+            _storage.Alter = (path, found) => folders.TryGetValue(path, out var identity) && found.State == PathState.Present ? found with { Identity = identity } : mounted(path, found);
+        }
+        foreach (var isStaged in new[] { false, true })
+        {
+            var id = isStaged ? "候选" : "入库";
+            var (one, other, third) = (At(id + "甲"), At(id + "乙"), At(id + "丙"));
+            foreach (var (folder, work) in new[] { (one, "第一部"), (other, "第二部") })
+            {
+                folders[folder] = Renumber(null);
+                Fill(folder, "作品.epub", work == "第一部" ? 9000 : 9700, work);
+                File.SetLastWriteTimeUtc(Fill(folder, "封面.jpg", 1500, "一模一样"), new DateTime(2026, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+                if (isStaged) await StageAsync(folder, "我改过的" + work);
+                else await ImportAsync(folder, "我改过的" + work);
+                if (!isStaged && work == "第一部") await FavoriteAllAsync();
+                Thread.Sleep(15); // FAT 的创建时间只精确到 10 毫秒
+            }
+            var (first, second, favorites) = (await ReadRowAsync(one), await ReadRowAsync(other), await FavoritesAsync());
+            Move(one, one + "临时");
+            Move(other, one);
+            Move(one + "临时", other);
+            Move(one, third);
+            await Use<SourceService>().RunAsync(s => s.MoveAsync(one, third, default));
+            var (isFirstKnown, isSecondKnown) = (IsKnown("第一部", first.FileKey, other), IsKnown("第二部", second.FileKey, third));
+            if (same != "disk") Assert.Equal((same.Contains("creation"), same.Contains("creation")), (isFirstKnown, isSecondKnown));
+            var follows = isFirstKnown && isSecondKnown; // 第二部还占着乙的话，第一部过不去
+            for (var again = 0; again < 2; again++) // 再扫描一遍，不会又跟到别处去
+            {
+                await ScanAllAsync();
+                Assert.Equal([$"{id}丙 = {(isSecondKnown ? "我改过的第二部" : "")}", $"{id}乙 = {(!isSecondKnown ? "我改过的第二部" : follows ? "我改过的第一部" : "")}", .. follows ? Array.Empty<string>() : [$"{id}甲 = 我改过的第一部"]],
+                    (await RowsAsync()).Where(row => row.StartsWith(id)));
+                Assert.Equal((first.Id, second.Id), ((await ReadRowAsync(follows ? other : one)).Id, (await ReadRowAsync(isSecondKnown ? third : other)).Id)); // 还是原来的那一条，收藏、改过的资料都在上面
+                Assert.Equal(favorites, await FavoritesAsync());
+            }
+            Assert.Equal(follows ? 1 : 0, Interlocked.Exchange(ref followed, 0));
+        }
+
+        bool IsKnown(string work, string? seen, string place)
+        {
+            var (before, after) = (SeenFile.ReadIdentity(seen), _storage.Inspect(place).Identity);
+            var (isSame, hasSameTime) = (FileIdentity.IsSame(before, after), FileIdentity.HasSameCreationTime(before, after));
+            output.WriteLine($"{work}到了{Path.GetFileName(place)}，前后的标识：{before} → {after}，{(isSame ? "整个一样" : hasSameTime ? "创建时间一样，再看正文" : "创建时间不一样，留在原处")}");
+            return isSame || hasSameTime;
+        }
+
+        void Move(string from, string to)
+        {
+            folders[to] = Renumber(folders[from]);
+            MoveFolder(from, to);
+            folders.TryRemove(from, out _);
+        }
+
+        // 改了名之后的标识，没有改过名的是新的一个
+        string Renumber(string? before)
+        {
+            var (parts, next) = (before?.Split(':'), ++number);
+            return $"win:1:{(parts != null && same.Contains("number") ? parts[2] : $"{next:x}")}:{(parts != null && same.Contains("creation") ? parts[3] : $"1dc0a7b2{next:x}000000")}";
+        }
     }
 
     /// <summary>
