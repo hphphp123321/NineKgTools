@@ -90,6 +90,7 @@ internal sealed class StampMatch
         var alone = rest.Where(IsAlone).ToHashSet();
         FindAlike((i, at) => HasSameExtension(_files[i], _now[at]) && mayBe(i, at), rest);
         var found = rest.Where(i => !IsGone(i)).ToArray();
+        if (found.Length == 0) return;
         var explained = ListExplained(found).ToHashSet();
         foreach (var same in found.GroupBy(i => _files[i].Kind))
             if (!same.Any(i => explained.Contains(i) && alone.Contains(i)) || SizeOf(same.Where(explained.Contains)) * 2 < SizeOf(same)) Release(same);
@@ -113,7 +114,8 @@ internal sealed class StampMatch
     {
         var (gone, left) = (Gone.ToArray(), Left.Where(at => IsKept(at) != false).ToArray());
         var smallest = _files.GroupBy(file => ReadExtension(file).ToString()).ToDictionary(same => same.Key, same => same.Min(file => file.Stamp.Size));
-        var isStray = left.ToDictionary(at => at, at => !Array.Exists(_files, file => file.Stamp.HasSameTime(_now[at].Stamp))); // 那时没有一个是这个时间的
+        var times = _files.Select(file => file.Stamp).DistinctBy(stamp => stamp.Modified).ToArray();
+        var isStray = left.ToDictionary(at => at, at => !Array.Exists(times, stamp => stamp.HasSameTime(_now[at].Stamp))); // 那时没有一个是这个时间的
         // 合起来记着的看不出有哪些。去掉最新的几个（最多试 5 个），剩下的正好是那时的那些，多出来的就是去掉的这几个。怎样都对不上的，说不清多了哪些、少了哪些
         var unsure = left.Where(at => !IsNew(at)).OrderByDescending(at => _now[at].Stamp.Modified).ToArray();
         var newest = _isRest == null ? 0 : Enumerable.Range(0, 6).Cast<int?>().FirstOrDefault(count => _isRest(unsure.Skip(count!.Value)));

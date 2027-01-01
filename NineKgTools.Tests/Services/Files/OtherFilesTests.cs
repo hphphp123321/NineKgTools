@@ -324,6 +324,10 @@ public sealed class OtherFilesTests
     [InlineData("", 70, true, true)]
     [InlineData("other", 70, false, false)]
     [InlineData("other", 1200, false, false)]
+    [InlineData("", OtherFiles.Most + 1, true, true)] // 多得合起来记的
+    [InlineData("other", OtherFiles.Most + 1, false, false)]
+    [InlineData("shifted", OtherFiles.Most + 1, false, false)]
+    [InlineData("more", OtherFiles.Most + 1, false, false)] // 合起来记的只看得出一点没有变
     public void TwoWorksWithTheSameNotes_AreToldApart(string what, int count, bool isLike, bool mayBeSame)
     {
         string See(bool isOther, string? folder = Folder) => SeenFile.Describe(folder, new(900000, new Dictionary<TopCategory, int> { [TopCategory.Text] = 1 })
@@ -338,6 +342,25 @@ public sealed class OtherFilesTests
         Assert.Equal(isLike, SeenFile.IsSame(one, other));
         Assert.Equal(isLike, SeenFile.IsLike(See(isOther: false, folder: null), See(isOther: true, folder: null))); // 在两个位置上看到的，文件夹自己的标识说明不了
         Assert.Equal(mayBeSame, SeenFile.MayBeSameWork(one, other, isFirm: false));
+    }
+
+    /// <summary>一张封面旁边放着几千篇小说，用户核对过现在这一份。小说合起来记，多了一篇、少了一篇、换了一篇都看得出来，多一页很短的说明不算。</summary>
+    [Fact]
+    public void NovelAddedToThousandsOfThem_IsAChange()
+    {
+        MainFile[] novels = [.. Enumerable.Range(1, OtherFiles.Most + 1).Select(i => new MainFile($"{i:0000}.txt", new FileStamp(20000 + i, Time)))];
+        static SourceContent See(IEnumerable<MainFile> rest) => new(900000, new Dictionary<TopCategory, int> { [TopCategory.Picture] = 1 }) { Chosen = TopCategory.Picture, MainFiles = [new("封面.jpg", new FileStamp(900, Time))], Rest = [.. rest] };
+        static MainFile Later(string name, long size) => new(name, new FileStamp(size, Time.AddDays(1)));
+        var seen = SeenFile.Accept(SeenFile.Describe("", See(novels)));
+        Assert.True(SeenFile.HasBodyBeside(seen));
+        Assert.True(SeenFile.HasSameFiles(seen, See(novels.Reverse())));
+        Assert.True(SeenFile.HasSameFiles(seen, See(novels.Append(Later("说明.txt", 900)))));
+        Assert.False(SeenFile.HasSameFiles(seen, See(novels.Append(Later("又一篇.txt", 30000)))));
+        Assert.False(SeenFile.HasSameFiles(seen, See(novels[1..])));
+        Assert.False(SeenFile.HasSameFiles(seen, See(novels[1..].Append(Later("0001.txt", 30000)))));
+        // 旁边没有别的，全是很短的文字，正文就是它们自己
+        MainFile[] pages = [.. Enumerable.Range(1, 70).Select(i => new MainFile($"{i:00}.txt", new FileStamp(900 - i, Time)))];
+        Assert.False(SeenFile.HasBodyBeside(SeenFile.Describe("", new(900000, new Dictionary<TopCategory, int> { [TopCategory.Text] = 70 }) { Chosen = TopCategory.Text, MainFiles = pages[..10], Rest = pages[10..] })));
     }
 
     /// <summary>
@@ -386,10 +409,16 @@ public sealed class OtherFilesTests
         foreach (var one in new[] { Of(Song(1), Song(2)), Of(Song(1) with { Identity = null }, Song(2)), Of(Song(1) with { Identity = null }), Of(Song(1), Song(2)).ForgetIdentities() })
             Assert.Equal((one.ToString(), one.Files.Count, one.Digest), (OtherFiles.Parse(one.ToString())!.ToString(), OtherFiles.Parse(one.ToString())!.Files.Count, OtherFiles.Parse(one.ToString())!.Digest));
         Assert.Null(OtherFiles.Of([]));
-        foreach (var broken in new[] { null, "", "坏掉的", "2.", "2.A.B" }) Assert.Null(OtherFiles.Parse(broken));
+        foreach (var broken in new[] { null, "", "坏掉的", "2.", "2.坏", "2.A.B", "2.A.", "2.A.Zff", "2.A.A坏" }) Assert.Null(OtherFiles.Parse(broken));
         Assert.Equal(Of(Song(1) with { Identity = null }, Song(2) with { Identity = null }).ToString(), Of(Song(1), Song(2)).ForgetIdentities().ToString());
         var (all, summed) = (Of(Song(1), Song(2)), Of(Song(1), Song(2)).Shorten());
         Assert.Equal((0, 2, all.ForgetIdentities().Shorten().Digest), (summed.Files.Count, summed.Count, summed.Digest));
         Assert.Equal(summed.ToString(), OtherFiles.Parse(summed.ToString())!.Shorten().ToString());
+        var mixed = Of(Song(1), Song(2), Song(3) with { Path = "封面.jpg" });
+        Assert.Equal(new Dictionary<TopCategory, long> { [TopCategory.Audio] = 199 + 198, [TopCategory.Picture] = 197 }, mixed.Sizes);
+        Assert.Equal(mixed.Sizes, OtherFiles.Parse(mixed.Shorten().ToString())!.Sizes);
+        // 每一类一共多大没有变，大小也还是那几种，只是哪一个是哪一类变了，不是同样那些
+        static string? Sum(params (string Name, long Size)[] files) => Of([.. files.Select(file => new MainFile(file.Name, new FileStamp(file.Size, Time)))]).Shorten().Digest;
+        Assert.NotEqual(Sum(("0.mp3", 0), ("1.mp3", 100), ("2.mp3", 300), ("1.mp4", 200), ("2.mp4", 200)), Sum(("0.mp3", 0), ("1.mp3", 200), ("2.mp3", 200), ("1.mp4", 100), ("2.mp4", 300)));
     }
 }

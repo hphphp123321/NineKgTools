@@ -311,13 +311,14 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     public static bool HasBodyBeside(string? seen) => Parse(seen)?.HasBodyBeside() == true;
 
     /// <param name="isStrict">标识说明不了，全靠内容来认：旁边的再小也要看。</param>
-    private bool HasBodyBeside(bool isStrict = false) => Category is not (TopCategory.Game or TopCategory.Unknown) && SizeOf(ListBeside().Select(file => file.Stamp)) is > 0 and var size &&
+    private bool HasBodyBeside(bool isStrict = false) => Category is not (TopCategory.Game or TopCategory.Unknown) && Others?.Sizes.Sum(kind => kind.Key == Category ? 0 : kind.Value) is > 0 and var size &&
         (Category == TopCategory.Text && Files.All(file => file.Size < SourceContent.Short) || Files.Length <= SourceContent.Few && (isStrict || size * 10 >= SizeOf(Files)));
 
     private IEnumerable<OtherFile> ListBeside() => (Others?.Files ?? []).Where(file => file.Kind != Category);
 
     /// <summary>
     /// 旁边的（<see cref="HasBodyBeside(string)"/>）换过了：大部分没有了，其中有一类又有了别的。哪一类都没有别的，多半是压缩包解开之后删掉了，不算。
+    /// 多得合起来记了的（<see cref="OtherFiles.Most"/>），少了一个、变了一个就说不清还是不是那些，当作换过，请用户核对。
     /// </summary>
     /// <param name="identity">来源现在的标识。</param>
     /// <param name="inspect">标识能证明的，改写过也还是它，说得清是另一个的不是。</param>
@@ -334,15 +335,18 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <exception cref="IOException">没能读全里面的内容。</exception>
     private bool IsAnotherBeside(PresentFiles now) => HasBodyBeside(isStrict: true) && IsBodyReplaced(now.Read(Category));
 
-    // 靠内容来认的时候看哪些：代表作品的说明不了是哪一部的，旁边的也算在里面
-    private FileStamp[] Content => HasBodyBeside(isStrict: true) ? [.. Files, .. ListBeside().Select(file => file.Stamp)] : Files;
+    // 靠内容来认的时候看哪些：代表作品的说明不了是哪一部的，旁边的也算在里面。合起来记着的整个当作一个文件，见 OtherFiles.ToStamp
+    private FileStamp[] Content => !HasBodyBeside(isStrict: true) ? Files : Others!.Digest is { } digest ? [.. Files, OtherFiles.ToStamp(digest)] : [.. Files, .. ListBeside().Select(file => file.Stamp)];
 
     // 现在的里面，和上面这些比的
     private IReadOnlyList<MainFile> In(PresentFiles now)
     {
         if (!HasBodyBeside(isStrict: true)) return now.Of(Category);
-        var (content, kinds) = (now.Read(Category), ListBeside().Select(file => file.Kind).ToHashSet());
-        return [.. content.MainFiles, .. content.Rest.Where(file => kinds.Contains(SourceContent.GetKind(file.Path)) && SourceContent.MayCount(Category, file))];
+        var content = now.Read(Category);
+        var beside = content.Rest.Where(file => SourceContent.GetKind(file.Path) is var kind && kind != Category && Others!.Sizes.ContainsKey(kind) && SourceContent.MayCount(Category, file));
+        if (Others!.Digest == null) return [.. content.MainFiles, .. beside];
+        var digest = IsBodyReplaced(content) ? OtherFiles.Summarize(beside.Select(OtherFile.Of)) : Others.Digest;
+        return digest == null ? content.MainFiles : [.. content.MainFiles, new MainFile(digest, OtherFiles.ToStamp(digest))];
     }
 
     /// <param name="identify">为空时只看大小和修改时间。</param>
@@ -350,6 +354,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     private bool IsBodyReplaced(SourceContent now, Func<MainFile, string?>? identify = null, Func<string?, string?, bool>? isAnother = null)
     {
         var files = now.MainFiles.Concat(now.Rest).Where(file => SourceContent.MayCount(Category, file)).ToLookup(file => SourceContent.GetKind(file.Path));
+        if (Others!.Digest != null) return Others.Sizes.Keys.SelectMany(kind => kind == Category ? Except(files[kind], Files) : files[kind]).ToArray() is { Length: > 0 } left && !IsSummed(left, now, _ => true);
         var body = ListBeside().ToArray();
         var there = body.Select(file => file.Kind).Distinct().SelectMany(kind => files[kind]).ToArray();
         var identities = there.Select(file => new Lazy<string?>(() => Identify(file))).ToArray(); // 用得着的才读，读过的不再读
@@ -386,7 +391,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     }
 
     // 多出来不算变过。封面、说明不算，正文就是图片、文字的（见 HasBodyBeside）又多了一个的算
-    private bool MayAdd(MainFile file) => SourceContent.MayAdd(Category, file) && !(Category != TopCategory.Game && SourceContent.MayCount(Category, file) && Others?.Files.Any(other => other.Kind == SourceContent.GetKind(file.Path)) == true);
+    private bool MayAdd(MainFile file) => SourceContent.MayAdd(Category, file) && !(Category != TopCategory.Game && SourceContent.MayCount(Category, file) && Others?.Sizes.ContainsKey(SourceContent.GetKind(file.Path)) == true);
 
     // 取到了样本，可以比
     private bool HasSample => Extra is { Print.Length: > 0 } and not { Print: Evidence.Lost };
@@ -588,6 +593,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     private bool SharesBodyWith(SeenFile its)
     {
         if (!HasBodyBeside() || !its.HasBodyBeside()) return true;
+        if (Others!.Digest != null || its.Others!.Digest != null) return OtherFiles.AreSame(Others, its.Others);
         var (body, there) = (ListBeside().ToArray(), its.ListBeside().ToArray());
         var match = new StampMatch(body, there);
         match.FindByStamp((_, _) => true);

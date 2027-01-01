@@ -265,6 +265,106 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 一段很短的广告旁边放着几千张图。广告没有动，图全换成了另一套，也要核对，记录、收藏和用户改过的候选不跟过去；只是改了名的照常入库，照样跟。5000 张以内的一张张记，再多的合起来记，都一样。
+    /// </summary>
+    [Theory]
+    [InlineData(5000)]
+    [InlineData(5001)]
+    public async Task ThousandsOfPicturesBesideAnAd_AreToldApart(int count)
+    {
+        Mount("renumbered folders");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        foreach (var by in new[] { "form", "staged" })
+        {
+            var (one, other, third) = (At(by + "甲"), At(by + "乙"), At(by + "丙"));
+            Draw(one, "第一套", 20);
+
+            // 图全删掉了，没有换成别的，和压缩包解开之后删掉一样，不算换过
+            var draft = await OpenAsync(by, one);
+            foreach (var folder in Directory.GetDirectories(one)) DeleteFolder(folder);
+            Assert.Null(await CommitAsync(draft));
+            await RemoveAsync(one);
+
+            // 图只是改了名，照常入库。整套换掉的要核对，核对过了才入库
+            Draw(one, "第一套", 20);
+            draft = await OpenAsync(by, one);
+            foreach (var picture in Directory.GetFiles(one, "*.jpg", SearchOption.AllDirectories)) File.Move(picture, Path.Combine(Path.GetDirectoryName(picture)!, "新 " + Path.GetFileName(picture)));
+            Assert.Null(await CommitAsync(draft));
+            await RemoveAsync(one);
+            draft = await OpenAsync(by, one);
+            Draw(one, "第二套", 30);
+            Assert.Contains("没有入库", await CommitAsync(draft));
+            Assert.Equal(0, await CountMediasAsync());
+            draft.IsFileAccepted = true;
+            Assert.Null(await CommitAsync(draft));
+            await RemoveAsync(one);
+
+            // 程序没有开着的时候文件夹改了名，里面没有变的跟过去，又换成了另一套的不跟
+            if (by == "staged") await StageAsync(one, "我改过的");
+            else
+            {
+                await ImportAsync(one, "我改过的");
+                await FavoriteAllAsync();
+            }
+            MoveFolder(one, other);
+            await ScanAllAsync();
+            Assert.Equal([$"{by}乙 = 我改过的"], (await RowsAsync()).Where(row => row.StartsWith(by)));
+            Draw(other, "第三套", 25);
+            MoveFolder(other, third);
+            await ScanAllAsync();
+            Assert.Equal([$"{by}丙 = ", $"{by}乙 = 我改过的"], (await RowsAsync()).Where(row => row.StartsWith(by)));
+            if (by == "form") Assert.Equal([(1, 1)], (await FavoritesAsync()).Select(media => (1, media.Favorites)));
+            await RemoveAsync(other);
+        }
+
+        void Draw(string folder, string work, int size) => OneRecordTests.Draw(folder, work, count, size);
+    }
+
+    /// <summary>
+    /// 同上，两套图多得都合起来记，广告一模一样。程序没有开着的时候互换了名字，之后第一个名字又改了、监视收到了通知：各自的记录、收藏跟着自己的图走，不能换到另一套上。没有标识的存储上看不出来，都留在原来的名字上。
+    /// </summary>
+    /// <param name="ad">广告有多少个字。比所有的图加起来还大的也一样，它说明不了是哪一部。</param>
+    [Theory]
+    [InlineData("renumbered folders", 30, "丙 = 第二部|乙 = 第一部")]
+    [InlineData("reused name", 200000, "丙 = 第二部|乙 = |甲 = 第一部")]
+    [InlineData("none", 200000, "丙 = |乙 = 第二部|甲 = 第一部")]
+    public async Task ThousandsOfPicturesThatShareAnAd_KeepTheirOwnRecords(string storage, int ad, string expected)
+    {
+        Mount(storage);
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        var (one, other, third) = (At("甲"), At("乙"), At("丙"));
+        Draw(one, "第一套", OtherFiles.Most + 1, 20, ad);
+        Thread.Sleep(15); // FAT 的创建时间只精确到 10 毫秒
+        Draw(other, "第二套", OtherFiles.Most + 1, 25, ad);
+        await ImportAsync(one, "第一部");
+        await FavoriteAllAsync();
+        await ImportAsync(other, "第二部");
+        var before = await LinksAsync();
+        MoveFolder(one, one + "临时");
+        MoveFolder(other, one);
+        MoveFolder(one + "临时", other);
+        await RenameAndFollowAsync(one, third);
+        await ScanAllAsync();
+        Assert.Equal(expected.Split('|'), await WorksAsync());
+        Assert.Equal(before, await LinksAsync());
+        Assert.Equal([1, 0], (await FavoritesAsync()).Select(media => media.Favorites));
+    }
+
+    // 一段一样的广告，和这么多张图。分在几个文件夹里，FAT32 上一个文件夹里放几千个很慢。不一个个写日志
+    private static void Draw(string folder, string work, int count, int size, int ad = 30)
+    {
+        if (!File.Exists(Path.Combine(folder, "广告.mp4"))) File.SetLastWriteTimeUtc(Fill(folder, "广告.mp4", ad, "一样的"), new DateTime(2026, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+        foreach (var old in Directory.GetFiles(folder, "*.jpg", SearchOption.AllDirectories)) File.Delete(old);
+        foreach (var some in Enumerable.Range(1, count).GroupBy(i => Path.Combine(folder, $"第{i / 500 + 1}话")))
+        {
+            Directory.CreateDirectory(some.Key);
+            foreach (var i in some) File.WriteAllText(Path.Combine(some.Key, $"{i:0000}.jpg"), work + new string('图', size + i % 7));
+        }
+    }
+
+    /// <summary>
     /// 里面的全都换过了，修改时间却都在同一秒：每一个都长了一点（或者短了一点），正好和旁边那一个原来一样大。不能因为大小和时间在别的名字上对得上就入库，正文在封面、花絮旁边的也一样。
     /// 只是整理过的还是原来的，照常入库：一起改了名，其中几首改过标签、补了封面、另存成别的格式，删掉几首、补上几首之后重新编过号。只删掉了最大的再重新编过号，又都在同一秒的，和换成了短一点、少一首的分不清，也要核对。
     /// </summary>
