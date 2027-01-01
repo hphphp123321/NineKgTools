@@ -307,12 +307,18 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>
     /// 代表作品的说明不了是哪一部，也要看旁边的：分类是按里面有什么决定的，压缩包、小说旁边放一张封面就算图片，放一页说明就算文字，几首歌、几十张图旁边放一段广告就算视频。
     /// 同一个发布者的两部，封面、说明、广告可能一模一样。代表作品的不超过三个，旁边又有别的能算作品的才是这样，入库之前还要旁边的不到它们的十分之一的不算。
+    /// 超过三个的，旁边的比它们加起来还大才是。压缩包常常和解开的放在一起，不算在里面，几段视频旁边的除外：视频多半是广告。
     /// </summary>
     public static bool HasBodyBeside(string? seen) => Parse(seen)?.HasBodyBeside() == true;
 
     /// <param name="isStrict">标识说明不了，全靠内容来认：旁边的再小也要看。</param>
-    private bool HasBodyBeside(bool isStrict = false) => Category is not (TopCategory.Game or TopCategory.Unknown) && Others?.Sizes.Sum(kind => kind.Key == Category ? 0 : kind.Value) is > 0 and var size &&
-        (Category == TopCategory.Text && Files.All(file => file.Size < SourceContent.Short) || Files.Length <= SourceContent.Few && (isStrict || size * 10 >= SizeOf(Files)));
+    private bool HasBodyBeside(bool isStrict = false)
+    {
+        if (Category is TopCategory.Game or TopCategory.Unknown || Others?.Sizes is not { } sizes || sizes.Keys.All(kind => kind == Category)) return false;
+        var (own, size) = (SizeOf(Files) + sizes.GetValueOrDefault(Category), sizes.Sum(kind => kind.Key == Category ? 0 : kind.Value));
+        return Category == TopCategory.Text && Files.All(file => file.Size < SourceContent.Short) || Files.Length <= SourceContent.Few && (isStrict || size * 10 >= own) ||
+            size - (Category == TopCategory.Video ? 0 : sizes.GetValueOrDefault(TopCategory.Unknown)) > own;
+    }
 
     private IEnumerable<OtherFile> ListBeside() => (Others?.Files ?? []).Where(file => file.Kind != Category);
 

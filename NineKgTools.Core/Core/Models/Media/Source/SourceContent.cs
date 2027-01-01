@@ -100,7 +100,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
             Chosen = chosen,
             MainFiles = main,
             Rest = [.. found.Select(f => f.File).Except(main)],
-            HasFewOwn = main.Length <= Few && (SizeOf(main) * 2 < SizeOf(found.Select(f => f.File)) || pictures.Length >= Kept && SizeOf(pictures) * 4 >= SizeOf(main)),
+            HasFewOwn = SizeOf(own) * 2 < SizeOf(found.Select(f => f.File)) || main.Length <= Few && pictures.Length >= Kept && SizeOf(pictures) * 4 >= SizeOf(main),
             Alike = main is [var largest, ..] ? found.Count(f => f.Kind == GetKind(largest.Path) && largest.Stamp.Matches(f.File.Stamp)) : 0
         };
 
@@ -111,7 +111,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
 
     /// <summary>
     /// 剩下的里面，要整个都一样的时候才比的，见 <see cref="OtherFiles"/>。同一类里没有挑进去的，还有能单独算一部作品的：程序、视频、声音、压缩包、电子书。封面、扫描图、说明不算。
-    /// 分类是按里面有什么决定的，小说旁边放一张封面就算图片，几十张图旁边放一段广告就算视频，所以不太短的文字也比，视频不超过三段、图片又多的（<see cref="HasFewOwn"/>），图片也比。
+    /// 分类是按里面有什么决定的，小说旁边放一张封面就算图片，几十张图旁边放一段广告就算视频，所以不太短的文字也比，视频加起来不大、图片又多的（<see cref="HasFewOwn"/>），图片也比。
     /// 游戏里只看程序、图片、声音和视频：存档、日志和设置玩一次就会变，用户打开游戏核对一下，不能就说内容又变了。
     /// </summary>
     internal bool IsCounted(MainFile file) => MayCount(Chosen, file, HasFewOwn);
@@ -152,7 +152,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// <summary>决定分类的不超过这么几个，代表作品的可能不是它们。</summary>
     internal const int Few = 3;
 
-    /// <summary>决定分类的不超过 <see cref="Few"/> 个，又不到一半，或者旁边有十张以上的图片、占到它们的四分之一：一段广告旁边的图集。电影旁边的剧照一般不到。</summary>
+    /// <summary>决定分类的加起来不到一半，或者不超过 <see cref="Few"/> 个、旁边有十张以上的图片占到它们的四分之一：几段广告旁边的图集。电影旁边的剧照一般不到。</summary>
     internal bool HasFewOwn { get; private init; }
 
     internal static TopCategory GetKind(string path) => MediaSourceExtensions.GetMediaTopCategory(path);

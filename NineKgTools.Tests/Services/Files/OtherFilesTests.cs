@@ -363,6 +363,20 @@ public sealed class OtherFilesTests
         Assert.False(SeenFile.HasBodyBeside(SeenFile.Describe("", new(900000, new Dictionary<TopCategory, int> { [TopCategory.Text] = 70 }) { Chosen = TopCategory.Text, MainFiles = pages[..10], Rest = pages[10..] })));
     }
 
+    /// <summary>代表作品的超过三个时，旁边的比同一类的加起来还大才要看，没有挑进最大的十个里的也算在同一类里。压缩包常常和解开的放在一起，不算，几段视频旁边的除外。</summary>
+    /// <param name="size">旁边的那一个多大。同一类的三十个，每一个 100。</param>
+    [Theory]
+    [InlineData(TopCategory.Audio, "台本.epub", 1500, false)]
+    [InlineData(TopCategory.Audio, "台本.epub", 3500, true)]
+    [InlineData(TopCategory.Audio, "打包.zip", 3500, false)]
+    [InlineData(TopCategory.Video, "打包.zip", 1500, false)]
+    [InlineData(TopCategory.Video, "打包.zip", 3500, true)]
+    public void WhatIsBesideManyFiles_CountsOnlyWhenItIsBigger(TopCategory category, string beside, long size, bool hasBody)
+    {
+        MainFile[] own = [.. Enumerable.Range(1, 30).Select(i => new MainFile($"{i:00}{(category == TopCategory.Audio ? ".mp3" : ".mp4")}", new FileStamp(100, Time.AddMinutes(i))))];
+        Assert.Equal(hasBody, SeenFile.HasBodyBeside(SeenFile.Describe("", new(900000, new Dictionary<TopCategory, int> { [category] = 30 }) { Chosen = category, MainFiles = own[..10], Rest = [.. own[10..], new(beside, new FileStamp(size, Time))] })));
+    }
+
     /// <summary>两次记下的，代表作品的里面有一个换成了大小和修改时间都一样的另一类，不是同一份。</summary>
     [Fact]
     public void MusicAndAVideoOfTheSameSize_AreNotTheSame()
