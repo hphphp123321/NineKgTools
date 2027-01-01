@@ -133,6 +133,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// </summary>
     internal bool IsCounted(MainFile file) => MayCount(Chosen, file, HasFewOwn);
 
+    /// <summary>图片和很短的文字，平常当作封面、扫描图、说明，不算在要比的里面。旁边的正文没有了的时候，又有了很多的可能是另一部。</summary>
+    internal static bool IsLoose(MainFile file) => GetKind(file.Path) is var kind && (kind == TopCategory.Picture || kind == TopCategory.Text && !IsBook(file.Path) && file.Stamp.Size < Short);
+
     /// <summary>可能代表作品的，见 <see cref="MainFiles"/>：决定分类的那一类。</summary>
     internal static bool MayLead(TopCategory chosen, MainFile file) => !IsSystemFile(file.Path) && (chosen == TopCategory.Game || GetKind(file.Path) == chosen && !(chosen == TopCategory.Unknown && IsCompanion(file.Path)));
 
@@ -170,7 +173,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     internal const int Few = 3;
 
     /// <summary>决定分类的加起来不到一半，或者不超过 <see cref="Few"/> 个、旁边有十张以上的图片占到它们的四分之一：几段广告旁边的图集。电影旁边的剧照一般不到。</summary>
-    internal bool HasFewOwn { get; private init; }
+    internal bool HasFewOwn { get; init; }
 
     internal static TopCategory GetKind(string path) => MediaSourceExtensions.GetMediaTopCategory(path);
 

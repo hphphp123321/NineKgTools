@@ -344,6 +344,88 @@ public sealed class OtherFilesTests
         Assert.Equal(mayBeSame, SeenFile.MayBeSameWork(one, other, isFirm: false));
     }
 
+    /// <summary>
+    /// 一段广告旁边放着十二张图，后来再看，广告一模一样，图换成了另一部的：同一类的另一段视频、几首歌也是。图没有了、没有别的，旁边的压缩包解开成了一段视频，还可能是同一部。
+    /// </summary>
+    [Theory]
+    [InlineData(".jpg", "正片.mp4", false)]
+    [InlineData(".jpg", "主题曲.mp3", false)]
+    [InlineData(".jpg", "", true)]
+    [InlineData(".zip", "正片.mp4", true)]
+    public void PicturesThatBecameAnotherKind_AreAnotherWork(string extension, string now, bool mayBeSame)
+    {
+        static string See(MainFile[] others) => SeenFile.Describe(Folder, new(900000, new Dictionary<TopCategory, int> { [TopCategory.Video] = 1 })
+        {
+            Chosen = TopCategory.Video,
+            MainFiles = [.. others.Where(file => file.Path.EndsWith(".mp4")), new("广告.mp4", new FileStamp(900, Time))],
+            Rest = [.. others.Where(file => !file.Path.EndsWith(".mp4"))],
+            HasFewOwn = true
+        })!;
+        var (one, other) = (See([.. Enumerable.Range(1, 12).Select(i => new MainFile($"{i:00}{extension}", new FileStamp(5000 + i, Time)))]), See(now == "" ? [] : [new(now, new FileStamp(50000, Time))]));
+        Assert.Equal((mayBeSame, mayBeSame), (SeenFile.MayBeSameWork(one, other, isFirm: false), SeenFile.MayBeSameWork(other, one, isFirm: false)));
+    }
+
+    /// <summary>第一集旁边放着设定集，后来又下载完了几集，第一集、设定集都没有动：还是同一部。设定集是几千张图、合起来记的也是。</summary>
+    [Theory]
+    [InlineData(3, 1)]
+    [InlineData(10, 5001)]
+    public void MoreEpisodesBesideTheSameBook_MayBeTheSameWork(int later, int pages)
+    {
+        string See(int count) => SeenFile.Describe(Folder, new(9000000, new Dictionary<TopCategory, int> { [TopCategory.Video] = count })
+        {
+            Chosen = TopCategory.Video,
+            MainFiles = [.. Enumerable.Range(1, count).Select(i => new MainFile($"第 {i} 集.mp4", new FileStamp(900000 - i, Time.AddMinutes(i))))],
+            Rest = pages == 1 ? [new("设定集.pdf", new FileStamp(100000, Time))] : [.. Enumerable.Range(1, pages).Select(i => new MainFile($"设定集/{i}.jpg", new FileStamp(1000, Time.AddMinutes(i))))],
+            HasFewOwn = true
+        })!;
+        Assert.True(SeenFile.MayBeSameWork(See(1), See(later), isFirm: false));
+        Assert.True(SeenFile.MayBeSameWork(See(later), See(1), isFirm: false));
+    }
+
+    /// <summary>旁边的没有了多少、又有了多少，算不算换成了另一部。写的是几 KB：P 图片、T 文字、A 声音、V 视频、U 压缩包。</summary>
+    /// <param name="kept">代表作品的同一类，还在的。</param>
+    /// <param name="added">每一类又有了的。</param>
+    /// <param name="more">代表作品的同一类又多出来的，还有图片和很短的文字。</param>
+    [Theory]
+    // 又有了同一类的
+    [InlineData(10, "T600 U900", "U900 T600", "T500", 0, true)] // 删掉了压缩包，又把小说换成了另一部
+    [InlineData(10, "T600 U900", "U900 T600", "T1", 0, true)] // 很短的另一部
+    [InlineData(10, "T600 U700 A900", "U700 T600", "T1", 0, true)] // 歌没有动，没有了的是压缩包多
+    [InlineData(900, "T100", "T100", "T90", 0, true)] // 几首歌旁边的台本换成了另一份
+    [InlineData(90, "T20 U300", "U300", "U330", 0, true)] // 正文是压缩包，旁边的说明每一部都一样
+    [InlineData(10, "U900", "U900", "U100", 0, true)]
+    [InlineData(10, "U900", "U900", "U80", 0, false)] // 解开之后露出来的小压缩包
+    [InlineData(10, "U900", "U400", "U400", 0, false)]
+    [InlineData(10, "T60 A900", "T60", "T60", 0, false)] // 歌都还在，换掉的只占一点
+    // 附赠的工具每一部都一样，不算还剩下
+    [InlineData(10, "T600 U9000", "T600", "T500", 0, true)]
+    [InlineData(10, "T600 U9000", "T600", "A500", 0, true)]
+    [InlineData(10, "T600 U900", "T200", "T200", 0, false)]
+    [InlineData(270, "T36 U180", "T36", "T33", 0, false)] // 三首歌、很大的特典都还在，台本换成了修正版
+    // 换成了别的种类
+    [InlineData(10, "P900", "P900", "A5000", 0, true)]
+    [InlineData(10, "P900", "P900", "U5000", 0, true)]
+    [InlineData(10, "P900", "P900", "", 5000, true)]
+    [InlineData(10, "P900", "P900", "", 0, false)] // 都删掉了
+    [InlineData(10, "P900", "P900", "A16", 0, false)] // 放进来一篇说明
+    [InlineData(10, "P900", "P900", "A17", 0, true)]
+    [InlineData(10, "P900", "P400", "A5000", 0, false)] // 大部分还在
+    [InlineData(10, "P900", "P800", "A50", 0, false)] // 删掉了一些，又放进来一点别的
+    [InlineData(10, "P900", "P800", "A60", 0, true)]
+    [InlineData(10, "U900", "U900", "A5000", 0, false)] // 解开了
+    [InlineData(10, "U900 T30", "U900 T30", "A5000", 0, false)] // 解开了，又删掉了一页说明
+    [InlineData(10, "U900 T300", "U900 T300", "A5000", 0, true)]
+    // 几首歌旁边的台本删掉了，歌还是大头
+    [InlineData(900, "T100", "T100", "V450", 0, false)]
+    [InlineData(900, "T100", "T100", "V460", 0, true)]
+    [InlineData(900, "T100", "T100", "", 300, false)] // 补上了一首
+    [InlineData(900, "T100", "T100", "V300", 160, true)]
+    public void BodyBesideAnAd_IsReplacedOnceSomethingElseTookItsPlace(long kept, string body, string gone, string added, long more, bool isReplaced)
+    {
+        static Dictionary<TopCategory, long> Parse(string sizes) => sizes.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToDictionary(size => OtherFile.Kinds[size[0]], size => long.Parse(size[1..]) * 1024);
+        Assert.Equal(isReplaced, new BodyChange(kept * 1024, Parse(body), Parse(gone), Parse(added), more * 1024).IsReplaced());
+    }
+
     /// <summary>一张封面旁边放着几千篇小说，用户核对过现在这一份。小说合起来记，多了一篇、少了一篇、换了一篇都看得出来，多一页很短的说明不算。</summary>
     [Fact]
     public void NovelAddedToThousandsOfThem_IsAChange()

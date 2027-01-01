@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using Microsoft.EntityFrameworkCore;
+using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services.Files;
@@ -323,6 +325,467 @@ public sealed partial class OneRecordTests
         }
 
         void Draw(string folder, string work, int size) => OneRecordTests.Draw(folder, work, count, size);
+    }
+
+    /// <summary>
+    /// 广告旁边的图全没有了，放进来的是另一部的歌、视频、书或者压缩包：不是同一种的也是换过了，要核对。程序没有开着的时候文件夹又改了名，标识证明不了的，记录、收藏和用户改过的候选都留在原处，新的名字另外识别，再扫描一遍也一样。
+    /// </summary>
+    [Theory]
+    [InlineData(5000, ".mp3")]
+    [InlineData(5001, ".mp3")]
+    [InlineData(5001, ".mp4")]
+    [InlineData(12, ".mp4")]
+    [InlineData(12, ".epub")]
+    [InlineData(12, ".zip")]
+    public async Task PicturesReplacedByAnotherKind_AreNotTheSameWork(int count, string extension)
+    {
+        Mount("renumbered folders");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        foreach (var by in new[] { "form", "staged" })
+        {
+            var (one, other) = (At(by + "甲"), At(by + "乙"));
+            Draw(one, "第一套", count, 20);
+            var draft = await OpenAsync(by, one);
+            Replace(one);
+            Assert.Contains("没有入库", await CommitAsync(draft));
+            draft.IsFileAccepted = true;
+            Assert.Null(await CommitAsync(draft));
+            await RemoveAsync(one);
+            DeleteFolder(one);
+
+            Draw(one, "第一套", count, 20);
+            if (by == "staged") await StageAsync(one, "我改过的");
+            else
+            {
+                await ImportAsync(one, "我改过的");
+                await FavoriteAllAsync();
+            }
+            var seen = (await ReadRowAsync(one)).FileKey;
+            Assert.Equal(Match.Exact, SeenFile.Compare(seen, new(one, isFolder: true)));
+            MoveFolder(one, other);
+            Replace(other, onlyDeletes: true);
+            Assert.Equal(Match.Part, SeenFile.Compare(seen, new(other, isFolder: true))); // 删掉了的不算换过，也不能当作一点没有变
+            Replace(other);
+            Assert.Equal(Match.None, SeenFile.Compare(seen, new(other, isFolder: true)));
+            for (var again = 0; again < 2; again++)
+            {
+                await ScanAllAsync();
+                Assert.Equal([$"{by}乙 = ", $"{by}甲 = 我改过的"], (await RowsAsync()).Where(row => row.StartsWith(by)));
+                if (by == "form") Assert.Equal([1], (await FavoritesAsync()).Select(media => media.Favorites));
+            }
+            await RemoveAsync(one);
+        }
+
+        void Replace(string folder, bool onlyDeletes = false)
+        {
+            foreach (var pictures in Directory.GetDirectories(folder)) DeleteFolder(pictures);
+            for (var i = 1; i <= 12 && !onlyDeletes; i++) Fill(folder, $"{i:00}{extension}", 30000 + i, "另一部");
+        }
+    }
+
+    /// <summary>
+    /// 封面、主题曲旁边的小说没有了，换成了那时不会记下来的种类：歌旁边的图片、很短的文字。看不出那时有没有，一共多出来的不少，就要核对，没有小说那么大也一样。只是删掉了小说，那些本来就在的不用，又放进来一张小图的也不用。
+    /// 还剩下一本的，是删掉了不要的：又换了一张很大的封面不用核对，放进来一整套别的才要。
+    /// </summary>
+    /// <param name="now">换成了什么。kept 是本来就有很多，之后只删掉了小说。left 是还剩下一本很短的。</param>
+    [Theory]
+    [InlineData("主题曲.mp3", "12 张图", true)]
+    [InlineData("封面.jpg", "70 篇短文", true)]
+    [InlineData("封面.jpg", "3 篇短文", true)]
+    [InlineData("主题曲.mp3", "12 张图, kept", false)]
+    [InlineData("封面.jpg", "70 篇短文, kept", false)]
+    [InlineData("主题曲.mp3", "1 张图", false)]
+    [InlineData("封面.jpg;特典.zip", "1 个压缩包", true)]
+    [InlineData("封面.jpg", "9 张图, left", true)]
+    [InlineData("主题曲.mp3", "9 张图, left", true)]
+    [InlineData("封面.jpg", "1 张图, left", false)]
+    [InlineData("主题曲.mp3", "1 张图, left", false)]
+    public async Task NovelReplacedByWhatIsNotRecorded_IsCheckedWhenThereIsMuchOfIt(string beside, string now, bool isReplaced)
+    {
+        foreach (var storage in new[] { "", "none", "reused place" })
+        {
+            if (storage != "") Mount(storage);
+            else if (!CanProve) continue;
+            var folder = At($"作品{storage}");
+            foreach (var name in beside.Split(';')) Fill(folder, name, 1000);
+            var novel = Fill(folder, "小说.epub", 90000);
+            if (now.EndsWith("left")) Fill(folder, "番外.epub", 9000);
+            if (now.EndsWith("kept")) Put();
+            var draft = await OpenAsync("form", folder);
+            File.Delete(novel);
+            if (!now.EndsWith("kept")) Put();
+            var result = await CommitAsync(draft);
+            if (isReplaced) Assert.Contains("没有入库", result);
+            else Assert.Null(result);
+            Assert.Equal(isReplaced ? 0 : 1, await CountMediasAsync());
+            if (!isReplaced) await RemoveAsync(folder);
+            _storage.Alter = null;
+
+            void Put()
+            {
+                for (var i = 1; i <= int.Parse(now.Split(' ')[0]); i++) Fill(folder, now.Contains("压缩包") ? $"{i}.zip" : now.Contains("图") ? $"图/{i:00}.jpg" : $"{i:00}.txt", (now.Contains("压缩包") || now == "1 张图, left" ? 20000 : now.EndsWith("left") ? 4000 : 2000) + i, "另外的");
+            }
+        }
+    }
+
+    /// <summary>
+    /// 视频、主题曲没有动，旁边的小说没有了，放进来的是另一部的一套图。视频比小说还大，图不到那么多张、平常当作剧照的也一样；旁边本来有插图，一起换掉了，加起来没有变多、连名字都一样的也是。
+    /// 要核对，监视不能照写完之后的重记；标识证明不了的存储上改了名，记录和收藏也不能跟过去。
+    /// </summary>
+    /// <param name="old">旁边本来有几张插图。和换上来的一样多的，名字也一样。</param>
+    [Theory]
+    [InlineData("广告.mp4", 60000, 0, 12, 3000)]
+    [InlineData("广告.mp4", 60000, 0, 9, 6000)]
+    [InlineData("主题曲.mp3", 1000, 6, 12, 2000)]
+    [InlineData("主题曲.mp3", 30000, 12, 12, 9000)]
+    [InlineData("主题曲.mp3", 30000, 60, 60, 5050)]
+    public async Task NovelReplacedByPictures_IsNotTheSameWork(string beside, int size, int old, int count, int picture)
+    {
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        foreach (var storage in new[] { "", "none", "reused place" })
+        {
+            if (storage != "") Mount(storage);
+            else if (!CanProve) continue;
+            var folder = At($"作品{storage}");
+            Put(folder);
+            await StageAsync(folder, "我改过的");
+            var (draft, before) = (await LoadAsync(folder), (await ReadRowAsync(folder)).FileKey);
+            Replace(folder);
+            await Use<SourceService>().RunAsync(s => s.RefreshSeenAsync(folder, default));
+            Assert.Equal(before, (await ReadRowAsync(folder)).FileKey);
+            Assert.Contains("没有入库", await CommitAsync(draft));
+            _storage.Alter = null;
+        }
+        Mount("renumbered folders");
+        var (one, other) = (At("甲"), At("乙"));
+        Put(one);
+        await ImportAsync(one, "我改过的");
+        await FavoriteAllAsync();
+        MoveFolder(one, other);
+        Replace(other);
+        await ScanAllAsync();
+        Assert.Equal(["乙 = ", "甲 = 我改过的"], (await WorksAsync()).Where(row => row[0] is '甲' or '乙'));
+
+        void Put(string folder)
+        {
+            Fill(folder, beside, size);
+            Fill(folder, "小说.epub", 20000);
+            for (var i = 1; i <= old; i++) Fill(folder, $"插图/{i}.jpg", 5000 + i);
+        }
+
+        void Replace(string folder)
+        {
+            File.Delete(Path.Combine(folder, "小说.epub"));
+            if (old > 0) DeleteFolder(Path.Combine(folder, "插图"));
+            for (var i = 1; i <= count; i++) Fill(folder, old == count ? $"插图/{i}.jpg" : $"图/{i:00}.jpg", picture + i, "另一部");
+        }
+    }
+
+    /// <summary>
+    /// 封面、广告旁边放着工具、发布说明，和同一个发布者的另一部一模一样，只有正文换成了另一部，或者换成了几首歌。工具再大也说明不了什么，没有了的是正文。
+    /// 要核对；标识证明不了的存储上又给文件夹改了名，记录和收藏不能跟过去。
+    /// </summary>
+    [Theory]
+    [InlineData("封面.jpg", 1000, "工具.zip", 60000, "小说.epub", 20000, "另一部.epub", 21000)]
+    [InlineData("封面.jpg", 1000, "工具.zip", 300000, "小说.epub", 20000, "另一部.epub", 21000)]
+    [InlineData("封面.jpg", 1000, "工具.zip", 60000, "小说.epub", 20000, "主题曲.mp3", 24000)]
+    [InlineData("封面.jpg", 1000, "发布说明.pdf", 6000, "小说.epub", 300000, "主题曲.mp3", 20000)]
+    [InlineData("广告.mp4", 30000, "工具.zip", 25000, "小说.epub", 20000, "另一部.epub", 22000)]
+    [InlineData("广告.mp4", 30000, "发布说明.pdf", 6000, "漫画.zip", 100000, "另一部.zip", 110000)]
+    [InlineData("广告.mp4", 100000, "发布说明.pdf", 6000, "小说.epub", 30000, "主题曲.mp3", 60000)]
+    public async Task BodyReplacedBesideAnIdenticalExtra_IsNotTheSameWork(string beside, int besideSize, string extra, int extraSize, string body, int size, string now, int newSize)
+    {
+        foreach (var storage in new[] { "", "none", "reused place" })
+        {
+            if (storage != "") Mount(storage);
+            else if (!CanProve) continue;
+            var folder = At($"作品{storage}");
+            Put(folder);
+            var draft = await OpenAsync("form", folder);
+            Replace(folder);
+            Assert.Contains("没有入库", await CommitAsync(draft));
+            _storage.Alter = null;
+        }
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        foreach (var storage in new[] { "renumbered folders", "reused name" })
+        {
+            Mount(storage);
+            var (one, other) = (At($"{storage}甲"), At($"{storage}乙"));
+            Put(one);
+            await ImportAsync(one, storage);
+            MoveFolder(one, other);
+            Replace(other);
+            await ScanAllAsync();
+            Assert.Contains($"{storage}甲 = {storage}", await WorksAsync());
+        }
+
+        void Put(string folder)
+        {
+            Fill(folder, beside, besideSize);
+            Fill(folder, extra, extraSize);
+            Fill(folder, body, size);
+        }
+
+        void Replace(string folder)
+        {
+            File.Move(Path.Combine(folder, body), $"{folder}-换下来的{Path.GetExtension(body)}");
+            Fill(folder, now, newSize, "另一部");
+        }
+    }
+
+    /// <summary>开头的广告没有动，第一部自己的预告片和几首歌删掉了，换成了另一部的一段视频，比预告片小一点、大一点：要核对。</summary>
+    [Theory]
+    [InlineData(19000)]
+    [InlineData(21000)]
+    public async Task TrailerAndSongsReplacedByAnotherVideo_IsNotImported(int size)
+    {
+        if (!CanProve) return;
+        var folder = At("作品");
+        Fill(folder, "广告.mp4", 30000);
+        var trailer = Fill(folder, "预告.mp4", 20000);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"歌/{i:00}.mp3", 10000 + i);
+        var draft = await OpenAsync("form", folder);
+        File.Delete(trailer);
+        DeleteFolder(Path.Combine(folder, "歌"));
+        Fill(folder, "另一部.mp4", size, "另一部");
+        Assert.Contains("没有入库", await CommitAsync(draft));
+    }
+
+    /// <summary>
+    /// 几首歌、几段视频没有换，旁边的台本、原声删掉了，只是整理过，不用核对：歌又改过标签（又改了名、一首另存替换的也是），视频也删掉了一段，NAS 和系统自己放了很大的缩略图，用户放了字幕和它用的字体、种子、几份歌词、一张高清的封面、几张扫描图、附赠的压缩包、一段 PV，补上了一首。旁边本来有几十张扫描图，一起删掉一张的也是。歌还是大头。
+    /// 标识证明不了的存储上又给文件夹改了名，记录和收藏照样跟过去。
+    /// </summary>
+    /// <param name="what">又做了什么，别的是放进来的。</param>
+    [Theory]
+    [InlineData(".mp3", "台本.pdf", "tagged")]
+    [InlineData(".mp3", "台本.pdf", "tagged and renamed")]
+    [InlineData(".mp3", "台本.pdf", "saved again")]
+    [InlineData(".mp4", "原声.flac", "one deleted")]
+    [InlineData(".mp3", "台本.pdf", "@eaDir/*.mp3/SYNOAUDIO_01APIC_03.jpg")]
+    [InlineData(".mp3", "台本.pdf", "#recycle/台本.pdf")]
+    [InlineData(".mp3", "台本.pdf", "Thumbs.db")]
+    [InlineData(".mp3", "台本.pdf", "作品.torrent")]
+    [InlineData(".mp3", "台本.pdf", "README")]
+    [InlineData(".mp3", "台本.pdf", "歌词/*.txt")]
+    [InlineData(".mp3", "台本.pdf", "扫描图/*.webp")]
+    [InlineData(".mp3", "台本.pdf", "特典.zip")]
+    [InlineData(".mp3", "台本.pdf", "PV.mp4")]
+    [InlineData(".mp3", "台本.pdf", "封面.jpg")]
+    [InlineData(".mp3", "台本.pdf", "one scan deleted")]
+    [InlineData(".mp3", "台本.pdf", "04.mp3")]
+    [InlineData(".mp4", "原声.flac", "01.ass")]
+    [InlineData(".mp4", "原声.flac", "字体/黑体.ttf")]
+    public async Task WorkTidiedBesideWhatWasRemoved_IsStillTheSame(string extension, string beside, string what)
+    {
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        if (CanProve)
+        {
+            var folder = Put("作品");
+            var draft = await OpenAsync("form", folder);
+            Tidy(folder);
+            Assert.Null(await CommitAsync(draft));
+            Assert.Equal(1, await CountMediasAsync());
+            await RemoveAsync(folder);
+        }
+        if (what.StartsWith("tagged") || what is "saved again" or "one deleted") return; // 大小变过的、少了的，光看内容认不准，留在原处
+        foreach (var storage in new[] { "renumbered folders", "reused name" })
+        {
+            Mount(storage);
+            var (one, other) = (Put($"{storage}甲"), At($"{storage}乙"));
+            await ImportAsync(one, storage);
+            Tidy(one);
+            MoveFolder(one, other);
+            await ScanAllAsync();
+            Assert.Equal([$"{storage}乙 = {storage}"], (await WorksAsync()).Where(row => row.StartsWith(storage)));
+        }
+
+        string Put(string name)
+        {
+            for (var i = 1; i <= 3; i++) Fill(At(name), $"{i:00}{extension}", 60000 + i);
+            for (var i = 1; i <= 12 && extension == ".mp4"; i++) Fill(At(name), $"剧照/{i:00}.jpg", 1500 + i);
+            for (var i = 1; i <= 60 && what == "one scan deleted"; i++) Fill(At(name), $"扫描图/{i:00}.jpg", 3000 + i);
+            Fill(At(name), beside, 24000);
+            return At(name);
+        }
+
+        void Tidy(string folder)
+        {
+            File.Delete(Path.Combine(folder, beside));
+            if (what.StartsWith("tagged"))
+                foreach (var song in Directory.GetFiles(folder, "*.mp3"))
+                {
+                    File.AppendAllText(song, "新标签");
+                    if (what != "tagged") File.Move(song, song.Replace(".mp3", " 曲名.mp3"));
+                }
+            else if (what == "saved again") Retag(Path.Combine(folder, "01.mp3"));
+            else if (what == "one deleted") File.Delete(Path.Combine(folder, "01.mp4"));
+            else if (what == "one scan deleted") File.Delete(Path.Combine(folder, "扫描图", "01.jpg"));
+            else if (what.Contains('*')) for (var i = 1; i <= 5; i++) Fill(folder, what.Replace("*", $"{i}"), what.EndsWith("txt") ? 1400 : what.StartsWith('@') ? 30000 : 8000);
+            else Fill(folder, what, what switch { "04.mp3" => 50000, "封面.jpg" or "特典.zip" or "PV.mp4" => 20000, "README" => 100, _ => 90000 });
+        }
+    }
+
+    /// <summary>一段 PV 旁边的几首歌都改过标签，在原处写的，标识证明得了还是它们：不是换成了别的歌，不用核对。</summary>
+    [Fact]
+    public async Task SongsTaggedBesideATrailer_AreStillTheSame()
+    {
+        if (!CanProve) return;
+        var folder = At("专辑");
+        Fill(folder, "PV.mp4", 9000);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"{i:00}.mp3", 8000 + i);
+        var draft = await OpenAsync("form", folder);
+        foreach (var song in Directory.GetFiles(folder, "*.mp3")) File.AppendAllText(song, "新标签");
+        Assert.Null(await CommitAsync(draft));
+    }
+
+    /// <summary>以前的版本登记的专辑，没有另外记旁边有哪些扫描图。只删掉了台本，那些图不能当作是换上来的：照常入库；标识证明不了的存储上又给文件夹改了名，记录照样跟过去。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BookletRemovedFromAnAlbumOfTheVersionBefore_IsStillTheSame(bool isRenamed)
+    {
+        if (isRenamed) Mount("reused name");
+        else if (!CanProve) return;
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        var (one, other) = (At("甲"), At("乙"));
+        for (var i = 1; i <= 3; i++) Fill(one, $"{i:00}.mp3", 30000 + i);
+        for (var i = 1; i <= 12; i++) Fill(one, $"扫描图/{i:00}.jpg", 9000 + i);
+        var booklet = Fill(one, "台本.pdf", 12000);
+        await StageAsync(one, "我改过的");
+        var key = (await ReadRowAsync(one)).FileKey!;
+        var old = key[..key.IndexOf('&')] + key[key.IndexOfAny(['#', '|'], key.IndexOf('&'))..];
+        await Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(source => source.FileKey == key).ExecuteUpdateAsync(set => set.SetProperty(source => source.FileKey, old)));
+        File.Delete(booklet);
+        if (isRenamed)
+        {
+            MoveFolder(one, other);
+            await ScanAllAsync();
+            Assert.Equal(["乙 = 我改过的"], await WorksAsync());
+        }
+        else Assert.Null(await CommitAsync(await LoadAsync(one)));
+    }
+
+    /// <summary>三首歌旁边有一本更大的画册。画册删掉了，歌只是改了标签、又补上了缺的一首，不用核对。标识证明不了的存储上只有一首改过标签、又给文件夹改了名的，记录和收藏照样跟过去。</summary>
+    [Theory]
+    [InlineData("tagged", 60000)]
+    [InlineData("one more", 60000)]
+    [InlineData("one tagged", 60000)]
+    [InlineData("one tagged", 12000)]
+    public async Task ArtbookRemovedBesideTaggedSongs_IsStillTheSame(string what, int size)
+    {
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        if (CanProve)
+        {
+            var folder = Put("作品");
+            var draft = await OpenAsync("form", folder);
+            Tidy(folder);
+            Assert.Null(await CommitAsync(draft));
+        }
+        if (what != "one tagged") return;
+        Mount("reused name");
+        var (one, other) = (Put("甲"), At("乙"));
+        await ImportAsync(one, "我收藏的");
+        Tidy(one);
+        MoveFolder(one, other);
+        await ScanAllAsync();
+        Assert.Contains("乙 = 我收藏的", await WorksAsync());
+
+        string Put(string name)
+        {
+            for (var i = 1; i <= 3; i++) Fill(At(name), $"{i:00}.mp3", 8000 + i);
+            Fill(At(name), "画册.pdf", size);
+            return At(name);
+        }
+
+        void Tidy(string folder)
+        {
+            File.Delete(Path.Combine(folder, "画册.pdf"));
+            if (what == "one more") Fill(folder, "04.mp3", 7000);
+            else foreach (var song in Directory.GetFiles(folder, what == "tagged" ? "*.mp3" : "02.mp3")) File.AppendAllText(song, "标签");
+        }
+    }
+
+    /// <summary>
+    /// 一段 PV、十首歌，旁边的歌词本换成了修正版、特典出了新的一版、剧照转成了别的格式；三首歌、很大的特典旁边的台本换成了修正版。旁边最多的那些一个都没有动，不是换成了另一部，不用核对。
+    /// 标识证明不了的存储上又给文件夹改了名，记录和收藏照样跟过去。
+    /// </summary>
+    [Theory]
+    [InlineData("PV.mp4", "歌词本.pdf", "歌词本 修正版.pdf")]
+    [InlineData("PV.mp4", "歌词本.pdf", "歌词本.pdf")]
+    [InlineData("PV.mp4", "特典.zip", "特典 第 2 版.zip")]
+    [InlineData("PV.mp4", "剧照.jpg", "剧照.webp")]
+    [InlineData("特典.zip", "台本.pdf", "台本 修正版.pdf")]
+    public async Task ExtraUpdatedBesideTheSongs_IsStillTheSame(string beside, string extra, string now)
+    {
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        var (count, songs) = (extra.StartsWith("剧照") ? 12 : 1, beside == "PV.mp4" ? 10 : 3);
+        foreach (var storage in new[] { "", "none" })
+        {
+            if (storage != "") Mount(storage);
+            else if (!CanProve) continue;
+            var folder = Put($"专辑{storage}");
+            var draft = await OpenAsync("form", folder);
+            Update(folder);
+            Assert.Null(await CommitAsync(draft));
+            await RemoveAsync(folder);
+            _storage.Alter = null;
+        }
+        foreach (var storage in new[] { "renumbered folders", "reused name" })
+        {
+            Mount(storage);
+            var (one, other) = (Put($"{storage}甲"), At($"{storage}乙"));
+            await ImportAsync(one, storage);
+            Update(one);
+            MoveFolder(one, other);
+            await ScanAllAsync();
+            Assert.Equal([$"{storage}乙 = {storage}"], (await WorksAsync()).Where(row => row.StartsWith(storage)));
+        }
+
+        string Put(string name)
+        {
+            for (var i = 1; i <= songs; i++) Fill(At(name), $"{i:00}.mp3", (songs == 10 ? 8000 : 30000) + i);
+            Fill(At(name), beside, songs == 10 ? 30000 : 60000);
+            for (var i = 1; i <= count; i++) Fill(At(name), Number(extra, i), 12000 / count);
+            return At(name);
+        }
+
+        void Update(string folder)
+        {
+            for (var i = 1; i <= count; i++) File.Delete(Path.Combine(folder, Number(extra, i)));
+            for (var i = 1; i <= count; i++) Fill(folder, Number(now, i), 11000 / count, "修正过的");
+        }
+
+        string Number(string name, int i) => count == 1 ? name : $"{Path.GetFileNameWithoutExtension(name)}{i:00}{Path.GetExtension(name)}";
+    }
+
+    /// <summary>封面旁边的压缩包解开成了几首歌，压缩包和旁边一份很小的台本一起删掉了：没有了的差不多都是压缩包，还是那一部，不用核对。</summary>
+    [Theory]
+    [InlineData("form")]
+    [InlineData("staged")]
+    public async Task ArchiveUnpackedAndSmallNotesRemoved_IsStillTheSame(string by)
+    {
+        foreach (var storage in new[] { "", "none", "reused place" })
+        {
+            if (storage != "") Mount(storage);
+            else if (!CanProve) continue;
+            var folder = At($"作品{storage}");
+            Fill(folder, "封面.jpg", 1000);
+            var (archive, notes) = (Fill(folder, "作品.zip", 40000), Fill(folder, "台本.pdf", 300));
+            var draft = await OpenAsync(by, folder);
+            File.Delete(archive);
+            File.Delete(notes);
+            for (var i = 1; i <= 3; i++) Fill(folder, $"{i}.mp3", 15000);
+            Assert.Null(await CommitAsync(draft));
+            await RemoveAsync(folder);
+            _storage.Alter = null;
+        }
     }
 
     /// <summary>
