@@ -227,6 +227,44 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
+    /// 封面旁边放着压缩包和小说。压缩包删掉了，没有换成别的；小说小一些，换成了另一部，另一部可能还要短得多。少得最多的是压缩包，小说换没换过也要看。只删掉压缩包，小说没有动的不用核对，解开之后又露出来一个小压缩包的也是。
+    /// </summary>
+    /// <param name="now">小说现在有多少个字，30000 是没有动。</param>
+    [Theory]
+    [InlineData("form", 33000)]
+    [InlineData("staged", 33000)]
+    [InlineData("form", 2000)]
+    [InlineData("staged", 2000)]
+    [InlineData("form", 30000)]
+    [InlineData("staged", 30000)]
+    public async Task NovelReplacedOnceTheBiggerArchiveWasRemoved_IsNotImported(string by, int now)
+    {
+        foreach (var storage in new[] { "", "none", "reused place" })
+        {
+            if (storage != "") Mount(storage);
+            else if (!CanProve) continue;
+            var folder = At($"作品{storage}");
+            Fill(folder, "封面.jpg", 1000);
+            var (archive, novel) = (Fill(folder, "原稿.zip", 40000), Fill(folder, "正文.epub", 30000));
+            var draft = await OpenAsync(by, folder);
+            File.Delete(archive);
+            if (now == 30000) Fill(folder, "原稿/特典.zip", 3000, "里面的");
+            else
+            {
+                File.Move(novel, $"{folder}-换下来的.epub");
+                Fill(folder, "正文.epub", now, "另一部");
+                Assert.Contains("没有入库", await CommitAsync(draft));
+                Assert.Equal(0, await CountMediasAsync());
+                draft.IsFileAccepted = true; // 用户看过，说还是这部作品
+            }
+            Assert.Null(await CommitAsync(draft));
+            Assert.Equal(1, await CountMediasAsync());
+            await RemoveAsync(folder);
+            _storage.Alter = null;
+        }
+    }
+
+    /// <summary>
     /// 里面的全都换过了，修改时间却都在同一秒：每一个都长了一点（或者短了一点），正好和旁边那一个原来一样大。不能因为大小和时间在别的名字上对得上就入库，正文在封面、花絮旁边的也一样。
     /// 只是整理过的还是原来的，照常入库：一起改了名，其中几首改过标签、补了封面、另存成别的格式，删掉几首、补上几首之后重新编过号。只删掉了最大的再重新编过号，又都在同一秒的，和换成了短一点、少一首的分不清，也要核对。
     /// </summary>

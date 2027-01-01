@@ -21,12 +21,13 @@ public sealed partial class OneRecordTests
         return (await Use<PendingIdentificationService>().RunAsync(s => s.LoadDraftAsync(id)))!;
     }
 
-    /// <param name="how">dialog 是在对话框里刚识别出来的，form 是手动添加，别的是待入库列表里的。</param>
+    /// <param name="how">dialog 是在对话框里刚识别出来的，form 是手动添加，别的是待入库列表里的：staged 是直接写进库里的一条，不问站点。</param>
     private async Task<MediaDraft> OpenAsync(string how, string path)
     {
         if (how == "dialog") return Assert.IsType<IdentificationOutcome.Matched>((await Use<FilesService>().RunAsync(s => s.IdentifyForPreviewAsync(path, options: null))).Outcome).Draft;
         if (how == "form") return (await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(path))).CreateDraft("A", TopCategory.Audio);
-        await IdentifyAsync(path);
+        if (how == "staged") await StageAsync(path, "A");
+        else await IdentifyAsync(path);
         return await LoadAsync(path);
     }
 

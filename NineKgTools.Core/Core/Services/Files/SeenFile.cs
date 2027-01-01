@@ -306,7 +306,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
     /// <summary>
     /// 代表作品的说明不了是哪一部，也要看旁边的：分类是按里面有什么决定的，压缩包、小说旁边放一张封面就算图片，放一页说明就算文字，几首歌、几十张图旁边放一段广告就算视频。
-    /// 同一个发布者的两部，封面、说明、广告可能一模一样。代表作品的不超过三个、旁边又有别的能算作品的才是这样，入库之前还要旁边的不到它们的十分之一的不算。
+    /// 同一个发布者的两部，封面、说明、广告可能一模一样。代表作品的不超过三个，旁边又有别的能算作品的才是这样，入库之前还要旁边的不到它们的十分之一的不算。
     /// </summary>
     public static bool HasBodyBeside(string? seen) => Parse(seen)?.HasBodyBeside() == true;
 
@@ -316,7 +316,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
 
     private IEnumerable<OtherFile> ListBeside() => (Others?.Files ?? []).Where(file => file.Kind != Category);
 
-    /// <summary>旁边的（<see cref="HasBodyBeside(string)"/>）换过了：大部分没有了，又有了别的同一类的。没有同一类的，多半是压缩包解开之后删掉了，不算。</summary>
+    /// <summary>
+    /// 旁边的（<see cref="HasBodyBeside(string)"/>）换过了：大部分没有了，其中有一类又有了别的。哪一类都没有别的，多半是压缩包解开之后删掉了，不算。
+    /// </summary>
     /// <param name="identity">来源现在的标识。</param>
     /// <param name="inspect">标识能证明的，改写过也还是它，说得清是另一个的不是。</param>
     /// <param name="isFirm">见 <see cref="StorageProbe.IsFirm"/>，这时标识不一样的就是另一个：先删掉再写的，马上又会用上刚空出来的编号。</param>
@@ -347,16 +349,17 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <param name="isAnother">两个标识说的是不是两个文件，默认要说得清才算。</param>
     private bool IsBodyReplaced(SourceContent now, Func<MainFile, string?>? identify = null, Func<string?, string?, bool>? isAnother = null)
     {
+        var files = now.MainFiles.Concat(now.Rest).Where(file => SourceContent.MayCount(Category, file)).ToLookup(file => SourceContent.GetKind(file.Path));
         var body = ListBeside().ToArray();
-        var kinds = body.Select(file => file.Kind).ToHashSet();
-        var there = now.MainFiles.Concat(now.Rest).Where(file => kinds.Contains(SourceContent.GetKind(file.Path)) && SourceContent.MayCount(Category, file)).ToArray();
+        var there = body.Select(file => file.Kind).Distinct().SelectMany(kind => files[kind]).ToArray();
         var identities = there.Select(file => new Lazy<string?>(() => Identify(file))).ToArray(); // 用得着的才读，读过的不再读
         var match = new StampMatch(body, there.Select(OtherFile.Named));
         match.FindByStamp((i, at) => body[i].Identity == null || !(isAnother ?? FileIdentity.IsSurelyAnother)(body[i].Identity, identities[at].Value));
         if (identify != null && !IsMostlyLeft()) match.Find((i, at) => FileIdentity.IsSurelySame(body[i].Identity, identities[at].Value), Enumerable.Range(0, body.Length).Where(i => body[i].Identity != null));
         if (IsMostlyLeft()) return false;
-        var lost = match.Gone.GroupBy(file => file.Kind).Select(files => (Kind: files.Key, Size: files.Sum(file => file.Stamp.Size))).MaxBy(files => files.Size);
-        return SizeOf(match.Left.Select(at => there[at]).Where(file => SourceContent.GetKind(file.Path) == lost.Kind)) * 10 > lost.Size;
+        var added = match.Left.Select(at => there[at]).ToLookup(file => SourceContent.GetKind(file.Path));
+        // 压缩包解开之后，里面放着的小压缩包也露了出来，不到原来十分之一的不算。书、歌这些不管多大，没有了又有了别的，就是换过
+        return match.Gone.GroupBy(file => file.Kind).Any(lost => lost.Key == TopCategory.Unknown ? SizeOf(added[lost.Key]) * 10 > lost.Sum(file => file.Stamp.Size) : added.Contains(lost.Key));
 
         bool IsMostlyLeft() => match.Gone.Sum(file => file.Stamp.Size) * 2 <= body.Sum(file => file.Stamp.Size);
 
