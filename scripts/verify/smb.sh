@@ -5,8 +5,9 @@ set -euo pipefail
 export SMB_WORK
 SMB_WORK=$(mktemp -d)
 volume="$SMB_WORK/volume"
-mkdir "$volume" "$SMB_WORK/share"
-chmod 777 "$SMB_WORK/share"
+body="$SMB_WORK/work/body" # 作品在本机上，只有正文在共享里
+mkdir -p "$volume" "$SMB_WORK/share" "$body" "$SMB_WORK/body"
+chmod 777 "$SMB_WORK/share" "$SMB_WORK/body"
 touch "$volume/README.txt"
 
 sudo apt-get update -qq
@@ -30,19 +31,25 @@ read only = no
 guest ok = yes
 guest only = yes
 force user = nobody
+[body]
+copy = library
+path = /body
 CONF
-server=$(docker run -d -p 127.0.0.1:1445:445 -v "$SMB_WORK/share:/share" \
+server=$(docker run -d -p 127.0.0.1:1445:445 -v "$SMB_WORK/share:/share" -v "$SMB_WORK/body:/body" \
     -v "$SMB_WORK/smb.conf:/etc/samba/smb.conf:ro" ninekg-smb smbd --foreground --no-process-group)
 cleanup() {
-    if mountpoint -q "$volume"; then sudo umount "$volume"; fi
+    for mounted in "$volume" "$body"; do
+        if mountpoint -q "$mounted"; then sudo umount "$mounted"; fi
+    done
     docker rm -f "$server" >/dev/null
 }
 trap cleanup EXIT
 mount_share() {
+    local share=${1:-library} target=${2:-$volume}
     for attempt in {1..10}; do
-        if sudo mount -t cifs //127.0.0.1/library "$volume" \
+        if sudo mount -t cifs "//127.0.0.1/$share" "$target" \
             -o "port=1445,username=guest,guest,vers=3.1.1,nosuid,nodev,noexec,uid=$(id -u),gid=$(id -g),cache=none,actimeo=0"; then
-            findmnt -nr -o FSTYPE,SOURCE -T "$volume"
+            findmnt -nr -o FSTYPE,SOURCE -T "$target"
             return
         fi
         sleep 1
@@ -54,7 +61,7 @@ mount_share
 dotnet test NineKgTools.Tests -c Release -p:DefineConstants=SMB_ACCEPTANCE \
     --filter FullyQualifiedName~SmbRemount --logger 'console;verbosity=normal' &
 pid=$!
-# 两个测试的先后不一定，要什么就做什么
+# 几个测试的先后不一定，要什么就做什么
 taken() { [[ -f $SMB_WORK/$1 && ! -f $SMB_WORK/$1.done ]]; }
 for attempt in {1..3000}; do
     if ! kill -0 "$pid" 2>/dev/null; then break; fi
@@ -72,6 +79,18 @@ for attempt in {1..3000}; do
         mount_share
         echo 'Unmounted and mounted again at once.'
         touch "$SMB_WORK/remount.done"
+    fi
+    for request in body-attach body-reattach; do
+        if taken "$request"; then
+            mount_share body "$body"
+            touch "$SMB_WORK/$request.done"
+        fi
+    done
+    if taken body-detach; then
+        sudo umount "$body"
+        [[ -z $(ls -A "$body") && -n $(ls -A "$SMB_WORK/body") ]]
+        echo 'Detached the share inside the work. Its folder is still there, the mount point is empty.'
+        touch "$SMB_WORK/body-detach.done"
     fi
     for request in "$SMB_WORK"/put-*.mp3; do
         if [[ ! -f $request || -f $request.done ]]; then continue; fi
