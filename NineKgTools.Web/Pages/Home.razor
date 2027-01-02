@@ -246,13 +246,13 @@
                         <MudLink Href="/source/pending?tab=unidentified"
                                  Class="@GetPendingSlotClass(_unidentifiedCount)"
                                  Underline="Underline.None"
-                                 aria-label="@($"待识别 {_unidentifiedCount} 条，前往识别队列")">
+                                 aria-label="@($"待识别 {_unidentifiedCount} 条，{UnidentifiedHint}，前往处理")">
                             <div class="home-pending-slot__icon">
                                 <MudIcon Icon="@Icons.Material.Filled.NoSim" Size="Size.Medium"/>
                             </div>
                             <div class="home-pending-slot__label">待识别</div>
                             <div class="home-pending-slot__number">@_unidentifiedCount.ToString("N0")</div>
-                            <div class="home-pending-slot__hint">尚未识别的媒体源</div>
+                            <div class="home-pending-slot__hint">@UnidentifiedHint</div>
                             <div class="home-pending-slot__arrow">
                                 <MudIcon Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Medium"/>
                             </div>

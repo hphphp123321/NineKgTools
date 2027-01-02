@@ -234,8 +234,7 @@ public class IdentificationTests : LibraryFixture
         async Task<NineKgTools.Core.Models.Tasks.TaskResult> ScanAsync(bool routine, bool skipCache = false)
         {
             var scan = new BatchSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), Folder,
-                new IdentificationOptions { SkipCache = skipCache }, maxDepth: 0,
-                startMonitoringAfterCompletion: false) { SkipKnownUnmatched = routine };
+                new IdentificationOptions { SkipCache = skipCache }, maxDepth: 0) { SkipKnownUnmatched = routine };
             return await tasks.ExecuteTaskImmediatelyAsync(Assert.Single(await scan.CreateChildTasksAsync()));
         }
 

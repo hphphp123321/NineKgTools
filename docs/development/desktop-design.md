@@ -257,27 +257,16 @@ partial void OnMaxConcurrentIdentificationTasksChanged(int value)
     DebouncedSave();
 }
 
-private void DebouncedSave()
-{
-    _saveDebounceCts?.Cancel();
-    _saveDebounceCts = new CancellationTokenSource();
-    var token = _saveDebounceCts.Token;
-    _ = Task.Run(async () => {
-        try {
-            await Task.Delay(500, token);
-            if (token.IsCancellationRequested) return;
-            await Dispatcher.UIThread.InvokeAsync(async () => {
-                await _config.SaveConfig();
-                SaveStatusText = $"已保存 · {DateTime.Now:HH:mm:ss}";
-            });
-        } catch (TaskCanceledException) { /* 期望中：用户继续输入触发取消 */ }
-    }, token);
-}
+private void DebouncedSave() => AutoSave.Request(text => SaveStatusText = text);
 ```
+
+写入由 [AutoSave](../../NineKgTools.Desktop/Services/AutoSave.cs) 完成，从改动开始就算正在保存，这时退出程序会先等它写完。整个应用共用一份：每次导航都会新建页面对象，有没有写进去不能记在页面上。
 
 **`_suppressSave` 标志**：构造函数 LoadFromConfig 时设 true 避免初次加载触发保存。
 
-**SaveStatusText**：在左侧导航顶部紧贴"设置"标题下显示，给用户即时反馈"已保存 · 14:23:45"或"保存失败"。
+**SaveStatusText**：在左侧导航顶部紧贴"设置"标题下显示，给用户即时反馈"已保存 · 14:23:45"。
+
+**AutoSave.Problem**：有改动没能写进文件时说明原因，旁边出现"再保存一次"，界面偏好写不进去时也一样。离开页面再回来还在，写好了才消失，从别处一起写好的也算，例如添加了一个监视文件夹。退出程序之前会再写一遍。
 
 ### 任务行卡片（Phase 1.4 · 2026-06 重做）
 
@@ -1371,9 +1360,21 @@ return new WindowIcon(ms);
 
 `ShutdownMode.OnExplicitShutdown` 下，默认的 `CloseAction.MinimizeToTray` 只隐藏主窗。选择关闭即退出、托盘退出、命令行退出或收到 IPC 退出时，统一交给 [DesktopShutdown](../../NineKgTools.Desktop/Services/DesktopShutdown.cs)。系统发出可取消的退出请求时，已有保存会让应用先取消这次关闭。下载完更新后，应用更新并重启也需等待相同的保存结果。
 
-[DesktopMediaWriter](../../NineKgTools.Desktop/Services/DesktopMediaWriter.cs) 负责跟踪详情编辑、翻译写回、类型转换、手动添加、识别确认和待入库单项或批量批准。等待期间保留所有窗口和 UI 调度线程，拒绝新提交，重复退出请求合并。所有写入及其作用域结束后再执行一次退出。异常或批量部分失败会撤销待执行的退出，让用户查看结果并重试。
+[DesktopMediaWriter](../../NineKgTools.Desktop/Services/DesktopMediaWriter.cs) 负责跟踪详情编辑、翻译写回、类型转换、手动添加、识别确认和待入库单项或批量批准。等待期间所有窗口照常可用，这时开始的保存也一起等，重复退出请求合并。写好之后更新搜索索引可能还要几十秒，所以等所有写入及其作用域结束后，再检查没保存的修改，然后执行一次退出。异常或批量部分失败会撤销待执行的退出，让用户查看结果并重试。
 
-未提交的表单、进程被强制终止和后台识别任务不在此等待范围内。关闭单独的详情窗口仍允许已经提交的保存继续完成。
+关闭详情窗口、在详情窗口里打开关联作品、返回、切换侧栏和退出应用（包括安装更新后重启），都会丢掉页面上的草稿。它们先等页面的 `Saving` 结束，再看 `UnsavedChanges`，还有没保存的修改就询问。`Saving` 在写进数据库或者没有成功时结束，不等后面的搜索索引更新。结束之前不知道能不能成功，不能先放行，没有保存成功时窗口和草稿都还在。退出时由 [WindowManager.CanExitAsync](../../NineKgTools.Desktop/Services/WindowManager.cs) 检查所有窗口和主窗口打开过的页面。带“保存”按钮的页面重写这两个属性，自己的“返回列表”等按钮先调用 `CanDiscardAsync`。
+
+退出前问过之后还要写设置，可能要等几秒，窗口仍然可用。所以真正退出的那一刻再看一次 `WindowManager.FindUnsaved`，和用户同意不要的那些比较，又改过的重新询问，没有再改的不会重复问。询问框只挡着一个窗口，问的时候在别的窗口里改的也这样看出来。比较的是页面的 `UnsavedContent`，有别的字段可以编辑时要重写它，只看标题分不出又改过没有。设置又改过的，同样先写好再退出。
+
+询问框用 `ShowInAsync` 打开。FluentAvalonia 不会在所在的窗口关闭时结束等待，直接用 `ShowAsync` 会让退出流程一直等下去，之后再也退不出。
+
+没有保存按钮的设置和界面偏好，退出之前把还没有写好的再写一遍。仍然写不进去时不直接退出，由 `ConfirmLosingSettings` 询问放弃修改还是留在应用里，否则用户来不及看到说明，下次启动又变回原来的。窗口的位置和大小不算，写不进去只记日志。写文件都在后台进行：打开文件、改名没有异步的版本，数据目录在断开的网络盘上时一直不返回，在 UI 线程上做的话窗口会停住，等待的时限也不起作用。
+
+系统注销、关机或者 macOS 从菜单退出时，没有写入在进行、也没有没保存的修改（`WindowManager.FindUnsaved`），就只把还没写好的设置写完，然后直接退出，不取消系统的这一次请求。其余情况先取消它，再走平常的退出：等写入做完，询问没保存的修改，设置写不进去的也问。设置两秒还没有写完的同样先取消，写好之后自己退出，十秒没有结果的当作写不进去。已经在询问时又来一次请求，不会再弹一个。系统会提示这个应用阻止关机，用户回到桌面就能看到询问。
+
+主窗的 `Closing` 只拦用户自己的关闭（`App.AttachCloseAction`）。`ApplicationShutdown` 和 `OSShutdown` 都要放行，把 `OSShutdown` 当成平常的关闭收进托盘，Windows 就关不了机。
+
+进程被强制终止和后台识别任务不在此等待范围内。
 
 ### 媒体源页（SourcesPage，Phase 3）
 
@@ -1404,12 +1405,12 @@ return new WindowIcon(ms);
 
 **实现要点**：
 
-- 配置目录来自 `Config.Source.WatchFolders`，实时状态来自 `MonitorService.GetStatus`。状态包含等待启动、监控中、正在重连并补扫、已停止、路径不存在。恢复期间保留统计，首页仅计入当前处于正常监听的目录。详见[监控恢复](../architecture/task-management-system.md#文件监控中断与恢复)。
+- 配置目录来自 `Config.Source.WatchFolders`，实时状态来自 `MonitorService.GetStatus`。状态包含等待启动、监控中、正在重连并补扫、读不到等它恢复、现在不能监听（写明系统给出的原因）、已停止、读不到。文件夹读不读得到由 `StorageProbe` 在后台限时检查，每一行各自更新，断开的那一个不拖住别的。恢复期间保留统计，首页仅计入当前处于正常监听的目录。详见[监控恢复](../architecture/task-management-system.md#文件监控中断与恢复)。
 - **5s 轮询**：进入页面起 `DispatcherTimer`，离开 `OnLeaveAsync` 停。状态变化（启动 / 暂停 / 断盘）跟手刷新；配置变化（用户在 Settings 加监视）需手动点"刷新"重读
 - **差量更新**：`Refresh()` 保留现有 `WatchFolderItemViewModel` 实例（按 Path 去重），只增减；防止 ItemsControl 全量重渲闪屏
-- **添加流程**：FolderPicker → 加入 `WatchFolders` → `SaveConfig` → `IdentifyBatchMedia(path, startMonitoringAfterCompletion: true)` —— 与 `DragDropDispatcher.AddToWatchAsync` 一致路径
-- **移除流程**：`NineKgConfirmDialog Destructive` → `MonitorService.StopAsync(path)` → `WatchFolders.RemoveAll` → `SaveConfig`。文案明示"已识别入库的媒体不会被删除"
-- **重新扫描**：`IdentifyBatchMedia(path, options{SkipCache=true}, startMonitoringAfterCompletion: false)` 触发一次性识别，**不影响**当前监视状态——纯补扫。未入库和此前未匹配的来源忽略识别缓存重新查询站点；已入库的作品不查询站点、资料不变，只把丢失的图片缓存按原地址重新下载；待确认的结果保持原样
+- **添加流程**：FolderPicker → 加入 `WatchFolders` → `SaveConfig` → `IdentifyBatchMedia(path)`，先开始监控再扫描 —— 与 `DragDropDispatcher.AddToWatchAsync` 一致路径。文件夹这时读不到也会加入，恢复后自动开始监控并扫描
+- **移除流程**：`NineKgConfirmDialog Destructive` → 移出 `WatchFolders` → `MonitorService.StopAsync(path)` → `SaveConfig`。先移出列表，还在等存储答复的监控就不会再开始。文案明示"已识别入库的媒体不会被删除"
+- **重新扫描**：`IdentifyBatchMedia(path, options{SkipCache=true}, startMonitoring: false)` 触发一次性识别，**不影响**当前监视状态——纯补扫。未入库和此前未匹配的来源忽略识别缓存重新查询站点；已入库的作品不查询站点、资料不变，只把丢失的图片缓存按原地址重新下载；待确认的结果保持原样
 - **拖拽快捷方式 InfoBar**：明示"拖拽到主窗任意位置即可加入监视"，避免用户找不到拖入位置（拖到 SourcesPage 内也可，因为 MainWindow 全局接受）
 
 **与 BackgroundTasksPage 的分工**：
@@ -1611,11 +1612,11 @@ public class DesktopPreferences
     public string? Theme { get; set; }
     public bool TrayHintShown { get; set; }
     public bool ShellIntegrationRegistered { get; set; }
-    public Dictionary<string, WindowState> WindowStates { get; set; } = new();
+    public ConcurrentDictionary<string, WindowState> WindowStates { get; set; } = new();
 }
 ```
 
-500ms 防抖落盘（`RequestSave()`），错误吞掉只 Log.Warning——保存失败不该阻塞 UI。
+500ms 防抖落盘（`RequestSave()`）。保存失败不阻塞 UI，先记日志，用户自己选的由 `AutoSave` 在设置页上说明。退出之前再写一次，仍然写不进去时才询问。窗口的位置、检查更新的时间、注册表的镜像用 `RequestSave(isChoice: false)`，丢了也不用告诉用户。
 
 ### 平台能力对照表（Phase 3）
 

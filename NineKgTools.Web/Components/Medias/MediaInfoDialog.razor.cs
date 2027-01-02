@@ -1,101 +1,81 @@
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
+using NineKgTools.Components.Common;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
-using Serilog;
+using NineKgTools.Core.Services.Source;
+using NineKgTools.Utils;
 
 namespace NineKgTools.Components.Medias;
 
-public partial class MediaInfoDialog : ComponentBase
+/// <summary>
+/// 核对识别结果：看清文件、站点和匹配依据，可以改选别的候选，再决定入库。没有草稿时只展示已入库的作品。
+/// </summary>
+public partial class MediaInfoDialog : ComponentBase, IDisposable
 {
+    /// <summary>用户要的不是补空缺，而是把已入库的记录整个换成这部作品。</summary>
+    public sealed record ReplaceRequest(MediaDraft Draft);
+
     [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = null!;
+    [Inject] private IDialogService Dialogs { get; set; } = null!;
+    [Inject] private ScopedOperation<FilesService> Files { get; set; } = null!;
+    [Inject] private ScopedOperation<MediaService> Medias { get; set; } = null!;
+    [Inject] private ScopedOperation<SourceService> Sources { get; set; } = null!;
 
-    /// <summary>
-    /// 要展示的媒体信息
-    /// </summary>
+    /// <summary>要展示的媒体信息。</summary>
     [Parameter] public MediaBase Media { get; set; } = null!;
+    /// <summary>等用户确认的结果。为空时只展示。</summary>
+    [Parameter] public MediaDraft? Draft { get; set; }
 
-    /// <summary>
-    /// 点击"添加到数据库"时的回调。
-    /// 若传入，对话框会在内部执行并显示加载/成功/失败状态：
-    /// 成功则关闭对话框并返回 Ok；失败则内联显示错误并允许用户重试。
-    /// 若未传入（旧用法），则退化为直接关闭对话框返回 Ok，由调用方自己执行入库。
-    /// </summary>
-    [Parameter] public Func<MediaBase, Task>? OnConfirmAsync { get; set; }
+    private DraftReview? _review;
+    private bool _showOthers;
+    private readonly CancellationTokenSource _closing = new();
 
-    /// <summary>
-    /// 自定义确认按钮文案（默认"添加到数据库"）
-    /// </summary>
-    [Parameter] public string ConfirmText { get; set; } = "添加到数据库";
+    // 改选候选之后和参数不再是同一份。
+    private MediaBase? Work => _review?.Work ?? Media;
 
-    /// <summary>
-    /// 是否隐藏"添加到数据库"按钮（用于"预览"场景）
-    /// </summary>
-    [Parameter] public bool HideConfirmButton { get; set; }
+    protected override async Task OnInitializedAsync()
+    {
+        if (Draft == null) return;
+        _showOthers = Draft.Match is { IsCertain: false };
+        _review = new DraftReview(Draft, Files, Medias, Sources);
+        _review.Changed += OnChanged;
+        await _review.CheckTitleAsync(_closing.Token);
+    }
 
-    [Parameter] public string? RefreshNotice { get; set; }
-    [Parameter] public string? SuggestedTitle { get; set; }
+    private void OnChanged() => _ = InvokeAsync(StateHasChanged);
 
-    private bool _isSaving;
-    private string? _errorMessage;
-    private string? _draftTitle;
-    private bool CanRename => Media is { Id: 0 } && !HideConfirmButton && OnConfirmAsync != null;
+    private async Task PickAsync()
+    {
+        if (await WorkPickerDialog.ShowAsync(Dialogs, _review!.Draft.Source, _review.Selected) is { } work) await ChooseAsync(work);
+    }
 
-    protected override void OnInitialized() => _draftTitle = Media?.Title;
+    private Task ChooseAsync(WorkCandidate work) => _review!.ChooseAsync(work, _closing.Token);
 
-    // 图片接口在缺图时也会回源。仅缓存预览只展示本地已有的图片。
-    private bool CanPreview(Image image) => !Media.CacheOnly ||
-        (image.Id > 0 && !string.IsNullOrEmpty(image.Name) &&
-         (image.Content is { Length: > 0 } || image.File?.Exists == true));
+    private bool CanPreview(Image image) => Work!.CanPreview(image);
 
     /// <summary>
     /// 关闭（取消）。保存中禁止关闭。
     /// </summary>
     private void Close()
     {
-        if (_isSaving) return;
-        MudDialog.Cancel();
+        if (_review is not { IsSaving: true }) MudDialog.Cancel();
     }
 
-    /// <summary>
-    /// 点击"添加到数据库"。若传入了 OnConfirmAsync 回调，则在对话框内执行并反馈状态。
-    /// </summary>
     private async Task ConfirmAsync()
     {
-        if (_isSaving || (CanRename && string.IsNullOrWhiteSpace(_draftTitle))) return;
+        if (await MudDialog.KeepOpenAsync(() =>
+                _review!.ImportAsync(draft => Files.RunAsync(service => service.CommitAsync(draft)), _closing.Token)))
+            MudDialog.Close(DialogResult.Ok(_review!.Draft));
+    }
 
-        // 旧用法：没有回调 → 直接返回 Ok，让调用方处理
-        if (OnConfirmAsync == null)
-        {
-            MudDialog.Close(DialogResult.Ok(true));
-            return;
-        }
-
-        _errorMessage = null;
-        _isSaving = true;
-        StateHasChanged();
-
-        var originalTitle = Media.Title;
-        try
-        {
-            if (CanRename && _draftTitle != originalTitle) Media.Title = _draftTitle!.Trim();
-            await OnConfirmAsync(Media);
-            // 成功 → 关闭对话框
-            MudDialog.Close(DialogResult.Ok(true));
-        }
-        catch (Exception ex)
-        {
-            Media.Title = originalTitle;
-            if (ex is MediaConflictException)
-                _errorMessage = ex.Message;
-            else
-            {
-                Log.Error(ex, "MediaInfoDialog 添加到数据库失败: {Title}", Media.Title);
-                _errorMessage = "添加到数据库失败，请稍后重试。";
-            }
-            _isSaving = false;
-            StateHasChanged();
-        }
+    public void Dispose()
+    {
+        _closing.Cancel();
+        if (_review != null) _review.Changed -= OnChanged;
     }
 
     /// <summary>

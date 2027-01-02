@@ -1,8 +1,6 @@
 using Bunit;
 using Microsoft.AspNetCore.Components;
-using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
 using NineKgTools.Core.DbContexts;
@@ -16,23 +14,6 @@ namespace NineKgTools.Web.Tests;
 public sealed class MediaPageTests : WebTest
 {
     private const int Id = 1, OtherId = 2;
-
-    /// <summary>把数据库提交停在半路，模拟很慢的保存。</summary>
-    private sealed class PauseCommit : DbTransactionInterceptor
-    {
-        public bool Armed { get; set; }
-        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public override async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
-            TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
-        {
-            if (!Armed) return result;
-            Entered.TrySetResult();
-            await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
-            return result;
-        }
-    }
 
     private readonly PauseCommit _commit = new();
     private IRenderedComponent<MediaPage> _page = null!;
@@ -142,6 +123,102 @@ public sealed class MediaPageTests : WebTest
         await AnswerAsync("移除");
         _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "已从库中移除"));
         _before.Remove(Id);
+        Assert.Equal(_before, await TitlesAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhileSaving_TheFormIsLockedAndLateInputIsKept(bool saved)
+    {
+        AngleSharp.Dom.IElement[] Inputs() => _page.FindAll("input, textarea").ToArray();
+        await ClickAsync("编辑");
+        await RenameAsync("第一次的标题");
+        Assert.NotEmpty(Inputs());
+        Assert.All(Inputs(), input => Assert.Null(input.Closest("[inert]")));
+
+        _commit.Armed = true;
+        await ClickAsync("保存");
+        await _commit.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        _page.WaitForAssertion(() => Assert.All(Inputs(), input => Assert.NotNull(input.Closest("[inert]"))));
+        // 界面锁住之前已经发出的输入，到这时才送达。离开页面仍然要问。
+        await RenameAsync("第二次的标题");
+        if (saved) _commit.Release.SetResult();
+        else _commit.Release.SetException(new IOException("disk full"));
+        _page.WaitForAssertion(() => Assert.All(Inputs(), input => Assert.Null(input.Closest("[inert]"))));
+        _commit.Armed = false;
+
+        if (saved) Assert.Contains(Toasts.ShownSnackbars, s => s.Severity == Severity.Warning && s.Message.Contains("再保存一次"));
+        else Assert.Contains("保存失败", _page.Find("[role=alert]").TextContent);
+        Assert.DoesNotContain(Toasts.ShownSnackbars, s => s.Message == "保存成功");
+        if (saved) _before[Id] = "第一次的标题";
+        Assert.Equal(_before, await TitlesAsync());
+        var title = _page.FindAll("label").Single(l => l.TextContent.Trim() == "标题").GetAttribute("for");
+        Assert.Equal("第二次的标题", _page.Find($"#{title}").GetAttribute("value"));
+
+        // 后来的修改还在，也还能保存。
+        await ClickAsync("保存");
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "保存成功"));
+        _before[Id] = "第二次的标题";
+        Assert.Equal(_before, await TitlesAsync());
+        _page.WaitForAssertion(() => Assert.True(CanRemove)); // 已经退出编辑
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LateInput_DoesNotUndoFavoritesChangedInAnotherWindow(bool added)
+    {
+        var favorites = Services.GetRequiredService<ScopedOperation<FavoriteService>>();
+        await favorites.RunAsync(s => s.RemoveMediaFromFavoriteAsync(1, Id));
+        if (!added) await favorites.RunAsync(s => s.AddMediaToFavoriteAsync(1, Id));
+        async Task<bool> IsFavoriteAsync() =>
+            (await Services.GetRequiredService<ScopedOperation<MediaService>>().LoadEditAsync(Id))!.Draft.Favorites.Any(f => f.Id == 1);
+        await ClickAsync("编辑");
+        await ClickAsync("取消"); // 重新读取
+        _page.WaitForAssertion(() => Assert.True(CanRemove));
+
+        await ClickAsync("编辑");
+        await RenameAsync("第一次的标题");
+        await favorites.RunAsync(s => added ? s.AddMediaToFavoriteAsync(1, Id) : s.RemoveMediaFromFavoriteAsync(1, Id));
+        _commit.Armed = true;
+        await ClickAsync("保存");
+        await _commit.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await RenameAsync("第二次的标题");
+        _commit.Release.SetResult();
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message.Contains("再保存一次")));
+        _commit.Armed = false;
+        Assert.Equal(added, await IsFavoriteAsync());
+
+        await ClickAsync("保存");
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "保存成功"));
+        _before[Id] = "第二次的标题";
+        Assert.Equal(_before, await TitlesAsync());
+        Assert.Equal(added, await IsFavoriteAsync());
+    }
+
+    [Fact]
+    public async Task InputQueuedBehindABlockingSave_IsKept()
+    {
+        await ClickAsync("编辑");
+        await RenameAsync("第一次的标题");
+        var title = _page.Find($"#{_page.FindAll("label").Single(l => l.TextContent.Trim() == "标题").GetAttribute("for")}");
+        (_commit.Armed, _commit.Blocking) = (true, true);
+        var save = Task.Run(() => ClickAsync("保存"));
+        await _commit.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        // 浏览器在输入框还在的时候就把这次输入发过来了。页面线程正被数据库占着，只能排在后面，写入完成才轮到它，这时还不能退出编辑。
+        var late = title.ChangeAsync("第二次的标题");
+        Assert.False(late.IsCompleted);
+        _commit.Release.SetResult();
+        await Task.WhenAll(save, late).WaitAsync(TimeSpan.FromSeconds(10));
+        _commit.Armed = false;
+
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message.Contains("再保存一次")));
+        _before[Id] = "第一次的标题";
+        Assert.Equal(_before, await TitlesAsync());
+        await ClickAsync("保存");
+        _page.WaitForAssertion(() => Assert.Contains(Toasts.ShownSnackbars, s => s.Message == "保存成功"));
+        _before[Id] = "第二次的标题";
         Assert.Equal(_before, await TitlesAsync());
     }
 

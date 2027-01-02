@@ -135,6 +135,8 @@ website:
     enable: true
     # Bangumi API Key, 从 https://next.bgm.tv/demo/access-token 申请。留空时请求不携带令牌，受限条目可能无法访问
     api_key:
+    # 入库标题优先用中文名。没有中文名时仍用原名，没用上的那个名字保留在别名里
+    prefer_chinese_title: false
   # Steam配置
   steam:
     # 是否启用Steam

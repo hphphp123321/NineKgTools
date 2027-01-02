@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Components;
+﻿using System.Runtime.CompilerServices;
+using Microsoft.AspNetCore.Components;
 using MudBlazor;
 using NineKgTools.Components.Common;
 using NineKgTools.Components.Medias;
@@ -9,6 +10,7 @@ using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Media.QueryParameters;
 using NineKgTools.Utils;
+using Serilog;
 
 namespace NineKgTools.Pages.Creators;
 
@@ -28,7 +30,15 @@ public partial class CreatorPage : ComponentBase
     private string _descriptionTranslated = string.Empty;
     private List<CreatorType> _types = new();
     private ImageSelection? _avatar;
+    private Creator? _shown; // 页面上次读取或保存时的内容，保存时只写和它不同的
     private List<MediaBase> _associatedMedias = new();
+
+    // 关联作品是选好就保存的，不算在内。头像只看有没有换过，不比较图片内容。
+    private readonly SavedContent _saved = new();
+    private object GetContent() => new
+    {
+        _aliasNames, _description, _descriptionTranslated, Types = _types.Order(), Avatar = _avatar == null ? 0 : RuntimeHelpers.GetHashCode(_avatar.Image)
+    };
 
     // MediaShownView 组件引用（用于刷新关联作品列表）
     private MediaShownView? _mediaShownView;
@@ -44,11 +54,16 @@ public partial class CreatorPage : ComponentBase
     private bool _translating = false;
     private bool _translatingName = false;
 
-    protected override async Task OnInitializedAsync()
+    private int _shownId; // 页面上是哪一个人物的资料
+
+    // 从一个人物跳到另一个时还是同一个页面，编号变了要重新读取，不然会把前一个的资料存到后一个上。
+    protected override async Task OnParametersSetAsync()
     {
+        if (_shownId == Id) return;
+        _shownId = Id;
         _isLoading = true;
+        _name = string.Empty;
         await GetCreator();
-        _isLoading = false;
     }
 
     /// <summary>
@@ -56,7 +71,12 @@ public partial class CreatorPage : ComponentBase
     /// </summary>
     private async Task GetCreator()
     {
-        var creator = await CreatorService.RunAsync(service => service.GetCreatorAsync(Id));
+        var id = _shownId;
+        var creator = await CreatorService.RunAsync(service => service.GetCreatorAsync(id));
+        var medias = await CreatorService.RunAsync(service => service.GetCreatorMediasAsync(id));
+        if (id != _shownId) return; // 读取期间又换成了另一个
+        _isLoading = false;
+        _shown = creator;
         if (creator == null)
         {
             return;
@@ -66,11 +86,11 @@ public partial class CreatorPage : ComponentBase
         _aliasNames = new List<string>(creator.AliasNames);
         _description = creator.Description ?? string.Empty;
         _descriptionTranslated = creator.DescriptionTranslated ?? string.Empty;
-        _types = creator.Types;
+        _types = [.. creator.Types];
         _avatar = creator.Avatar is { } avatar ? new ImageSelection(avatar, avatar.GetImageUrl()) : null;
+        _saved.Remember(GetContent());
 
-        // 加载关联媒体作品
-        _associatedMedias = await CreatorService.RunAsync(service => service.GetCreatorMediasAsync(Id));
+        _associatedMedias = medias;
 
         // 设置初始查询参数：筛选该创作者的媒体
         // 注意：这需要MediaFilterSpecification中有正确的CreatorId筛选逻辑
@@ -96,7 +116,9 @@ public partial class CreatorPage : ComponentBase
         {
             _translating = true;
 
+            var id = _shownId;
             var translatedText = await OpenaiService.Translate(_description);
+            if (id != _shownId) return; // 等翻译时换成了另一个
 
             if (!string.IsNullOrEmpty(translatedText))
             {
@@ -133,7 +155,9 @@ public partial class CreatorPage : ComponentBase
         {
             _translatingName = true;
 
+            var id = _shownId;
             var translatedText = await OpenaiService.Translate(_name);
+            if (id != _shownId) return;
 
             if (!string.IsNullOrEmpty(translatedText))
             {
@@ -166,27 +190,36 @@ public partial class CreatorPage : ComponentBase
     /// </summary>
     private async Task SaveCreator()
     {
+        if (_saveProcessing || _shown is not { } shown) return;
         _saveProcessing = true;
-
-        var creator = new Creator
+        try
         {
-            Id = Id,
-            Name = _name,
-            AliasNames = _aliasNames,
-            Description = _description,
-            DescriptionTranslated = _descriptionTranslated,
-            Types = _types,
-            Avatar = _avatar?.Image
-        };
-
-        await CreatorService.RunAsync(service => service.FindAndUpdateCreatorAsync(creator));
-        await Task.Delay(500);
-
-        // 刷新数据
-        await GetCreator();
-
-        Snackbar.Add("保存成功", Severity.Success);
-        _saveProcessing = false;
+            await Task.Yield(); // 先把表单锁住再保存
+            var creator = new Creator
+            {
+                Id = _shownId,
+                Name = _name,
+                AliasNames = [.. _aliasNames],
+                Description = _description,
+                DescriptionTranslated = _descriptionTranslated,
+                Types = [.. _types],
+                Avatar = _avatar?.Image
+            };
+            await _saved.SaveAsync(GetContent(), () => CreatorService.RunAsync(service => service.FindAndUpdateCreatorAsync(creator, shown)));
+            _shown = creator;
+            Snackbar.Add("保存成功", Severity.Success);
+            // 保存期间又有改动时（例如先前开始的翻译才返回）留着接着编辑，不能被重新读取的内容盖掉
+            if (!_saved.Differs(GetContent())) await GetCreator();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "保存人物资料失败，编号 {Id}", Id);
+            Snackbar.Add(ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。", Severity.Error);
+        }
+        finally
+        {
+            _saveProcessing = false;
+        }
     }
 
     /// <summary>
@@ -206,16 +239,29 @@ public partial class CreatorPage : ComponentBase
             { nameof(MediaSelectorDialog.InitialSelectedMedias), _associatedMedias.ToList() }
         };
 
+        var (id, before) = (_shownId, _associatedMedias.Select(m => m.Id).ToArray());
         var dialog = await DialogService.ShowAsync<MediaSelectorDialog>("选择关联作品", parameters, options);
         var result = await dialog.Result;
 
-        if (!result.Canceled && result.Data is List<MediaBase> selectedMedias)
+        if (id == _shownId && !result.Canceled && result.Data is List<MediaBase> selectedMedias)
         {
-            _associatedMedias = selectedMedias;
-            await CreatorService.RunAsync(service => service.UpdateCreatorMediasAsync(Id, _associatedMedias.Select(m => m.Id).ToList()));
-            Snackbar.Add("关联作品已更新", Severity.Success);
-            if (_mediaShownView != null)
-                await _mediaShownView.Refresh();
+            try
+            {
+                // 只提交这次加入和移除的。打开页面之后新入库的作品不在名单里，不能跟着去掉。
+                var after = selectedMedias.Select(m => m.Id).ToArray();
+                await CreatorService.RunAsync(service => service.UpdateCreatorMediasAsync(id, [.. after.Except(before)], [.. before.Except(after)]));
+                var medias = await CreatorService.RunAsync(service => service.GetCreatorMediasAsync(id));
+                if (id != _shownId) return;
+                _associatedMedias = medias;
+                Snackbar.Add("关联作品已更新", Severity.Success);
+                if (_mediaShownView != null)
+                    await _mediaShownView.Refresh();
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "更新人物的关联作品失败，编号 {Id}", id);
+                Snackbar.Add(ex is MediaConflictException ? ex.Message : "关联作品没有更新成功，请稍后重试。", Severity.Error);
+            }
         }
     }
 
@@ -224,8 +270,9 @@ public partial class CreatorPage : ComponentBase
     /// </summary>
     private async Task OpenUploadDialog()
     {
+        var id = _shownId;
         var selection = await ImageUploadDialog.SelectAsync(DialogService, "上传人物头像");
-        if (selection == null) return;
+        if (selection == null || id != _shownId) return;
         _avatar = selection;
         Snackbar.Add("头像已更新，请保存更改", Severity.Success);
     }

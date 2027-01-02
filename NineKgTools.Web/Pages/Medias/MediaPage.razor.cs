@@ -16,6 +16,7 @@ using NineKgTools.Core.Services.AI;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.HostFiles;
 using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tags;
 using NineKgTools.Utils;
 using Serilog;
@@ -37,11 +38,13 @@ public partial class MediaPage : ComponentBase
     [CascadingParameter] public bool IsDarkMode { get; set; }
 
     [Inject] private ScopedOperation<MediaService> MediaService { get; set; }
+    [Inject] private ScopedOperation<SourceService> SourceService { get; set; } = null!;
     [Inject] private IDialogService DialogService { get; set; }
     [Inject] private ISnackbar Snackbar { get; set; }
     [Inject] private OpenaiService OpenaiService { get; set; }
     [Inject] private NavigationManager NavigationManager { get; set; }
     [Inject] private IFileExplorerService FileExplorerService { get; set; } = null!;
+    [Inject] private IdentificationDialogService IdentificationDialogs { get; set; } = null!;
 
     [Inject] private IJSRuntime JsRuntime { get; set; }
 
@@ -81,8 +84,15 @@ public partial class MediaPage : ComponentBase
 
     // DescriptionEditor组件引用
     private DescriptionEditor? _descriptionEditor;
+    private InfoEditor? _infoEditor;
     private FavoriteSelector? _favoriteSelector;
 
+    private TaskCompletionSource<bool>? _saving; // 正在进行的保存，写进数据库或者没有成功时结束
+    private string? _sent; // 正在保存的内容
+
+    // 保存期间只有又改过的才算，正在写入的那部分由离开前的询问等结果，见 UnsavedChangesGuard。
+    private bool HasUnsavedChanges => _isEditMode && _edit != null &&
+        (_infoEditor?.HasInput == true || (_sent == null ? _edit.HasChanges : _edit.Content != _sent));
 
     // 标签颜色映射字典 - 根据标签类别分配不同颜色
     private readonly Dictionary<string, Color> _tagColorMap = new()
@@ -102,7 +112,6 @@ public partial class MediaPage : ComponentBase
         _currentId = Id;
         _isLoading = true;
         await LoadMedia();
-        _isLoading = false;
 
         // 若通过 ?edit=true 进入（如手动添加媒体后的跳转），自动进入编辑模式
         if (Edit == true && _media != null)
@@ -128,22 +137,26 @@ public partial class MediaPage : ComponentBase
             _saveError = null;
             StateHasChanged();
             await LoadMedia();
-            _isLoading = false;
             StateHasChanged();
         }
     }
 
     private async Task LoadMedia()
     {
+        var id = Id;
         try
         {
-            _edit = await MediaService.LoadEditAsync(Id);
+            var edit = await MediaService.LoadEditAsync(id);
+            if (id != Id) return; // 读取期间又换成了另一部，由那一次读取来显示
+            _edit = edit;
             _previews.Clear();
         }
         catch (Exception ex)
         {
+            if (id != Id) return;
             Snackbar.Add($"载入媒体信息时出错: {ex.Message}", Severity.Error);
         }
+        _isLoading = false;
     }
 
     private async Task ConvertTypeAsync()
@@ -159,7 +172,7 @@ public partial class MediaPage : ComponentBase
             if (await dialog.Result is not { Canceled: false, Data: MediaConversionPreview preview } ||
                 _edit != edit || Id != conversion.MediaId || _isEditMode) return;
 
-            var saved = await MediaService.ConfirmConversionAsync(preview);
+            var saved = await UntilWritten.RunAsync<MediaEdit>(written => MediaService.ConfirmConversionAsync(preview, written));
             if (_edit != edit || Id != conversion.MediaId) return;
             _edit = saved;
             _previews.Clear();
@@ -180,24 +193,53 @@ public partial class MediaPage : ComponentBase
         }
     }
 
+    /// <summary>认错了作品时把资料整个换掉。来源、入口、收藏和相关作品保留。</summary>
+    private async Task ReplaceWorkAsync()
+    {
+        if (_isEditMode || _saveProcessing || _edit is not { Draft.Source: { } source } edit) return;
+        if (!await IdentificationDialogs.RematchAsync(source, IdentificationGoal.Replace)) return;
+        // 核对期间可能已经打开了另一部作品，或者开始编辑，不要把页面换掉。
+        if (_edit == edit && Id == edit.Draft.Id && !_isEditMode) await LoadMedia();
+    }
+
     private async Task SaveMedia()
     {
         if (_edit is not { } edit || _saveProcessing) return;
+        var saving = _saving = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try { saving.TrySetResult(await SaveAsync(edit)); }
+        finally { saving.TrySetResult(false); }
+    }
 
+    /// <returns>是否保存成功。没有成功时原因已经显示在页面上。</returns>
+    private async Task<bool> SaveAsync(MediaEdit edit)
+    {
         _saveProcessing = true;
         _saveError = null;
 
         try
         {
+            await Task.Yield(); // 先把表单锁住再保存。数据库操作可能同步完成，不让出就来不及显示
+            // 扩展信息里填了一半、还没点确认的内容一起保存。填得不对时留在编辑状态，不能悄悄丢掉。
+            if (_infoEditor != null && !await _infoEditor.CommitAsync()) return false;
+
             edit.Draft.Title = edit.Draft.Title?.Trim() ?? "";
-            var saved = await MediaService.SaveEditAsync(edit);
+            _sent = edit.Content;
+            var saved = await UntilWritten.RunAsync<MediaEdit>(written => MediaService.SaveEditAsync(edit, written));
+            if (Id == edit.Draft.Id && HasUnsavedChanges)
+            {
+                // 表单锁住之前输入的、先前开始的翻译才返回的内容，不能被保存的结果盖掉。
+                _edit = edit.ContinueFrom(saved);
+                Snackbar.Add(MediaEdit.ChangedWhileSaving, Severity.Warning);
+                return true;
+            }
             Snackbar.Add("保存成功", Severity.Success);
-            if (Id != edit.Draft.Id) return; // 等保存时已经打开了另一部作品，不要把它换回来
+            if (Id != edit.Draft.Id) return true; // 等保存时已经打开了另一部作品，不要把它换回来
 
             _edit = saved;
             _previews.Clear();
             _isEditMode = false;
             _descriptionEditor?.ExitEditMode();
+            return true;
         }
         catch (Exception ex)
         {
@@ -205,9 +247,11 @@ public partial class MediaPage : ComponentBase
             var reason = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
             if (Id == edit.Draft.Id) _saveError = reason;
             else Snackbar.Add($"“{edit.Draft.Title}”没有保存。{reason}", Severity.Error);
+            return false;
         }
         finally
         {
+            _sent = null;
             _saveProcessing = false;
         }
     }
@@ -404,11 +448,19 @@ public partial class MediaPage : ComponentBase
             return;
         }
 
+        _isOpening = true;
         try
         {
-            var result = _media.Category.TopCategory == TopCategory.Game
-                ? await FileExplorerService.RunExecutableAsync(_media.Source.EntryFilePath)
-                : await FileExplorerService.OpenFileWithDefaultAppAsync(_media.Source.EntryFilePath);
+            var (source, isGame) = (_media.Source, _media.Category.TopCategory == TopCategory.Game);
+            var (path, problem) = await SourceService.RunAsync(service => service.CheckEntryAsync(source));
+            if (path == null)
+            {
+                Snackbar.Add($"没有打开：{problem}。", Severity.Error);
+                return;
+            }
+            var result = isGame
+                ? await FileExplorerService.RunExecutableAsync(path)
+                : await FileExplorerService.OpenFileWithDefaultAppAsync(path);
 
             if (!result.Success)
             {
@@ -419,24 +471,26 @@ public partial class MediaPage : ComponentBase
         {
             Snackbar.Add($"打开失败: {ex.Message}", Severity.Error);
         }
+        finally { _isOpening = false; }
     }
+
+    private bool _isOpening; // 网络盘没有答复时要等一会儿，这期间按钮不能再点
 
     /// <summary>
     /// 打开媒体源所在目录
     /// </summary>
     private async Task OpenSourceLocation()
     {
-        if (_media?.Source == null)
-        {
-            Snackbar.Add("媒体源不存在", Severity.Warning);
-            return;
-        }
-
         try
         {
-            var result = _media.Source.IsFolder
-                ? await FileExplorerService.OpenFolderInExplorerAsync(_media.Source.FullPath)
-                : await FileExplorerService.ShowFileInExplorerAsync(_media.Source.FullPath);
+            if (_media?.Source is not { } source || !await SourceService.RunAsync(service => service.RefreshAsync(source)))
+            {
+                Snackbar.Add("媒体源不存在", Severity.Warning);
+                return;
+            }
+            var result = source.IsFolder
+                ? await FileExplorerService.OpenFolderInExplorerAsync(source.FullPath)
+                : await FileExplorerService.ShowFileInExplorerAsync(source.FullPath);
 
             if (!result.Success)
             {

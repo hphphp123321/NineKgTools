@@ -99,6 +99,8 @@ public partial class TagsMappingsViewModel : PageViewModelBase
         {
             Log.Error(ex, "添加标签映射失败 Source={Source} TargetId={TargetId}",
                 result.SourceName, result.TargetTag.Id);
+            await FailureDialog.ShowAsync("没有添加映射", ex);
+            await RefreshAsync();
         }
     }
 
@@ -185,20 +187,11 @@ public partial class TagsMappingsViewModel : PageViewModelBase
     {
         try
         {
-            // 复制旧字段，仅改 IsActive，保证 UpdateMappingAsync 不会改其他属性
-            var src = item.Source;
-            var updated = new TagMapping
-            {
-                SourceName = src.SourceName,
-                TargetTagId = src.TargetTagId,
-                Description = src.Description,
-                IsActive = nowActive,
-                Priority = src.Priority,
-            };
-            await _mappingService.RunAsync(service => service.UpdateMappingAsync(item.Id, updated));
+            // 只改这一项，其余内容可能已经在别处改过
+            await _mappingService.RunAsync(service => service.SetMappingActiveAsync(item.Id, nowActive));
 
             // 同步本地源对象的状态，让全集统计准确
-            src.IsActive = nowActive;
+            item.Source.IsActive = nowActive;
 
             // 重算统计
             ActiveCount = _allItems.Count(i => i.IsActive);
@@ -207,6 +200,8 @@ public partial class TagsMappingsViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "切换标签映射 IsActive 失败：{Id}", item.Id);
+            await FailureDialog.ShowAsync("没有保存", ex);
+            await RefreshAsync();
         }
     }
 
@@ -231,6 +226,7 @@ public partial class TagsMappingsViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "删除标签映射失败：{Id}", item.Id);
+            await FailureDialog.ShowAsync("映射没有删除", ex);
         }
     }
 
@@ -251,16 +247,14 @@ public partial class TagsMappingsViewModel : PageViewModelBase
 
         try
         {
-            foreach (var item in unused)
-            {
-                await _mappingService.RunAsync(service => service.DeleteMappingAsync(item.Id));
-            }
-            Log.Information("批量清理未使用映射: {Count} 条", unused.Count);
+            var removed = await _mappingService.RunAsync(service => service.RemoveUnusedAsync(unused.Select(i => i.Id).ToArray()));
+            Log.Information("批量清理未使用映射: {Count} 条", removed);
             await RefreshAsync();
         }
         catch (Exception ex)
         {
             Log.Error(ex, "批量清理未使用映射失败");
+            await FailureDialog.ShowAsync("映射没有清理", ex);
         }
     }
 }

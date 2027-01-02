@@ -124,8 +124,7 @@ public class ImageOwnershipTests : LibraryFixture
         await CleanAsync();
         Assert.True(File.Exists(poster.File!.FullName));
         Assert.Equal(poster.Id, await Database.RunAsync(db => db.Images.Select(i => i.Id).SingleAsync()));
-        creator.Avatar = Photo(9);
-        await people.RunAsync(s => s.FindAndUpdateCreatorAsync(creator));
+        await people.RunAsync(s => s.FindAndUpdateCreatorAsync(new Creator { Name = "Person", Types = [], Avatar = Photo(9) }, creator));
         await CleanAsync();
         Assert.Equal(poster.Id, (await people.RunAsync(s => s.GetCircleAsync(circle.Id)))!.Avatar!.Id);
         Assert.Equal(Photo(9).Hash, (await people.RunAsync(s => s.GetCreatorAsync(creator.Id)))!.Avatar!.Hash);

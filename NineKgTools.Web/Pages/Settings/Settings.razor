@@ -13,7 +13,8 @@
 @inject IJSRuntime JsRuntime
 @inject IDialogService DialogService
 
-<MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4">
+<UnsavedChangesGuard Unsaved="GetUnsavedTabs" Saving="@(() => _saved.Values.Select(tab => tab.Saving).FirstOrDefault(saving => saving != null))"/>
+<MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4" data-unsaved-guard="">
     <MudGrid>
         <!-- 页面标题 -->
         <MudItem xs="12">

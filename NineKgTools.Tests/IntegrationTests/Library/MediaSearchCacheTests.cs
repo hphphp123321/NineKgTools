@@ -181,8 +181,7 @@ public class MediaSearchCacheTests : LibraryFixture
             Assert.NotNull(Cache.Find(Request(options), out _));
         }
         Prime();
-        tag.Name = options.Query;
-        await tags.RunAsync(s => s.UpdateTagAsync(tag));
+        await tags.RunAsync(s => s.UpdateTagAsync(new Tag { Name = options.Query, TopTag = group }, tag));
         Assert.Null(Cache.Find(Request(options), out _));
         Prime();
         await creators.RunAsync(s => s.CreateCreatorAsync(options.Query));

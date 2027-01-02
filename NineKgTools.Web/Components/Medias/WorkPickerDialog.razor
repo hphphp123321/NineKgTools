@@ -1,0 +1,37 @@
+@using NineKgTools.Core.Models.Identification
+
+@* 让用户自己指出是哪一部作品：按名称查找，或者直接给出编号、作品页地址。 *@
+<MudDialog>
+    <DialogContent>
+        <form class="work-picker__form" @onsubmit="SearchAsync" @onsubmit:preventDefault>
+            <MudTextField T="string" @bind-Value="_text" Label="作品名称、编号或作品页地址" Variant="Variant.Outlined"
+                          Margin="Margin.Dense" Immediate="true" AutoFocus="true" Clearable="true" Class="work-picker__input"/>
+            <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Search" Disabled="@string.IsNullOrWhiteSpace(_text)">
+                查找
+            </MudButton>
+        </form>
+
+        <div role="status" aria-live="polite">
+            @if (_searching)
+            {
+                <div class="work-picker__note"><MudProgressCircular Size="Size.Small" Indeterminate="true"/><span>正在各个站点上查找…</span></div>
+            }
+            else if (_found?.EmptyNote is { } note)
+            {
+                <div class="work-picker__note">@note</div>
+            }
+        </div>
+        @if (_found is { Failures.Count: > 0 })
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">@SiteFailure.Describe(_found.Failures)</MudAlert>
+        }
+        @if (_found is { Works.Count: > 0 })
+        {
+            <WorkCandidateList Works="_found.Works" Selected="Current" OnChoose="Choose"/>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" Color="Color.Primary" OnClick="@(() => Dialog.Cancel())">取消</MudButton>
+    </DialogActions>
+</MudDialog>

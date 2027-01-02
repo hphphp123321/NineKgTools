@@ -1,8 +1,10 @@
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels.Pages;
+using NineKgTools.Desktop.Views.Dialogs;
 
 namespace NineKgTools.Desktop.Views.Windows;
 
@@ -50,6 +52,7 @@ public partial class MediaDetailWindow : Window
             vm.PropertyChanged += OnVmPropertyChanged;
             // 标记为独立窗模式——让 UserControl 内的图钉等元素可见
             vm.Mode = MediaDetailMode.IndependentWindow;
+            vm.CanLeave = CanLeaveAsync;
             // 初始同步：Window 当前 Topmost → VM
             vm.IsTopmost = Topmost;
             _subscribedVm = vm;
@@ -79,7 +82,71 @@ public partial class MediaDetailWindow : Window
     private void OnDeleteCompleted(object? sender, System.EventArgs e)
     {
         // 切回 UI 线程关窗（VM 的 Save/Delete 走 RelayCommand 已经在 UI 线程，但 InvokeAsync 兜底）
-        Avalonia.Threading.Dispatcher.UIThread.Post(Close);
+        Avalonia.Threading.Dispatcher.UIThread.Post(CloseNow);
+    }
+
+    /// <summary>
+    /// ←/→ 翻图。等焦点所在的控件用完再轮到这里，编辑时左右键才能移动光标。写成窗口的 KeyBindings 不行，它排在控件前面。
+    /// </summary>
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled || e.KeyModifiers != KeyModifiers.None || e.Source is TextBox || this.HasOpenDialog()) return;
+        var turn = e.Key switch
+        {
+            Key.Left => _subscribedVm?.PrevPictureCommand,
+            Key.Right => _subscribedVm?.NextPictureCommand,
+            _ => null
+        };
+        if (turn?.CanExecute(null) != true) return;
+        turn.Execute(null);
+        e.Handled = true;
+    }
+
+    private bool _discard;
+    private bool _asking;
+
+    internal MediaDetailViewModel? Page => _subscribedVm;
+    internal string? UnsavedChanges => _subscribedVm?.UnsavedChanges;
+    internal Task? Saving => _subscribedVm?.Saving;
+
+    /// <summary>直接关闭，不询问没保存的修改。</summary>
+    internal void CloseNow()
+    {
+        _discard = true;
+        Close();
+    }
+
+    protected override async void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        // 退出程序时由退出流程统一询问，见 WindowManager.CanExitAsync。
+        if (e.Cancel || _discard || e.CloseReason != WindowCloseReason.WindowClosing || (Saving == null && UnsavedChanges == null)) return;
+        e.Cancel = true;
+        try
+        {
+            if (await CanLeaveAsync()) CloseNow();
+        }
+        catch (System.Exception ex)
+        {
+            Serilog.Log.Error(ex, "关闭详情窗口前的询问失败");
+        }
+    }
+
+    /// <summary>
+    /// 关闭窗口、换成另一部作品都会丢掉草稿，由同一处判断。正在保存时先等它写完，没有保存成功时内容还在，照样询问。
+    /// 正在等或者正在问的时候又点了别的，以正在进行的这次为准。
+    /// </summary>
+    private async Task<bool> CanLeaveAsync()
+    {
+        if (_asking) return false;
+        _asking = true;
+        try
+        {
+            if (Saving is { } saving) await saving;
+            return UnsavedChanges is not { } title || await UnsavedChangesDialog.ConfirmAsync(this, [title]);
+        }
+        finally { _asking = false; }
     }
 
     /// <summary>Window 关闭时显式调 VM.OnLeaveAsync 让它取消 Singleton 服务订阅

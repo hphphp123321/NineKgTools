@@ -36,6 +36,7 @@ public partial class ManualAddMediaDialog : ComponentBase
     [Inject] private ScopedOperation<FilesService> FilesService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
     [Inject] private IJSRuntime JsRuntime { get; set; } = null!;
+    [Inject] private StorageProbe Storage { get; set; } = null!;
 
     // 核心字段
     private string _title = string.Empty;
@@ -114,8 +115,10 @@ public partial class ManualAddMediaDialog : ComponentBase
             : Source.PossibleTopCategory;
 
         RefreshSubCategories();
-        BuildSourceKindHint();
     }
+
+    protected override async Task OnInitializedAsync() =>
+        _sourceKindHint = (await Storage.ReadAsync(Source.FullPath, ReadSourceKindHint)).Value;
 
     private void SelectTopCategory(TopCategory category)
     {
@@ -145,7 +148,7 @@ public partial class ManualAddMediaDialog : ComponentBase
             .ToList();
     }
 
-    private void BuildSourceKindHint()
+    private string? ReadSourceKindHint()
     {
         try
         {
@@ -153,18 +156,16 @@ public partial class ManualAddMediaDialog : ComponentBase
             {
                 // 同级 top-level 项数（不递归，保证 UI 快）
                 var count = new DirectoryInfo(Source.FullPath).GetFileSystemInfos().Length;
-                _sourceKindHint = count > 0 ? $"{count} 个条目" : null;
+                return count > 0 ? $"{count} 个条目" : null;
             }
-            else
-            {
-                var ext = Path.GetExtension(Source.FullPath);
-                _sourceKindHint = string.IsNullOrEmpty(ext) ? null : ext.TrimStart('.').ToLowerInvariant();
-            }
+
+            var ext = Path.GetExtension(Source.FullPath);
+            return string.IsNullOrEmpty(ext) ? null : ext.TrimStart('.').ToLowerInvariant();
         }
         catch
         {
             // 读取失败（权限/路径不存在）时静默 —— 只是 Hero 上的装饰 chip
-            _sourceKindHint = null;
+            return null;
         }
     }
 

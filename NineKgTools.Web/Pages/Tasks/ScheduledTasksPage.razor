@@ -1,7 +1,8 @@
 @page "/tasks/scheduled"
 <PageTitle>定时任务配置</PageTitle>
 
-<MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4">
+<UnsavedChangesGuard @ref="_guard" Unsaved="@(() => _taskConfigs != null && _saved.Differs(_taskConfigs) ? "定时任务配置" : null)" Saving="@(() => _saved.Saving)"/>
+<MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4" data-unsaved-guard="">
     <MudStack Spacing="4">
         <!-- 页面标题卡片 -->
         <PageHeader Icon="@Icons.Material.Filled.Schedule"
@@ -20,7 +21,7 @@
                           Color="Color.Secondary"
                           Variant="Variant.Outlined"
                           Size="Size.Medium"
-                          OnClick="LoadTasksAsync">
+                          OnClick="RefreshAsync">
                     刷新
                 </MudButton>
                 <MudButton StartIcon="@(_isSaving ? Icons.Material.Filled.HourglassEmpty : Icons.Material.Filled.Save)"

@@ -104,6 +104,26 @@ public class MediaVectorRecoveryTests : VectorLibraryFixture
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SyncAsync(new CancellationToken(true)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Replacement_UpdatesTheVectorUnlessItMayOnlyUseTheCache(bool cacheOnly)
+    {
+        await using var server = await StartAsync((_, _) => Task.FromResult(Valid()));
+        var album = Audio("track.mp3", "Wrong");
+        await SaveAsync(album);
+        Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(AudioWork("Right", "123"));
+        var draft = (await Root.GetRequiredService<ScopedOperation<FilesService>>().RunAsync(files =>
+            files.IdentifyForPreviewAsync(album.Source!.FullPath, IdentificationOptions.CreateManual(Website.Definition.Name, "123")))).Draft!;
+        draft.Preview.CacheOnly = cacheOnly;
+        await Library.ConfirmReplacementAsync(await Library.BeginReplacementAsync(draft));
+
+        Assert.Equal(cacheOnly ? 1 : 2, Requests);
+        Assert.Equal(cacheOnly ? "Wrong" : "Right", (await Vectors.GetMediaVectorByMediaIdAsync(album.Id))!.MediaTitle);
+        Assert.True((await SyncAsync()).Success);
+        Assert.Equal("Right", (await Vectors.GetMediaVectorByMediaIdAsync(album.Id))!.MediaTitle);
+    }
+
     [Fact]
     public async Task FailedDelete_KeepsTheVectorUntilTheMediaIsActuallyRemoved()
     {

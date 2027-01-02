@@ -11,6 +11,17 @@ using Serilog;
 
 namespace NineKgTools.Core.Services.Progress;
 
+/// <param name="Works">正在识别和排队的作品数。</param>
+/// <param name="Scanning">还有文件夹没扫描完。</param>
+/// <param name="Finished">读取时累计结束的任务数，见 <see cref="TaskProgressService.FinishedCount"/>。</param>
+public readonly record struct IdentificationActivity(int Works, bool Scanning, long Finished)
+{
+    public bool IsIdle => Works == 0 && !Scanning;
+
+    public string Describe() =>
+        (Works > 0 ? $"正在识别，还有 {Works} 个作品。" : "正在扫描文件夹。") + "需要你处理的会自动出现在这里。";
+}
+
 /// <summary>
 /// 任务进度服务 - 管理所有任务的进度报告
 /// </summary>
@@ -57,8 +68,23 @@ public class TaskProgressService
         return new TaskProgressReporter(taskId, taskName, this, attempt);
     }
 
+    private long _finished;
+
+    /// <summary>累计结束的任务数。列表页据此判断加载之后有没有新的结果，两次查看之间就结束的任务也不会漏掉。</summary>
+    public long FinishedCount => Interlocked.Read(ref _finished);
+
+    /// <summary>识别任务的进行情况，供待处理页说明还有多少没识别完。</summary>
+    public IdentificationActivity GetIdentificationActivity()
+    {
+        var finished = FinishedCount;
+        var active = GetAllActiveProgress().ToArray();
+        return new IdentificationActivity(active.Count(t => t.TaskType == TaskType.SingleSourceIdentification),
+            active.Any(t => t.TaskType == TaskType.BatchSourceIdentification), finished);
+    }
+
     internal Task FinishAsync(TaskResult result) => UpdateProgressAsync(result.TaskId, p =>
     {
+        Interlocked.Increment(ref _finished);
         p.Status = result.Status;
         p.CurrentMessage = result.ErrorMessage ?? result.Message;
         p.ErrorMessage = result.ErrorMessage;

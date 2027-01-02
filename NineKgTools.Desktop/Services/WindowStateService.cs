@@ -73,7 +73,7 @@ public class WindowStateService
                 IsMaximized = isMax,
             };
             _preferences.WindowStates[key] = state;
-            _preferences.RequestSave();
+            _preferences.RequestSave(isChoice: false);
         }
         catch (Exception ex)
         {

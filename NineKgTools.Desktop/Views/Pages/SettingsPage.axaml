@@ -82,8 +82,12 @@
             <StackPanel Grid.Row="0" Margin="20,24,20,12" Spacing="2">
                 <TextBlock Text="设置" FontSize="22" FontWeight="SemiBold" />
                 <TextBlock Text="{Binding SaveStatusText}"
-                           FontSize="11" Opacity="0.6"
+                           FontSize="11" Opacity="0.6" TextWrapping="Wrap"
                            IsVisible="{Binding SaveStatusText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <StackPanel Spacing="6" IsVisible="{Binding AutoSave.Problem, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                    <TextBlock Text="{Binding AutoSave.Problem}" FontSize="11" Opacity="0.6" TextWrapping="Wrap" />
+                    <Button Content="再保存一次" Command="{Binding SaveAgainCommand}" FontSize="12" />
+                </StackPanel>
             </StackPanel>
 
             <!-- 主分组（纯文字目录 + accent 指示条；无图标——图标是"导航栏"最强信号，去掉即与主栏拉开层级） -->
@@ -611,8 +615,29 @@
             <!-- 应用：版本 / 自动更新 / 重新运行引导（引导按钮在增量 3 接入） -->
             <StackPanel IsVisible="{Binding IsGroupApplication}" Spacing="0">
                 <TextBlock Text="应用" FontSize="22" FontWeight="SemiBold" Margin="0,0,0,4" />
-                <TextBlock Text="版本与自动更新"
+                <TextBlock Text="网络代理、版本与自动更新"
                            FontSize="13" Opacity="0.65" Margin="0,0,0,28" />
+
+                <StackPanel Classes="field">
+                    <TextBlock Classes="label" Text="代理地址" />
+                    <TextBlock Classes="help" Text="连接识别站点时使用。留空则使用系统代理。修改后，接下来的识别就会使用。" />
+                    <TextBox Text="{Binding ProxyAddress, Mode=TwoWay}" PlaceholderText="http://127.0.0.1:7890"
+                             AutomationProperties.Name="代理地址"
+                             MaxWidth="480" HorizontalAlignment="Stretch" />
+                    <TextBlock Text="{Binding ProxyAddressError}" IsVisible="{Binding HasProxyAddressError}"
+                               Foreground="{DynamicResource SystemFillColorCriticalBrush}" FontSize="12" TextWrapping="Wrap" />
+                </StackPanel>
+
+                <StackPanel Classes="field">
+                    <TextBlock Classes="label" Text="代理用户名和密码" />
+                    <TextBlock Classes="help" Text="代理需要登录时填写。" />
+                    <TextBox Text="{Binding ProxyUser, Mode=TwoWay}" PlaceholderText="用户名"
+                             AutomationProperties.Name="代理用户名"
+                             MaxWidth="480" HorizontalAlignment="Stretch" />
+                    <TextBox Text="{Binding ProxyPassword, Mode=TwoWay}" PlaceholderText="密码" PasswordChar="●"
+                             AutomationProperties.Name="代理密码"
+                             MaxWidth="480" HorizontalAlignment="Stretch" />
+                </StackPanel>
 
                 <StackPanel Classes="field">
                     <TextBlock Classes="label" Text="当前版本" />

@@ -92,8 +92,7 @@ public class IpcServiceTests
         var wait = TimeSpan.FromSeconds(10);
         Assert.True(await IpcService.TrySendAsync(new IpcCommand { Cmd = "boom" }, wait, channel));
         Assert.True(await IpcService.TrySendAsync(new IpcCommand { Cmd = "show-main" }, wait, channel));
-        await UntilAsync(() => received.Contains("show-main"));
-        Assert.Contains("boom", received);
+        await UntilAsync(() => received.Contains("show-main") && received.Contains("boom")); // 各自在线程池上处理，先后不一定
 
         // 没有进程在听时，短超时的发送返回 false 而不是抛异常。
         Assert.False(await IpcService.TrySendAsync(new IpcCommand { Cmd = "show-main" },

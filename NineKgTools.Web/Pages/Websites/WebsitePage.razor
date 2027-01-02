@@ -4,7 +4,8 @@
 @inject ISnackbar Snackbar
 @inject IJSRuntime JsRuntime
 
-<MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4">
+<UnsavedChangesGuard Unsaved="@(() => _saved.Differs(ConfigForSave()) ? "站点配置" : null)" Saving="@(() => _saved.Saving)"/>
+<MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4" data-unsaved-guard="">
     <MudGrid>
         <!-- 页面标题 -->
         <MudItem xs="12">
@@ -317,6 +318,12 @@
                     请先启用Bangumi后再配置API Key
                 </MudText>
             }
+            <MudSwitch T="bool" @bind-Value="_websiteConfig.Bangumi.PreferChineseTitle"
+                       Color="Color.Secondary" Class="mt-4" Disabled="@(!_websiteConfig.Bangumi.Enable)"
+                       Label="入库标题优先用中文名"/>
+            <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                没有中文名时仍用原名。没用上的那个名字保留在别名里，两个都能搜到。已经入库的作品不受影响。
+            </MudText>
         </div>
     </DialogContent>
     <DialogActions>

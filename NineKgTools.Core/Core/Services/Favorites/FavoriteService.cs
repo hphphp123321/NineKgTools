@@ -1,6 +1,7 @@
 ﻿using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Favorites;
 using NineKgTools.Core.Models.Media;
+using NineKgTools.Core.Services.Media;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
 
@@ -95,18 +96,10 @@ public class FavoriteService(MediaDbContext dbContext)
         try
         {
             var favorite = await dbContext.Favorites.FindAsync(favoriteId);
-            if (favorite == null)
-            {
-                Log.Warning("收藏夹 {FavoriteId} 不存在，无法添加媒体", favoriteId);
-                return;
-            }
+            if (favorite == null) throw new MediaConflictException("这个收藏夹已经被删除，没有收藏。");
 
             var media = await dbContext.Medias.Include(m => m.Favorites).FirstOrDefaultAsync(m => m.Id == mediaId);
-            if (media == null)
-            {
-                Log.Warning("媒体 {MediaId} 不存在，无法添加到收藏夹", mediaId);
-                return;
-            }
+            if (media == null) throw new MediaConflictException("这部作品已经被移除，没有收藏。");
 
             // 检查媒体是否已在该收藏夹中
             if (!media.Favorites.Any(f => f.Id == favoriteId))
@@ -123,7 +116,7 @@ public class FavoriteService(MediaDbContext dbContext)
                     media.Title, mediaId, favorite.Name, favoriteId);
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not MediaConflictException)
         {
             Log.Error(ex, "将媒体 {MediaId} 添加到收藏夹 {FavoriteId} 时发生错误", mediaId, favoriteId);
             throw;
@@ -176,18 +169,14 @@ public class FavoriteService(MediaDbContext dbContext)
             // 检查收藏夹名称是否重复
             var existingFavorite = await dbContext.Favorites
                 .FirstOrDefaultAsync(f => f.Name == favorite.Name);
-            if (existingFavorite != null)
-            {
-                Log.Warning("收藏夹名称 {FavoriteName} 已存在", favorite.Name);
-                throw new InvalidOperationException($"收藏夹名称 '{favorite.Name}' 已存在");
-            }
+            if (existingFavorite != null) throw new MediaConflictException($"已经有名为“{favorite.Name}”的收藏夹了。");
             
             await dbContext.Favorites.AddAsync(favorite);
             await dbContext.SaveChangesAsync();
             
             Log.Information("成功添加新收藏夹 {FavoriteName}({FavoriteId})", favorite.Name, favorite.Id);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not MediaConflictException)
         {
             Log.Error(ex, "添加收藏夹 {FavoriteName} 时发生错误", favorite.Name);
             throw;
@@ -202,12 +191,8 @@ public class FavoriteService(MediaDbContext dbContext)
     {
         try
         {
-            var dbFavorite = await dbContext.Favorites.FindAsync(favorite.Id);
-            if (dbFavorite == null)
-            {
-                Log.Warning("收藏夹 {FavoriteId} 不存在，无法更新", favorite.Id);
-                return;
-            }
+            var dbFavorite = await dbContext.Favorites.FindAsync(favorite.Id)
+                ?? throw new MediaConflictException("这个收藏夹已经被删除，没有保存。");
 
             // 检查是否为默认收藏夹
             if (favorite.Id == StaticFavorites.DefaultFavoriteId)

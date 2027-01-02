@@ -469,6 +469,9 @@ namespace NineKgTools.Core.DbContexts.Migrations
                     b.Property<DateTime?>("ReleaseDate")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("SiteValues")
+                        .HasColumnType("TEXT");
+
                     b.Property<long>("Size")
                         .HasColumnType("INTEGER");
 
@@ -537,6 +540,9 @@ namespace NineKgTools.Core.DbContexts.Migrations
                     b.Property<int>("PossibleTopCategory")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("SiteFailures")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.HasIndex("FullPath")
@@ -555,6 +561,9 @@ namespace NineKgTools.Core.DbContexts.Migrations
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTime>("IdentifiedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Match")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("MediaBaseJson")

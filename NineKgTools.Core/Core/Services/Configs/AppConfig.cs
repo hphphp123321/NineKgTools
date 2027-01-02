@@ -45,6 +45,13 @@ public class ProxyConfig
     [YamlIgnore]
     public bool IsConfigured => !string.IsNullOrWhiteSpace(ProxyAddr);
 
+    /// <summary>代理地址要写完整。只写“127.0.0.1:7890”时每个请求都会失败，保存前就该提示。</summary>
+    public static bool IsValidAddress(string? address) =>
+        Uri.TryCreate(address?.Trim(), UriKind.Absolute, out var uri) && uri.Host.Length > 0 &&
+        uri.Scheme is "http" or "https" or "socks4" or "socks4a" or "socks5";
+
+    public const string AddressHint = "代理地址要写完整，例如 http://127.0.0.1:7890";
+
     public ProxyConfig Copy()
     {
         return new ProxyConfig

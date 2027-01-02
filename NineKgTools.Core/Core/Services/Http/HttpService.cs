@@ -58,6 +58,9 @@ public class HttpService
         
         if (options.Proxy?.Address != null)
         {
+            // 配置文件里可能写了不完整的地址。按连不上处理，界面会提示检查代理。
+            if (!ProxyConfig.IsValidAddress(options.Proxy.Address))
+                throw new HttpRequestException(HttpRequestError.ProxyTunnelError, ProxyConfig.AddressHint);
             var proxy = new WebProxy
             {
                 Address = new Uri(options.Proxy.Address),

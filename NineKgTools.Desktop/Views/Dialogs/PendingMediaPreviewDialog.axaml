@@ -1,127 +1,171 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:NineKgTools.Desktop.ViewModels.Dialogs"
+             xmlns:comp="using:NineKgTools.Desktop.Views.Components"
              x:Class="NineKgTools.Desktop.Views.Dialogs.PendingMediaPreviewDialog"
-             x:DataType="vm:PendingMediaPreviewDialogContext"
-             MinWidth="540" MaxWidth="720">
+             x:DataType="vm:DraftReviewViewModel"
+             MinWidth="480" MaxWidth="720">
 
     <ScrollViewer MaxHeight="540" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Spacing="14">
+        <StackPanel Spacing="14" Margin="0,0,12,0">
 
-            <!-- Hero：标题 + 路径 + 类别 chip -->
-            <Border Padding="16,12"
-                    CornerRadius="{DynamicResource OverlayCornerRadius}"
-                    Background="{DynamicResource LayerFillColorDefaultBrush}">
-                <StackPanel Spacing="6">
-                    <TextBlock x:Name="RefreshHint" TextWrapping="Wrap" IsVisible="False" />
-                    <Button x:Name="UseSuggestion" Content="使用识别标题" IsVisible="False" />
-                    <TextBox x:Name="ImportTitle" Text="{Binding Title, Mode=OneTime}"
-                             PlaceholderText="入库标题" AutomationProperties.Name="入库标题" />
-                    <TextBlock Text="{Binding SourcePath}"
-                               FontSize="11"
-                               Opacity="0.65"
-                               TextWrapping="Wrap"
-                               TextTrimming="CharacterEllipsis"
-                               FontFamily="Consolas, Courier New, monospace" />
-                    <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
-                        <Border Padding="8,2" CornerRadius="4"
-                                Background="{DynamicResource ControlFillColorSecondaryBrush}">
-                            <TextBlock Text="{Binding TopCategoryName}" FontSize="11" />
-                        </Border>
-                        <Border Padding="8,2" CornerRadius="4"
-                                Background="{DynamicResource ControlFillColorSecondaryBrush}">
-                            <TextBlock Text="{Binding CategoryName}" FontSize="11" />
-                        </Border>
-                        <TextBlock IsVisible="{Binding HasRating}"
-                                   Text="{Binding RatingText}"
-                                   FontSize="12"
-                                   FontWeight="SemiBold"
-                                   Foreground="{DynamicResource SystemFillColorAttentionBrush}"
-                                   VerticalAlignment="Center" />
-                    </StackPanel>
-                </StackPanel>
-            </Border>
-
-            <!-- 创作者 / 社团 -->
-            <Grid IsVisible="{Binding HasCreators}"
-                  ColumnDefinitions="80,*" ColumnSpacing="10">
-                <TextBlock Grid.Column="0" Text="创作者" FontSize="12" Opacity="0.7"
-                           VerticalAlignment="Top" Margin="0,2,0,0" />
-                <TextBlock Grid.Column="1" Text="{Binding CreatorsText}"
-                           FontSize="13" TextWrapping="Wrap" />
-            </Grid>
-            <Grid IsVisible="{Binding HasCircle}"
-                  ColumnDefinitions="80,*" ColumnSpacing="10">
-                <TextBlock Grid.Column="0" Text="社团" FontSize="12" Opacity="0.7"
-                           VerticalAlignment="Top" Margin="0,2,0,0" />
-                <TextBlock Grid.Column="1" Text="{Binding CircleName}"
-                           FontSize="13" TextWrapping="Wrap" />
-            </Grid>
-
-            <!-- 别名 -->
-            <Grid IsVisible="{Binding HasAlias}"
-                  ColumnDefinitions="80,*" ColumnSpacing="10">
-                <TextBlock Grid.Column="0" Text="别名" FontSize="12" Opacity="0.7"
-                           VerticalAlignment="Top" Margin="0,2,0,0" />
-                <TextBlock Grid.Column="1" Text="{Binding AliasText}"
-                           FontSize="13" Opacity="0.85" TextWrapping="Wrap" />
-            </Grid>
-
-            <!-- 发售日期 -->
-            <Grid IsVisible="{Binding HasReleaseDate}"
-                  ColumnDefinitions="80,*" ColumnSpacing="10">
-                <TextBlock Grid.Column="0" Text="发售日期" FontSize="12" Opacity="0.7"
-                           VerticalAlignment="Center" />
-                <TextBlock Grid.Column="1" Text="{Binding ReleaseDateText}"
-                           FontSize="13" />
-            </Grid>
-
-            <!-- 标签 chip -->
-            <StackPanel IsVisible="{Binding HasTags}" Spacing="6">
-                <TextBlock Text="标签" FontSize="12" Opacity="0.7" />
-                <ItemsControl ItemsSource="{Binding Tags}">
-                    <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate>
-                            <WrapPanel />
-                        </ItemsPanelTemplate>
-                    </ItemsControl.ItemsPanel>
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate>
-                            <Border Padding="10,4" Margin="0,0,6,6"
-                                    Background="{DynamicResource SubtleFillColorTertiaryBrush}"
-                                    BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
-                                    BorderThickness="1"
-                                    CornerRadius="12">
-                                <TextBlock Text="{Binding}" FontSize="12" />
-                            </Border>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </StackPanel>
-
-            <!-- 简介 -->
-            <StackPanel Spacing="6">
-                <TextBlock Text="简介" FontSize="12" Opacity="0.7" />
-                <Border Padding="12,10"
-                        CornerRadius="{DynamicResource ControlCornerRadius}"
-                        Background="{DynamicResource LayerFillColorAltBrush}">
-                    <TextBlock Text="{Binding Summary}"
-                               FontSize="13"
-                               LineHeight="20"
-                               TextWrapping="Wrap" />
+            <!-- 核对：手里的文件是什么，站点说它是什么，凭什么这么说。只读展示已入库的作品时隐藏 -->
+            <StackPanel x:Name="ReviewPart" Spacing="12">
+                <Border IsVisible="{Binding HasError}" Padding="12,8" CornerRadius="6"
+                        Background="{DynamicResource SystemFillColorCriticalBackgroundBrush}">
+                    <TextBlock Text="{Binding Error}" TextWrapping="Wrap" />
                 </Border>
+                <Grid ColumnDefinitions="Auto,12,*" RowDefinitions="Auto,8,Auto">
+                    <TextBlock Text="{Binding SourceKind}" Opacity="0.7" />
+                    <StackPanel Grid.Column="2" Spacing="2">
+                        <TextBlock Text="{Binding SourceName}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding SourceFolder}" FontSize="12" Opacity="0.7" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <TextBlock Grid.Row="2" Text="识别为" Opacity="0.7" IsVisible="{Binding HasMatch}" />
+                    <StackPanel Grid.Row="2" Grid.Column="2" Spacing="2" IsVisible="{Binding HasMatch}">
+                        <TextBlock Text="{Binding MatchTitle}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding MatchText}" FontSize="12" Opacity="0.7" TextWrapping="Wrap"
+                                   IsVisible="{Binding !IsDoubtful}" />
+                        <TextBlock Text="{Binding MatchText}" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource SystemFillColorCautionBrush}"
+                                   IsVisible="{Binding IsDoubtful}" />
+                    </StackPanel>
+                </Grid>
+                <Expander Header="不是这一部？换一个" IsExpanded="{Binding ShowOthers, Mode=OneTime}" HorizontalAlignment="Stretch">
+                    <comp:WorkSearchPanel DataContext="{Binding Search}" IsEnabled="{Binding $parent[Expander].((vm:DraftReviewViewModel)DataContext).IsIdle}" />
+                </Expander>
+                <TextBlock Text="正在读取作品资料…" IsVisible="{Binding IsLoading}" Opacity="0.7" />
+                <StackPanel IsVisible="{Binding IsRefresh}" Spacing="8">
+                    <TextBlock Text="{Binding RefreshNotice}" TextWrapping="Wrap" />
+                    <Button Content="使用识别标题" Command="{Binding UseSuggestionCommand}" IsVisible="{Binding CanUseSuggestion}" />
+                </StackPanel>
+                <Border IsVisible="{Binding HasConflict}" Padding="12" CornerRadius="6"
+                        Background="{DynamicResource SystemFillColorCautionBackgroundBrush}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="{Binding ConflictText}" TextWrapping="Wrap" />
+                        <Grid ColumnDefinitions="Auto,12,*" RowDefinitions="Auto,4,Auto" IsVisible="{Binding ConflictChecked}">
+                            <TextBlock Text="原位置" Opacity="0.7" />
+                            <SelectableTextBlock Grid.Column="2" Text="{Binding OriginalPath}" TextWrapping="Wrap" />
+                            <TextBlock Grid.Row="2" Text="新位置" Opacity="0.7" />
+                            <SelectableTextBlock Grid.Row="2" Grid.Column="2" Text="{Binding NewPath}" TextWrapping="Wrap" />
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding ConflictChecked}">
+                            <Button Content="重新检查" Command="{Binding RecheckCommand}" />
+                            <Button Content="打开库里的那部" Command="{Binding OpenExistingCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+                <StackPanel Spacing="4">
+                    <TextBlock Text="入库标题" FontSize="12" Opacity="0.7" />
+                    <TextBox x:Name="ImportTitle" Text="{Binding Title, Mode=TwoWay}" IsEnabled="{Binding IsIdle}"
+                             AutomationProperties.Name="入库标题" />
+                </StackPanel>
             </StackPanel>
 
-            <!-- 详细描述（如果与简介不同） -->
-            <StackPanel Spacing="6" IsVisible="{Binding HasDescription}">
-                <Expander Header="详细描述">
-                    <TextBlock Text="{Binding Description}"
+            <!-- 作品资料 -->
+            <StackPanel x:Name="Details" DataContext="{Binding Work}" x:DataType="vm:PendingMediaPreviewDialogContext" Spacing="14">
+                <StackPanel x:Name="ExistingPart" Spacing="4" IsVisible="False">
+                    <TextBlock Text="{Binding Title}" FontSize="18" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding SourcePath}" FontSize="12" Opacity="0.7" TextWrapping="Wrap" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Border Padding="8,2" CornerRadius="4"
+                            Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                        <TextBlock Text="{Binding TopCategoryName}" FontSize="11" />
+                    </Border>
+                    <Border Padding="8,2" CornerRadius="4"
+                            Background="{DynamicResource ControlFillColorSecondaryBrush}">
+                        <TextBlock Text="{Binding CategoryName}" FontSize="11" />
+                    </Border>
+                    <TextBlock IsVisible="{Binding HasRating}"
+                               Text="{Binding RatingText}"
                                FontSize="12"
-                               LineHeight="18"
-                               Opacity="0.85"
-                               TextWrapping="Wrap"
-                               Margin="0,8,0,0" />
-                </Expander>
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource SystemFillColorAttentionBrush}"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+
+                <!-- 创作者 / 社团 -->
+                <Grid IsVisible="{Binding HasCreators}"
+                      ColumnDefinitions="80,*" ColumnSpacing="10">
+                    <TextBlock Grid.Column="0" Text="创作者" FontSize="12" Opacity="0.7"
+                               VerticalAlignment="Top" Margin="0,2,0,0" />
+                    <TextBlock Grid.Column="1" Text="{Binding CreatorsText}"
+                               FontSize="13" TextWrapping="Wrap" />
+                </Grid>
+                <Grid IsVisible="{Binding HasCircle}"
+                      ColumnDefinitions="80,*" ColumnSpacing="10">
+                    <TextBlock Grid.Column="0" Text="社团" FontSize="12" Opacity="0.7"
+                               VerticalAlignment="Top" Margin="0,2,0,0" />
+                    <TextBlock Grid.Column="1" Text="{Binding CircleName}"
+                               FontSize="13" TextWrapping="Wrap" />
+                </Grid>
+
+                <!-- 别名 -->
+                <Grid IsVisible="{Binding HasAlias}"
+                      ColumnDefinitions="80,*" ColumnSpacing="10">
+                    <TextBlock Grid.Column="0" Text="别名" FontSize="12" Opacity="0.7"
+                               VerticalAlignment="Top" Margin="0,2,0,0" />
+                    <TextBlock Grid.Column="1" Text="{Binding AliasText}"
+                               FontSize="13" Opacity="0.85" TextWrapping="Wrap" />
+                </Grid>
+
+                <!-- 发售日期 -->
+                <Grid IsVisible="{Binding HasReleaseDate}"
+                      ColumnDefinitions="80,*" ColumnSpacing="10">
+                    <TextBlock Grid.Column="0" Text="发售日期" FontSize="12" Opacity="0.7"
+                               VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding ReleaseDateText}"
+                               FontSize="13" />
+                </Grid>
+
+                <!-- 标签 chip -->
+                <StackPanel IsVisible="{Binding HasTags}" Spacing="6">
+                    <TextBlock Text="标签" FontSize="12" Opacity="0.7" />
+                    <ItemsControl ItemsSource="{Binding Tags}">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel />
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Padding="10,4" Margin="0,0,6,6"
+                                        Background="{DynamicResource SubtleFillColorTertiaryBrush}"
+                                        BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="12">
+                                    <TextBlock Text="{Binding}" FontSize="12" />
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+
+                <!-- 简介 -->
+                <StackPanel Spacing="6">
+                    <TextBlock Text="简介" FontSize="12" Opacity="0.7" />
+                    <Border Padding="12,10"
+                            CornerRadius="{DynamicResource ControlCornerRadius}"
+                            Background="{DynamicResource LayerFillColorAltBrush}">
+                        <TextBlock Text="{Binding Summary}"
+                                   FontSize="13"
+                                   LineHeight="20"
+                                   TextWrapping="Wrap" />
+                    </Border>
+                </StackPanel>
+
+                <!-- 详细描述（如果与简介不同） -->
+                <StackPanel Spacing="6" IsVisible="{Binding HasDescription}">
+                    <Expander Header="详细描述">
+                        <TextBlock Text="{Binding Description}"
+                                   FontSize="12"
+                                   LineHeight="18"
+                                   Opacity="0.85"
+                                   TextWrapping="Wrap"
+                                   Margin="0,8,0,0" />
+                    </Expander>
+                </StackPanel>
             </StackPanel>
 
         </StackPanel>

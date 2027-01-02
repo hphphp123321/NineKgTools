@@ -318,6 +318,9 @@ public sealed class DatabaseMigrationTests : IDisposable
         await db.Database.ExecuteSqlRawAsync("""
             ALTER TABLE MediaSources DROP COLUMN EntryFileKey;
             ALTER TABLE MediaSources DROP COLUMN FileKey;
+            ALTER TABLE MediaSources DROP COLUMN SiteFailures;
+            ALTER TABLE PendingIdentifications DROP COLUMN Match;
+            ALTER TABLE Medias DROP COLUMN SiteValues;
             """);
         Task<List<int>> RootPages() => db.Database.SqlQueryRaw<int>("""
             SELECT rootpage AS Value FROM sqlite_schema
@@ -345,7 +348,7 @@ public sealed class DatabaseMigrationTests : IDisposable
         Assert.NotEmpty(before);
         Assert.Equal(MigrationOutcome.Migrated, await EnsureSchemaAsync(db));
         Assert.Equal(before, await Bindings());
-        Assert.False(await db.MediaSources.AnyAsync(s => s.FileKey != null || s.EntryFileKey != null));
+        Assert.False(await db.MediaSources.AnyAsync(s => s.FileKey != null || s.EntryFileKey != null || s.SiteFailures != null));
         Assert.Equal(MigrationOutcome.AlreadyUpToDate, await EnsureSchemaAsync(db));
     }
 

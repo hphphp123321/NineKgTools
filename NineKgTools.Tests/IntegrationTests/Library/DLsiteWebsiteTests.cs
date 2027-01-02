@@ -131,6 +131,28 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         Assert.Single(game.Musicians);
     }
 
+    [Theory]
+    [InlineData("Orbit", WorkMatchKind.SameTitle)]
+    [InlineData("Orbit [完全版]", WorkMatchKind.SimilarTitle)] // 末尾的括号是作品名的一部分，不是社团
+    [InlineData("【20%OFF】Orbit", WorkMatchKind.SameTitle)]
+    [InlineData("Orbit", WorkMatchKind.SimilarTitle, "Orbit II")] // 列表和作品页上的名称不同
+    public async Task EditionInTheListedTitle_IsPartOfTheName(string title, WorkMatchKind kind, string? onPage = null)
+    {
+        onPage ??= title;
+        var reply = _responses.Reply;
+        _responses.Reply = (uri, ct) => uri.AbsolutePath.StartsWith("/maniax/fsr/") ? Task.FromResult($"""
+            <ul class="n_worklist" id="search_result_img_box"><li>
+            <div class="multiline_truncate"><a href="https://www.dlsite.com/maniax/work/=/product_id/RJ123456.html">{title}</a></div>
+            <dd class="work_category_free_sample">视频</dd></li></ul>
+            """)
+            : uri.AbsolutePath.Contains("RJ123456") ? Task.FromResult(Video.Replace("Orbit [Studio]", $"{onPage} [Studio]")) : reply(uri, ct);
+        var match = Assert.IsType<IdentificationOutcome.Matched>(await Identify("Orbit.mp4"));
+        Assert.Equal(kind, match.Draft.Match!.Kind);
+        Assert.Equal(onPage.Replace("【20%OFF】", ""), match.Metadata.Title);
+        Assert.Equal(onPage != title, match.Draft.Match.IsListedDifferently);
+        Assert.Equal("Studio", match.Metadata.Circle?.Name);
+    }
+
     [Fact]
     public async Task Video_OldHeadingsAndSourceFallbackStillWork()
     {
@@ -168,7 +190,7 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
     public async Task DifferentPageId_IsNotCachedUnderRequestedId()
     {
         _responses.Reply = (_, _) => Task.FromResult(Video);
-        Assert.IsType<IdentificationOutcome.Unavailable>(await Identify("Orbit.mp4", "RJ999999", IdentificationStrategy.Manual));
+        Assert.IsType<IdentificationOutcome.SitesFailed>(await Identify("Orbit.mp4", "RJ999999", IdentificationStrategy.Manual));
         Assert.Null(Cache.Find(DLsiteService.Site, "RJ999999"));
     }
 
@@ -363,6 +385,26 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
     }
 
     [Fact]
+    public async Task UserSearch_ListsEveryTypeWithItsLabelAndPutsTheGuessedOneFirst()
+    {
+        static string Row(string id, string title, string type) => $"""
+            <li><div class="multiline_truncate"><a href="/maniax/work/=/product_id/{id}.html">{title}</a></div>
+                <dd class="work_category_free_sample">{type}</dd></li>
+            """;
+        var reply = _responses.Reply;
+        _responses.Reply = (uri, ct) => !uri.AbsolutePath.Contains("/fsr/") ? reply(uri, ct) : Task.FromResult($"""
+            <ul id="search_result_img_box">
+            {Row("RJ100001", "Orbit", "角色扮演")}{Row("RJ100002", "Orbit", "音声・ASMR")}{Row("RJ100003", "Orbit", "")}{Row("RJ100004", "Orbit II", "音声・ASMR")}
+            </ul>
+            """);
+        // 带很多音频的游戏会被猜成音频。用户自己查找时照样能看到它。
+        var works = (await Root.GetRequiredService<ScopedOperation<WebsiteService>>().RunAsync(s => s.SearchAsync("Orbit", TopCategory.Audio))).Works;
+        Assert.Equal([("RJ100002", "音频"), ("RJ100003", null), ("RJ100001", "游戏"), ("RJ100004", "音频")], works.Select(w => (w.Id, w.Kind)));
+        Assert.Equal("DLsite · 游戏", works[2].Describe());
+        Assert.StartsWith("DLsite · 音频 · 匹配度 9", works[3].Describe());
+    }
+
+    [Fact]
     public async Task Search_RespectThresholdAndSkipOtherCategoriesBeforeDetailRequest()
     {
         Assert.IsType<IdentificationOutcome.NoMatch>(await Identify("Orbit.mp3"));
@@ -396,9 +438,9 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         _responses.Reply = (_, _) => Task.FromResult(html);
         var diagnostics = new IdentificationDiagnostics();
         using var scope = IdentificationDiagnosticsContext.BeginScope(diagnostics);
-        var error = Assert.IsType<IdentificationOutcome.Unavailable>(
+        var error = Assert.IsType<IdentificationOutcome.SitesFailed>(
             await Identify("Orbit.mp4", "RJ123456", IdentificationStrategy.Manual));
-        Assert.True(error.CanRetry);
+        Assert.Equal(new SiteFailure("DLsite", SiteProblem.Unreadable), Assert.Single(error.Failures));
         Assert.Equal(WebsiteAttemptStatus.Exception, Assert.Single(diagnostics.WebsiteAttempts).Status);
         Assert.Null(diagnostics.FinalChoice);
         Assert.Null(Cache.Find(DLsiteService.Site, "RJ123456"));
@@ -409,7 +451,7 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
     {
         _responses.Reply = (_, _) => Task.FromResult(Video +
             """<link rel="canonical" href="/maniax/work/=/product_id/RJ654321.html">""");
-        Assert.IsType<IdentificationOutcome.Unavailable>(
+        Assert.IsType<IdentificationOutcome.SitesFailed>(
             await Identify("Orbit.mp4", "RJ123456", IdentificationStrategy.Manual));
         Assert.Null(Cache.Find(DLsiteService.Site, "RJ123456"));
         Assert.Null(Cache.Find(DLsiteService.Site, "RJ654321"));
@@ -446,11 +488,13 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
         Assert.Null(await site.GetWorkAsync(new("", TopCategory.Video, "xxxRJ123456")));
         Assert.Empty(_responses.Requests);
         var direct = await site.GetWorkAsync(new("", TopCategory.Video, "RJ123456"));
-        Assert.Equal(0, Assert.IsType<WorkDetails.Video>(direct?.Details).Episodes);
+        Assert.Equal(0, Assert.IsType<WorkDetails.Video>(direct?.Work.Details).Episodes);
         var comic = await site.GetWorkAsync(new("Orbit.jpg", TopCategory.Picture));
-        Assert.Equal("BJ566243", comic?.ExternalId);
+        Assert.Equal("BJ566243", comic?.Work.ExternalId);
         var byCode = await site.GetWorkAsync(new("Orbit [rj123456].mp4", TopCategory.Video));
-        Assert.Equal("RJ123456", byCode?.ExternalId);
+        Assert.Equal("RJ123456", byCode?.Work.ExternalId);
+        // 文件名里写着编号，和直接指定编号一样可靠。
+        Assert.Equal(WorkMatchKind.ById, byCode!.Match.Kind);
     }
 
     [Theory]
@@ -460,7 +504,9 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
     {
         _responses.Reply = (_, _) => throw new HttpRequestException("Offline response", null, status);
         var outcome = await Identify("Orbit.mp4", "RJ123456", IdentificationStrategy.Manual);
-        if (retry) Assert.True(Assert.IsType<IdentificationOutcome.Unavailable>(outcome).CanRetry);
+        if (retry)
+            Assert.Equal(new SiteFailure("DLsite", SiteProblem.Rejected, (int)status),
+                Assert.Single(Assert.IsType<IdentificationOutcome.SitesFailed>(outcome).Failures));
         else Assert.IsType<IdentificationOutcome.NoMatch>(outcome);
         Assert.Null(Cache.Find(DLsiteService.Site, "RJ123456"));
     }
@@ -469,7 +515,7 @@ public sealed class DLsiteWebsiteTests : LibraryFixture
     public async Task Search_MalformedResponseIsAnErrorAndDoesNotFetchDetails()
     {
         _responses.Reply = (_, _) => Task.FromResult("invalid response");
-        Assert.IsType<IdentificationOutcome.Unavailable>(await Identify("Orbit.jpg"));
+        Assert.IsType<IdentificationOutcome.SitesFailed>(await Identify("Orbit.jpg"));
         Assert.Contains("/fsr/", Assert.Single(_responses.Requests).AbsolutePath);
     }
 

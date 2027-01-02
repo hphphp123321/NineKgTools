@@ -30,8 +30,7 @@ public class OperationScopeTests : LibraryFixture
         var first = await tags.RunAsync(s => s.AddTopTagAsync(new TopTag { Name = "First" }));
         var second = await tags.RunAsync(s => s.AddTopTagAsync(new TopTag { Name = "Second" }));
         var tag = await tags.RunAsync(s => s.AddTagAsync(new Tag { Name = "Tag", TopTag = first }));
-        tag.TopTag = second;
-        await tags.RunAsync(s => s.UpdateTagAsync(tag));
+        await tags.RunAsync(s => s.UpdateTagAsync(new Tag { Name = "Tag", TopTag = second }, tag));
         Assert.Equal(2, await Database.RunAsync(db => db.TopTags.CountAsync()));
         Assert.Equal(second.Id, await Database.RunAsync(db => db.Tags.Select(t => t.TopTag.Id).SingleAsync()));
     }

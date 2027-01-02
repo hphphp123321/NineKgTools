@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.ViewModels;
 using NineKgTools.Desktop.ViewModels.Pages;
+using NineKgTools.Desktop.Views.Dialogs;
 using Serilog;
 
 namespace NineKgTools.Desktop.Views;
@@ -21,6 +22,9 @@ public partial class MainWindow : Window
     /// → SelectionChanged 再触发一次 NavigateAsync → 创建第二个 VM 实例（页面闪烁）。
     /// </summary>
     private bool _suppressSelectionChanged;
+
+    /// <summary>当前页面对应的侧栏项。详情等不在侧栏里的页面沿用打开它的那一项。</summary>
+    private object? _currentItem;
 
     public MainWindow()
     {
@@ -73,6 +77,7 @@ public partial class MainWindow : Window
             }
 
             if (target is null) return;
+            _currentItem = target;
             if (ReferenceEquals(NavView.SelectedItem, target)) return;
 
             _suppressSelectionChanged = true;
@@ -87,6 +92,8 @@ public partial class MainWindow : Window
 
     private void OnGlobalKeyDown(object? sender, KeyEventArgs e)
     {
+        if (this.HasOpenDialog()) return;
+
         // Backspace 后退（与浏览器一致）：仅在非输入控件聚焦时触发；
         // TextBox 内删字按 Backspace 是合法操作，不抢占。
         if (e.KeyModifiers == KeyModifiers.None && e.Key == Key.Back)
@@ -253,7 +260,11 @@ public partial class MainWindow : Window
 
         try
         {
-            await vm.NavigateAsync(targetType);
+            if (await vm.NavigateAsync(targetType)) return;
+            // 用户选择继续编辑，侧栏也要退回原来的那一项，否则再点同一项没有反应。
+            _suppressSelectionChanged = true;
+            try { NavView.SelectedItem = _currentItem; }
+            finally { _suppressSelectionChanged = false; }
         }
         catch (Exception ex)
         {

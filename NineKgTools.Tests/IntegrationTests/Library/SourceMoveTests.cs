@@ -86,6 +86,31 @@ public class SourceMoveTests : LibraryFixture
         Assert.Null(await Sources.RunAsync(s => s.MoveAsync(oldPath, newPath, default)));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // 区分大小写的磁盘上，这是两个不同的文件夹
+    public async Task MoveAsync_OnlyTheCaseChanged_FollowsWhenBothNamesAreTheSameFolder(bool sameFolder)
+    {
+        var (path, renamed) = (Path.Combine(Folder, "album"), Path.Combine(Folder, "Album"));
+        var album = Audio("unused.mp3", "Kept", favorite: true);
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(path).FullName, "01.mp3"), "test");
+        album.Source = new MediaSource(path);
+        await SaveAsync(album);
+        if (sameFolder)
+        {
+            // Windows、macOS，还有 Linux 上挂载的 exFAT、SMB：改完大小写，旧名字仍然读得到。区分大小写的磁盘上用链接模拟
+            Directory.Move(path, renamed);
+            if (!Directory.Exists(path)) Directory.CreateSymbolicLink(path, renamed);
+        }
+        else
+        {
+            if (Directory.Exists(renamed)) return; // 这个磁盘不区分大小写
+            await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(renamed).FullName, "01.mp3"), "test");
+        }
+        Assert.Equal(sameFolder ? SourceState.Imported : null, await Sources.RunAsync(s => s.MoveAsync(path, renamed, default)));
+        Assert.Equal(sameFolder ? renamed : path, await Database.RunAsync(db => db.MediaSources.Select(s => s.FullPath).SingleAsync()));
+    }
+
     [Fact]
     public async Task MoveAsync_IgnoresIncompleteNotificationsThatPointAtTheFolderItself()
     {
@@ -101,6 +126,48 @@ public class SourceMoveTests : LibraryFixture
         Assert.Null(await Sources.RunAsync(s => s.MoveAsync(Folder, Path.Combine(Folder, "other.mp3"), default)));
         var source = await Database.RunAsync(db => db.MediaSources.Include(s => s.MediaBase).SingleAsync());
         Assert.Equal((oldPath, album.Id), (source.FullPath, source.MediaBase!.Id));
+    }
+
+    [Theory]
+    [InlineData("remounted", true)] // 网络盘重新挂载过，设备号和文件编号都变了，文件还是原来那个
+    [InlineData("played", true)] // Samba 上播放过之后，报出来的创建时间也会变
+    [InlineData("another", false)] // 迟到的改名事件，新路径上已经是另一个文件
+    public async Task MoveAsync_PendingSourceFollowsUnlessItIsAnotherFile(string kind, bool follows)
+    {
+        Respond("待确认的");
+        var path = Source("old.mp3").FullPath;
+        Assert.True((await IdentifyAsync(path, autoAdd: false)).Success);
+        var seen = (await Database.RunAsync(db => db.MediaSources.Select(s => s.FileKey).SingleAsync()))!.Split('|');
+        var key = seen[0].Split(':');
+        if (kind == "remounted") (key[1], key[2]) = ("7f", "7f");
+        else key[3] = "7f";
+        if (kind == "another") (key[2], seen[4]) = ("7f", "1" + seen[4]); // 编号和大小也不一样
+        seen[0] = string.Join(':', key);
+        await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, string.Join('|', seen))));
+
+        var target = Move("old.mp3", "new.mp3");
+        var state = await Sources.RunAsync(s => s.MoveAsync(path, target, default));
+        Assert.Equal(follows ? SourceState.Pending : null, state);
+        Assert.Equal(follows ? target : path, await Database.RunAsync(db => db.MediaSources.Select(s => s.FullPath).SingleAsync()));
+    }
+
+    /// <summary>正在核对改名的时候，监控看到它写完了，把记下的换成了写完之后的。还是那一个，照样跟过去，换过的也留着。</summary>
+    [Fact]
+    public async Task MoveAsync_FollowsASourceWhoseContentWasRefreshedMeanwhile()
+    {
+        Respond("待确认的");
+        var path = Source("old.mp3").FullPath;
+        Assert.True((await IdentifyAsync(path, autoAdd: false)).Success);
+        var target = Move("old.mp3", "new.mp3");
+        File.AppendAllText(target, "，写完了");
+        var whole = SeenFile.Describe(FileIdentity.Read(target), new StorageProbe().DescribeWithIdentity(target).Content);
+        var look = new Renaming(path, target).LookNow() with
+        {
+            IsHere = async () => await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, whole))) == 1
+        };
+        Assert.Equal(SourceState.Pending, await Sources.RunAsync(s => s.MoveAsync(path, target, default, look)));
+        var source = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        Assert.Equal((target, whole), (source.FullPath, source.FileKey));
     }
 
     [Fact]
@@ -170,7 +237,7 @@ public class SourceMoveTests : LibraryFixture
     {
         var album = Audio("before.mp3", "Kept", favorite: true);
         await SaveAsync(album);
-        Assert.True(Monitor.TryStart(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = true }));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = true }));
         try
         {
             var newPath = Move("before.mp3", "after.mp3");
@@ -196,7 +263,7 @@ public class SourceMoveTests : LibraryFixture
         Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
         Assert.False((await IdentifyAsync(Source("mystery.mp3").FullPath)).Success);
         var row = await Database.RunAsync(db => db.MediaSources.SingleAsync());
-        Assert.True(Monitor.TryStart(Folder, "watch", null));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", null));
         try
         {
             var newPath = Move("mystery.mp3", "RJ123456.mp3");
@@ -214,12 +281,20 @@ public class SourceMoveTests : LibraryFixture
         }
     }
 
-    [Fact]
-    public async Task OfflineMove_SameWorkFollowsToTheNewPathInsteadOfTitleConflict()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // 期间网络盘重新挂载过，设备号变了
+    public async Task OfflineMove_SameWorkFollowsToTheNewPathInsteadOfTitleConflict(bool remounted)
     {
         Respond("Online", Page, OfficialSite);
         var id = await ImportEditedAsync("A.mp3");
         var oldPath = Path.Combine(Folder, "A.mp3");
+        if (remounted)
+        {
+            var seen = (await Database.RunAsync(db => db.MediaSources.Select(s => s.FileKey).SingleAsync()))!.Split(':', 4);
+            var changed = string.Join(':', seen[0], "7f", seen[2], seen[3]);
+            await Database.RunAsync(db => db.MediaSources.ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, changed)));
+        }
         var newPath = Move("A.mp3", "B.mp3");
 
         var result = await IdentifyAsync(newPath);
@@ -307,6 +382,29 @@ public class SourceMoveTests : LibraryFixture
         {
             Directory.Delete(offline, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task OfflineMove_ThatCannotBeConfirmed_IsNotSavedAsASecondRecordOfTheSameFile()
+    {
+        Respond("Online", Page);
+        // 原来的目录整个没有了，分不清是移走了还是存储没接上。库里那一部改过名字，没有标题冲突可以拦住它。
+        Directory.CreateDirectory(Path.Combine(Folder, "旧目录"));
+        var id = await ImportEditedAsync(Path.Combine("旧目录", "A.mp3"), personalTitle: "我起的名字");
+        var newPath = Move(Path.Combine("旧目录", "A.mp3"), "B.mp3");
+        Directory.Delete(Path.Combine(Folder, "旧目录"));
+
+        var result = await IdentifyAsync(newPath);
+        Assert.False(result.Success);
+        Assert.Contains("“我起的名字”登记的就是这个文件，但原位置暂不可访问", result.ErrorMessage);
+        Assert.Equal(id, await Database.RunAsync(db => db.Medias.Select(m => m.Id).SingleAsync()));
+        Assert.Equal(newPath, await Database.RunAsync(db => db.PendingIdentifications.Select(p => p.MediaSource!.FullPath).SingleAsync()));
+
+        // 目录恢复之后就能确认，原记录跟过来。
+        await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(Folder, "旧目录")).FullName, "别的.mp3"), "test");
+        Assert.Equal("Relinked", (await IdentifyAsync(newPath)).ResultData!["outcome"]);
+        Assert.Equal((id, "我起的名字", newPath), await Database.RunAsync(db =>
+            db.Medias.Select(m => new ValueTuple<int, string, string>(m.Id, m.Title, m.Source!.FullPath)).SingleAsync()));
     }
 
     [Theory]
@@ -517,7 +615,7 @@ public class SourceMoveTests : LibraryFixture
         await SaveAsync(song);
         // 改名后的文件夹自己按新增来源处理，这里让它识别不出结果。
         Website.RespondAsync = (_, _) => Task.FromResult<WorkMetadata?>(null);
-        Assert.True(Monitor.TryStart(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = true }));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = true }));
         try
         {
             var newPath = Path.Combine(Folder, "after");
@@ -552,6 +650,72 @@ public class SourceMoveTests : LibraryFixture
             db.Medias.Where(m => m.Id == id).Select(m => m.Source!).SingleAsync());
         // 原入口就是那个文件本身。只替换路径会把入口写成文件夹，要在新文件夹里找回同一个文件。
         Assert.Equal((album, true, Path.Combine(album, "A.mp3")), (source.FullPath, source.IsFolder, source.EntryFilePath));
+    }
+
+    /// <summary>用户给单个文件选了外面的播放器，之后把文件整理进了专辑文件夹。认得出还是它，播放器不变。拷了一份进去、再把原来的删掉的，不能因为播放器没有变就当成是它。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OfflineMove_FileTidiedIntoAFolder_KeepsThePlayerOutside(bool isCopied)
+    {
+        Respond("Album", Page);
+        var id = await ImportEditedAsync("A.mp3");
+        var player = Path.Combine(Directory.CreateDirectory(Folder + "-播放器").FullName, "player.exe");
+        await File.WriteAllTextAsync(player, "播放器");
+        await Sources.RunAsync(async s => await s.SetEntryFileAsync((await s.GetDetailsAsync(1))!, player));
+        var before = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync());
+        Assert.NotNull(before.EntryFileKey);
+        var album = Directory.CreateDirectory(Path.Combine(Folder, "Album")).FullName;
+        var (from, to) = (Path.Combine(Folder, "A.mp3"), Path.Combine(album, "A.mp3"));
+        if (isCopied) File.Copy(from, to);
+        if (isCopied) File.Delete(from);
+        else File.Move(from, to);
+
+        var result = await IdentifyAsync(album);
+        var after = await Database.RunAsync(db => db.MediaSources.AsNoTracking().SingleAsync(s => s.Id == before.Id));
+        Assert.Equal((player, before.EntryFileKey), (after.EntryFilePath, after.EntryFileKey));
+        if (isCopied)
+        {
+            Assert.False(result.Success);
+            Assert.Equal(before.FullPath, after.FullPath);
+            return;
+        }
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal("Relinked", result.ResultData!["outcome"]);
+        Assert.Equal((album, true), (after.FullPath, after.IsFolder));
+        Assert.Equal((id, "我自己写的简介"), await Database.RunAsync(async db => await db.Medias.SingleAsync() is var media ? (media.Id, media.Summary) : default));
+    }
+
+    /// <summary>同上，反过来：专辑文件夹里只有一首，搬出来成了单个文件。不止一首的，搬出来的只是其中一首，不是这张专辑，记录留在原处。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OfflineMove_FolderReducedToASingleFile_KeepsThePlayerOutside(bool hasOthers)
+    {
+        Respond("Album", Page);
+        var album = Directory.CreateDirectory(Path.Combine(Folder, "Album")).FullName;
+        var inner = Path.Combine(album, "disc.mp3");
+        await File.WriteAllTextAsync(inner, "test");
+        if (hasOthers) await File.WriteAllTextAsync(Path.Combine(album, "2.mp3"), "2");
+        Assert.True((await IdentifyAsync(album)).Success);
+        var player = Path.Combine(Directory.CreateDirectory(Folder + "-播放器").FullName, "player.exe");
+        await File.WriteAllTextAsync(player, "播放器");
+        await Sources.RunAsync(async s => await s.SetEntryFileAsync((await s.GetDetailsAsync(1))!, player));
+        var single = Path.Combine(Folder, "single.mp3");
+        File.Move(inner, single);
+        Directory.Delete(album, recursive: true);
+
+        var result = await IdentifyAsync(single);
+        if (hasOthers)
+        {
+            Assert.False(result.Success);
+            Assert.Equal((album, player), await Database.RunAsync(db => db.MediaSources.Where(s => s.Id == 1).Select(s => new ValueTuple<string, string?>(s.FullPath, s.EntryFilePath)).SingleAsync()));
+            return;
+        }
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal("Relinked", result.ResultData!["outcome"]);
+        var source = await Database.RunAsync(db => db.MediaSources.SingleAsync());
+        Assert.Equal((single, false, player), (source.FullPath, source.IsFolder, source.EntryFilePath));
     }
 
     [Fact]
@@ -688,19 +852,59 @@ public class SourceMoveTests : LibraryFixture
 
 #if SMB_ACCEPTANCE
     // scripts/verify/smb.sh 在独立虚拟机里控制挂载，测试进程只以普通用户身份操作媒体库。
+    private static readonly string SmbWork = Environment.GetEnvironmentVariable("SMB_WORK")!;
+
+    private static async Task RequestAsync(string action, string argument = "")
+    {
+        var marker = Path.Combine(SmbWork, action);
+        await File.WriteAllTextAsync(marker + ".new", argument);
+        File.Move(marker + ".new", marker);
+        await UntilAsync(() => Task.FromResult(File.Exists(marker + ".done")), 90);
+    }
+
+    /// <summary>别的电脑放进共享里的，系统不会通知这台。卸载之后马上又挂载上，监听就失效了，看上去还是原来那个。两种都要自己发现，不用等重启或者手动扫描。</summary>
+    [Fact]
+    public async Task SmbRemount_FilesPutInWithoutANotificationAreFound()
+    {
+        var volume = Path.Combine(SmbWork, "volume");
+        var monitor = Root.GetRequiredService<MonitorService>();
+        var tasks = Root.GetRequiredService<TaskMetadataStore>();
+        var expected = new List<string>();
+        Task PutOnTheServerAsync(string name) => RequestAsync("put-" + name, name);
+        async Task QueuedAsync(params string[] names)
+        {
+            expected.AddRange(names);
+            string[] Queued() => tasks.GetActiveTaskIds().Select(id => tasks.Find(id)?.Task).OfType<SingleSourceIdentificationTask>().Select(task => Path.GetFileName(task.SourcePath)).ToArray();
+            await UntilAsync(() => Task.FromResult(names.All(Queued().Contains)), 90);
+            Assert.All(expected, name => Assert.Single(Queued(), name)); // 以前的也没有又提交一遍
+        }
+        Task PutHereAsync(string name) => File.WriteAllTextAsync(Path.Combine(volume, name), "这台电脑放进来的");
+
+        Assert.True(await monitor.StartAsync(volume, "watch", new IdentificationOptions()));
+        await monitor.AlignAsync(volume, again: false, default);
+        await PutOnTheServerAsync("remote.mp3");
+        await QueuedAsync("remote.mp3");
+        // 两边同时在放。这台电脑放的有通知，不能因此当作都知道了
+        await PutOnTheServerAsync("remote-together.mp3");
+        await PutHereAsync("local-together.mp3");
+        await QueuedAsync("remote-together.mp3", "local-together.mp3");
+        await Task.Delay(TimeSpan.FromSeconds(25)); // 刚补扫过，要歇一会儿才看
+        await PutOnTheServerAsync("remote-before.mp3");
+        await Task.Delay(TimeSpan.FromSeconds(6));
+        await PutHereAsync("local-after.mp3");
+        await QueuedAsync("remote-before.mp3", "local-after.mp3");
+        await RequestAsync("remount");
+        await PutHereAsync("remounted.mp3");
+        await QueuedAsync("remounted.mp3");
+        await monitor.StopAsync(volume);
+        foreach (var name in expected) File.Delete(Path.Combine(volume, name));
+    }
+
     [Fact]
     public async Task SmbRemount_OfflineApprovalMustNotReplaceOriginal()
     {
-        var work = Environment.GetEnvironmentVariable("SMB_WORK")!;
-        async Task RequestAsync(string action)
-        {
-            var marker = Path.Combine(work, action);
-            await File.WriteAllTextAsync(marker, "");
-            await UntilAsync(() => Task.FromResult(File.Exists(marker + ".done")), 90);
-        }
-
         Respond("One work", Page);
-        var volume = Path.Combine(work, "volume");
+        var volume = Path.Combine(SmbWork, "volume");
         Root.GetRequiredService<Config>().Source.WatchFolders.Add(volume);
         var original = Path.Combine(volume, "A.mp3");
         var id = await ImportEditedAsync(original);
@@ -738,6 +942,72 @@ public class SourceMoveTests : LibraryFixture
             (media.Source!.Id, media.Source.FullPath, media.Source.EntryFilePath, media.Source.FileKey));
         var pending = await Database.RunAsync(db => db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync());
         Assert.Equal((candidate, staged.MediaBaseJson), (pending.MediaSource!.FullPath, pending.MediaBaseJson));
+    }
+
+    /// <summary>
+    /// 作品的文件夹在本机上，里面只有一段广告，正文在单独挂载进来的共享里。共享还挂着、服务器上不让列里面的文件夹了，或者只卸载了共享，作品的文件夹照样读得到：不入库，候选留着，说清是哪一种。都恢复之后再入库，只有一条。
+    /// </summary>
+    [Fact]
+    public async Task SmbRemount_WorkWhoseBodyIsOnTheShare_WaitsUntilItIsBack()
+    {
+        var (work, body, pages) = (Path.Combine(SmbWork, "work"), Path.Combine(SmbWork, "work", "body"), Path.Combine(SmbWork, "work", "body", "pages"));
+        await RequestAsync("body-attach");
+        await File.WriteAllTextAsync(Path.Combine(work, "ad.mp4"), "ad");
+        Directory.CreateDirectory(pages);
+        for (var i = 1; i <= 12; i++) await File.WriteAllTextAsync(Path.Combine(pages, $"{i:00}.jpg"), new string('x', 3000 + i));
+        var manual = await Files.RunAsync(s => s.BeginManualAddAsync(work));
+        await Files.RunAsync(s => s.SavePendingAsync(manual.CreateDraft("我改过的标题", TopCategory.Picture)));
+        var staged = await Database.RunAsync(db => db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync());
+        Assert.Equal("body", Assert.Single(SeenFile.ReadApart(staged.MediaSource!.FileKey)).Path);
+        async Task<MediaDraft> LoadAsync() => (await Use<PendingIdentificationService>().RunAsync(s => s.LoadDraftAsync(staged.MediaSourceId)))!;
+
+        foreach (var (lose, restore, why) in new[] { ("body-deny", "body-allow", "没有权限读取作品里面的“body/pages”"), ("body-detach", "body-reattach", "作品里面的“body”所在的存储没有接上") })
+        {
+            await RequestAsync(lose);
+            var waiting = await LoadAsync();
+            Assert.Contains(why, (await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.CommitAsync(waiting)))).Message);
+            Assert.Equal(0, await Database.RunAsync(db => db.Medias.CountAsync()));
+            var kept = await Database.RunAsync(db => db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync());
+            Assert.Equal((staged.Id, staged.MediaBaseJson, staged.MediaSource.FileKey), (kept.Id, kept.MediaBaseJson, kept.MediaSource!.FileKey));
+            await RequestAsync(restore);
+            Assert.Equal(12, Directory.GetFiles(pages).Length);
+        }
+
+        var draft = await LoadAsync();
+        await Files.RunAsync(s => s.CommitAsync(draft));
+        var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+        Assert.Equal(("我改过的标题", staged.MediaSourceId), (media.Title, media.Source!.Id));
+        Assert.Equal(0, await Database.RunAsync(db => db.PendingIdentifications.CountAsync()));
+    }
+
+    /// <summary>专辑在本机上，只有一首歌链接到共享里。卸载之后链接还打得开，打开的是挂载点下面原来就有的同名小文件，不是那一首：不入库，候选留着，说清是哪一首。接回来再入库，只有一条。</summary>
+    [Fact]
+    public async Task SmbRemount_SongLinkedToTheShare_IsNotTheFileUnderTheMountPoint()
+    {
+        var (album, song) = (Directory.CreateDirectory(Path.Combine(SmbWork, "album")).FullName, Path.Combine(SmbWork, "volume", "07.mp3"));
+        for (var i = 1; i <= 6; i++) await File.WriteAllTextAsync(Path.Combine(album, $"{i:00}.mp3"), new string('x', 9000 + i));
+        await File.WriteAllTextAsync(song, new string('y', 3000));
+        File.CreateSymbolicLink(Path.Combine(album, "07.mp3"), song);
+        var manual = await Files.RunAsync(s => s.BeginManualAddAsync(album));
+        await Files.RunAsync(s => s.SavePendingAsync(manual.CreateDraft("我改过的标题", TopCategory.Audio)));
+        var staged = await Database.RunAsync(db => db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync());
+        async Task<MediaDraft> LoadAsync() => (await Use<PendingIdentificationService>().RunAsync(s => s.LoadDraftAsync(staged.MediaSourceId)))!;
+
+        await RequestAsync("song-detach");
+        Assert.InRange(new FileInfo(song).Length, 1, 100); // 露出来的是另一个
+        var waiting = await LoadAsync();
+        Assert.Contains("作品里面的“07.mp3”所在的存储没有接上", (await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.CommitAsync(waiting)))).Message);
+        var kept = await Database.RunAsync(db => db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync());
+        Assert.Equal((staged.Id, staged.MediaBaseJson, staged.MediaSource!.FileKey), (kept.Id, kept.MediaBaseJson, kept.MediaSource!.FileKey));
+        await RequestAsync("song-reattach");
+        Assert.Equal(3000, new FileInfo(song).Length);
+
+        var draft = await LoadAsync();
+        await Files.RunAsync(s => s.CommitAsync(draft));
+        var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+        Assert.Equal(("我改过的标题", staged.MediaSourceId), (media.Title, media.Source!.Id));
+        Assert.Equal(0, await Database.RunAsync(db => db.PendingIdentifications.CountAsync()));
+        File.Delete(song);
     }
 #endif
 

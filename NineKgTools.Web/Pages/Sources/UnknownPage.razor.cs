@@ -5,8 +5,10 @@ using NineKgTools.Components.Medias;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Models.Categories;
+using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Progress;
 using NineKgTools.HostFiles;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Utils;
@@ -14,7 +16,7 @@ using Serilog;
 
 namespace NineKgTools.Pages.Sources;
 
-public partial class UnknownPage : ComponentBase
+public partial class UnknownPage : ComponentBase, IDisposable
 {
     [Inject] private ManualAddMediaHelper ManualAdd { get; set; } = null!;
     [Inject] private IdentificationDialogService IdentificationDialogs { get; set; } = null!;
@@ -25,6 +27,7 @@ public partial class UnknownPage : ComponentBase
     [Inject] private IDialogService DialogService { get; set; } = default!;
     [Inject] private ISnackbar Snackbar { get; set; } = default!;
     [Inject] private IFileExplorerService FileExplorerService { get; set; } = default!;
+    [Inject] private TaskProgressService Progress { get; set; } = default!;
 
     /// <summary>
     /// 查询参数 ?tab= —— 支持从主页"待处理"卡片或其它入口直接落到指定 Tab：
@@ -38,6 +41,9 @@ public partial class UnknownPage : ComponentBase
     private int _activeTabIndex;
 
     private IReadOnlyList<SourceIssue> _issues = [];
+    private IReadOnlyList<MediaSource> _failed = [];
+    private bool _nothingImported;
+    private IReadOnlySet<string> _takenTitles = new HashSet<string>();
     private PendingBatchResult? _lastBatch;
     private IReadOnlyList<MediaSource> _allUnprocessedSources = [];
     private List<MediaSource> _filteredSources = new();
@@ -77,12 +83,45 @@ public partial class UnknownPage : ComponentBase
     private bool _loadFailed;
     private bool _isBatchProcessing;
 
+    // 后台还在进行的识别。识别完的作品会离开这个列表，没识别成的会补上原因，所以跟着刷新。
+    private IdentificationActivity _activity;
+    private IdentificationActivity _loadedAt;
+    private DateTime _lastLoad;
+    private int _loadId;
+    private Timer? _activityTimer;
+    private readonly HashSet<int> _retrying = [];
+
+    /// <summary>因为站点没能答复而没识别成、也还没有重新排队的来源。</summary>
+    private MediaSource[] ToRetry => _failed.Where(s => !_retrying.Contains(s.Id)).ToArray();
+
     private bool IsRemoteAccess => !FileExplorerService.IsLocalAccessSupported;
 
     protected override async Task OnInitializedAsync()
     {
         ApplyTabQueryParameter();
         await LoadAllAsync();
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender) _activityTimer = new Timer(_ => InvokeAsync(FollowActivityAsync), null, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3));
+    }
+
+    public void Dispose() => _activityTimer?.Dispose();
+
+    /// <summary>识别有进展时更新列表。整批还没做完时隔一段时间更新一次，大批导入不会反复读取全部待处理项。</summary>
+    internal async Task FollowActivityAsync()
+    {
+        var activity = Progress.GetIdentificationActivity();
+        if (activity.IsIdle) _retrying.Clear();
+        if (activity.Finished != _loadedAt.Finished && !_isLoading && !_isBatchProcessing && _committingSourceIds.Count == 0 &&
+            (activity.IsIdle || DateTime.UtcNow - _lastLoad > TimeSpan.FromSeconds(10)))
+            await LoadAllAsync(quiet: true);
+        else if (activity != _activity)
+        {
+            _activity = activity;
+            StateHasChanged();
+        }
     }
 
     /// <summary>
@@ -101,23 +140,41 @@ public partial class UnknownPage : ComponentBase
         };
     }
 
+    private Task LoadAllAsync() => LoadAllAsync(quiet: false);
+
     /// <summary>
     /// 加载两个 Tab 的数据
     /// </summary>
-    private async Task LoadAllAsync()
+    /// <param name="quiet">后台识别有进展时的更新：不显示加载中，也保留用户已经勾选的行。</param>
+    private async Task LoadAllAsync(bool quiet)
     {
-        _isLoading = true;
-        _loadFailed = false;
-        StateHasChanged();
+        var id = ++_loadId;
+        if (!quiet)
+        {
+            _isLoading = true;
+            _loadFailed = false;
+            StateHasChanged();
+        }
 
         try
         {
+            _activity = _loadedAt = Progress.GetIdentificationActivity();
+            _lastLoad = DateTime.UtcNow;
             var inbox = await PendingIdentificationService.RunAsync(service => service.LoadInboxAsync());
+            // 等待期间又重新加载过，或者开始了批量操作（它结束后会自己加载），以后面的为准。
+            if (id != _loadId || quiet && _isBatchProcessing) return;
+            _loadFailed = false;
             _allUnprocessedSources = inbox.Unidentified.OrderByDescending(s => s.FullPath).ToList();
             _allPendingSources = inbox.Drafts;
             _issues = inbox.Issues;
-            _selectedItems.Clear();
-            _selectedPendingItems.Clear();
+            _failed = inbox.Failed;
+            _nothingImported = inbox.NothingImported;
+            _takenTitles = inbox.TakenTitles;
+            // 只保留内容没有变过的行，不能让一次批量操作处理用户没看过的新结果。
+            _selectedItems = !quiet ? [] : _allUnprocessedSources
+                .Where(s => _selectedItems.Any(old => old.Id == s.Id && old.FullPath == s.FullPath)).ToHashSet();
+            _selectedPendingItems = !quiet ? [] : _allPendingSources
+                .Where(d => _selectedPendingItems.Any(d.IsSameVersion)).ToHashSet();
 
             UpdateStatistics();
             ApplyFilters();
@@ -125,12 +182,15 @@ public partial class UnknownPage : ComponentBase
         catch (Exception ex)
         {
             Log.Error(ex, "加载待处理媒体源失败");
-            _loadFailed = true;
+            if (!quiet && id == _loadId) _loadFailed = true;
         }
         finally
         {
-            _isLoading = false;
-            StateHasChanged();
+            if (id == _loadId)
+            {
+                _isLoading = false;
+                StateHasChanged();
+            }
         }
     }
 
@@ -237,6 +297,20 @@ public partial class UnknownPage : ComponentBase
         await LoadAllAsync();
     }
 
+    /// <summary>按名称、编号或作品页重新找一部作品，核对后入库。</summary>
+    private async Task HandleRematchAsync(MediaSource source)
+    {
+        await IdentificationDialogs.RematchAsync(source);
+        await LoadAllAsync();
+    }
+
+    /// <summary>待入库结果的来历。需要用户留意的情况用醒目的颜色。</summary>
+    private (string Text, bool NeedsCare) DescribeResult(MediaDraft draft)
+    {
+        if (_takenTitles.Contains(draft.Preview.Title)) return ("库里已有同名作品，请核对", true);
+        return draft.Match is { } match ? (match.Describe(), !match.IsCertain) : ("", false);
+    }
+
     private Task HandleManualAddMediaAsync(MediaSource source) =>
         ManualAdd.OpenByPathAsync(source.FullPath, source.Id);
 
@@ -249,6 +323,23 @@ public partial class UnknownPage : ComponentBase
         var result = batch.Items.Single();
         Snackbar.Add($"{source.GetFileName()} · {result.Message}", result.Success ? Severity.Success : Severity.Error);
         if (!result.Success) await LoadAllAsync();
+        else TrackQueued([source]);
+    }
+
+    /// <summary>站点恢复后，把没识别成的来源全部重新排队。</summary>
+    private async Task RetryFailedAsync()
+    {
+        var sources = ToRetry;
+        if (sources.Length == 0) return;
+        await RunBatchAsync(() => Batches.QueueAsync(sources));
+        if (_lastBatch is { } batch) TrackQueued(sources.Where(s => batch.Items.Any(i => i.Success && i.SourceId == s.Id)));
+    }
+
+    // 排队的作品在识别完之前仍在列表里，标出来，免得用户以为没有生效又点一次。
+    private void TrackQueued(IEnumerable<MediaSource> sources)
+    {
+        _retrying.UnionWith(sources.Select(s => s.Id));
+        _activity = Progress.GetIdentificationActivity();
     }
 
     /// <summary>
@@ -275,14 +366,8 @@ public partial class UnknownPage : ComponentBase
 
         try
         {
-            await FilesService.RunAsync(service => service.CommitAsync(draft));
-            Snackbar.Add($"已入库: {draft.Preview.Title}", Severity.Success);
+            await IdentificationDialogs.ImportAsync(draft);
             await LoadAllAsync();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "入库失败: {Path}", source.FullPath);
-            Snackbar.Add($"入库失败: {ex.Message}", Severity.Error);
         }
         finally
         {
@@ -293,7 +378,7 @@ public partial class UnknownPage : ComponentBase
 
     private async Task RunBatchAsync(Func<Task<PendingBatchResult>> execute)
     {
-        if (_isBatchProcessing || _isLoading) return;
+        if (_isBatchProcessing) return; // 列表正在刷新时照常进行：选中的是用户看过的版本，之后变过的会逐项说明
         _isBatchProcessing = true;
         _lastBatch = null;
         StateHasChanged();
@@ -375,7 +460,7 @@ public partial class UnknownPage : ComponentBase
         catch (Exception ex)
         {
             Log.Error(ex, "丢弃识别结果失败: {Path}", source.FullPath);
-            Snackbar.Add($"丢弃失败: {ex.Message}", Severity.Error);
+            Snackbar.Add($"没有丢弃。{(ex is MediaConflictException ? ex.Message : "请稍后重试。")}", Severity.Error);
         }
     }
 
@@ -386,10 +471,10 @@ public partial class UnknownPage : ComponentBase
     {
         var confirm = await NineKgConfirmDialog.ShowAsync(
             DialogService,
-            "确认删除",
-            "删除后该媒体源将从数据库中移除。",
+            "从列表移除",
+            "只移除这条记录，磁盘上的文件不会删除。它还在监视文件夹里时，下次扫描会重新出现。",
             intent: ConfirmIntent.Destructive,
-            confirmText: "删除",
+            confirmText: "移除",
             targetName: Path.GetFileName(source.FullPath),
             targetIcon: source.IsFolder
                 ? Icons.Material.Filled.Folder
@@ -402,13 +487,13 @@ public partial class UnknownPage : ComponentBase
         {
             await SourceService.RunAsync(service => service.RemoveUnidentifiedAsync(source.Id));
 
-            Snackbar.Add("删除成功", Severity.Success);
+            Snackbar.Add("已从列表移除", Severity.Success);
             await LoadUnprocessedSourcesAsync();
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "删除媒体源失败: {Path}", source.FullPath);
-            Snackbar.Add($"删除失败: {ex.Message}", Severity.Error);
+            Log.Error(ex, "移除媒体源失败: {Path}", source.FullPath);
+            Snackbar.Add($"没有移除。{(ex is MediaConflictException ? ex.Message : "请稍后重试。")}", Severity.Error);
         }
     }
 
@@ -425,6 +510,11 @@ public partial class UnknownPage : ComponentBase
 
         try
         {
+            if (!await SourceService.RunAsync(service => service.RefreshAsync(source)))
+            {
+                Snackbar.Add("它已经被处理或移除了，请刷新列表。", Severity.Warning);
+                return;
+            }
             var result = source.IsFolder
                 ? await FileExplorerService.OpenFolderInExplorerAsync(source.FullPath)
                 : await FileExplorerService.ShowFileInExplorerAsync(source.FullPath);
@@ -452,10 +542,10 @@ public partial class UnknownPage : ComponentBase
         var selection = _selectedItems.ToArray();
         var confirm = await NineKgConfirmDialog.ShowAsync(
             DialogService,
-            "确认批量删除",
-            "所有选中的媒体源记录将被永久删除。",
+            "从列表移除",
+            "只移除选中的记录，磁盘上的文件不会删除。还在监视文件夹里的，下次扫描会重新出现。",
             intent: ConfirmIntent.DestructiveBatch,
-            confirmText: "删除",
+            confirmText: "移除",
             affectedCount: selection.Length);
 
         if (confirm) await RunBatchAsync(() => Batches.RemoveAsync(selection));
@@ -479,7 +569,9 @@ public partial class UnknownPage : ComponentBase
             icon: Icons.Material.Filled.QueuePlayNext,
             affectedCount: selection.Length);
 
-        if (confirm) await RunBatchAsync(() => Batches.QueueAsync(selection));
+        if (!confirm) return;
+        await RunBatchAsync(() => Batches.QueueAsync(selection));
+        if (_lastBatch is { } batch) TrackQueued(selection.Where(s => batch.Items.Any(i => i.Success && i.SourceId == s.Id)));
     }
 
     /// <summary>
@@ -499,21 +591,6 @@ public partial class UnknownPage : ComponentBase
         TopCategory.Unknown => Color.Warning,
         _ => MediaUIHelper.GetMediaColor(category)
     };
-
-    /// <summary>
-    /// 获取目录路径（不包含文件名）
-    /// </summary>
-    private string GetDirectoryPath(string fullPath)
-    {
-        try
-        {
-            return Path.GetDirectoryName(fullPath) ?? fullPath;
-        }
-        catch
-        {
-            return fullPath;
-        }
-    }
 
     /// <summary>
     /// 获取统计卡片的 CSS 类（与 MediaOverviewPage 保持一致）。

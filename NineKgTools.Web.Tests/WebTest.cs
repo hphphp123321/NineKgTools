@@ -5,6 +5,7 @@ using Hangfire.Common;
 using Hangfire.MemoryStorage;
 using Hangfire.States;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
@@ -32,7 +33,21 @@ public abstract class WebTest : BunitContext, IAsyncLifetime
 
     protected BrowserStore Browser { get; } = new();
     protected JobQueue Jobs { get; } = new();
+    protected PageNavigation Navigation { get; }
     protected ConfigStore Settings { get; private set; } = null!;
+
+    protected WebTest() => Navigation = new PageNavigation(this);
+
+    /// <summary>配置文件现在的内容。可能正在保存，Windows 上普通方式打开着的文件换不掉，会让那次保存失败。</summary>
+    protected string SavedConfig
+    {
+        get
+        {
+            if (!File.Exists(Settings.ConfigPath)) return "";
+            using var reader = new StreamReader(new FileStream(Settings.ConfigPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+            return reader.ReadToEnd();
+        }
+    }
 
     // 和 MainLayout 一样，菜单、提示和对话框渲染在页面之外的这两个组件里
     protected IRenderedComponent<MudPopoverProvider> Popovers { get; private set; } = null!;
@@ -70,6 +85,7 @@ public abstract class WebTest : BunitContext, IAsyncLifetime
         Settings = new ConfigStore(_root.CreateSubdirectory("Config").FullName, config);
         AppBootstrap.ConfigureCoreServices(Services, Settings, new LoggerService(config));
         Services.AddSingleton<IBackgroundJobClient>(Jobs);
+        Services.AddSingleton<NavigationManager>(Navigation);
         Services.AddSingleton<IRecurringJobManager>(new RecurringJobManager(new MemoryStorage()));
         Services.AddFileExplorer();
         Services.AddScoped<IdentificationDialogService>();
@@ -93,8 +109,17 @@ public abstract class WebTest : BunitContext, IAsyncLifetime
     {
         await DisposeAsync();
         using var connection = new SqliteConnection($"Data Source={DatabasePath}");
-        SqliteConnection.ClearPool(connection);
-        _root.Delete(recursive: true);
+        // Windows 上还开着的文件删不掉。测试结束时放开的后台更新，要过一会儿才关上数据库
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                SqliteConnection.ClearPool(connection);
+                _root.Delete(recursive: true);
+                break;
+            }
+            catch (IOException) when (attempt < 50) { await Task.Delay(100); }
+        }
     }
 
     /// <summary>测试可能以 root 运行，改文件权限模拟不出无权访问，所以在读取之前插入一段代码。</summary>
@@ -111,6 +136,55 @@ public abstract class WebTest : BunitContext, IAsyncLifetime
             beforeRead(path)?.GetAwaiter().GetResult();
             return base.Check(path);
         }
+    }
+
+    /// <summary>页面现在的地址。</summary>
+    protected string Location => Uri.UnescapeDataString(new Uri(Navigation.Uri).AbsolutePath);
+
+    /// <summary>
+    /// 有没保存的修改时去别的页面，在询问框里选一个。询问框关上、去没去成也有了结果才返回，之后才能换成下一页的资料。
+    /// 一直没有结果时说明停在了哪里：没有点到、没有让走，还是询问框没有关上。
+    /// </summary>
+    protected async Task AnswerLeavingAsync(string target, string answer, bool leaves)
+    {
+        var (before, tries) = (Location, Navigation.History.Count);
+        await Dialogs.InvokeAsync(() => Navigation.NavigateTo(target));
+        await Dialogs.ClickAsync("button", answer);
+        string[] Open() => [.. Dialogs.FindAll(".mud-dialog-title").Select(title => title.TextContent.Trim())];
+        bool IsDone() => Navigation.History.Count > tries && Location == (leaves ? target : before) && Open().Length == 0;
+        for (var i = 0; i < 200 && !IsDone(); i++) await Task.Delay(50);
+        Assert.True(IsDone(), $"选了“{answer}”，现在在 {Location}，要去过 {string.Join("、", Navigation.History)}，还没有关上的有 {string.Join("、", Open())}");
+    }
+
+    /// <summary>
+    /// 页面跳转。bUnit 自带的在别的线程上通知地址变了，对话框的容器收到后要重新渲染，和正在关的对话框撞上时，那个对话框就一直留在页面上。
+    /// 真正运行时是在界面的线程上通知的，这里也一样。
+    /// </summary>
+    protected sealed class PageNavigation : NavigationManager
+    {
+        private readonly WebTest _test;
+
+        /// <summary>要去过的地方，包括页面没有让走的。</summary>
+        public List<(string Uri, bool ForceLoad, bool Succeeded)> History { get; } = [];
+
+        public PageNavigation(WebTest test)
+        {
+            _test = test;
+            Initialize("http://localhost/", "http://localhost/");
+        }
+
+        protected override void NavigateToCore(string uri, NavigationOptions options) => _ = _test.Renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var succeeded = await NotifyLocationChangingAsync(uri, options.HistoryEntryState, isNavigationIntercepted: false);
+            var target = ToAbsoluteUri(uri).AbsoluteUri;
+            History.Add((target, options.ForceLoad, succeeded));
+            if (!succeeded) return;
+            Uri = target;
+            NotifyLocationChanged(isInterceptedLink: false);
+        });
+
+        protected override void SetNavigationLockState(bool value) { }
+        protected override void HandleLocationChangingHandlerException(Exception ex, LocationChangingContext context) => throw ex;
     }
 
     /// <summary>浏览器的 localStorage。<see cref="Answer"/> 没完成之前不答复读取，用来模拟很慢的连接。</summary>

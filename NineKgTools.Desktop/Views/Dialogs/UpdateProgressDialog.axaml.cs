@@ -35,9 +35,18 @@ public partial class UpdateProgressDialog : UserControl
         var showTask = dialog.ShowAsync();
         try
         {
-            await update.DownloadAndApplyAsync(
+            var exited = await update.DownloadAndApplyAsync(
                 info,
                 p => Dispatcher.UIThread.Post(() => ctx.Progress = p));
+            if (!exited)
+            {
+                dialog.Hide();
+                await NineKgConfirmDialog.ShowAsync(owner,
+                    title: "更新还没有安装",
+                    message: "更新已经下载好。请先保存或放弃还没保存的修改，再更新一次。",
+                    confirmText: "知道了");
+                return;
+            }
             // 正常情况下 ApplyUpdatesAndRestart 已退出进程，下面不会执行
             await showTask;
         }

@@ -163,10 +163,13 @@ public partial class HomeViewModel : PageViewModelBase
         }
     }
 
-    /// <summary>空态副标题——MediaCount == 0 时的引导文案</summary>
+    /// <summary>空态标题和说明。已经导入过、只是还没入库时，下一步是去处理，不是再导入一次。</summary>
+    public string EmptyTitle => HasPending ? "扫描到的作品还没有入库" : "你的库还是空的";
     public string EmptyHint => HasMedia
         ? ""
-        : "添加一个监视文件夹或单个文件，NineKgTools 会自动识别并整理它们。";
+        : HasPending
+            ? $"{PendingActionText}。处理完后，作品会出现在这里。"
+            : "添加一个监视文件夹或单个文件，NineKgTools 会自动识别并整理它们。";
 
     public string WatchFolderText => WatchFolderTotal == 0
         ? "未配置"
@@ -446,9 +449,11 @@ public partial class HomeViewModel : PageViewModelBase
         {
             // SQLite 查询和旧草稿解析可能同步完成，避免阻塞界面线程或重叠轮询。
             var counts = await Task.Run(() => _pending.RunAsync(service => service.GetInboxCountsAsync()));
-            (PendingIdentifyCount, PendingDatabaseCount, ReviewCount) = counts;
+            (PendingIdentifyCount, PendingDatabaseCount, ReviewCount, _) = counts;
             OnPropertyChanged(nameof(HasPending));
             OnPropertyChanged(nameof(PendingActionText));
+            OnPropertyChanged(nameof(EmptyTitle));
+            OnPropertyChanged(nameof(EmptyHint));
         }
         catch (Exception ex)
         {

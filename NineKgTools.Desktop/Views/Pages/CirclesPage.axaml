@@ -155,7 +155,7 @@
         </Grid>
 
         <!-- ==================== 详情态 ==================== -->
-        <Grid IsVisible="{Binding ShowDetail}" RowDefinitions="Auto,Auto,*">
+        <Grid IsVisible="{Binding ShowDetail}" IsEnabled="{Binding !IsSavingDetail}" RowDefinitions="Auto,Auto,*">
 
             <Grid Grid.Row="0" Margin="32,24,32,16" ColumnDefinitions="Auto,20,*,Auto">
                 <StackPanel Grid.Column="0" Spacing="6" VerticalAlignment="Center">

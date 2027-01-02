@@ -81,7 +81,8 @@ else if (_media == null)
 }
 else
 {
-    <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4 fade-in">
+    <UnsavedChangesGuard Unsaved="@(() => HasUnsavedChanges ? "作品资料" : null)" Saving="@(() => _saving is { Task.IsCompleted: false } saving ? saving.Task : null)"/>
+    <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4 fade-in" data-unsaved-guard="@(_isEditMode ? "" : null)">
         <!-- 页面标题（吸顶） -->
         <div class="media-header-sticky">
         <MudGrid>
@@ -160,6 +161,12 @@ else
                                              Disabled="@(_deleteProcessing || _saveProcessing)"
                                              AnchorOrigin="Origin.BottomRight"
                                              TransformOrigin="Origin.TopRight">
+                                        @if (_media.Source != null)
+                                        {
+                                            <MudMenuItem Icon="@Icons.Material.Filled.SwapHoriz" OnClick="ReplaceWorkAsync">
+                                                换成另一部作品
+                                            </MudMenuItem>
+                                        }
                                         <MudMenuItem Icon="@Icons.Material.Filled.Delete"
                                                      IconColor="Color.Error"
                                                      OnClick="DeleteMedia">
@@ -186,8 +193,8 @@ else
             </MudAlert>
         }
 
-        <!-- 媒体详情 -->
-        <MudGrid Class="mt-4">
+        <!-- 媒体详情。保存期间锁住整张表单，这时再改的内容不在这次保存里 -->
+        <MudGrid Class="mt-4 lock-while-saving" inert="@(_isEditMode && _saveProcessing)">
             <!-- 左侧媒体信息 -->
             <MudItem xs="12" md="3" Class="media-sidebar">
                 <MudCard Elevation="3" Class="card-base card-sidebar">
@@ -282,6 +289,7 @@ else
                                                        Size="Size.Small"
                                                        StartIcon="@(_media.Category.TopCategory == TopCategory.Game ? Icons.Material.Filled.PlayArrow : Icons.Material.Filled.OpenInNew)"
                                                        OnClick="OpenEntryFile"
+                                                       Disabled="@_isOpening"
                                                        FullWidth="true">
                                                 @(_media.Category.TopCategory == TopCategory.Game ? "启动游戏" : "打开文件")
                                             </MudButton>
@@ -877,7 +885,8 @@ else
                                 break;
                         }
                         
-                        <InfoEditor InfoDictionary="_media.Infos" InfoDictionaryChanged="OnInfosChanged" IsEditable="_isEditMode" />
+                        <InfoEditor @ref="_infoEditor" InfoDictionary="_media.Infos" InfoDictionaryChanged="OnInfosChanged"
+                                    InputChanged="StateHasChanged" IsEditable="_isEditMode" />
                         </div>
                     </MudCollapse>
                 </MudPaper>
@@ -994,7 +1003,8 @@ else
                                                DescriptionTranslated="@_media.DescriptionTranslated"
                                                DescriptionTranslatedChanged="OnDescriptionTranslatedChanged"
                                                OnTranslateRequested="TranslateDescription"
-                                               IsTranslating="_translating" />
+                                               IsTranslating="_translating"
+                                               IsEditable="_isEditMode" />
                         </div>
                     </MudCollapse>
                 </MudPaper>

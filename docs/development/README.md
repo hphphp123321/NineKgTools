@@ -97,7 +97,7 @@ Web 和桌面端都从 [AppBootstrap.RunStartupAsync](../../NineKgTools.Core/Cor
 |---|---|
 | 可创建的新文件、已确认的空库 | 用 EF 迁移链建库，返回 `DatabaseCreated` |
 | 无历史，结构匹配首个迁移 | 登记首个迁移，应用后续变更，返回 `Migrated` |
-| 无历史，已有结构正确的收藏时间列 | 补登对应的两个版本，再执行之后的迁移（目前是只改数据的 `V0_3_0_ListColumnsAsJson`），返回 `Migrated`，保留已有时间 |
+| 无历史，已有结构正确的收藏时间列 | 补登对应的两个版本，再执行之后的迁移（包括只改数据的 `V0_3_0_ListColumnsAsJson`），返回 `Migrated`，保留已有时间 |
 | 历史是连续前缀，结构匹配 | 只补缺少的版本。没有待执行迁移时返回 `AlreadyUpToDate` |
 | 未知结构、历史冲突、超前版本、未释放的迁移锁、文件不可用 | 停止启动，核对程序版本、路径、其他写入进程和备份 |
 
@@ -142,7 +142,7 @@ dotnet ef database update --project NineKgTools.Core --configuration Release --n
 dotnet ef migrations script 20260703150808_V0_2_2_AddMediaFavoriteCreatedTime --project NineKgTools.Core --configuration Release --no-build --output "$workdir/changes.sql"
 ```
 
-目前上次发版之后只有 `V0_3_0_ListColumnsAsJson` 一个迁移，`changes.sql` 里是它的数据转换语句和历史登记。下一次发版后将起点换成最近已发布的迁移 ID。**不要直接执行从零导出的整份 SQL。** 第二条已发布迁移中的收藏时间回填语句末尾缺少分号，导出时与下一条历史记录插入语句相连。EF 逐条执行迁移时不受影响。旧媒体库应由应用启动流程检查并升级，`database update` 只在临时开发库验证。
+目前上次发版之后有五个迁移，`changes.sql` 里是它们的语句和历史登记。`V0_3_0_ListColumnsAsJson` 转换数据，其余只增加可空的列：来源的文件身份（`SourceFileIdentity`）和站点失败原因（`SiteFailures`）、待入库结果的匹配依据（`MatchDetails`）、作品入库时的站点原值摘要（`SiteValues`）。下一次发版后将起点换成最近已发布的迁移 ID。**不要直接执行从零导出的整份 SQL。** 第二条已发布迁移中的收藏时间回填语句末尾缺少分号，导出时与下一条历史记录插入语句相连。EF 逐条执行迁移时不受影响。旧媒体库应由应用启动流程检查并升级，`database update` 只在临时开发库验证。
 
 [迁移测试](../../NineKgTools.Tests/IntegrationTests/Library/DatabaseMigrationTests.cs) 在临时目录内创建新库、旧库和异常结构。仓库的 `docs/assets/seed/demo.db` 是无历史、无收藏时间列的旧版样本。使用新版脚本更新截图数据后，测试会将临时副本还原为首版结构。不要在日常使用的库里删除历史表来模拟旧版本。
 
@@ -195,7 +195,7 @@ edit.Draft.Title = newTitle;
 edit = await media.SaveEditAsync(edit);
 ```
 
-两个操作之间可等待用户输入。保存成功后使用返回的新草稿继续编辑，发生 `MediaConflictException` 时保留原草稿并提示用户。放弃本地编辑后再读取当前版本。相关媒体在 `UpdateRelatedMediasAsync` 中双向保存，传入新增及移除的 ID。
+两个操作之间可等待用户输入。保存成功后使用返回的新草稿继续编辑，发生 `MediaConflictException` 时保留原草稿并提示用户。放弃本地编辑后再读取当前版本。`SaveEditAsync` 和 `ConfirmConversionAsync` 写好之后还要更新搜索索引，可能要等网络。界面用 [UntilWritten](../../NineKgTools.Core/Core/Services/UntilWritten.cs) 包住它们，写好就拿到新草稿，不必等到最后。相关媒体在 `UpdateRelatedMediasAsync` 中双向保存，传入新增及移除的 ID。
 
 移除作品先调用 `BeginRemovalAsync(edit)`，确认框显示返回的 `Title`，用户确认后再调用 `ConfirmRemovalAsync(removal)`。`edit.Draft.Title` 可能还没保存，不要拿它请用户确认。确认期间，标题、收藏、关联作品、创作者或来源有变化，都会抛出 `MediaConflictException`，不移除。这些关系在普通保存时会保留，移除时却会一起删掉，所以要单独核对。
 
@@ -210,7 +210,7 @@ edit = await media.SaveEditAsync(edit);
 ### 接入识别站点
 
 1. 参考测试用的 [ExampleWebsite](../../NineKgTools.Desktop.Tests/ExampleWebsite.cs)，直接实现 [IWebsite](../../NineKgTools.Core/Core/Services/Websites/IWebsite.cs)。`Definition` 返回 [WebsiteDefinition](../../NineKgTools.Core/Core/Services/Websites/WebsiteDefinition.cs)，包含唯一名称、分类、开关和可选的 `WebsiteIdRule`。规范化函数对非法 ID 返回 `null`。如需区分语言地区，提供 `Locale` 选择器，回传实际请求时使用的 `WorkMetadata.Locale`。声明中不要保存凭证或作用域服务。
-2. 实现 `GetWorkAsync(WebsiteQuery, …)`。有 `ExternalId` 时直接查作品，否则使用 `FileName` 和 `Category` 搜索。返回 [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)，仅携带经核对的作品编号和资料。由上层处理用户标题、来源、收藏和入库时间。未匹配时返回 `null`，将取消令牌传给网络和解析操作，让错误和取消传给上层。
+2. 实现 `GetWorkAsync(WebsiteQuery, …)`。有 `ExternalId` 时直接查作品，否则使用 `Name` 和 `Category` 搜索。返回 `WebsiteResult`，包含 [WorkMetadata](../../NineKgTools.Core/Core/Models/Identification/WorkMetadata.cs)（经核对的作品编号和资料）和 [WorkMatch](../../NineKgTools.Core/Core/Models/Identification/WorkMatch.cs)（凭什么认定是这部作品、其他候选）。按名称搜索时用 `RelevanceScorer.RankById` 排序，它会区分名称一致和只是相近，只有前者可以自动入库。上层还会用资料里的标题和别名再核对一遍，所以另一种语言的名字也要写进 `AliasTitles`。由上层处理用户标题、来源、收藏和入库时间。未匹配时返回 `null`，将取消令牌传给网络和解析操作，让错误和取消传给上层：上层据此区分“没有匹配结果”和“站点连不上”。能按名称列出候选的站点再实现 `SearchAsync`，用户自己查找作品时使用。声明里的 `ReadLink` 从作品页地址取出编号。
 3. 在[共享注册入口](../../NineKgTools.Core/Core/Services/ServiceCollectionExtensions.cs)增加 `services.AddScoped<IWebsite, MyWebsite>();`。启用站点，将其加入所需分类的优先级。设置卡片、ID 提示和识别选项会使用同一份声明。需要凭证或专属选项的站点再提供类型化配置和两端对应的编辑控件。
 4. 用[路由测试](../../NineKgTools.Tests/IntegrationTests/Library/WebsiteRoutingTests.cs)核对禁用、ID 格式、回退和取消。参考 [Steam 测试](../../NineKgTools.Tests/IntegrationTests/Library/SteamWebsiteTests.cs)在测试容器内替换 HTTP 响应，验证直查、搜索与缓存。参考 [Bangumi 测试](../../NineKgTools.Tests/IntegrationTests/Library/BangumiWebsiteTests.cs)核对多种条目分类、人物职责和确认入库后的字段。参考 [DLsite 测试](../../NineKgTools.Tests/IntegrationTests/Library/DLsiteWebsiteTests.cs)复用归档 HTML，验证页面身份、字段变体与按来源估算数量。参考[桌面测试](../../NineKgTools.Desktop.Tests/DesktopLifetimeTests.Websites.cs)在隔离宿主内验证识别、预览、确认与重新读取。切勿将测试站点注册进正式宿主。
 

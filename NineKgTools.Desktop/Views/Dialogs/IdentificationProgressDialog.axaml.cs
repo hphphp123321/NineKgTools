@@ -23,6 +23,7 @@ public partial class IdentificationProgressDialog : UserControl
     /// "await ShowAsync 等结果"——识别本身是 fire-and-forget 在后台跑的另一条任务。
     /// </summary>
     public static IdentificationProgressDialogHandle Show(
+        Visual? owner,
         DialogProgressReporter reporter,
         IdentificationDiagnostics diagnostics,
         System.Action onCancelRequested)
@@ -44,7 +45,7 @@ public partial class IdentificationProgressDialog : UserControl
         };
 
         // 启动显示（不 await，因为识别还要在后台跑）
-        var showTask = dialog.ShowAsync();
+        var showTask = dialog.ShowInAsync(owner);
 
         return new IdentificationProgressDialogHandle(
             dialog,

@@ -252,6 +252,7 @@ internal static class Program
         services.AddSingleton<ImageCacheService>();
         services.AddSingleton<WindowManager>();
         services.AddSingleton<DesktopShutdown>();
+        services.AddSingleton<AutoSave>();
         services.AddSingleton<DesktopMediaWriter>();
         services.AddSingleton<TrayService>();
         services.AddSingleton<DragDropDispatcher>();

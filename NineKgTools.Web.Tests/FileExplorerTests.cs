@@ -29,10 +29,12 @@ public sealed class FileExplorerTests : WebTest
         /// <summary>只在地址栏里写上路径，不按回车。</summary>
         public Task TypeAsync(string path) => dialogs.ActAsync("input", "当前路径", input => input.Change(path));
 
+        public Task SubmitAsync() => dialogs.InvokeAsync(() => dialogs.Find("form").Submit());
+
         public async Task GoAsync(string path)
         {
             await TypeAsync(path);
-            await dialogs.InvokeAsync(() => dialogs.Find("form").Submit());
+            await SubmitAsync();
         }
 
         public void Until(Action assertion) => dialogs.WaitForAssertion(assertion);
@@ -108,6 +110,27 @@ public sealed class FileExplorerTests : WebTest
         answer.SetResult();
         await Task.Delay(200);
         Assert.Equal(chosen, picker.Address);
+        await picker.ConfirmAsync();
+        Assert.Equal(chosen, await picker.Result);
+    }
+
+    [Fact]
+    public async Task AddressTypedWhileTheDefaultLoads_IsKept()
+    {
+        var (last, chosen) = (Folder("上次选的"), Folder("自己选的"));
+        Folder("上次选的", "作品");
+        await RememberAsync(last);
+        var answer = new TaskCompletionSource();
+        Browser.Answer = answer.Task;
+
+        // 地址写好了还没有按回车，默认位置这时才读出来
+        var picker = Show();
+        await picker.TypeAsync(chosen);
+        answer.SetResult();
+        picker.Until(() => Assert.Equal(["作品"], picker.Items));
+        Assert.Equal(chosen, picker.Address);
+        await picker.SubmitAsync();
+        picker.UntilAt(chosen);
         await picker.ConfirmAsync();
         Assert.Equal(chosen, await picker.Result);
     }

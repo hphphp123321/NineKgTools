@@ -20,8 +20,7 @@ public partial class BatchSchedulingTests
 
     private BatchSourceIdentificationTask Scan(bool autoAdd, IdentificationStrategy strategy = IdentificationStrategy.Auto) =>
         new(Root.GetRequiredService<IServiceScopeFactory>(), Folder,
-            new IdentificationOptions { AutoAddToDatabase = autoAdd, Strategy = strategy }, maxDepth: 0,
-            startMonitoringAfterCompletion: false);
+            new IdentificationOptions { AutoAddToDatabase = autoAdd, Strategy = strategy }, maxDepth: 0);
 
     [Theory]
     [InlineData(true, IdentificationStrategy.Auto)]
@@ -55,31 +54,52 @@ public partial class BatchSchedulingTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task WatcherAndFolderScan_OverlappingLookup_UseOneResult(bool autoAdd)
+    public async Task WatcherAndFolderScan_OverlappingLookup_UseOneResult(bool autoAdd) => await IdentifyFromBothSidesAsync(autoAdd);
+
+    /// <summary>上面那一条里，识别没有请求站点就结束了的，马上说是怎么结束的：不会一直写下去、等下去，监视也停了。</summary>
+    [Fact]
+    public async Task OverlappingLookup_ThatNeverReachesTheSite_FailsAtOnceAndCleansUp()
     {
+        await SaveAsync(Audio("overlap.mp3", "已经入库的，不用再问站点"));
+        var error = await Assert.ThrowsAnyAsync<Xunit.Sdk.XunitException>(() => IdentifyFromBothSidesAsync(autoAdd: true)).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Contains("没有请求站点，识别就结束了", error.Message);
+        Assert.Contains(nameof(TaskExecutionStatus.Succeeded), error.Message);
+        Assert.Null(Monitor.GetStatus(Folder));
+        Assert.Equal(0, Website.Calls);
+        var written = Source("overlap.mp3").Content!.Size;
+        await Task.Delay(500);
+        Assert.Equal(written, Source("overlap.mp3").Content!.Size);
+    }
+
+    /// <summary>识别没有结束，也一直没有请求站点的，到了期限就不等了。</summary>
+    [Fact]
+    public async Task SiteThatIsNeverAsked_IsWaitedForUntilTheLimit()
+    {
+        var error = await Assert.ThrowsAnyAsync<Xunit.Sdk.XunitException>(() => new SlowSite(TimeSpan.FromSeconds(1), () => null).UntilAskedAsync()).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains("站点还没有收到请求", error.Message);
+    }
+
+    private async Task IdentifyFromBothSidesAsync(bool autoAdd)
+    {
+        using var log = new TestLog(Folder, output);
         Root.GetRequiredService<Config>().Tasks.RetryCount = 0;
-        var lookup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Website.RespondAsync = async (query, token) =>
-        {
-            lookup.TrySetResult();
-            await release.Task.WaitAsync(TimeSpan.FromSeconds(45), token);
-            return AudioWork("Single lookup", query.ExternalId);
-        };
+        var site = HoldSite(query => AudioWork("Single lookup", query.ExternalId));
         using var general = Server("default");
         using var workers = Server("identification", 2);
-        Assert.True(Monitor.TryStart(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = autoAdd }));
+        Assert.True(await Monitor.StartAsync(Folder, "watch", new IdentificationOptions { AutoAddToDatabase = autoAdd }));
         try
         {
-            Source("overlap.mp3");
+            var path = Source("overlap.mp3").FullPath;
             var scan = Scan(autoAdd);
             await Tasks.SubmitParentTaskAsync(scan);
-            await lookup.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            // 扫描识别它的时候还没有写完
+            await site.UntilAskedAsync(() => File.AppendAllText(path, "写"));
+            File.AppendAllText(path, "，写完了");
             // 让真实创建事件通过稳定性轮询，在站点仍未返回时送入同一队列。
             await UntilAsync(() => Monitor.GetStatus(Folder)?.ProcessedCount == 1);
             await UntilAsync(() => Progress.GetAllProgress().Count(p =>
                 p.TaskType == TaskType.SingleSourceIdentification && p.Status == TaskExecutionStatus.Running) == 2);
-            release.TrySetResult();
+            site.Answer();
             await UntilAsync(() => Tasks.GetExecutionHistory().Count() == 3);
             Assert.Equal(1, Website.Calls);
             Assert.All(Tasks.GetExecutionHistory(), row => Assert.True(row.Success));
@@ -89,7 +109,7 @@ public partial class BatchSchedulingTests
         }
         finally
         {
-            release.TrySetResult();
+            site.Answer();
             await Monitor.StopAsync(Folder);
         }
     }
@@ -101,7 +121,7 @@ public partial class BatchSchedulingTests
         await SaveAsync(existing);
         var before = WatchRoot.Read(Folder);
         Assert.NotNull(before);
-        Assert.True(Monitor.TryStart(Folder, "replace-root", null));
+        Assert.True(await Monitor.StartAsync(Folder, "replace-root", null));
         Directory.Move(Folder, Folder + "-detached");
         Directory.CreateDirectory(Folder);
         Source("saved.mp3");
@@ -129,7 +149,7 @@ public partial class BatchSchedulingTests
     [Fact]
     public async Task MissingRoot_RetriesWithoutEventsAndStopCancelsRecovery()
     {
-        Assert.True(Monitor.TryStart(Folder, "detach", null));
+        Assert.True(await Monitor.StartAsync(Folder, "detach", null));
         Directory.Move(Folder, Folder + "-detached");
         await UntilAsync(() => Monitor.GetStatus(Folder)?.IsRecovering == true, 12);
         // 让首次重试在路径仍不可用时失败。多次补扫和重试共用一个监控周期。
@@ -138,7 +158,7 @@ public partial class BatchSchedulingTests
         Assert.True(Monitor.GetStatus(Folder)!.IsRecovering);
         Assert.True(await Monitor.StopAsync(Folder).WaitAsync(TimeSpan.FromSeconds(3)));
         Directory.CreateDirectory(Folder);
-        Assert.True(Monitor.TryStart(Folder, "reconnected", null));
+        Assert.True(await Monitor.StartAsync(Folder, "reconnected", null));
         Assert.Equal("reconnected", Assert.Single(Monitor.GetStatuses()).TaskId);
         Assert.False(Monitor.GetStatus(Folder)!.IsRecovering);
         Assert.Empty(Metadata.GetActiveTaskIds());
@@ -149,14 +169,14 @@ public partial class BatchSchedulingTests
     {
         Source("restart.mp3");
         var alias = Folder + Path.DirectorySeparatorChar;
-        Assert.True(Monitor.TryStart(alias, "old", null));
-        Assert.False(Monitor.TryStart(Folder, "duplicate", null));
+        Assert.True(await Monitor.StartAsync(alias, "old", null));
+        Assert.False(await Monitor.StartAsync(Folder, "duplicate", null));
         await Monitor.ReconcileAsync(Folder);
         Assert.True(await Monitor.StopAsync(Folder).WaitAsync(TimeSpan.FromSeconds(5)));
         Assert.Empty(Metadata.GetActiveTaskIds());
         Assert.Equal(TaskExecutionStatus.Succeeded, Progress.GetProgress("old")!.Status);
 
-        Assert.True(Monitor.TryStart(Folder, "new", null));
+        Assert.True(await Monitor.StartAsync(Folder, "new", null));
         Assert.False(await Tasks.CancelByIdAsync("old"));
         Assert.Equal("new", Monitor.GetStatus(Folder)!.TaskId);
         await Monitor.ReconcileAsync(alias);
@@ -168,7 +188,7 @@ public partial class BatchSchedulingTests
         await Monitor.ReconcileAsync(alias);
         await Monitor.DisposeAsync();
         Assert.Empty(Monitor.GetStatuses());
-        Assert.False(Monitor.TryStart(Folder, "after shutdown", null));
+        Assert.False(await Monitor.StartAsync(Folder, "after shutdown", null));
         Assert.Single(Metadata.GetActiveTaskIds());
     }
 

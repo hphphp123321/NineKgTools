@@ -28,12 +28,12 @@
                     {
                         <!-- 编辑模式 -->
                         <div class="d-flex gap-2 align-end">
-                            <MudTextField @bind-Value="_tempKey"
+                            <MudTextField @bind-Value="_tempKey" @bind-Value:after="InputChanged.InvokeAsync"
                                           Label="键"
                                           Variant="Variant.Outlined"
                                           Margin="Margin.Dense"
                                           Class="flex-shrink-0 info-editor-field-key" />
-                            <MudTextField @bind-Value="_tempValue"
+                            <MudTextField @bind-Value="_tempValue" @bind-Value:after="InputChanged.InvokeAsync"
                                           Label="值"
                                           Variant="Variant.Outlined"
                                           Margin="Margin.Dense"
@@ -107,13 +107,13 @@
     {
         <MudPaper Elevation="2" Class="pa-3 mt-3 add-info-container">
             <div class="d-flex gap-2 align-end">
-                <MudTextField @bind-Value="_newKey"
+                <MudTextField @bind-Value="_newKey" @bind-Value:after="InputChanged.InvokeAsync"
                               Label="键"
                               Variant="Variant.Outlined"
                               Margin="Margin.Dense"
                               Class="flex-shrink-0 info-editor-field-key"
                               Placeholder="例如：Duration" />
-                <MudTextField @bind-Value="_newValue"
+                <MudTextField @bind-Value="_newValue" @bind-Value:after="InputChanged.InvokeAsync"
                               Label="值"
                               Variant="Variant.Outlined"
                               Margin="Margin.Dense"

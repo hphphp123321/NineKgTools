@@ -185,7 +185,7 @@
         </Grid>
 
         <!-- ==================== 详情态 ==================== -->
-        <Grid IsVisible="{Binding ShowDetail}" RowDefinitions="Auto,Auto,*">
+        <Grid IsVisible="{Binding ShowDetail}" IsEnabled="{Binding !IsSavingDetail}" RowDefinitions="Auto,Auto,*">
 
             <!-- Hero 区 -->
             <Grid Grid.Row="0" Margin="32,24,32,16" ColumnDefinitions="Auto,20,*,Auto">

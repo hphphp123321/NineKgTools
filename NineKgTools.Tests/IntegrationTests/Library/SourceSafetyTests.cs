@@ -112,7 +112,7 @@ public class SourceSafetyTests : LibraryFixture
         var monitor = Root.GetRequiredService<MonitorService>();
         var progress = Root.GetRequiredService<TaskProgressService>();
         const string taskId = "watch";
-        Assert.True(monitor.TryStart(Folder, taskId, null));
+        Assert.True(await monitor.StartAsync(Folder, taskId, null));
         try
         {
             File.Delete(media.Source!.FullPath);

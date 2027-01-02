@@ -3,6 +3,7 @@ using MudBlazor;
 using NineKgTools.Components.Medias;
 using NineKgTools.Components.Tasks;
 using NineKgTools.Core.Models.Tasks;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Tasks;
 using Serilog;
 
@@ -14,6 +15,7 @@ public partial class TaskExecutionHistoryPage : ComponentBase, IDisposable
     [Inject] private UnifiedTaskService TaskService { get; set; } = null!;
     [Inject] private IDialogService DialogService { get; set; } = null!;
     [Inject] private ISnackbar Snackbar { get; set; } = null!;
+    [Inject] private StorageProbe Storage { get; set; } = null!;
 
     private List<TaskExecutionInfo> _allHistory = new();
     private List<TaskExecutionInfo> _filteredHistory = new();
@@ -140,8 +142,14 @@ public partial class TaskExecutionHistoryPage : ComponentBase, IDisposable
             return;
         }
 
-        // 检查路径是否存在
-        if (!File.Exists(info.SourcePath) && !Directory.Exists(info.SourcePath))
+        // 检查路径是否存在。断开的网络盘可能一直没有答复，不能停住整个页面
+        var (answered, exists) = await Storage.ReadAsync(info.SourcePath, () => Path.Exists(info.SourcePath), patient: true);
+        if (!answered)
+        {
+            Snackbar.Add($"没有开始识别：{StorageProbe.NoAnswer}。", Severity.Error);
+            return;
+        }
+        if (!exists)
         {
             Log.Warning("源路径不存在: {Path}", info.SourcePath);
             Snackbar.Add("源路径不存在，可能已被移动或删除", Severity.Error);

@@ -64,7 +64,7 @@
                     <TextBlock Text="自定义识别名称" FontSize="12" Opacity="0.8" />
                     <TextBox Text="{Binding CustomIdentificationName, Mode=TwoWay}"
                              PlaceholderText="留空则使用文件名" />
-                    <TextBlock Text="覆盖默认文件名进行搜索"
+                    <TextBlock Text="按这个名称搜索，代替文件名。手动模式下用作入库标题" TextWrapping="Wrap"
                                FontSize="11" Opacity="0.55" />
                 </StackPanel>
 

@@ -202,6 +202,31 @@ public class MediaWriteTests : LibraryFixture
     }
 
     [Theory]
+    [InlineData(true, false)] // 另一个窗口加入了收藏
+    [InlineData(false, false)] // 另一个窗口取消了收藏
+    [InlineData(false, true)] // 在这份草稿里取消了收藏
+    public async Task EditContinuedAfterASave_KeepsTheLatestFavorites(bool added, bool here)
+    {
+        await SaveAsync(Audio("A", "原来的标题", favorite: !added));
+        var service = Root.GetRequiredService<ScopedOperation<MediaService>>();
+        var favorites = Root.GetRequiredService<ScopedOperation<FavoriteService>>();
+        var id = await Root.GetRequiredService<ScopedOperation<MediaDbContext>>().RunAsync(db => db.Medias.Select(m => m.Id).SingleAsync());
+        var edit = (await service.LoadEditAsync(id))!;
+        edit.Draft.Title = "第一次";
+        if (here) edit.Draft.Favorites = [];
+        else if (added) await favorites.RunAsync(s => s.AddMediaToFavoriteAsync(StaticFavorites.DefaultFavorite.Id, id));
+        else await favorites.RunAsync(s => s.RemoveMediaFromFavoriteAsync(StaticFavorites.DefaultFavorite.Id, id));
+
+        var saved = await service.SaveEditAsync(edit);
+        edit.Draft.Title = "第二次"; // 保存期间又改了
+        var next = edit.ContinueFrom(saved);
+        Assert.Equal((true, false), (next.HasChanges, next.FavoritesChanged));
+        await service.SaveEditAsync(next);
+        var stored = (await service.LoadEditAsync(id))!.Draft;
+        Assert.Equal(("第二次", added ? 1 : 0), (stored.Title, stored.Favorites.Count));
+    }
+
+    [Theory]
     [InlineData(TopCategory.Audio, TopCategory.Audio)]
     [InlineData(TopCategory.Game, TopCategory.Game)]
     [InlineData(TopCategory.Video, TopCategory.Video)]

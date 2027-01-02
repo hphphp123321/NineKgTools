@@ -34,11 +34,11 @@ public class WebsiteRoutingTests : LibraryFixture
         public Func<CancellationToken, Task<WorkMetadata?>> Respond { get; init; } =
             _ => Task.FromResult<WorkMetadata?>(null);
 
-        public Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
+        public async Task<WebsiteResult?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
             CancellationToken ct = default)
         {
             Calls.Add(query.ExternalId ?? "search");
-            return Respond(ct);
+            return await Respond(ct) is { } work ? new WebsiteResult(work, WorkMatch.ById(name, work.ExternalId)) : null;
         }
     }
 
@@ -107,7 +107,7 @@ public class WebsiteRoutingTests : LibraryFixture
             Respond = _ => Task.FromResult<WorkMetadata?>(AudioWork("Wrong", id) with { Website = website })
         };
         var result = await Route(probe).IdentifyAsync(Source("manual.mp3"), IdentificationOptions.CreateManual("Test", "00123"));
-        Assert.IsType<IdentificationOutcome.Unavailable>(result);
+        Assert.IsType<IdentificationOutcome.SitesFailed>(result);
         Assert.Equal(["123"], probe.Calls);
         Assert.Null(Cache.Find(probe.Definition, "123"));
         Assert.Null(Cache.Find(probe.Definition, "456"));
@@ -194,7 +194,7 @@ public class WebsiteRoutingTests : LibraryFixture
         Assert.Equal("Online", Assert.IsType<IdentificationOutcome.Matched>(result).Metadata.Title);
         Assert.Equal(["123"], slow.Calls);
         Assert.Null(Cache.Find(slow.Definition, "123"));
-        Assert.Contains("超时", diagnostics.WebsiteAttempts.First().Reason);
+        Assert.Contains("Slow 没有及时响应", diagnostics.WebsiteAttempts.First().Reason);
         Assert.Equal("Test", diagnostics.FinalChoice?.WebsiteName);
     }
 

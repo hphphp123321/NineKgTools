@@ -5,7 +5,10 @@ using Serilog;
 
 namespace NineKgTools.Core.Services.Media;
 
-public sealed record PendingItemResult(int SourceId, string FullPath, bool Success, string Message);
+public sealed record PendingItemResult(int SourceId, string FullPath, bool Success, string Message)
+{
+    public string Name => Path.GetFileName(FullPath) is { Length: > 0 } name ? name : $"来源 #{SourceId}";
+}
 
 public sealed record PendingBatchResult(string Action, IReadOnlyList<PendingItemResult> Items)
 {
@@ -23,8 +26,8 @@ public sealed class PendingBatchService(
     public Task<PendingBatchResult> ApproveAsync(IEnumerable<MediaDraft> drafts, CancellationToken ct = default) =>
         RunAsync("批量入库", drafts, d => d.Source, async draft =>
         {
-            var id = await files.RunAsync(s => s.CommitAsync(draft, ct));
-            return $"已入库 · 媒体 #{id}";
+            await files.RunAsync(s => s.CommitAsync(draft, ct));
+            return draft.MovedFrom == null ? "已入库" : "来源已移动，原来的作品已跟到新位置";
         }, ct);
 
     public Task<PendingBatchResult> DiscardAsync(IEnumerable<MediaDraft> drafts, CancellationToken ct = default) =>
@@ -44,8 +47,8 @@ public sealed class PendingBatchService(
     public Task<PendingBatchResult> QueueAsync(IEnumerable<MediaSource> items, CancellationToken ct = default) =>
         RunAsync("加入识别队列", items, s => s, async source =>
         {
-            var taskId = await files.RunAsync(s => s.QueueUnidentifiedAsync(source, ct));
-            return $"已加入队列 · 任务 {taskId}";
+            await files.RunAsync(s => s.QueueUnidentifiedAsync(source, ct));
+            return "已加入队列";
         }, ct);
 
     private static async Task<PendingBatchResult> RunAsync<T>(string action, IEnumerable<T> selected,

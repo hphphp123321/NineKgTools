@@ -85,7 +85,7 @@ public partial class DesktopLifetimeTests
             Assert.Equal(expected, preview.GetType());
             if (preview is AudioMedia audio) Assert.Equal("声优", Assert.Single(audio.VoiceActors!).Name);
             preview.Title = "确认后的作品";
-            await pending.ApproveDatabaseCommand.ExecuteAsync(item);
+            await pending.ImportCommand.ExecuteAsync(item);
             Assert.DoesNotContain(pending.PendingDatabaseItems, row => row.FullPath == path);
             Assert.True(preview.Id > 0);
             await root.GetRequiredService<ScopedOperation<FavoriteService>>()
@@ -287,7 +287,8 @@ public partial class DesktopLifetimeTests
         public override async ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
             TransactionEventData eventData, InterceptionResult result, CancellationToken cancellationToken = default)
         {
-            if (!Armed) return result;
+            // 只停作品的保存。封面在后台重建缓存时也会写库，停住它会占着数据库锁，保存反而走不到这里。
+            if (!Armed || !eventData.Context!.ChangeTracker.Entries<MediaBase>().Any()) return result;
             Entered.TrySetResult();
             await Release.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
             return result;
@@ -329,6 +330,113 @@ public partial class DesktopLifetimeTests
             ServiceLifetime.Singleton));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task WhileSaving_TheFormIsLockedAndLateChangesAreKept(bool saved)
+    {
+        var pause = new PauseCommit();
+        return RunDesktopAsync(async (root, _, ct) =>
+        {
+            var media = root.GetRequiredService<ScopedOperation<MediaService>>();
+            var before = (await media.LoadEditAsync(1))!.Draft.Title;
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                await WaitUntilAsync(() => page.MediaTitle.Length > 0 && !page.IsLoading, ct);
+                page.EnterEditCommand.Execute(null);
+                window.UpdateLayout();
+                TextBox[] Inputs() => window.GetVisualDescendants().OfType<TextBox>().Where(t => t.IsEffectivelyVisible).ToArray();
+                var title = Inputs().Single(t => t.Text == before);
+                title.Text = "第一次的标题";
+                Assert.NotEmpty(Inputs());
+                Assert.All(Inputs(), input => Assert.True(input.IsEffectivelyEnabled));
+
+                pause.Armed = true;
+                var save = page.SaveCommand.ExecuteAsync(null);
+                await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                Assert.All(Inputs(), input => Assert.False(input.IsEffectivelyEnabled));
+                // 先前开始的翻译这时才返回。它不经过界面，锁不住。
+                page.EditingSummaryTranslated = "迟到的译文";
+                if (saved) pause.Release.TrySetResult();
+                else pause.Release.TrySetException(new IOException("disk full"));
+                await save.WaitAsync(ct);
+                pause.Armed = false;
+
+                Assert.All(Inputs(), input => Assert.True(input.IsEffectivelyEnabled));
+                Assert.True(page.IsEditMode);
+                Assert.Equal(("第一次的标题", "迟到的译文"), (page.MediaTitle, page.EditingSummaryTranslated));
+                Assert.Equal("第一次的标题", page.UnsavedChanges);
+                Assert.Contains(saved ? "再保存一次" : "保存失败", page.SaveError);
+                Assert.Equal(saved ? "第一次的标题" : before, (await media.LoadEditAsync(1))!.Draft.Title);
+
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.Equal((false, null), (page.IsEditMode, page.SaveError));
+                var stored = (await media.LoadEditAsync(1))!.Draft;
+                Assert.Equal(("第一次的标题", "迟到的译文"), (stored.Title, stored.SummaryTranslated));
+            }
+            finally
+            {
+                pause.Release.TrySetResult();
+                pause.Armed = false;
+                root.GetRequiredService<WindowManager>().CloseAll();
+            }
+        }, services => services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(pause),
+            ServiceLifetime.Singleton));
+    }
+
+    [Theory]
+    [InlineData(true, false)] // 另一个窗口加入了收藏
+    [InlineData(false, false)] // 另一个窗口取消了收藏
+    [InlineData(false, true)] // 在这个窗口里取消了收藏
+    public Task LateChanges_KeepTheLatestFavorites(bool added, bool here)
+    {
+        var pause = new PauseCommit();
+        return RunDesktopAsync(async (root, _, ct) =>
+        {
+            var media = root.GetRequiredService<ScopedOperation<MediaService>>();
+            var favorites = root.GetRequiredService<ScopedOperation<FavoriteService>>();
+            await favorites.RunAsync(s => s.RemoveMediaFromFavoriteAsync(1, 1));
+            if (!added) await favorites.RunAsync(s => s.AddMediaToFavoriteAsync(1, 1));
+            FluentAvalonia.Core.FAUISettings.SetAnimationsEnabledAtAppLevel(false);
+            var window = root.GetRequiredService<WindowManager>().OpenMediaDetail(1);
+            try
+            {
+                var page = Assert.IsType<MediaDetailViewModel>(window.DataContext);
+                await WaitUntilAsync(() => page.MediaTitle.Length > 0 && !page.IsLoading, ct);
+                var others = page.FavoritePills.Count - (added ? 0 : 1);
+                page.EnterEditCommand.Execute(null);
+                page.MediaTitle = "第一次的标题";
+                if (here) await page.ApplyFavoritesAsync([.. (await media.LoadEditAsync(1))!.Draft.Favorites.Where(f => f.Id != 1)]); // 选择框的结果
+                else await favorites.RunAsync(s => added ? s.AddMediaToFavoriteAsync(1, 1) : s.RemoveMediaFromFavoriteAsync(1, 1));
+
+                pause.Armed = true;
+                var save = page.SaveCommand.ExecuteAsync(null);
+                await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+                page.EditingSummaryTranslated = "迟到的译文";
+                pause.Release.TrySetResult();
+                await save.WaitAsync(ct);
+                pause.Armed = false;
+                Assert.Contains("再保存一次", page.SaveError);
+                Assert.Equal(others + (added ? 1 : 0), page.FavoritePills.Count);
+
+                await page.SaveCommand.ExecuteAsync(null);
+                Assert.Null(page.SaveError);
+                var stored = (await media.LoadEditAsync(1))!.Draft;
+                Assert.Equal(("第一次的标题", "迟到的译文", added), (stored.Title, stored.SummaryTranslated, stored.Favorites.Any(f => f.Id == 1)));
+                Assert.Equal(others + (added ? 1 : 0), stored.Favorites.Count);
+            }
+            finally
+            {
+                pause.Release.TrySetResult();
+                pause.Armed = false;
+                root.GetRequiredService<WindowManager>().CloseAll();
+            }
+        }, services => services.ConfigureDbContext<MediaDbContext>(options => options.AddInterceptors(pause),
+            ServiceLifetime.Singleton));
+    }
+
     [Fact]
     public Task CloseDetailWhileCommitting_ReopensTheCompletedWrite()
     {
@@ -350,12 +458,14 @@ public partial class DesktopLifetimeTests
                 await pause.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
                 window.Close();
                 Assert.False(save.IsCompleted);
+                Assert.True(window.IsVisible); // 写完之前还不知道结果，先不关
                 await using var db = await root.GetRequiredService<IDbContextFactory<MediaDbContext>>().CreateDbContextAsync(ct);
                 Assert.Equal(previous, await db.Medias.Where(m => m.Id == 1).Select(m => m.Title).SingleAsync(ct));
             }
             finally { pause.Release.TrySetResult(); }
             await save.WaitAsync(ct);
             Assert.Null(page.SaveError);
+            await WaitUntilAsync(() => !window.IsVisible, ct);
             var reopened = manager.OpenMediaDetail(1);
             try
             {

@@ -581,4 +581,10 @@
 
 .switch-label-with-tip .tip-icon {
     margin-left: 2px;
-} 
+}
+
+/* 保存期间锁住的表单。很快就能保存完，稍等一下再变暗，免得闪一下 */
+.lock-while-saving[inert] {
+    opacity: 0.6;
+    transition: opacity 0.15s 0.15s;
+}

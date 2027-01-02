@@ -1,0 +1,23 @@
+@using NineKgTools.Core.Models.Identification
+
+<ul class="work-candidates">
+    @foreach (var work in Works)
+    {
+        var current = work.Site == Selected?.Site && work.Id == Selected?.Id;
+        <li @key="(work.Site, work.Id)">
+            <button type="button" class="@($"work-candidate{(current ? " work-candidate--current" : "")}")"
+                    aria-pressed="@(current ? "true" : "false")" disabled="@Disabled"
+                    @onclick="@(() => OnChoose.InvokeAsync(work))">
+                <span class="work-candidate__title">@work.DisplayTitle</span>
+                <span class="work-candidate__meta">@work.Describe()@(current ? " · 当前结果" : "")</span>
+            </button>
+        </li>
+    }
+</ul>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<WorkCandidate> Works { get; set; } = [];
+    [Parameter] public WorkCandidate? Selected { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback<WorkCandidate> OnChoose { get; set; }
+}

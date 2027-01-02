@@ -26,15 +26,16 @@ public class Creator
     /// </summary>
     public List<MediaBase> Medias { get; set; } = new();
 
-    /// <summary>详情页保存，以提交的内容为准，取消勾选的职责类型也会移除。</summary>
-    public void Update(Creator creator)
+    /// <summary>详情页保存，只写用户改过的内容，取消勾选的职责类型也会移除。</summary>
+    /// <param name="shown">页面打开时的内容。</param>
+    public void Update(Creator edited, Creator shown)
     {
-        Name = creator.Name;
-        Avatar = creator.Avatar;
-        Types = creator.Types.Distinct().ToList();
-        AliasNames = creator.AliasNames;
-        Description = creator.Description;
-        DescriptionTranslated = creator.DescriptionTranslated;
+        Name = Edited.Text(Name, shown.Name, edited.Name)!;
+        Avatar = Edited.Value(Avatar, shown.Avatar, edited.Avatar);
+        Types = Edited.Items(Types, shown.Types, edited.Types);
+        AliasNames = Edited.Items(AliasNames, shown.AliasNames, edited.AliasNames);
+        Description = Edited.Text(Description, shown.Description, edited.Description);
+        DescriptionTranslated = Edited.Text(DescriptionTranslated, shown.DescriptionTranslated, edited.DescriptionTranslated);
     }
 
     /// <summary>

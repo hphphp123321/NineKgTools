@@ -12,6 +12,9 @@ public sealed class ConfigStore
     private const string TagsFile = "tags.yaml";
     private readonly SemaphoreSlim _writer = new(1, 1);
 
+    /// <summary>写不进配置文件时给用户看的说明，前面接上什么没有做成。</summary>
+    public const string NotSaved = "没能写进配置文件，请检查配置目录能否写入，再试一次";
+
     public string ConfigPath { get; }
     public string TagsPath { get; }
     public Config Current { get; }
@@ -21,6 +24,9 @@ public sealed class ConfigStore
     /// 不依赖每个设置界面各自记得去通知。
     /// </summary>
     public event Action? Saved;
+
+    /// <summary>开始写文件之前在后台执行。测试用它模拟存储没有答复。</summary>
+    internal Action? Writing { get; set; }
 
     private void NotifySaved()
     {
@@ -64,10 +70,7 @@ public sealed class ConfigStore
         await _writer.WaitAsync(ct);
         try
         {
-            var yaml = new SerializerBuilder()
-                .WithNamingConvention(UnderscoredNamingConvention.Instance)
-                .Build().Serialize(Current);
-            await WriteAsync(ConfigPath, yaml, overwrite: true, ct);
+            await WriteCurrentAsync(ct);
         }
         finally
         {
@@ -75,6 +78,51 @@ public sealed class ConfigStore
         }
         NotifySaved();
     }
+
+    /// <summary>
+    /// 改一处配置并立即写盘，写不进去时恢复原样再抛出。改动、写盘和恢复都在写锁内，
+    /// 别处同时保存时不会把没存成功的改动带进文件。
+    /// </summary>
+    /// <param name="change">执行改动并返回恢复用的动作。返回 null 表示没有什么要改，不写盘。</param>
+    /// <returns>是否有改动。</returns>
+    public async Task<bool> UpdateAsync(Func<Config, Action?> change, CancellationToken ct = default)
+    {
+        await _writer.WaitAsync(ct);
+        try
+        {
+            if (change(Current) is not { } undo) return false;
+            try
+            {
+                await WriteCurrentAsync(ct);
+            }
+            catch
+            {
+                undo();
+                throw;
+            }
+        }
+        finally
+        {
+            _writer.Release();
+        }
+        NotifySaved();
+        return true;
+    }
+
+    private Task WriteCurrentAsync(CancellationToken ct)
+    {
+        var yaml = new SerializerBuilder()
+            .WithNamingConvention(UnderscoredNamingConvention.Instance)
+            .Build().Serialize(Current);
+        return ReplaceAsync(yaml, ct);
+    }
+
+    // 打开文件、改名没有异步的版本，存储没有答复时一直不返回，不能占着界面的线程
+    private Task ReplaceAsync(string yaml, CancellationToken ct, string? backup = null) => Task.Run(async () =>
+    {
+        Writing?.Invoke();
+        await WriteAsync(ConfigPath, yaml, overwrite: true, ct, backup);
+    }, ct);
 
     public async Task<string> ResetAsync(CancellationToken ct = default)
     {
@@ -86,7 +134,7 @@ public sealed class ConfigStore
             var defaults = Parse(yaml, ConfigFile);
             backup = Path.Combine(Path.GetDirectoryName(ConfigPath)!,
                 $"config.backup.{DateTime.UtcNow:yyyyMMddHHmmss}.{Guid.NewGuid():N}.yaml");
-            await WriteAsync(ConfigPath, yaml, overwrite: true, ct, backup);
+            await ReplaceAsync(yaml, ct, backup);
             // 已注入业务服务的 Config 实例必须继续反映重置后的值。
             Current.Apply(defaults);
         }

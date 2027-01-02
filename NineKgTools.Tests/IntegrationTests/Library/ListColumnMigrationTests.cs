@@ -35,12 +35,15 @@ public sealed class ListColumnMigrationTests : IDisposable
         await using var db = Context();
         var migrations = db.Database.GetMigrations().ToArray();
         await db.GetService<IMigrator>().MigrateAsync(migrations[1]);
+        // 样本用现在的模型写入。旧结构里还没有的列先补上，写完再去掉。
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE Medias ADD COLUMN SiteValues TEXT");
         var category = StaticCategories.OtherAudio;
         db.Categories.Add(category);
         db.Circles.Add(new Circle { Name = "社团" });
         db.Creators.Add(new Creator { Name = "创作者", Types = [CreatorType.VoiceActor] });
         foreach (var row in rows) db.Audios.Add(new AudioMedia { Title = row.Title, Category = category });
         await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE Medias DROP COLUMN SiteValues");
 
         foreach (var row in rows)
         {

@@ -45,7 +45,9 @@ else if (string.IsNullOrEmpty(_name))
 }
 else
 {
-    <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4 fade-in">
+    <UnsavedChangesGuard Unsaved="@(() => _saved.Differs(GetContent()) ? "社团资料" : null)" Saving="@(() => _saved.Saving)"/>
+    @* 换成另一个时整个重建。光标还在输入框里时，它不会跟着显示新的内容 *@
+    <MudContainer @key="_shownId" MaxWidth="MaxWidth.ExtraExtraLarge" Class="mt-4 fade-in">
         <!-- 页面标题 -->
         <MudGrid>
             <MudItem xs="12">
@@ -81,8 +83,8 @@ else
             </MudItem>
         </MudGrid>
 
-        <!-- 社团详情 -->
-        <MudGrid Class="mt-4">
+        <!-- 社团详情。保存期间锁住整张表单，这时再改的内容不在这次保存里 -->
+        <MudGrid Class="mt-4 lock-while-saving" inert="@_saveProcessing">
             <!-- 左侧社团头像 -->
             <MudItem xs="12" md="3" Class="circle-sidebar">
                 <MudCard Elevation="3" Class="rounded-lg left-sidebar">

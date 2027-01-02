@@ -64,7 +64,7 @@ public sealed class ReleasePerformance : LibraryFixture
             var pause = GC.GetTotalPauseDuration();
             var start = Stopwatch.GetTimestamp();
             var scan = new BatchSourceIdentificationTask(Root.GetRequiredService<IServiceScopeFactory>(), Folder,
-                new IdentificationOptions { SkipCache = false }, maxDepth: 0, startMonitoringAfterCompletion: false);
+                new IdentificationOptions { SkipCache = false }, maxDepth: 0);
             var children = await scan.CreateChildTasksAsync();
             Assert.Equal(items, children.Count);
             foreach (var task in children)

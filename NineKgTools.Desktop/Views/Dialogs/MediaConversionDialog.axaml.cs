@@ -56,32 +56,7 @@ public partial class MediaConversionDialog : UserControl
         };
         view.Acknowledge.IsCheckedChanged += (_, _) => dialog.IsPrimaryButtonEnabled = CanConfirm();
 
-        if (ownerVisual == null || TopLevel.GetTopLevel(ownerVisual) is not Window owner) return null;
-
-        // FluentAvalonia 不会在宿主窗口关闭时自动完成 ShowAsync。视图离开时显式取消等待。
-        using var closed = new CancellationTokenSource();
-        void Cancel(object? sender, EventArgs args)
-        {
-            if (closed.IsCancellationRequested) return;
-            closed.Cancel();
-            dialog.Hide();
-        }
-
-        owner.Closed += Cancel;
-        ownerVisual.DetachedFromVisualTree += Cancel;
-        try
-        {
-            var result = await dialog.ShowAsync(owner).WaitAsync(closed.Token);
-            return result == FAContentDialogResult.Primary && CanConfirm() ? preview : null;
-        }
-        catch (OperationCanceledException) when (closed.IsCancellationRequested)
-        {
-            return null;
-        }
-        finally
-        {
-            owner.Closed -= Cancel;
-            ownerVisual.DetachedFromVisualTree -= Cancel;
-        }
+        if (ownerVisual == null || TopLevel.GetTopLevel(ownerVisual) is not Window) return null;
+        return await dialog.ShowInAsync(ownerVisual) == FAContentDialogResult.Primary && CanConfirm() ? preview : null;
     }
 }

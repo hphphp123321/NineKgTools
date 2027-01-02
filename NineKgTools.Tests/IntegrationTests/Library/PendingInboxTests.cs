@@ -57,7 +57,7 @@ public class PendingInboxTests : LibraryFixture
         Assert.DoesNotContain(inbox.Issues, i => Path.GetFileName(i.FullPath) == "7.mp3");
         Assert.Equal(13, inbox.Issues.Select(i => i.SourceId).Distinct().Count());
         Assert.Equal(4, inbox.Issues.Count(i => i.MediaId != null && i.PendingId != null));
-        Assert.Equal(new InboxCounts(1, 1, 13), await Pending.RunAsync(s => s.GetInboxCountsAsync()));
+        Assert.Equal(new InboxCounts(1, 1, 13, 0), await Pending.RunAsync(s => s.GetInboxCountsAsync()));
         Assert.Equal(1, await Pending.RunAsync(s => s.CountAsync()));
         var candidates = await Use<SourceService>().RunAsync(s => s.GetUnidentifiedAsync());
         Assert.Equal(inbox.Unidentified.Single().Id, Assert.Single(candidates).Id);
@@ -92,7 +92,7 @@ public class PendingInboxTests : LibraryFixture
         });
         var inbox = await LoadAsync();
         Assert.Equal(good.Source.Id, Assert.Single(inbox.Drafts).Source.Id);
-        Assert.Equal(new InboxCounts(0, 1, 2), await Pending.RunAsync(s => s.GetInboxCountsAsync()));
+        Assert.Equal(new InboxCounts(0, 1, 2, 0), await Pending.RunAsync(s => s.GetInboxCountsAsync()));
         Assert.Equal(2, inbox.Issues.Count);
         Assert.Null(Assert.Single(inbox.Issues, i => i.SourceId == 8888).FullPath);
         Assert.All(inbox.Issues, issue =>
@@ -124,6 +124,51 @@ public class PendingInboxTests : LibraryFixture
         Assert.Equal(2, (await LoadAsync()).Drafts.Count);
         Assert.Equal(["Duplicate", "Good"], await Database.RunAsync(db =>
             db.Medias.OrderBy(m => m.Title).Select(m => m.Title).ToListAsync()));
+    }
+
+    [Theory]
+    [InlineData("present", "它的文件还在原位置", "请改一下入库标题")]
+    [InlineData("offline", "原位置暂不可访问，已保留原关联和候选", "先不要改标题")]
+    [InlineData("missing", "原位置已经找不到它的文件", "请先看看原来的存储有没有接上")]
+    public async Task SameTitle_SaysWhetherTheOriginalIsReachable(string state, string fact, string advice)
+    {
+        // 原作品在另一个监控目录里。清空它就和断开的网络盘一样，只剩一个空的挂载点。
+        var storage = Directory.CreateDirectory(Folder + "-nas").FullName;
+        try
+        {
+            Root.GetRequiredService<Config>().Source.WatchFolders.Add(storage);
+            var original = Audio("original.mp3", "同名作品");
+            original.Source = new MediaSource(Path.Combine(storage, "original.mp3"));
+            await File.WriteAllTextAsync(original.Source.FullPath, "test");
+            await SaveAsync(original);
+            if (state == "missing") await File.WriteAllTextAsync(Path.Combine(storage, "别的文件.mp3"), "test");
+            if (state != "present") File.Delete(original.Source.FullPath);
+
+            var draft = await StageAsync("copy.mp3", "同名作品");
+            Assert.Contains("同名作品", (await LoadAsync()).TakenTitles);
+            var failed = Assert.Single((await Batch.ApproveAsync([draft])).Items);
+            Assert.False(failed.Success);
+            Assert.Contains(fact, failed.Message);
+            Assert.Contains(advice, failed.Message);
+
+            // 不管哪种情况，两边都原样保留，改了标题才会存成另一部。
+            Assert.Equal(original.Source.FullPath, await Database.RunAsync(db => db.Medias.Select(m => m.Source!.FullPath).SingleAsync()));
+            draft = Assert.Single((await LoadAsync()).Drafts);
+            if (state == "offline")
+            {
+                // 恢复连接后看到的是真实状态：原来那份还在，这一份仍然等用户核对。
+                await File.WriteAllTextAsync(original.Source.FullPath, "test");
+                Assert.Contains("它的文件还在原位置", Assert.Single((await Batch.ApproveAsync([draft])).Items).Message);
+                draft = Assert.Single((await LoadAsync()).Drafts);
+            }
+            draft.Preview.Title = "同名作品（另一份）";
+            Assert.Equal(1, (await Batch.ApproveAsync([draft])).Succeeded);
+            Assert.Equal(2, await Database.RunAsync(db => db.Medias.CountAsync()));
+        }
+        finally
+        {
+            Directory.Delete(storage, recursive: true);
+        }
     }
 
     [Fact]

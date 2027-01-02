@@ -7,6 +7,7 @@ using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Audio;
 using NineKgTools.Core.Models.Media.Game;
 using NineKgTools.Core.Models.Media.Picture;
+using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Models.Media.Text;
 using NineKgTools.Core.Models.Media.Video;
 using NineKgTools.Core.Services;
@@ -110,6 +111,67 @@ public class ManualAddTests : LibraryFixture
         await Files.RunAsync(s => s.CommitAsync(confirmed.CreateDraft("Chosen", TopCategory.Audio)));
         Assert.False(await Database.RunAsync(db => db.PendingIdentifications.AnyAsync()));
         Assert.Equal(2, await Database.RunAsync(db => db.Medias.CountAsync()));
+    }
+
+    [Theory]
+    [InlineData("untouched", false)]
+    [InlineData("untouched", true)]
+    [InlineData("cover added", true)]
+    [InlineData("replaced", false)]
+    [InlineData("replaced", true)] // 文件夹没有换，里面的音轨全换了
+    [InlineData("restored", false)] // 看到说明之后，把原来的放了回来
+    [InlineData("restored", true)]
+    [InlineData("replaced again", false)] // 看到说明之后又换了一个
+    [InlineData("replaced again", true)]
+    public async Task FileReplacedWhileTheFormIsOpen_IsCheckedByTheUserFirst(string what, bool folder)
+    {
+        // 资料是对着打开表单时的那个文件填的，不能和之后换上来的拼在一起
+        var path = Path.Combine(Folder, folder ? "专辑" : "作品.mp3");
+        string At(string content) => folder ? Path.Combine(Directory.CreateDirectory(path).FullName, $"{content}.mp3") : path;
+        async Task PutAsync(string content, string? instead = null)
+        {
+            if (instead != null) File.Move(At(instead), Path.Combine(Folder, $"移走的 {instead}.mp3")); // 不删掉，编号才不会马上又给别的文件用
+            await File.WriteAllTextAsync(At(content), new string('歌', content[0] - 'A' + 1));
+        }
+        await PutAsync("A");
+        var candidate = Audio("unused.mp3", "识别到的");
+        candidate.Source = new MediaSource(path);
+        await Files.RunAsync(s => s.SavePendingAsync(new MediaDraft(candidate)));
+        var target = await BeginAsync(path);
+        Assert.True(target.ReplacesPending);
+        Task<int> SubmitAsync() => Files.RunAsync(s => s.CommitAsync(target.CreateDraft("自己填的", TopCategory.Audio, summary: "写了很久")));
+        async Task RejectAsync(string reason)
+        {
+            for (var i = 0; i < 2; i++) // 说明刚出来，紧接着的一下不算看过
+                Assert.Equal(reason, (await Assert.ThrowsAsync<MediaConflictException>(SubmitAsync)).Message);
+            Assert.False(await Database.RunAsync(db => db.Medias.AnyAsync()));
+            Assert.Equal("识别到的", Assert.Single(await Use<PendingIdentificationService>().RunAsync(s => s.GetDraftsAsync())).Preview.Title);
+            await Task.Delay(1100);
+        }
+
+        if (what == "cover added") await File.WriteAllTextAsync(Path.Combine(path, "cover.jpg"), "封面");
+        else if (what != "untouched")
+        {
+            await PutAsync("B", instead: "A");
+            await RejectAsync((folder ? "文件夹里的“A.mp3”在填写之后不见了" : "这个位置的文件和填写时不一样了") + "，没有入库。填写的内容都还在，请核对还是不是这部作品，是的话再提交一次。");
+        }
+        if (what == "restored")
+        {
+            File.Delete(At("B"));
+            File.Move(Path.Combine(Folder, "移走的 A.mp3"), At("A"));
+        }
+        if (what == "replaced again")
+        {
+            await PutAsync("C", instead: "B");
+            await RejectAsync("你核对之后，这个位置的内容又变了，没有入库。请再核对一次还是不是这部作品。");
+        }
+        await SubmitAsync();
+        var saved = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+        Assert.Equal(("自己填的", "写了很久", path), (saved.Title, saved.Summary, saved.Source!.FullPath));
+        Assert.False(await Database.RunAsync(db => db.PendingIdentifications.AnyAsync()));
+        Assert.Equal(new FileInfo(At(what switch { "replaced" => "B", "replaced again" => "C", _ => "A" })).Length, saved.Size);
+        // 记下的标识和内容说的是同一个文件，就是入库的这一个
+        Assert.Equal((FileIdentity.Read(path), true), (SeenFile.ReadIdentity(saved.Source.FileKey), SeenFile.HasSameContent(saved.Source.FileKey, path)));
     }
 
     [Fact]

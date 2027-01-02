@@ -6,6 +6,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Services;
+using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Media;
 using NineKgTools.Desktop.Services;
 using NineKgTools.Desktop.Views.Dialogs;
@@ -21,6 +22,7 @@ public partial class CirclesViewModel : PageViewModelBase
 {
     private readonly ScopedOperation<CreatorService> _creatorService; // CreatorService 兼任 CircleService 角色
     private readonly ImageCacheService _imageCache;
+    private readonly StorageProbe _storage;
 
     public override string Title => "社团";
 
@@ -99,6 +101,7 @@ public partial class CirclesViewModel : PageViewModelBase
     /// <summary>头像 draft（用户选了新图后存这里，Save 时构造 Image 传给 service）</summary>
     private byte[]? _editingAvatarBytes;
     private string? _editingAvatarExt;
+    private PickedImages _pickedImages;
 
     public bool ShowDetailReadActions => ShowDetail && !IsDetailEditMode;
     public bool ShowDetailEditActions => ShowDetail && IsDetailEditMode;
@@ -116,10 +119,12 @@ public partial class CirclesViewModel : PageViewModelBase
     public string? DetailDescription => SelectedCircle?.Description;
     public bool HasDescription => !string.IsNullOrWhiteSpace(SelectedCircle?.Description);
 
-    public CirclesViewModel(ScopedOperation<CreatorService> creatorService, ImageCacheService imageCache)
+    public CirclesViewModel(ScopedOperation<CreatorService> creatorService, ImageCacheService imageCache, StorageProbe storage)
     {
         _creatorService = creatorService;
         _imageCache = imageCache;
+        _storage = storage;
+        _pickedImages = new PickedImages(storage);
     }
 
     /// <summary>跨页跳转 pending（同 CreatorsViewModel）——MediaDetailWindow 社团 chip 跳转用。</summary>
@@ -256,6 +261,8 @@ public partial class CirclesViewModel : PageViewModelBase
             if (circle is null)
             {
                 Log.Warning("找不到 Circle: {Id}", id);
+                await FailureDialog.ShowAsync("打不开", new MediaConflictException("这个社团已经被删除。"));
+                await LoadAsync();
                 return;
             }
             SelectedCircle = circle;
@@ -283,7 +290,22 @@ public partial class CirclesViewModel : PageViewModelBase
         }
     }
 
+    public override Task? Saving => SaveDetailCommand.ExecutionTask is { IsCompleted: false } saving ? saving : null;
+
+    /// <summary>编辑后还没有保存时是社团的名字。</summary>
+    public override string? UnsavedChanges => IsDetailEditMode && SelectedCircle is { } current &&
+        (_editingAvatarBytes != null || _pickedImages.IsReading || !EditingAliases.SequenceEqual(current.AliasNames) ||
+         EditingDescription.Trim() != (current.Description ?? "").Trim()) ? current.Name : null;
+
+    internal override string? UnsavedContent => UnsavedChanges == null ? null
+        : string.Join('\n', [EditingDescription, .. EditingAliases, $"{_editingAvatarBytes?.GetHashCode()} {_pickedImages.IsReading}"]);
+
     [RelayCommand]
+    private async Task GoBackToListAsync()
+    {
+        if (await CanDiscardAsync()) GoBackToList();
+    }
+
     private void GoBackToList()
     {
         SelectedCircle = null;
@@ -304,6 +326,7 @@ public partial class CirclesViewModel : PageViewModelBase
         EditingDescription = SelectedCircle.Description ?? "";
         _editingAvatarBytes = null;
         _editingAvatarExt = null;
+        _pickedImages = new PickedImages(_storage);
         DetailSaveError = null;
         IsDetailEditMode = true;
     }
@@ -321,14 +344,18 @@ public partial class CirclesViewModel : PageViewModelBase
 
         // 还原头像 Bitmap（用户可能选过新图）
         DetailAvatar = null;
-        if (SelectedCircle?.Avatar?.Name is { } name)
+        if (SelectedCircle is { Avatar.Name: { } name } current)
         {
             _ = Task.Run(async () =>
             {
                 try
                 {
                     var bm = await _imageCache.GetOrLoadAsync(name);
-                    await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => DetailAvatar = bm);
+                    await Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        // 这时可能已经打开了另一个，或者又选了新图
+                        if (SelectedCircle == current && _editingAvatarBytes is null) DetailAvatar = bm;
+                    });
                 }
                 catch { /* 失败保持 null */ }
             });
@@ -339,6 +366,9 @@ public partial class CirclesViewModel : PageViewModelBase
     private async Task ChangeAvatarAsync()
     {
         if (!IsDetailEditMode || SelectedCircle is null) return;
+        // 图片在很慢的网络盘上时要等一会儿，用户这时可能已经保存、取消或者打开了另一个，也可能取消之后又重新编辑。
+        var editing = _pickedImages;
+        bool IsStillEditing() => IsDetailEditMode && _pickedImages == editing;
 
         var topLevel = GetTopLevel();
         if (topLevel?.StorageProvider is null) return;
@@ -361,18 +391,23 @@ public partial class CirclesViewModel : PageViewModelBase
             var path = file?.TryGetLocalPath();
             if (string.IsNullOrEmpty(path)) return;
 
-            var bytes = await File.ReadAllBytesAsync(path);
-            _editingAvatarBytes = bytes;
-            _editingAvatarExt = Path.GetExtension(path);
+            await editing.ReadAsync(async () =>
+            {
+                var bytes = await editing.ReadFileAsync(path);
+                if (!IsStillEditing()) return;
 
-            using var ms = new MemoryStream(bytes);
-            DetailAvatar = new Bitmap(ms);
-            Log.Information("Circle ChangeAvatarAsync: 已加载新头像 {Path} ({Size} bytes)", path, bytes.Length);
+                // 解码成功后再更新草稿
+                using var ms = new MemoryStream(bytes);
+                DetailAvatar = new Bitmap(ms);
+                _editingAvatarBytes = bytes;
+                _editingAvatarExt = Path.GetExtension(path);
+                Log.Information("Circle ChangeAvatarAsync: 已加载新头像 {Path} ({Size} bytes)", path, bytes.Length);
+            });
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Circle ChangeAvatarAsync 失败");
-            DetailSaveError = "头像加载失败，请稍后重试。";
+            if (IsStillEditing()) DetailSaveError = "头像加载失败，请稍后重试。";
         }
     }
 
@@ -385,12 +420,14 @@ public partial class CirclesViewModel : PageViewModelBase
 
         try
         {
+            if (!await _pickedImages.WaitAsync()) return;
             var updated = new Circle
             {
                 Id = SelectedCircle.Id,
                 Name = SelectedCircle.Name,
                 AliasNames = EditingAliases.ToList(),
                 Description = string.IsNullOrWhiteSpace(EditingDescription) ? null : EditingDescription.Trim(),
+                DescriptionTranslated = SelectedCircle.DescriptionTranslated,
             };
 
             // 头像：用户选过新图 → 新 Image；否则保留原值
@@ -407,7 +444,7 @@ public partial class CirclesViewModel : PageViewModelBase
                 updated.Avatar = SelectedCircle.Avatar;
             }
 
-            await _creatorService.RunAsync(service => service.FindAndUpdateCircleAsync(updated));
+            await _creatorService.RunAsync(service => service.FindAndUpdateCircleAsync(updated, SelectedCircle));
             Log.Information("CircleDetail 保存成功：Id={Id}, Name={Name}", updated.Id, updated.Name);
 
             // 重新加载详情拿真实 db 状态——复用 OpenCircleDetailAsync 但需要 CircleItemViewModel
@@ -430,7 +467,7 @@ public partial class CirclesViewModel : PageViewModelBase
         catch (Exception ex)
         {
             Log.Error(ex, "CircleDetail 保存失败：Id={Id}", SelectedCircle?.Id);
-            DetailSaveError = "保存失败，请稍后重试。";
+            DetailSaveError = ex is MediaConflictException ? ex.Message : "保存失败，请稍后重试。";
         }
         finally
         {

@@ -200,3 +200,14 @@
 .select-none { user-select: none !important; }
 .select-text { user-select: text !important; }
 .select-all { user-select: all !important; } 
+
+/* 只给读屏软件的文字 */
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}

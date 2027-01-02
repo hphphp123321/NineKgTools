@@ -6,13 +6,14 @@ using NineKgTools.Core.Services.Websites.Search;
 
 namespace NineKgTools.Core.Services.Websites.Bangumi;
 
-internal sealed class BangumiSearch(Config config, BangumiApi api, MediaNameSplitterService splitter)
+internal sealed class BangumiSearch(BangumiApi api, MediaNameSplitterService splitter)
 {
+    /// <param name="minSimilarity">自动识别时的最低相似度。用户自己挑选时为 null，类型不符的也列出来。</param>
     internal async Task<IReadOnlyList<RankedCandidate>> SearchCandidatesAsync(
-        string fileName, TopCategory category, CancellationToken ct)
+        string name, TopCategory category, double? minSimilarity, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var keywords = await splitter.ExtractKeywordsAsync(Path.GetFileNameWithoutExtension(fileName), ct);
+        var keywords = await splitter.ExtractKeywordsAsync(name, ct);
         IdentificationDiagnosticsContext.RecordKeywords(keywords);
         var queries = new SearchQueryBuilder().BuildBangumiSearchQueries(keywords);
         var results = new List<MediaSearchResult>();
@@ -26,15 +27,25 @@ internal sealed class BangumiSearch(Config config, BangumiApi api, MediaNameSpli
             var before = results.Count;
             foreach (var item in response.List ?? [])
             {
-                if (item.Id <= 0 || string.IsNullOrWhiteSpace(item.Name) || !Supports(item.Type, category))
-                    continue;
-                results.Add(item.ToMediaSearchResult(searchKey));
+                if (item.Id <= 0 || string.IsNullOrWhiteSpace(item.Name) || KindOf(item.Type) is not { } kind) continue;
+                var fits = Supports(item.Type, category);
+                if (!fits && minSimilarity != null) continue;
+                results.Add(item.ToMediaSearchResult(searchKey) with { Kind = kind, IsOtherType = !fits });
             }
             await IdentificationDiagnosticsContext.DebugAsync($"[Bangumi] 本次查询有 {results.Count - before} 条候选");
             if (results.Count >= 30 || query.Priority >= 80 && results.Count > before) break;
         }
-        return RelevanceScorer.RankById(results, keywords, config.Identification.MinSimilarity);
+        return RelevanceScorer.RankById(results, keywords, TitleMatch.FromFileName(name, category), minSimilarity);
     }
+
+    // 音乐和三次元条目暂不支持。
+    private static string? KindOf(SubjectType type) => type switch
+    {
+        SubjectType.Book => "书籍",
+        SubjectType.Animation => "动画",
+        SubjectType.Game => "游戏",
+        _ => null
+    };
 
     // 搜索列表没有漫画标志，必须读取详情后再区分漫画与小说。
     private static bool Supports(SubjectType type, TopCategory category) => type switch

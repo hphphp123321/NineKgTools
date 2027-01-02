@@ -29,6 +29,31 @@ public class CreatorService
         return shared.Id > 0 ? shared.Id : null;
     }
 
+    /// <summary>入库时会沿用的已有记录：名称优先，其次是已维护的别名。没有时返回 null。只读取。</summary>
+    internal async Task<Circle?> FindExistingAsync(Circle circle)
+    {
+        var named = await _dbContext.Circles.Include(c => c.Avatar).FirstOrDefaultAsync(c => c.Name == circle.Name);
+        if (named != null) return named;
+        var known = await _dbContext.Circles.AsNoTracking().OrderBy(c => c.Id)
+            .Select(c => new { c.Id, c.AliasNames }).ToListAsync();
+        return MatchAlias(known.Select(c => (c.Id, c.AliasNames)), circle.Name, circle.AliasNames) is int id
+            ? await _dbContext.Circles.Include(c => c.Avatar).FirstAsync(c => c.Id == id)
+            : null;
+    }
+
+    /// <inheritdoc cref="FindExistingAsync(Circle)"/>
+    internal async Task<Creator?> FindExistingAsync(Creator creator)
+    {
+        var named = await _dbContext.Creators.Include(c => c.Avatar)
+            .FirstOrDefaultAsync(c => creator.Name == c.Name && !string.IsNullOrEmpty(creator.Name));
+        if (named != null) return named;
+        var known = await _dbContext.Creators.AsNoTracking().OrderBy(c => c.Id)
+            .Select(c => new { c.Id, c.AliasNames }).ToListAsync();
+        return MatchAlias(known.Select(c => (c.Id, c.AliasNames)), creator.Name, creator.AliasNames) is int id
+            ? await _dbContext.Creators.Include(c => c.Avatar).FirstAsync(c => c.Id == id)
+            : null;
+    }
+
     private async Task SaveChangesAsync()
     {
         await _dbContext.SaveChangesAsync();
@@ -45,16 +70,16 @@ public class CreatorService
             .FirstOrDefaultAsync(c => c.Id == circleId);
     }
 
-    public async Task FindAndUpdateCircleAsync(Circle circle)
-    {
-        var dbCircle = await _dbContext.Circles.FindAsync(circle.Id);
-        if (dbCircle == null)
-        {
-            return;
-        }
+    // 另一个窗口可能已经把它删除或合并。不能当作保存成功，用户填写的内容还要留着。
+    private const string CircleGone = "这个社团已经被删除，没有保存。", CreatorGone = "这个创作者已经被删除或合并，没有保存。";
 
-        circle.Avatar = await _imageService.ResolveSharedAsync(circle.Avatar);
-        dbCircle.Update(circle);
+    /// <summary>保存社团资料，只写用户改过的内容。</summary>
+    /// <param name="shown">页面打开时的内容。</param>
+    public async Task FindAndUpdateCircleAsync(Circle edited, Circle shown)
+    {
+        var circle = await _dbContext.Circles.FindAsync(shown.Id) ?? throw new MediaConflictException(CircleGone);
+        if (edited.Avatar != shown.Avatar) edited.Avatar = await _imageService.ResolveSharedAsync(edited.Avatar);
+        circle.Update(edited, shown);
         await SaveChangesAsync();
     }
 
@@ -64,18 +89,7 @@ public class CreatorService
     /// <returns></returns>
     public async Task<Circle> AddOrUpdateCircle(Circle circle)
     {
-        // 名称优先，其次是已维护的别名
-        var dbGameCircle = await _dbContext.Circles
-            .Include(c => c.Avatar)
-            .FirstOrDefaultAsync(c => c.Name == circle.Name);
-        if (dbGameCircle == null)
-        {
-            var known = await _dbContext.Circles.AsNoTracking().OrderBy(c => c.Id)
-                .Select(c => new { c.Id, c.AliasNames }).ToListAsync();
-            if (MatchAlias(known.Select(c => (c.Id, c.AliasNames)), circle.Name, circle.AliasNames) is int id)
-                dbGameCircle = await _dbContext.Circles.Include(c => c.Avatar).FirstAsync(c => c.Id == id);
-        }
-
+        var dbGameCircle = await FindExistingAsync(circle);
         circle.Avatar = await _imageService.ResolveSharedAsync(circle.Avatar);
         if (dbGameCircle != null)
         {
@@ -109,18 +123,7 @@ public class CreatorService
     /// <returns>与数据库数据一致的Creator</returns>
     public async Task<Creator> AddOrUpdateCreator(Creator creator)
     {
-        // 名称优先，其次是已维护的别名
-        var dbGameCreator = await _dbContext.Creators
-            .Include(c => c.Avatar)
-            .FirstOrDefaultAsync(c => creator.Name == c.Name && !string.IsNullOrEmpty(creator.Name));
-        if (dbGameCreator == null)
-        {
-            var known = await _dbContext.Creators.AsNoTracking().OrderBy(c => c.Id)
-                .Select(c => new { c.Id, c.AliasNames }).ToListAsync();
-            if (MatchAlias(known.Select(c => (c.Id, c.AliasNames)), creator.Name, creator.AliasNames) is int id)
-                dbGameCreator = await _dbContext.Creators.Include(c => c.Avatar).FirstAsync(c => c.Id == id);
-        }
-
+        var dbGameCreator = await FindExistingAsync(creator);
         creator.Avatar = await _imageService.ResolveSharedAsync(creator.Avatar);
         if (dbGameCreator != null)
         {
@@ -160,20 +163,13 @@ public class CreatorService
             .FirstOrDefaultAsync(c => c.Id == creatorId);
     }
 
-    /// <summary>
-    /// 查找并更新Creator信息
-    /// </summary>
-    /// <param name="creator">要更新的Creator信息</param>
-    public async Task FindAndUpdateCreatorAsync(Creator creator)
+    /// <summary>保存创作者资料，只写用户改过的内容。</summary>
+    /// <param name="shown">页面打开时的内容。</param>
+    public async Task FindAndUpdateCreatorAsync(Creator edited, Creator shown)
     {
-        var dbCreator = await _dbContext.Creators.FindAsync(creator.Id);
-        if (dbCreator == null)
-        {
-            return;
-        }
-
-        creator.Avatar = await _imageService.ResolveSharedAsync(creator.Avatar);
-        dbCreator.Update(creator);
+        var creator = await _dbContext.Creators.FindAsync(shown.Id) ?? throw new MediaConflictException(CreatorGone);
+        if (edited.Avatar != shown.Avatar) edited.Avatar = await _imageService.ResolveSharedAsync(edited.Avatar);
+        creator.Update(edited, shown);
         await SaveChangesAsync();
     }
 
@@ -266,30 +262,20 @@ public class CreatorService
     }
 
     /// <summary>
-    /// 更新Creator关联的媒体作品列表（直接管理多对多关联表，不触发SyncCreators拦截器）
+    /// 更新Creator关联的媒体作品列表（直接管理多对多关联表，不触发SyncCreators拦截器）。
+    /// 只改这次加入和移除的，别处刚建立的关联不受影响。
     /// </summary>
-    public async Task UpdateCreatorMediasAsync(int creatorId, List<int> mediaIds)
+    public async Task UpdateCreatorMediasAsync(int creatorId, IReadOnlyCollection<int> add, IReadOnlyCollection<int> remove)
     {
         var creator = await _dbContext.Creators
             .Include(c => c.Medias)
             .FirstOrDefaultAsync(c => c.Id == creatorId);
 
-        if (creator == null) return;
+        if (creator == null) throw new MediaConflictException(CreatorGone);
 
-        var toAdd = mediaIds.Where(id => creator.Medias.All(m => m.Id != id)).ToList();
-        var toRemove = creator.Medias.Where(m => !mediaIds.Contains(m.Id)).ToList();
-
-        foreach (var id in toAdd)
-        {
-            var media = await _dbContext.Medias.FindAsync(id);
-            if (media != null)
-                creator.Medias.Add(media);
-        }
-
-        foreach (var media in toRemove)
-        {
-            creator.Medias.Remove(media);
-        }
+        var added = await _dbContext.Medias.Where(m => add.Contains(m.Id)).ToListAsync();
+        creator.Medias.AddRange(added.Except(creator.Medias));
+        creator.Medias.RemoveAll(m => remove.Contains(m.Id));
 
         await SaveChangesAsync();
     }
@@ -405,11 +391,24 @@ public class CreatorService
     public async Task DeleteCreatorAsync(int creatorId)
     {
         var creator = await _dbContext.Creators.FindAsync(creatorId);
-        if (creator != null)
+        if (creator != null) await DeleteAsync(creator, creatorId);
+    }
+
+    // 作品上直接记着编号的列（社团、文本作者）要先清空，不然数据库拒绝删除。关联表里的行会跟着删除。
+    private async Task DeleteAsync(object entity, int id)
+    {
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync();
+        foreach (var reference in _dbContext.Entry(entity).Metadata.GetReferencingForeignKeys().Where(key => !key.IsRequired))
         {
-            _dbContext.Creators.Remove(creator);
-            await SaveChangesAsync();
+            var column = reference.Properties.Single().GetColumnName();
+#pragma warning disable EF1002 // 拼进 SQL 的只有来自模型的表名和列名
+            await _dbContext.Database.ExecuteSqlRawAsync(
+                $"UPDATE \"{reference.DeclaringEntityType.GetTableName()}\" SET \"{column}\" = NULL WHERE \"{column}\" = {{0}}", id);
+#pragma warning restore EF1002
         }
+        _dbContext.Remove(entity);
+        await SaveChangesAsync();
+        await transaction.CommitAsync();
     }
 
     // ===== Circle 管理方法 =====
@@ -498,11 +497,7 @@ public class CreatorService
     public async Task DeleteCircleAsync(int circleId)
     {
         var circle = await _dbContext.Circles.FindAsync(circleId);
-        if (circle != null)
-        {
-            _dbContext.Circles.Remove(circle);
-            await SaveChangesAsync();
-        }
+        if (circle != null) await DeleteAsync(circle, circleId);
     }
 
     /// <summary>
@@ -529,30 +524,19 @@ public class CreatorService
     }
 
     /// <summary>
-    /// 更新 Circle 关联媒体作品列表
+    /// 更新 Circle 关联媒体作品列表。只改这次加入和移除的，别处刚建立的关联不受影响。
     /// </summary>
-    public async Task UpdateCircleMediasAsync(int circleId, List<int> mediaIds)
+    public async Task UpdateCircleMediasAsync(int circleId, IReadOnlyCollection<int> add, IReadOnlyCollection<int> remove)
     {
         var circle = await _dbContext.Circles
             .Include(c => c.Medias)
             .FirstOrDefaultAsync(c => c.Id == circleId);
 
-        if (circle == null) return;
+        if (circle == null) throw new MediaConflictException(CircleGone);
 
-        var toAdd = mediaIds.Where(id => circle.Medias.All(m => m.Id != id)).ToList();
-        var toRemove = circle.Medias.Where(m => !mediaIds.Contains(m.Id)).ToList();
-
-        foreach (var id in toAdd)
-        {
-            var media = await _dbContext.Medias.FindAsync(id);
-            if (media != null)
-                circle.Medias.Add(media);
-        }
-
-        foreach (var media in toRemove)
-        {
-            circle.Medias.Remove(media);
-        }
+        var added = await _dbContext.Medias.Where(m => add.Contains(m.Id)).ToListAsync();
+        circle.Medias.AddRange(added.Except(circle.Medias));
+        circle.Medias.RemoveAll(m => remove.Contains(m.Id));
 
         await SaveChangesAsync();
     }

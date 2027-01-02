@@ -13,13 +13,6 @@
         TransparencyLevelHint="Mica,AcrylicBlur,Blur"
         Background="Transparent">
 
-    <!-- 键盘 ←/→ 翻页（TextBox 内部 Left/Right 移动光标后会 mark Handled，
-         不冒泡到这里——所以编辑模式下也安全）。Ctrl+T 切置顶（与 EnableChildWindowFeatures 默认绑定一致） -->
-    <Window.KeyBindings>
-        <KeyBinding Gesture="Left" Command="{Binding PrevPictureCommand}" />
-        <KeyBinding Gesture="Right" Command="{Binding NextPictureCommand}" />
-    </Window.KeyBindings>
-
     <!-- 主体 = 共享 UserControl；in-page 模式由 Views/Pages/MediaDetailPage 包同一份 + 顶部 nav bar。
          按 VM.Mode 切换图钉 / pop-out 等 host-specific 元素可见性 -->
     <comp:MediaDetailContent />

@@ -15,6 +15,7 @@ using NineKgTools.Core.Models.Media.Game;
 using NineKgTools.Core.Models.Media;
 using NineKgTools.Core.Models.Media.Audio;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Models.Tasks;
 using NineKgTools.Core.Services.Cache;
 using NineKgTools.Core.Services.Categories;
 using NineKgTools.Core.Services.Configs;
@@ -22,6 +23,7 @@ using NineKgTools.Core.Services.Favorites;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Logger;
 using NineKgTools.Core.Services.Media;
+using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.Interfaces;
 using NineKgTools.Core.Services.Websites;
 
@@ -85,12 +87,22 @@ public abstract class LibraryFixture : IAsyncLifetime
         await sp.GetRequiredService<FavoriteService>().InitializeFavoritesDb();
     }
 
-    public async Task DisposeAsync()
+    public virtual async Task DisposeAsync()
     {
+        foreach (var site in _slow) site.Answer();
         if (Root != null) await Root.DisposeAsync();
         using var connection = new SqliteConnection($"Data Source={DatabasePath}");
-        SqliteConnection.ClearPool(connection);
-        _root.Delete(recursive: true);
+        // Windows 上还开着的文件删不掉。测试结束时放开的后台更新，要过一会儿才关上数据库
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                SqliteConnection.ClearPool(connection);
+                _root.Delete(recursive: true);
+                break;
+            }
+            catch (IOException) when (attempt < 50) { await Task.Delay(100); }
+        }
     }
 
     protected MediaSource Source(string name)
@@ -140,6 +152,25 @@ public abstract class LibraryFixture : IAsyncLifetime
         return CreateWork(sample.Category, sample.Details, "Website title", id);
     }
 
+    private readonly List<SlowSite> _slow = [];
+
+    /// <summary>站点从现在起先不答复，等测试放行，见 <see cref="SlowSite"/>。测试结束时还没有放行的一起放行。</summary>
+    /// <param name="respond">放行之后答复什么。</param>
+    private protected SlowSite HoldSite(Func<WebsiteQuery, WorkMetadata?> respond)
+    {
+        var tasks = Root.GetRequiredService<UnifiedTaskService>();
+        var before = tasks.GetExecutionHistory().Select(ended => ended.TaskId).ToHashSet();
+        var site = new SlowSite(TimeSpan.FromSeconds(45), () => tasks.GetExecutionHistory()
+            .FirstOrDefault(ended => ended.TaskType == TaskType.SingleSourceIdentification && !before.Contains(ended.TaskId)) is { } ended ? $"{ended.TaskName}，{ended.Status}，{ended.Message}" : null);
+        _slow.Add(site);
+        Website.RespondAsync = async (query, ct) =>
+        {
+            await site.HoldAsync(ct);
+            return respond(query);
+        };
+        return site;
+    }
+
     protected void SeedCache(WorkMetadata work)
     {
         var cache = Root.GetRequiredService<IdentificationCacheService>();
@@ -152,12 +183,15 @@ public abstract class LibraryFixture : IAsyncLifetime
         public int Calls => _calls;
         public WebsiteDefinition Definition { get; } = new("Test", [TopCategory.Audio], EnabledByDefault: true);
         public Func<WebsiteQuery, CancellationToken, Task<WorkMetadata?>>? RespondAsync { get; set; }
+        /// <summary>按名称找到时站点给出的匹配信息，默认当作可靠的。</summary>
+        public WorkMatch? Match { get; set; }
 
-        public Task<WorkMetadata?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
+        public async Task<WebsiteResult?> GetWorkAsync(WebsiteQuery query, IProgressReporter? reporter = null,
             CancellationToken ct = default)
         {
             Interlocked.Increment(ref _calls);
-            return RespondAsync?.Invoke(query, ct) ?? Task.FromResult<WorkMetadata?>(AudioWork("Online", query.ExternalId));
+            var work = RespondAsync == null ? AudioWork("Online", query.ExternalId) : await RespondAsync(query, ct);
+            return work == null ? null : new WebsiteResult(work, Match ?? WorkMatch.ById("Test", work.ExternalId));
         }
     }
 }

@@ -1,6 +1,6 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Avalonia.Threading;
 using Serilog;
 
 namespace NineKgTools.Desktop.Services;
@@ -20,7 +20,13 @@ public class DesktopPreferences
     private readonly object _saveLock = new();
 
     [JsonIgnore]
+    private readonly SemaphoreSlim _writer = new(1, 1);
+
+    [JsonIgnore]
     private CancellationTokenSource? _saveDebounceCts;
+
+    /// <summary>写不进去时给用户看的说明，前面接上什么没有做成。</summary>
+    public const string NotSaved = "没能写进数据目录，请检查它能否写入，再试一次";
 
     /// <summary>
     /// 关闭主窗时的行为。
@@ -52,7 +58,7 @@ public class DesktopPreferences
     /// <summary>
     /// 各窗口的 size + position 记忆。key 形如 "main" / "media:42" / "diagnostics"。
     /// </summary>
-    public Dictionary<string, WindowState> WindowStates { get; set; } = new();
+    public ConcurrentDictionary<string, WindowState> WindowStates { get; set; } = new(); // 后台写文件时，窗口可能还在移动
 
     /// <summary>
     /// 媒体详情页是否使用"封面玻璃材质"沉浸式背景（默认 false，保守不变现有 Mica 体验）。
@@ -113,13 +119,45 @@ public class DesktopPreferences
         }
         var result = loaded ?? new DesktopPreferences();
         result._filePath = filePath;
-        result.WindowStates ??= new Dictionary<string, WindowState>();
+        result.WindowStates ??= new();
         return result;
     }
 
-    /// <summary>500ms 防抖落盘。</summary>
-    public void RequestSave()
+    [JsonIgnore]
+    private volatile bool _isSaveRequested;
+    [JsonIgnore]
+    private volatile bool _hasChoices; // 要写的里面有用户自己选的
+    [JsonIgnore]
+    private volatile bool _hasFailed; // 上一次没有写成
+
+    /// <summary>写过一次之后触发，不管有没有写成。不一定在 UI 线程上。</summary>
+    public event Action? Written;
+
+    /// <summary>开始写文件之前在后台执行。测试用它模拟存储没有答复。</summary>
+    internal Action? Writing { get; set; }
+
+    /// <summary>用户自己选的没能写进去，还只在内存里。</summary>
+    [JsonIgnore]
+    public bool HasUnsavedChoices => _hasFailed && _hasChoices;
+
+    /// <summary>用户选过几次。</summary>
+    [JsonIgnore]
+    public int Choices { get; private set; }
+
+    /// <summary>刚改过、还没有写好的马上写。正在写的等它写完，那时才知道有没有写成。</summary>
+    /// <returns>false 表示用户自己选的没能写进去。</returns>
+    internal async Task<bool> FlushAsync()
     {
+        await _writer.WaitAsync();
+        try { return !_isSaveRequested || await WriteAsync() || !_hasChoices; }
+        finally { _writer.Release(); }
+    }
+
+    /// <summary>500ms 防抖落盘。</summary>
+    /// <param name="isChoice">是用户自己选的。窗口的位置、上次检查更新的时间这些不算，丢了也不用告诉他。</param>
+    public void RequestSave(bool isChoice = true)
+    {
+        lock (_saveLock) (_isSaveRequested, _hasChoices, Choices) = (true, _hasChoices || isChoice, Choices + (isChoice ? 1 : 0));
         _saveDebounceCts?.Cancel();
         _saveDebounceCts = new CancellationTokenSource();
         var token = _saveDebounceCts.Token;
@@ -136,29 +174,47 @@ public class DesktopPreferences
         }, token);
     }
 
-    /// <summary>立即落盘（用于退出前等场景）。</summary>
-    public async Task SaveAsync()
+    /// <summary>立即落盘。</summary>
+    /// <returns>有没有写好。没有写好的，退出之前会再写一次。</returns>
+    public async Task<bool> SaveAsync()
+    {
+        await _writer.WaitAsync();
+        try { return await WriteAsync(); }
+        finally { _writer.Release(); }
+    }
+
+    private async Task<bool> WriteAsync()
     {
         if (string.IsNullOrEmpty(_filePath))
         {
             Log.Warning("DesktopPreferences._filePath 未初始化，跳过落盘（应通过 Load 获取实例）");
-            return;
+            _isSaveRequested = false;
+            return true;
         }
         try
         {
             string json;
             lock (_saveLock)
             {
+                _isSaveRequested = false;
                 json = JsonSerializer.Serialize(this, JsonOpts);
             }
-            var dir = Path.GetDirectoryName(_filePath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            await File.WriteAllTextAsync(_filePath, json);
+            // 打开文件没有异步的版本，存储没有答复时一直不返回，不能占着界面的线程
+            await Task.Run(() =>
+            {
+                Writing?.Invoke();
+                if (Path.GetDirectoryName(_filePath) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
+                File.WriteAllText(_filePath, json);
+            });
+            lock (_saveLock) (_hasFailed, _hasChoices) = (false, _hasChoices && _isSaveRequested); // 写的时候又改过的还没有写进去
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "DesktopPreferences 保存失败：{Path}", _filePath);
+            (_isSaveRequested, _hasFailed) = (true, true);
         }
+        Written?.Invoke();
+        return !_hasFailed;
     }
 
     private static readonly JsonSerializerOptions JsonOpts = new()
