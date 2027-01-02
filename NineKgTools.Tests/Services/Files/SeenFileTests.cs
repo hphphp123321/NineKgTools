@@ -73,7 +73,7 @@ public sealed class SeenFileTests
     {
         var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "库"));
         var (work, moved, share) = (Path.Combine(root, "架子", "专辑"), Path.Combine(root, "别处", "又一层", "改了名字"), Path.Combine(root, "NAS", "track.mp3"));
-        LinkTarget At(string source, string link, string text) => LinkTarget.Of(source, text, Path.GetFullPath(text, Path.GetDirectoryName(Path.Combine(source, link))!));
+        LinkTarget At(string source, string link, string text) => LinkTarget.Of(source, new FileInfo(Path.Combine(source, link)), text);
         var up = Path.Combine("..", "..", "NAS", "track.mp3");
         Assert.NotEqual(At(work, "09.mp3", up).Key, At(work, Path.Combine("CD", "08.mp3"), up).Key);
         Assert.Equal(At(work, "09.mp3", up).Key, At(work, "第 9 首.mp3", up).Key);

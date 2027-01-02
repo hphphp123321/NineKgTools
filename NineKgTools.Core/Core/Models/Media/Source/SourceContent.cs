@@ -70,6 +70,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         /// <summary>都走完了之后，哪些没有权限。</summary>
         public IEnumerable<string> Denied => _left.Select(FindDenied).OfType<string>().Concat(_unseen);
 
+        /// <summary>都走完了之后，哪些指向文件夹的链接断开了。只有 Windows 上有：那里它自己也算文件夹，别的系统上和断开的文件链接一样，在列出来的里面。</summary>
+        public IEnumerable<string> Broken => _left.Where(IsBroken);
+
         protected override bool ShouldIncludeEntry(ref FileSystemEntry entry)
         {
             _isEmpty = false;
@@ -105,6 +108,13 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
             catch (IOException) { return null; }
         }
 
+        private static bool IsBroken(string folder)
+        {
+            try { return new DirectoryInfo(folder).ResolveLinkTarget(returnFinalTarget: true) is { Exists: false }; }
+            catch (IOException) { return true; } // 打不开的也是。刚好删掉了的，下面看不到它指着哪里
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
         // 问一个没有的名字，答得出没有就是进得去。别的用户的 sshfs、rclone 连自己是什么样的都不让看，光看它分不清是谁没有权限
         private static bool CanEnter(string folder) => SourcePresence.Probe(Path.Combine(folder, Path.GetRandomFileName())) == PathState.Missing;
     }
@@ -120,7 +130,8 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     }
 
     /// <param name="denied">哪些文件夹没有权限看，放在这里。不用知道的为空。</param>
-    internal static IEnumerable<FileInfo> List(string folder, HashSet<string>? denied = null)
+    /// <param name="broken">同上，哪些指向文件夹的链接断开了，却不在列出来的里面，见 <see cref="FileLister.Broken"/>。</param>
+    internal static IEnumerable<FileInfo> List(string folder, HashSet<string>? denied = null, HashSet<string>? broken = null)
     {
         using var files = new FileLister(folder);
         while (files.MoveNext())
@@ -129,6 +140,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
             if (files.Current is { } file) yield return file;
         }
         denied?.UnionWith(files.Denied);
+        broken?.UnionWith(files.Broken);
     }
 
     /// <summary>系统和 NAS 自己放的不算作品的，里面只有这些时除外。</summary>
@@ -138,24 +150,24 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     public static SourceContent Read(string path, bool isFolder, TopCategory? category = null)
     {
         var size = 0L;
-        var (files, linked, hidden, denied) = (new List<(TopCategory Kind, MainFile File)>(), new List<LinkedFile>(), new List<(MainFile File, LinkTarget Target, bool IsDenied)>(), new HashSet<string>());
+        var (files, linked, hidden, denied, broken) = (new List<(TopCategory Kind, MainFile File)>(), new List<LinkedFile>(), new List<HiddenPart>(), new HashSet<string>(), new HashSet<string>());
         try
         {
-            foreach (var entry in isFolder ? List(path, denied) : [new FileInfo(path)])
+            foreach (var entry in isFolder ? List(path, denied, broken) : [new FileInfo(path)])
             {
                 if (!entry.Exists) continue;
                 var (kind, file) = (MediaSourceExtensions.GetMediaTopCategory(entry.Name), Follow(entry));
                 var one = new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", FileStamp.Read(file));
                 if (isFolder && entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && entry.LinkTarget is { } text) // 云盘还没有下载下来的也带着这个标记，不是链接
                 {
-                    var (target, isDenied) = (LinkTarget.Of(path, text, ReferenceEquals(file, entry) ? StorageProbe.FindEnd(entry.FullName) : file.FullName), ReferenceEquals(file, entry) && IsDenied(entry));
-                    if (!ReferenceEquals(file, entry)) linked.Add(new(one.Path, target, file.Length));
-                    else if (isDenied || !SourcePresence.IsInside(path, target.In(path))) hidden.Add((one, target, isDenied));
-                    if (isDenied) continue; // 不知道指着的是什么，不能把链接自己当成里面的一个文件
+                    if (!ReferenceEquals(file, entry)) linked.Add(new(one.Path, LinkTarget.Of(path, entry, text), file.Length));
+                    else if (Hide(one.Path, entry, text)) continue; // 不知道指着的是什么，不能把链接自己当成里面的一个文件
                 }
                 size += file.Length;
                 files.Add((kind, one));
             }
+            foreach (var link in broken.Select(link => new FileInfo(link)))
+                if (link.LinkTarget is { } text) Hide(Path.GetRelativePath(path, link.FullName), link, text);
             if (denied.Any(folder => Path.GetRelativePath(path, folder) == ".")) throw new UnauthorizedAccessException($"没有权限列出里面有什么: {path}");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -174,8 +186,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         {
             Chosen = chosen,
             Linked = [.. linked.Where(link => !IsSystemFile(link.Path))],
-            Hidden = [.. hidden.Select(link => new HiddenPart(link.File.Path, link.Target, link.IsDenied))
-                .Concat(denied.Select(folder => new HiddenPart(Path.GetRelativePath(path, folder), Target: null, IsDenied: true))).Where(part => !IsSystemFile(part.Path)).OrderBy(part => part.Path, StringComparer.Ordinal)],
+            Hidden = [.. hidden.Concat(denied.Select(folder => new HiddenPart(Path.GetRelativePath(path, folder), Target: null, IsDenied: true))).Where(part => !IsSystemFile(part.Path)).OrderBy(part => part.Path, StringComparer.Ordinal)],
             MainFiles = main,
             Rest = [.. found.Select(f => f.File).Except(main)],
             CountsPictures = pictures.Length > Few && SizeOf(pictures) >= SizeOf(own) * (own.Length > Few ? 10 : 1) || own.Length <= Few && pictures.Length >= (chosen == TopCategory.Video ? Kept : Many) && SizeOf(pictures) * 4 >= SizeOf(own) ||
@@ -183,6 +194,14 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
             CountsNotes = chosen is not (TopCategory.Game or TopCategory.Text) && SizeOf(notes) is var written && written >= Short && written * 10 >= SizeOf(own),
             Alike = main is [var largest, ..] ? found.Count(f => f.Kind == GetKind(largest.Path) && largest.Stamp.Matches(f.File.Stamp)) : 0
         };
+
+        // 断开了的链接记下来，指着作品自己里面的不算。是没有权限的返回 true
+        bool Hide(string at, FileInfo link, string text)
+        {
+            var (target, isDenied) = (LinkTarget.Of(path, link, text), IsDenied(link));
+            if (isDenied || !SourcePresence.IsInside(path, target.In(path))) hidden.Add(new(at, target, isDenied));
+            return isDenied;
+        }
 
         // 链接指着的位置进不去，还在不在都不知道
         static bool IsDenied(FileInfo link)
@@ -307,9 +326,9 @@ internal readonly record struct LinkedFile(string Path, LinkTarget Target, long 
 internal readonly record struct LinkTarget(string Place, string Other)
 {
     /// <param name="text">链接上写的。</param>
-    /// <param name="end">最后指着的位置，见 <see cref="StorageProbe.FindEnd"/>。</param>
-    public static LinkTarget Of(string source, string text, string end)
+    public static LinkTarget Of(string source, FileSystemInfo link, string text)
     {
+        var end = StorageProbe.FindEnd(Path.GetFullPath(text, Path.GetDirectoryName(link.FullName)!));
         var relative = Path.GetRelativePath(source, end);
         return Path.IsPathFullyQualified(text) ? new(end, relative) : new(relative, end);
     }

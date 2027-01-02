@@ -52,6 +52,40 @@ public sealed class SourcePresenceTests : IDisposable
     }
 
     /// <summary>
+    /// 断开了的链接列得出来，指着的还是断开之前算出来的那一处，中间经过另一个链接、放着目标的文件夹也没有了的都一样。指向文件夹的也是：Windows 上它自己也算文件夹，不在列出来的文件里。
+    /// 指着作品自己里面的不算，那是里面的没有了。
+    /// </summary>
+    [Fact]
+    public void BrokenLinks_AreListedByWhereTheyLead()
+    {
+        var work = At("作品");
+        foreach (var file in new[] { At("作品", "01.mp3"), At("作品", "CD1", "01.mp3"), At("NAS", "CD2", "01.mp3"), At("NAS", "CD3", "01.mp3"), At("NAS", "歌", "02.mp3") })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, "歌");
+        }
+        try
+        {
+            Directory.CreateSymbolicLink(At("作品", "第二碟"), At("NAS", "CD2"));
+            Directory.CreateSymbolicLink(At("经过这里"), At("NAS", "CD3"));
+            Directory.CreateSymbolicLink(At("作品", "第三碟"), At("经过这里"));
+            Directory.CreateSymbolicLink(At("作品", "又是第一碟"), At("作品", "CD1"));
+            File.CreateSymbolicLink(At("作品", "02.mp3"), At("NAS", "歌", "02.mp3"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; } // Windows 上没有开发者模式的不能建链接
+        string Find(string name) => LinkTarget.Of(work, new FileInfo(At("作品", name)), new FileInfo(At("作品", name)).LinkTarget!).In(work);
+        var names = new[] { "02.mp3", "第三碟", "第二碟" };
+        var before = names.Select(Find).ToArray();
+        Assert.Equal([At("NAS", "歌", "02.mp3"), At("NAS", "CD3"), At("NAS", "CD2")], before);
+        Assert.Empty(SourceContent.Read(work, isFolder: true).Hidden);
+        Directory.Delete(At("NAS"), recursive: true);
+        Directory.Delete(At("作品", "CD1"), recursive: true);
+        var hidden = SourceContent.Read(work, isFolder: true).Hidden;
+        Assert.Equal(names.Zip(before), hidden.Select(part => (part.Path, part.Target!.Value.In(work))));
+        Assert.DoesNotContain(hidden, part => part.IsDenied);
+    }
+
+    /// <summary>
     /// 只有大小写不一样的两种写法是不是同一个位置，看它自己：换一种写法还找不找得到。改了名、移走了的看不出来，旁边别的名字、上一级都说明不了它：
     /// 存储断开时露出来的挂载点，分不分大小写可能和原来的不一样，NTFS 上每个文件夹也都可以不一样。
     /// </summary>

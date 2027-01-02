@@ -379,11 +379,15 @@ public class StorageProbe
     // 有没有它，空着的文件夹也有。读取出错的不知道，为空
     private bool? IsThere(string path) => Inspect(path) is var found && (found.IsFolder || found.State == PathState.Present) ? true : found.State == PathState.Missing ? false : null;
 
-    /// <summary>链接指着的又是一个链接的，最后指着哪里。已经断开的，是断开的那一处。不是链接的就是它自己。</summary>
+    /// <summary>
+    /// 链接指着的又是一个链接的，最后指着哪里，都照链接上写的。已经断开的，是断开的那一处。不是链接的就是它自己。
+    /// 不用 <see cref="FileSystemInfo.ResolveLinkTarget"/>：Windows 上打得开的，它给的是系统换算过的位置，中间经过的别的链接、短的文件名都换掉了，断开之后换算不了，前后两次对不上。
+    /// </summary>
     internal static string FindEnd(string path)
     {
-        try { return new FileInfo(path).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return path; }
+        try { for (var left = 40; left > 0 && new FileInfo(path).LinkTarget is { } text; left--) path = Path.GetFullPath(text, Path.GetDirectoryName(path)!); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return path;
     }
 
     /// <summary>见 <see cref="FindHidden"/>。</summary>
@@ -556,7 +560,7 @@ public class StorageProbe
         ApartFolder Describe(string at, IEnumerable<MainFile> part)
         {
             var folder = new DirectoryInfo(Path.Combine(path, at));
-            return new(at, Find(at)!, part.Sum(file => file.Stamp.Size), folder.LinkTarget is { } text ? LinkTarget.Of(path, text, FindEnd(folder.FullName)).Key : null, FindStorage(folder.FullName, Read).Root);
+            return new(at, Find(at)!, part.Sum(file => file.Stamp.Size), folder.LinkTarget is { } text ? LinkTarget.Of(path, folder, text).Key : null, FindStorage(folder.FullName, Read).Root);
         }
     }
 

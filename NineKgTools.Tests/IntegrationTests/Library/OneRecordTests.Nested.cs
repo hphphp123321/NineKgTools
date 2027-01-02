@@ -1352,7 +1352,7 @@ public sealed partial class OneRecordTests
                 var (name, page) = ($"第{i % 3 + 1}话/{i:00}.jpg", Fill(away, $"第{i % 3 + 1}话/{i:00}.jpg", 3000 + i));
                 Directory.CreateDirectory(Path.GetDirectoryName(At("作品", name))!);
                 if (!TryLink(At("作品", name), page)) return;
-                links.Add(At("作品", name));
+                links.Add(Path.GetFullPath(At("作品", name))); // 斜杠换成和列出来的一样
             }
         }
         (_storage.Linked, _storage.Mounted) = ([.. links], away);
