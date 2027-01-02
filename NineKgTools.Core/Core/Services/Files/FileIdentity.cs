@@ -357,6 +357,9 @@ internal struct LinuxVolume
     /// <summary>FAT32 和 exFAT。</summary>
     public static bool IsFat(uint type) => type is 0x4d44 or 0x2011bab0;
 
+    /// <summary>sshfs、rclone、mergerfs 这些。记什么、不记什么各不一样。</summary>
+    public static bool IsFuse(uint type) => type == 0x65735546;
+
     /// <summary>NFS、Samba、AFS、Coda、9P（虚拟机共享的文件夹、WSL 里的 Windows 磁盘）和 Ceph。</summary>
     public static bool IsNetwork(uint type) => type is 0x6969 or 0x517b or 0xff534d42 or 0xfe534d42 or 0x5346414f or 0x73757245 or 0x01021997 or 0x00c36400;
 

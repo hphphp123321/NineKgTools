@@ -48,6 +48,28 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         Assert.True(moved > moment);
     }
 
+    /// <summary>靠变更时间来看改名的先后的地方，改名、从别处挪进来真的会记在里面。FAT32、exFAT 上不会，网络盘说不准，那里不靠它。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RenamesAreRecordedInTheChangeTime_WhereItIsReliedOn(bool isFolder)
+    {
+        Create("原来的名字", isFolder);
+        Directory.CreateDirectory(At("别处"));
+        var isReliedOn = new StorageProbe().RecordsRenames(_folder.FullName);
+        DateTime?[] times = [Read("原来的名字"), After("原来的名字", "改过的名字"), After("改过的名字", Path.Combine("别处", "改过的名字"))];
+        output.WriteLine($"{(isReliedOn ? "靠它" : "不靠它")}: {string.Join("，", times.Select(time => $"{time:O}"))}");
+        if (isReliedOn) Assert.True(times[0] < times[1] && times[1] < times[2]);
+
+        DateTime? Read(string name) => FileIdentity.ReadChanged(At(name));
+        DateTime? After(string from, string to)
+        {
+            Thread.Sleep(100); // 系统记的时间可能晚几毫秒才走
+            Move((from, to));
+            return Read(to);
+        }
+    }
+
     /// <summary>Linux 上直接问系统放在什么文件系统上。.NET 的 DriveInfo 认不出名字里有空格的挂载点，移动硬盘常常就是，会把 exFAT 说成外面那一块的 ext4，以为文件的编号不会变。</summary>
     [Fact]
     public void LinuxVolume_IsAskedFromTheSystem()

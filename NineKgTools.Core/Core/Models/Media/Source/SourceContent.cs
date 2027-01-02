@@ -34,6 +34,12 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// <summary>链接过来的文件。</summary>
     internal IReadOnlyList<LinkedFile> Linked { get; init; } = [];
 
+    /// <summary>链接过来的文件夹，都还打得开。</summary>
+    internal IReadOnlyList<LinkedFolder> Folders { get; init; } = [];
+
+    /// <summary>里面的文件夹，相对来源的路径。空着的、链接过来的也在里面。</summary>
+    internal IReadOnlyList<string> Places { get; init; } = [];
+
     /// <summary>看得到它，却不知道里面有什么的，见 <see cref="HiddenPart"/>。指着作品自己里面的链接不算，那是里面的没有了。</summary>
     internal IReadOnlyList<HiddenPart> Hidden { get; init; } = [];
 
@@ -65,13 +71,14 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     {
         private readonly HashSet<string> _left = [Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder))]; // 还没有列完的，还有列出来是空的：有的 NFS 打得开，列的时候才说没有权限，看上去也是空的
         private readonly HashSet<string> _unseen = []; // 列得出名字，却看不到是什么样的，放着它们的是这些
+        private readonly List<(string Path, bool IsLink)> _folders = [];
         private bool _isEmpty = true;
 
         /// <summary>都走完了之后，哪些没有权限。</summary>
         public IEnumerable<string> Denied => _left.Select(FindDenied).OfType<string>().Concat(_unseen);
 
-        /// <summary>都走完了之后，哪些指向文件夹的链接断开了。只有 Windows 上有：那里它自己也算文件夹，别的系统上和断开的文件链接一样，在列出来的里面。</summary>
-        public IEnumerable<string> Broken => _left.Where(IsBroken);
+        /// <summary>里面的文件夹，是不是链接。断开了的链接（<see cref="IsBroken"/>）只有 Windows 上才在这里：那里它自己也算文件夹，别的系统上和断开的文件链接一样，在列出来的里面。</summary>
+        public IReadOnlyList<(string Path, bool IsLink)> Folders => _folders;
 
         protected override bool ShouldIncludeEntry(ref FileSystemEntry entry)
         {
@@ -92,6 +99,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         protected override bool ShouldRecurseIntoEntry(ref FileSystemEntry entry)
         {
             _left.Add(entry.ToFullPath());
+            _folders.Add((entry.ToFullPath(), entry.Attributes.HasFlag(FileAttributes.ReparsePoint)));
             return true;
         }
 
@@ -108,9 +116,10 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
             catch (IOException) { return null; }
         }
 
-        private static bool IsBroken(string folder)
+        /// <summary>指向文件夹的链接断开了。Windows 上直接问在不在，说的是链接自己。</summary>
+        public static bool IsBroken(string link)
         {
-            try { return new DirectoryInfo(folder).ResolveLinkTarget(returnFinalTarget: true) is { Exists: false }; }
+            try { return new DirectoryInfo(link).ResolveLinkTarget(returnFinalTarget: true) is { Exists: false }; }
             catch (IOException) { return true; } // 打不开的也是。刚好删掉了的，下面看不到它指着哪里
             catch (UnauthorizedAccessException) { return false; }
         }
@@ -130,8 +139,8 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     }
 
     /// <param name="denied">哪些文件夹没有权限看，放在这里。不用知道的为空。</param>
-    /// <param name="broken">同上，哪些指向文件夹的链接断开了，却不在列出来的里面，见 <see cref="FileLister.Broken"/>。</param>
-    internal static IEnumerable<FileInfo> List(string folder, HashSet<string>? denied = null, HashSet<string>? broken = null)
+    /// <param name="folders">同上，里面有哪些文件夹，见 <see cref="FileLister.Folders"/>。</param>
+    internal static IEnumerable<FileInfo> List(string folder, HashSet<string>? denied = null, List<(string Path, bool IsLink)>? folders = null)
     {
         using var files = new FileLister(folder);
         while (files.MoveNext())
@@ -140,7 +149,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
             if (files.Current is { } file) yield return file;
         }
         denied?.UnionWith(files.Denied);
-        broken?.UnionWith(files.Broken);
+        folders?.AddRange(files.Folders);
     }
 
     /// <summary>系统和 NAS 自己放的不算作品的，里面只有这些时除外。</summary>
@@ -150,10 +159,11 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     public static SourceContent Read(string path, bool isFolder, TopCategory? category = null)
     {
         var size = 0L;
-        var (files, linked, hidden, denied, broken) = (new List<(TopCategory Kind, MainFile File)>(), new List<LinkedFile>(), new List<HiddenPart>(), new HashSet<string>(), new HashSet<string>());
+        var (files, linked, hidden, denied) = (new List<(TopCategory Kind, MainFile File)>(), new List<LinkedFile>(), new List<HiddenPart>(), new HashSet<string>());
+        var (listed, places, folders) = (new List<(string Path, bool IsLink)>(), new List<string>(), new List<LinkedFolder>());
         try
         {
-            foreach (var entry in isFolder ? List(path, denied, broken) : [new FileInfo(path)])
+            foreach (var entry in isFolder ? List(path, denied, listed) : [new FileInfo(path)])
             {
                 if (!entry.Exists) continue;
                 var (kind, file) = (MediaSourceExtensions.GetMediaTopCategory(entry.Name), Follow(entry));
@@ -166,8 +176,14 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
                 size += file.Length;
                 files.Add((kind, one));
             }
-            foreach (var link in broken.Select(link => new FileInfo(link)))
-                if (link.LinkTarget is { } text) Hide(Path.GetRelativePath(path, link.FullName), link, text);
+            foreach (var (folder, isLink) in listed)
+            {
+                var at = Path.GetRelativePath(path, folder);
+                places.Add(at);
+                if (!isLink || new FileInfo(folder) is not { LinkTarget: { } text } link) continue;
+                if (FileLister.IsBroken(folder)) Hide(at, link, text);
+                else folders.Add(new(at, LinkTarget.Of(path, link, text)));
+            }
             if (denied.Any(folder => Path.GetRelativePath(path, folder) == ".")) throw new UnauthorizedAccessException($"没有权限列出里面有什么: {path}");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -186,6 +202,8 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         {
             Chosen = chosen,
             Linked = [.. linked.Where(link => !IsSystemFile(link.Path))],
+            Folders = folders,
+            Places = places,
             Hidden = [.. hidden.Concat(denied.Select(folder => new HiddenPart(Path.GetRelativePath(path, folder), Target: null, IsDenied: true))).Where(part => !IsSystemFile(part.Path)).OrderBy(part => part.Path, StringComparer.Ordinal)],
             MainFiles = main,
             Rest = [.. found.Select(f => f.File).Except(main)],
@@ -280,7 +298,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     };
 
     // macOS 在不认识的存储上给每个文件另外放一个 ._ 开头的
-    private static bool IsSystemFile(string path) => path.Split(Path.DirectorySeparatorChar) is var parts && (parts.Any(FilesService.IsReserved) || parts[^1].StartsWith("._") || parts[^1] is ".DS_Store" or ".directory" or ".nomedia");
+    internal static bool IsSystemFile(string path) => path.Split(Path.DirectorySeparatorChar) is var parts && (parts.Any(FilesService.IsReserved) || parts[^1].StartsWith("._") || parts[^1] is ".DS_Store" or ".directory" or ".nomedia");
 
     /// <summary>换成刚刚又看过一遍的。</summary>
     /// <param name="main">还是那几个，有的又写了一些。</param>
@@ -310,15 +328,44 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
 /// </summary>
 /// <param name="Path">挂载点、链接自己的位置，相对来源的路径。一个个链接过去的文件，指着的放在同一个文件夹里的合成一条，这里为空。</param>
 /// <param name="Device">是哪一块，见 <see cref="FileIdentity.ReadDevice"/>。</param>
-/// <param name="Size">里面一共多大。</param>
+/// <param name="Inside">里面有多少，封面、歌词这些平常不比的不算，见 <see cref="Tally.Of"/>。</param>
 /// <param name="Target">链接过去的指着哪里，见 <see cref="LinkTarget.Key"/>，一个个链接过去的文件是 <see cref="LinkTarget.FolderKey"/>。单独挂载的为空。</param>
 /// <param name="Root">那一块最上面一层文件夹的标识，见 <see cref="StorageProbe.FindStorage"/>。不提供标识的为空。</param>
-internal readonly record struct ApartFolder(string Path, string Device, long Size, string? Target = null, string? Root = null);
+/// <param name="Twins">单独挂载的，别处还有哪些文件夹也叫这个名字，位置的散列，用句点隔开。上面的一级改了名，它跟着走，不在里面的就是它。没有的为空。</param>
+internal readonly record struct ApartFolder(string Path, string Device, Tally Inside, string? Target = null, string? Root = null, string? Twins = null);
+
+/// <summary>一些文件一共有多少。</summary>
+/// <param name="Print">各叫什么、多大，合起来的散列，和先后没有关系。一样的就是一个都没有变。只看一共多大不行：挂载点没有接上的时候，露出来的可能是一个更大的、毫不相干的文件。</param>
+internal readonly record struct Tally(long Size, int Count, uint Print)
+{
+    /// <summary>
+    /// 一个文件。平常不比的不算，为空：里面的歌都没有了，只剩一张大的封面，看着还像是大半都在。
+    /// 游戏里不比的也算：数据包看不出是哪一类。存档、日志可能有几千个，所以不算个数。
+    /// </summary>
+    /// <param name="name">文件名的散列，见 <see cref="StampMatch.HashName"/>。</param>
+    /// <param name="chosen">作品是哪一类。</param>
+    /// <param name="isCounted">是不是要比的，见 <see cref="SourceContent.IsCounted"/>。</param>
+    public static Tally Of(string name, long size, TopCategory chosen, bool isCounted) =>
+        !isCounted && chosen != TopCategory.Game ? default : new(size, isCounted ? 1 : 0, Convert.ToUInt32(StampMatch.Hash($"{name}:{size:x}"), 16));
+
+    public static Tally operator +(Tally one, Tally other) => unchecked(new(one.Size + other.Size, one.Count + other.Count, one.Print + other.Print));
+
+    /// <summary>大小和个数都有 <paramref name="then"/> 的十分之几。只看大小的话，一个特别大的能抵掉其余的全部。</summary>
+    public bool IsAtLeast(Tally then, int tenths) => Size * 10 >= then.Size * tenths && Count * 10L >= then.Count * (long)tenths;
+}
 
 /// <summary>里面的一个文件链接到了别处。</summary>
 /// <param name="Path">链接自己的位置，相对来源的路径。</param>
 /// <param name="Size">指着的文件多大。</param>
-internal readonly record struct LinkedFile(string Path, LinkTarget Target, long Size);
+internal readonly record struct LinkedFile(string Path, LinkTarget Target, long Size)
+{
+    /// <summary>当作放在这里的一个文件。</summary>
+    public MainFile AsFile() => new(Path, new(Size, default));
+}
+
+/// <summary>里面的一个文件夹是链接，还打得开。</summary>
+/// <param name="Path">链接自己的位置，相对来源的路径。</param>
+internal readonly record struct LinkedFolder(string Path, LinkTarget Target);
 
 /// <summary>里面的链接最后指着哪里，和链接自己叫什么名字没有关系。中间经过放链接的文件夹的也看最后，同一个文件夹里的链接可能指着两块存储。</summary>
 /// <param name="Place">写的是相对路径的，从放着链接的文件夹算起，再换成相对来源的：同样的写法放在两个文件夹里，指着的不是一处，来源挪了位置还是那一处。写的是完整路径的照旧。</param>
@@ -338,6 +385,9 @@ internal readonly record struct LinkTarget(string Place, string Other)
 
     /// <summary>记在来源上的，只留散列。</summary>
     public string Key => StampMatch.Hash(Place);
+
+    /// <summary>叫什么，同上。</summary>
+    public string Name => StampMatch.HashName(Place);
 
     /// <summary>放着它的那个文件夹，同上。</summary>
     public string FolderKey => HashFolder(Place);

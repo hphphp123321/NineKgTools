@@ -113,9 +113,9 @@ public sealed partial class OneRecordTests
         Assert.Contains(NotAttached("正文"), await CommitAsync(await LoadAsync(folder)));
         Assert.Equal(1, await CountMediasAsync());
 
-        // 接上的是另一块
+        // 接上的是另一块。不提供标识的看不出来，只知道里面换过了
         DrawBody(body, count, 3500, "另一套");
-        Assert.Contains("不一样了，没有入库", await CommitAsync(await LoadAsync(folder)));
+        Assert.Contains(storage == "" ? "“正文”原来在另一块存储上，可能没有接上" : "不一样了，没有入库", await CommitAsync(await LoadAsync(folder)));
         Assert.Equal(1, await CountMediasAsync());
 
         Attach(body, away);
@@ -218,12 +218,20 @@ public sealed partial class OneRecordTests
     /// 两碟的专辑，第二碟单独挂载着、还接着，只是整个没有权限看，或者它自己列得出来、歌都在里面没有权限看的文件夹里：和没有接上一样，要等，同一批的别的照常。最长的那一首在第一碟里，好好的。
     /// </summary>
     /// <param name="inside">第二碟的歌放在里面的哪个文件夹，没有权限的是它。</param>
+    /// <param name="cover">第二碟自己的文件夹里还有一张封面，比里面的歌加起来还大，还读得到：它不能抵掉读不到的歌。没有的为 0。</param>
+    /// <param name="beside">同上，是一首很长的歌：只看大小的话也抵得掉。</param>
+    /// <param name="added">之后又放进来几首别的，也不能抵掉。</param>
     [Theory]
     [InlineData("", false)]
     [InlineData("", true)]
     [InlineData("曲目", false)]
     [InlineData("曲目", true)]
-    public async Task SecondDiscThatCannotBeListed_WaitsUntilItCan(string inside, bool isWriting)
+    [InlineData("曲目", false, 50000)]
+    [InlineData("曲目", true, 50000)]
+    [InlineData("曲目", false, 0, 8900)]
+    [InlineData("曲目", true, 50000, 8900)]
+    [InlineData("曲目", false, 0, 0, 5)]
+    public async Task SecondDiscThatCannotBeListed_WaitsUntilItCan(string inside, bool isWriting, int cover = 0, int beside = 0, int added = 0)
     {
         if (!CanProve || !CanDeny) return;
         var (folder, other) = (At("专辑"), Write(At("别的.mp3"), "别的作品"));
@@ -235,8 +243,15 @@ public sealed partial class OneRecordTests
             Directory.CreateDirectory(_storage.Nested!);
             MoveFolder(Folder + "-歌", songs);
         }
+        if (cover > 0) Fill(_storage.Nested!, "封面.jpg", cover);
+        if (beside > 0)
+        {
+            Fill(_storage.Nested!, "现场版.mp3", beside);
+            foreach (var song in Directory.GetFiles(songs)) File.WriteAllText(song, File.ReadAllText(song)[..1000]);
+        }
         await StageAsync(folder, "我改过的");
         await StageAsync(other, "别的");
+        for (var i = 1; i <= added; i++) Fill(_storage.Nested!, $"加赠 {i:00}.mp3", 6500 - i);
         var (draft, before) = (await LoadAsync(folder), await ReadRowAsync(folder));
         if (isWriting) _beforeWriting = () => { SetMode(songs, UnixFileMode.UserExecute); return Task.CompletedTask; };
         else SetMode(songs, UnixFileMode.UserExecute);
@@ -1060,10 +1075,12 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
-    /// 专辑里有一首链接到 NAS 上。NAS 卸载之后，挂载点下面正好有一个同名的占位文件，链接照样打得开，只是很小：没有接上，等接回来。差一些、又不算很小的说不清，请用户核对。拷回来了、只是重新挂载之后设备号变了的照常入库。
+    /// 专辑里有一首链接到 NAS 上，登记之后链接可能改过名字，指着的还是那一首。NAS 卸载之后，挂载点下面正好有一个同名的占位文件，链接照样打得开，只是很小：没有接上，等接回来。差一些、又不算很小的说不清，请用户核对。拷回来了、只是重新挂载之后设备号变了的照常入库。
     /// </summary>
     /// <param name="size">挂载点下面那一个多大，原来的是 7000。</param>
-    /// <param name="device">现在在哪一块上，空的是和专辑一起。</param>
+    /// <param name="device">现在在哪一块上，空的是和专辑一起，77 是 NAS 一直接着。</param>
+    /// <param name="link">登记之后链接改叫什么。</param>
+    /// <param name="target">登记之后那一首在 NAS 上挪到了哪里，链接改成了指着那里。</param>
     [Theory]
     [InlineData(10, "", false, "wait")]
     [InlineData(10, "", true, "wait")]
@@ -1071,7 +1088,18 @@ public sealed partial class OneRecordTests
     [InlineData(7000, "", false, "")]
     [InlineData(7000, "78", false, "")]
     [InlineData(10, "78", false, "ask")]
-    public async Task LinkThatLeadsToWhatWasUnderTheMountPoint_IsNotTheSong(int size, string device, bool isWriting, string expected)
+    [InlineData(10, "", false, "wait", "第七首.mp3")]
+    [InlineData(10, "", true, "wait", "第七首.mp3")]
+    [InlineData(3000, "", false, "ask", "第七首.mp3")]
+    [InlineData(7000, "77", false, "", "第七首.mp3")]
+    [InlineData(7000, "", false, "", "第七首.mp3")]
+    [InlineData(7000, "78", false, "", "第七首.mp3")]
+    [InlineData(10, "", false, "wait", "07.mp3", "整理过/07.mp3")]
+    [InlineData(10, "", true, "wait", "07.mp3", "整理过/07.mp3")]
+    [InlineData(3000, "", false, "ask", "07.mp3", "整理过/07.mp3")]
+    [InlineData(7000, "77", false, "", "07.mp3", "整理过/07.mp3")]
+    [InlineData(7000, "", false, "", "07.mp3", "整理过/07.mp3")]
+    public async Task LinkThatLeadsToWhatWasUnderTheMountPoint_IsNotTheSong(int size, string device, bool isWriting, string expected, string link = "07.mp3", string target = "07.mp3")
     {
         if (!CanProve) return;
         var (folder, mount) = (At("专辑"), Folder + "-挂载点");
@@ -1081,15 +1109,25 @@ public sealed partial class OneRecordTests
         _storage.Linked = [At("专辑", "07.mp3")];
         await StageAsync(folder, "我改过的");
         var before = (await ReadRowAsync(folder)).FileKey;
+        if (target != "07.mp3")
+        {
+            var moved = Path.Combine(mount, target.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+            File.Move(song, moved);
+            File.Delete(At("专辑", "07.mp3"));
+            TryLink(At("专辑", "07.mp3"), song = moved);
+        }
+        if (link != "07.mp3") File.Move(At("专辑", "07.mp3"), At("专辑", link));
+        _storage.Linked = [At("专辑", link)];
         Task LoseAsync()
         {
             if (device == "") _storage.Linked = [];
             else _storage.NestedDevice = device;
             if (size == 7000 && device != "") return Task.CompletedTask;
             MoveFolder(mount, away);
-            Directory.CreateDirectory(mount);
-            if (size == 7000) File.Copy(Path.Combine(away, "07.mp3"), song);
-            else Fill(mount, "07.mp3", size, "占位的");
+            Directory.CreateDirectory(Path.GetDirectoryName(song)!);
+            if (size == 7000) File.Copy(Path.Combine(away, Path.GetRelativePath(mount, song)), song);
+            else Fill(mount, Path.GetRelativePath(mount, song), size, "占位的");
             return Task.CompletedTask;
         }
         if (isWriting) _beforeWriting = LoseAsync;
@@ -1099,15 +1137,592 @@ public sealed partial class OneRecordTests
         if (expected == "") Assert.Null(result);
         else
         {
-            Assert.Contains(expected == "wait" ? NotAttached("07.mp3", isWriting) : "“07.mp3”原来在另一块存储上，可能没有接上（接好之后再试），也可能已经不用了", result);
+            Assert.Contains(expected == "wait" ? NotAttached(link, isWriting) : $"“{link}”原来在另一块存储上，可能没有接上（接好之后再试），也可能已经不用了", result);
             Assert.Equal((before, 0), ((await ReadRowAsync(folder)).FileKey, await CountMediasAsync()));
             DeleteFolder(mount);
             MoveFolder(away, mount);
-            (_storage.Linked, _storage.NestedDevice) = ([At("专辑", "07.mp3")], "77");
+            (_storage.Linked, _storage.NestedDevice) = ([At("专辑", link)], "77");
             Assert.Null(await CommitAsync(await LoadAsync(folder)));
         }
         Assert.Equal(["专辑 = 我改过的"], await RowsAsync());
         Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 第二碟、第三碟都链接到 NAS 上的文件夹，登记之后第三碟的链接改了名字。NAS 卸载之后露出来的挂载点里，正好有一个同名的空文件夹，链接还打得开：没有接上，等接回来，说的是现在的名字。
+    /// NAS 一直接着、重新挂载之后换了设备号的照常入库。那一碟在 NAS 上也挪了地方、链接跟着重新建过的，断开之后是一个不认得的坏链接，也要等。
+    /// </summary>
+    /// <param name="left">露出来的那个文件夹里有多大的一首。没有的是空的，NAS 一直接着的为 null。</param>
+    /// <param name="isMoved">那一碟在 NAS 上也挪了地方。</param>
+    [Theory]
+    [InlineData(0, "", false)]
+    [InlineData(0, "", true)]
+    [InlineData(1000, "", false)]
+    [InlineData(null, "77", false)]
+    [InlineData(null, "78", false)]
+    [InlineData(0, "", false, true)]
+    [InlineData(null, "77", false, true)]
+    public async Task RenamedLinkToADiscThatLeadsToAnEmptyFolder_IsWaitedFor(int? left, string device, bool isWriting, bool isMoved = false)
+    {
+        if (!CanProve) return;
+        var (folder, mount, away) = (At("专辑"), Folder + "-挂载点", Folder + "-NAS");
+        for (var i = 1; i <= 6; i++) Fill(folder, $"{i:00}.mp3", 9000 - i);
+        foreach (var disc in new[] { "CD2", "CD3" })
+        {
+            for (var i = 7; i <= 9; i++) Fill(mount, $"{disc}/{i:00}.mp3", 7000 - i);
+            if (!TryLink(At("专辑", disc), Path.Combine(mount, disc))) return;
+        }
+        _storage.Linked = [At("专辑", "CD2"), At("专辑", "CD3")];
+        await StageAsync(folder, "我改过的");
+        if (isMoved)
+        {
+            Directory.Delete(At("专辑", "CD3"));
+            Directory.CreateDirectory(Path.Combine(mount, "整理过"));
+            MoveFolder(Path.Combine(mount, "CD3"), Path.Combine(mount, "整理过", "CD3"));
+            TryLink(At("专辑", "第三碟"), Path.Combine(mount, "整理过", "CD3"));
+        }
+        else MoveFolder(At("专辑", "CD3"), At("专辑", "第三碟"));
+        string[] now = [At("专辑", "CD2"), At("专辑", "第三碟")];
+        (_storage.Linked, _storage.NestedDevice) = (now, device == "" ? "77" : device);
+        Task LoseAsync()
+        {
+            if (left == null) return Task.CompletedTask;
+            _storage.Linked = [];
+            MoveFolder(mount, away);
+            for (var i = 7; i <= 9; i++) Fill(mount, $"CD2/{i:00}.mp3", 7000 - i); // 第二碟在本机上也有一份
+            Directory.CreateDirectory(Path.Combine(mount, "CD3"));
+            if (left > 0) Fill(mount, "CD3/07.mp3", left.Value);
+            return Task.CompletedTask;
+        }
+        if (isWriting) _beforeWriting = LoseAsync;
+        else await LoseAsync();
+        var result = await CommitAsync(await LoadAsync(folder));
+        _beforeWriting = null;
+        if (left == null) Assert.Null(result);
+        else
+        {
+            Assert.Contains(left > 0 ? "“第三碟”原来在另一块存储上，可能没有接上" : NotAttached("第三碟", isWriting), result);
+            Assert.Equal(0, await CountMediasAsync());
+            DeleteFolder(mount);
+            MoveFolder(away, mount);
+            _storage.Linked = now;
+            Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        }
+        Assert.Equal(["专辑 = 我改过的"], await RowsAsync());
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 第二碟在 NAS 上，单独挂载、整个链接、一首首链接过去的都有。断开之后露出来的是本机上毫不相干的文件，和那一碟差不多大，或者更大；容器里的、换了一块的，看着还像是挂载着：
+    /// 那一碟的歌一首都不在，不能当作没有少、拷过来了，请用户核对，候选留着。接回来之后照常入库。
+    /// </summary>
+    /// <param name="size">露出来的多大，那一碟一共 42000。</param>
+    /// <param name="device">看着在哪一块上，空的是和专辑一起。</param>
+    [Theory]
+    [InlineData("mount", "另一首.mp3", 60000, "")]
+    [InlineData("mount", "另一首.mp3", 41000, "")]
+    [InlineData("mount", "备份.zip", 60000, "")]
+    [InlineData("mount", "另一首.mp3", 60000, "78")]
+    [InlineData("mount", "另一首.mp3", 41000, "78")]
+    [InlineData("folder link", "另一首.mp3", 60000, "")]
+    [InlineData("folder link", "另一首.mp3", 60000, "78")]
+    [InlineData("file links", "", 9000, "")]
+    [InlineData("file links", "", 9000, "78")]
+    public async Task UnrelatedFilesUnderTheMountPoint_AreNotTakenForTheDisc(string how, string left, int size, string device)
+    {
+        if (!CanProve) return;
+        var (folder, mount, away) = (At("专辑"), Folder + "-挂载点", Folder + "-NAS");
+        var (disc, songs) = (At("专辑", "CD2"), Enumerable.Range(1, 6).Select(i => $"{i:00}.mp3").ToArray());
+        for (var i = 1; i <= 6; i++) Fill(folder, $"CD1/{i:00}.mp3", 90000 - i);
+        foreach (var song in songs) Fill(how == "mount" ? disc : mount, how == "folder link" ? $"CD2/{song}" : song, 7000);
+        string[] apart = how == "file links" ? [.. songs.Select(song => At("专辑", "第二碟 " + song))] : [disc];
+        if (how == "folder link" && !TryLink(disc, Path.Combine(mount, "CD2"))) return;
+        if (how == "file links")
+            foreach (var (link, song) in apart.Zip(songs))
+                if (!TryLink(link, Path.Combine(mount, song))) return;
+        _storage.Linked = apart;
+        await StageAsync(folder, "我改过的");
+        var before = (await ReadRowAsync(folder)).FileKey;
+        var place = how == "mount" ? disc : mount;
+        MoveFolder(place, away);
+        if (how == "file links")
+            foreach (var song in songs) Fill(mount, song, size, "占位");
+        else Fill(place, how == "folder link" ? $"CD2/{left}" : left, size, "占位");
+        if (device == "") _storage.Linked = [];
+        else _storage.NestedDevice = device;
+        Assert.Contains($"“{Path.GetFileName(apart[0])}”原来在另一块存储上，可能没有接上（接好之后再试），也可能已经不用了", await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(0, await CountMediasAsync());
+        Assert.Equal(before, (await ReadRowAsync(folder)).FileKey);
+        DeleteFolder(place);
+        MoveFolder(away, place);
+        (_storage.Linked, _storage.NestedDevice) = (apart, "77");
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(["专辑 = 我改过的"], await RowsAsync());
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 作品是十卷一样大的分卷压缩包，放在另一块存储上。断开之后露出来的是别的作品的分卷，每一卷也正好一样大：不能当作只是改过名字。
+    /// 一套十张的合集，曲目都叫 01 到 12，第十张在另一块存储上。断开之后露出来的是另一张专辑，曲目也这样叫：不能和前九张里同名的比。
+    /// </summary>
+    [Theory]
+    [InlineData("volumes")]
+    [InlineData("box set")]
+    public async Task OtherFilesThatLookAlike_AreNotTakenForTheLostOnes(string what)
+    {
+        if (!CanProve) return;
+        var folder = At("作品");
+        var apart = At("作品", what == "volumes" ? "分卷" : "第10张");
+        if (what == "volumes")
+        {
+            Fill(folder, "本篇.rar", 90000);
+            for (var i = 1; i <= 10; i++) Fill(apart, $"作品.part{i:00}.rar", 7000);
+        }
+        else
+        {
+            for (var disc = 1; disc <= 9; disc++)
+                for (var i = 1; i <= 12; i++) Fill(folder, $"第{disc}张/{i:00}.mp3", 9000 + disc * 300 - i);
+            for (var i = 1; i <= 12; i++) Fill(apart, $"{i:00}.mp3", 5000 - i);
+        }
+        _storage.Nested = apart;
+        await StageAsync(folder, "我改过的");
+        Detach(apart);
+        for (var i = 1; i <= 12 && (what != "volumes" || i <= 10); i++) Fill(apart, what == "volumes" ? $"别的.part{i:00}.rar" : $"{i:00}.mp3", what == "volumes" ? 7000 : 10000 - i, "别的");
+        Assert.Contains($"“{Path.GetFileName(apart)}”原来在另一块存储上，可能没有接上", await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>第二碟六首歌，原来那一块断开了，同一个位置上挂着另外一块，只拷过去了几首。还有一大半的是换了一块，照常入库；没有挂载着的、只有一小半的说不清，请用户核对。</summary>
+    [Theory]
+    [InlineData(4, "78", "")]
+    [InlineData(2, "78", "ask")]
+    [InlineData(4, "", "ask")]
+    public async Task DiscOfWhichSomeSongsWereCopiedOver_IsAskedAboutWhenMostAreMissing(int copied, string device, string expected)
+    {
+        if (!CanProve) return;
+        var folder = At("专辑");
+        var disc = MountDisc(folder);
+        await StageAsync(folder, "我改过的");
+        Detach(disc);
+        for (var i = 1; i <= copied; i++) Fill(folder, $"CD2/{i:00}.mp3", 7000 - i);
+        if (device != "") (_storage.Nested, _storage.NestedDevice) = (disc, device);
+        var result = await CommitAsync(await LoadAsync(folder));
+        if (expected == "") Assert.Null(result);
+        else Assert.Contains("“CD2”原来在另一块存储上，可能没有接上", result);
+        Assert.Equal(expected == "" ? 1 : 0, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 游戏的数据单独放在另一块存储上，四十个数据包看不出是哪一类，只有最大的几个一个个记着。换成了拷到本机上的一份，之后又玩过一次、存档变了：数据都还在，照常入库。
+    /// 只拷过来一半的，没有拷、露出来别的游戏差不多那么多、那么大的数据包、压缩包的，都要问，本机上的文件多得记满了的也一样。
+    /// </summary>
+    /// <param name="left">没有拷的时候露出来的是什么，扩展名。</param>
+    /// <param name="isFull">本机上还有很多种文件，每一种都记满了。</param>
+    [Theory]
+    [InlineData(40, "")]
+    [InlineData(20, "ask")]
+    [InlineData(0, "ask", "xp3")]
+    [InlineData(0, "ask", "zip")]
+    [InlineData(0, "ask", "zip", true)]
+    public async Task GameDataCopiedToThisDisk_IsStillTheGame(int copied, string expected, string left = "", bool isFull = false)
+    {
+        if (!CanProve) return;
+        var folder = At("游戏");
+        Fill(folder, "Game.exe", 90000);
+        for (var i = 1; i <= 30 && isFull; i++) Fill(folder, $"{i:00}.{(i % 3) switch { 0 => "ogg", 1 => "png", _ => "dat" }}", 9000 + i);
+        void FillData(int count, int played)
+        {
+            for (var i = 1; i <= count; i++) Fill(folder, $"data/{i:00}.xp3", 5000 + i);
+            for (var i = 1; i <= 3 && copied > 0; i++) Fill(folder, $"data/voice/{i:00}.ogg", 3000 + i); // 露出来的是别的游戏的时候，一段语音都没有，只有看不出是哪一类的数据包
+            Fill(folder, "data/save.dat", played);
+        }
+        FillData(40, 100);
+        _storage.Nested = At("游戏", "data");
+        await StageAsync(folder, "我改过的");
+        Detach(At("游戏", "data"));
+        if (copied > 0) FillData(copied, 200);
+        for (var i = 1; i <= 44 && copied == 0; i++) Fill(folder, $"data/{i:00}，别的.{left}", 9500 + i);
+        var result = await CommitAsync(await LoadAsync(folder));
+        if (expected == "") Assert.Null(result);
+        else Assert.Contains("“data”原来在另一块存储上，可能没有接上", result);
+        Assert.Equal(expected == "" ? 1 : 0, await CountMediasAsync());
+    }
+
+    /// <summary>第二碟单独挂载在专辑里面的一层，上面那一层改了名，它跟着走，还接着，却没有权限看了：和没有改名的时候一样等。</summary>
+    [Fact]
+    public async Task DiscWhoseOuterFolderWasRenamed_StillWaitsWhenItCannotBeListed()
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("专辑");
+        for (var i = 1; i <= 6; i++) Fill(folder, $"CD1/{i:00}.mp3", 9000 - i);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"更多/CD2/{i:00}.mp3", 7000 - i);
+        _storage.Nested = At("专辑", "更多", "CD2");
+        await StageAsync(folder, "我改过的");
+        MoveFolder(At("专辑", "更多"), At("专辑", "其余的"));
+        var disc = _storage.Nested = At("专辑", "其余的", "CD2");
+        SetMode(disc, UnixFileMode.None);
+        try { Assert.Contains($"没有权限读取作品里面的“{Path.Combine("其余的", "CD2")}”，没有入库", await CommitAsync(await LoadAsync(folder))); }
+        finally { SetMode(disc); }
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>第二碟单独挂载在专辑里面的一层，上面那一层没有权限看了，可能还改了名，别处又有一个叫同样名字的文件夹：第二碟还在，只是看不到，不能当作不要了，说的是没有权限。</summary>
+    /// <param name="isLater">别处的那一个是之后才放进来的。</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [InlineData(false, true)]
+    public async Task DiscInAFolderThatCannotBeListed_IsNotTakenForAnotherOfItsName(bool isRenamed, bool isLater = false)
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("专辑");
+        for (var i = 1; i <= 6; i++) Fill(folder, $"CD1/{i:00}.mp3", 9000 - i);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"更多/CD2/{i:00}.mp3", 7000 - i);
+        if (!isLater) Fill(folder, "特典/CD2/01.mp3", 10);
+        _storage.Nested = At("专辑", "更多", "CD2");
+        await StageAsync(folder, "我改过的");
+        if (isLater) Fill(folder, "特典/CD2/01.mp3", 10);
+        var outer = isRenamed ? "其余的" : "更多";
+        if (isRenamed) MoveFolder(At("专辑", "更多"), At("专辑", outer));
+        _storage.Nested = At("专辑", outer, "CD2");
+        SetMode(At("专辑", outer), UnixFileMode.None);
+        try { Assert.Contains($"没有权限读取作品里面的“{outer}”，没有入库", await CommitAsync(await LoadAsync(folder))); }
+        finally { SetMode(At("专辑", outer)); }
+        Assert.Equal(0, await CountMediasAsync());
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>第二碟单独挂载在专辑里面的一层，上面那一层改了名，它还接着，里面只有一首的文件夹没有权限看：别的都看得到、认得出来，照常入库。</summary>
+    [Fact]
+    public async Task DiscWhoseOuterFolderWasRenamed_IsImportedWhenMostCanBeListed()
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("专辑");
+        for (var i = 1; i <= 6; i++) Fill(folder, $"CD1/{i:00}.mp3", 9000 - i);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"更多/CD2/{(i == 6 ? "加赠/" : "")}{i:00}.mp3", 7000 - i);
+        _storage.Nested = At("专辑", "更多", "CD2");
+        await StageAsync(folder, "我改过的");
+        MoveFolder(At("专辑", "更多"), At("专辑", "其余的"));
+        _storage.Nested = At("专辑", "其余的", "CD2");
+        SetMode(At("专辑", "其余的", "CD2", "加赠"), UnixFileMode.None);
+        try { Assert.Null(await CommitAsync(await LoadAsync(folder))); }
+        finally { SetMode(At("专辑", "其余的", "CD2", "加赠")); }
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>游戏的语音和几百个日志放在另一块存储上，还接着，只是放日志的文件夹没有权限看了：日志再多也不算个数，语音都还在，照常入库。</summary>
+    [Fact]
+    public async Task GameLogsThatCannotBeListed_DoNotStopTheImport()
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("游戏");
+        Fill(folder, "Game.exe", 90000);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"data/{i:00}.ogg", 5000 + i);
+        for (var i = 1; i <= 300; i++) Fill(folder, $"data/logs/{i:000}.log", 20);
+        _storage.Nested = At("游戏", "data");
+        await StageAsync(folder, "我改过的");
+        SetMode(At("游戏", "data", "logs"), UnixFileMode.None);
+        try { Assert.Null(await CommitAsync(await LoadAsync(folder))); }
+        finally { SetMode(At("游戏", "data", "logs")); }
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 链接到 NAS 上的一首，拷到了本机、链接改成指着本机的，NAS 一直接着：改过标签、嵌进了封面的照常入库；换成了音质更好的一份，说不清，请用户核对，点头就入库，不能一直说没有接上。
+    /// 链接到 NAS 上的拷了回来，或者不要了、删掉了链接，旁边另一首本来就链接在本机上、改过的：和 NAS 没有关系，照常入库。游戏的存档链接在本机别处、又玩过一次的也是。
+    /// </summary>
+    [Theory]
+    [InlineData("retagged copy", "")]
+    [InlineData("copy, cover embedded", "")]
+    [InlineData("better copy", "ask")]
+    [InlineData("copied back, local link changed", "")]
+    [InlineData("deleted, local link changed", "")]
+    [InlineData("game copied back, save changed", "")]
+    public async Task SongLinkedToTheNetworkDrive_CanBeMadeLocal(string what, string expected)
+    {
+        if (!CanProve) return;
+        var (folder, nas, local) = (At("作品"), Folder + "-NAS", Folder + "-本机的文件夹");
+        var (song, other) = what.StartsWith("game") ? ("data.pak", "save.dat") : ("07.mp3", "08.mp3");
+        if (what.StartsWith("game")) Fill(folder, "游戏.exe", 90000);
+        else for (var i = 1; i <= 6; i++) Fill(folder, $"{i:00}.mp3", 9000 - i);
+        if (!TryLink(At("作品", song), Fill(nas, song, 7000)) || !TryLink(At("作品", other), Fill(local, other, 3000))) return;
+        _storage.Linked = [At("作品", song)];
+        await StageAsync(folder, "我改过的");
+        File.Delete(At("作品", song));
+        _storage.Linked = [];
+        if (!what.Contains("local link") && !what.StartsWith("game")) TryLink(At("作品", song), Fill(local, song, what == "better copy" ? 12000 : what == "retagged copy" ? 7100 : 7900));
+        else
+        {
+            if (what.Contains("copied back")) File.Copy(Path.Combine(nas, song), At("作品", song));
+            Fill(local, other, 4000);
+        }
+        var draft = await LoadAsync(folder);
+        var result = await CommitAsync(draft);
+        if (expected == "ask")
+        {
+            Assert.Contains($"“{song}”原来在另一块存储上，可能没有接上", result);
+            draft.IsFileAccepted = true;
+            result = await CommitAsync(draft);
+        }
+        Assert.Null(result);
+        Assert.Equal(["作品 = 我改过的"], await RowsAsync());
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 那一首在不提供标识的 NAS 上挪了地方，链接跟着重新建过，之后 NAS 断开，链接打开的是同名的占位文件：不知道那时在哪里，请用户核对。
+    /// </summary>
+    [Fact]
+    public async Task LinkPointedElsewhereOnAStorageWithoutIdentities_IsAskedAbout()
+    {
+        var (folder, nas) = (At("专辑"), Folder + "-NAS");
+        _storage.Mounted = nas;
+        _storage.Alter = (path, found) => path.StartsWith(nas, StringComparison.Ordinal) || Path.GetFileName(path) == "07.mp3" ? found with { Identity = null } : found;
+        for (var i = 1; i <= 6; i++) Fill(folder, $"{i:00}.mp3", 9000 - i);
+        if (!TryLink(At("专辑", "07.mp3"), Fill(nas, "07.mp3", 7000))) return;
+        _storage.Linked = [At("专辑", "07.mp3")];
+        await StageAsync(folder, "我改过的");
+        File.Delete(At("专辑", "07.mp3"));
+        TryLink(At("专辑", "07.mp3"), Path.Combine(nas, "整理过", "07.mp3"));
+        DeleteFolder(nas);
+        Fill(nas, "整理过/07.mp3", 10, "占位的");
+        (_storage.Linked, _storage.Mounted) = ([], null);
+        Assert.Contains("“07.mp3”原来在另一块存储上，可能没有接上", await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 第二碟在 NAS 上，等着确认的时候用户自己整理过，都照常入库，不用问：拷到了本机，改过标签、每一首都嵌进了封面、改过文件名；整张专辑也搬到了那一块 NAS 上，再删掉几首也一样；NAS 不提供标识，重新挂载之后设备号变了，歌改过标签、改过文件名；
+    /// 不要第二碟了、删掉了链接，同时有一张封面的链接断了。
+    /// </summary>
+    [Theory]
+    [InlineData("copied, retagged")]
+    [InlineData("copied, renamed")]
+    [InlineData("copied, covers embedded")]
+    [InlineData("moved together, retagged")]
+    [InlineData("moved together, some deleted")]
+    [InlineData("remounted, retagged")]
+    [InlineData("remounted, renamed")]
+    [InlineData("remounted, covers embedded")]
+    [InlineData("remounted, big scan deleted")]
+    [InlineData("removed, cover lost")]
+    public async Task DiscTidiedByTheUser_IsImportedWithoutAsking(string what)
+    {
+        if (what.StartsWith("remounted")) Mount("none");
+        else if (!CanProve) return;
+        var (folder, nas) = (At("专辑"), Folder + "-NAS");
+        var disc = At("专辑", "CD2");
+        for (var i = 1; i <= 6; i++) Fill(folder, $"CD1/{i:00}.mp3", 9000 - i);
+        for (var i = 1; i <= 6; i++) Fill(nas, $"CD2/{i:00}.mp3", 7000 - i);
+        if (what.EndsWith("scan deleted")) Fill(nas, "CD2/扫描图.jpg", 50000); // 比里面的歌加起来还大
+        if (!TryLink(disc, Path.Combine(nas, "CD2")) || !TryLink(At("专辑", "cover.jpg"), Fill(Folder + "-封面", "cover.jpg", 100))) return;
+        (_storage.Linked, _storage.Mounted) = ([disc], nas);
+        await StageAsync(folder, "我改过的");
+        if (what.StartsWith("copied") || what.StartsWith("removed"))
+        {
+            if (OperatingSystem.IsWindows()) Directory.Delete(disc);
+            else File.Delete(disc);
+            _storage.Linked = [];
+        }
+        if (what.StartsWith("removed")) DeleteFolder(Folder + "-封面");
+        else if (what.EndsWith("scan deleted")) File.Delete(Path.Combine(nas, "CD2", "扫描图.jpg"));
+        else
+            for (var i = 1; i <= 6; i++)
+            {
+                if (what.EndsWith("renamed") && !what.StartsWith("copied") || what.EndsWith("deleted") && i > 2) File.Delete(Path.Combine(nas, "CD2", $"{i:00}.mp3"));
+                if (!what.EndsWith("deleted")) Fill(folder, $"CD2/{i:00}{(what.EndsWith("renamed") ? " 曲名" : "")}.mp3", (what.EndsWith("retagged") ? 7050 : what.EndsWith("embedded") ? 7900 : 7000) - i);
+            }
+        if (what.StartsWith("moved together")) _storage.Nested = folder;
+        if (what.StartsWith("remounted")) _storage.NestedDevice = "78";
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(["专辑 = 我改过的"], await RowsAsync());
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 第二碟单独挂载在专辑里面的一层，之后上面那一层改了名，它跟着走。断开之后剩下挂载点：登记的位置上没有这个文件夹了，不是用户不要了。里面是空的，有一个占位的，有一个更大的、毫不相干的都一样。
+    /// 真的不要了、连挂载点也删掉了的照常入库，别处还有一个叫同样名字的空文件夹也不要紧。还接着、用户自己删掉了几首的，拷到了本机、改过标签的也照常，旁边还有一个叫同样名字的、跟着一起改了名的不能看错。
+    /// </summary>
+    /// <param name="left">露出来的有多大，没有的为 0。</param>
+    [Theory]
+    [InlineData("detached", false)]
+    [InlineData("detached", true)]
+    [InlineData("detached", false, 20)]
+    [InlineData("detached", true, 20)]
+    [InlineData("detached, ask", false, 60000)]
+    [InlineData("attached", false)]
+    [InlineData("attached, some deleted", false)]
+    [InlineData("copied", false)]
+    [InlineData("copied, retagged", false)]
+    [InlineData("removed", false)]
+    public async Task MountPointWhoseOuterFolderWasRenamed_IsStillLookedAt(string what, bool isWriting, int left = 0)
+    {
+        if (!CanProve) return;
+        var folder = At("专辑");
+        for (var i = 1; i <= 6; i++) Fill(folder, $"CD1/{i:00}.mp3", 9000 - i);
+        if (what == "removed") Directory.CreateDirectory(At("专辑", "CD1", "CD2"));
+        if (what.EndsWith("deleted")) Fill(folder, "更多/特典/CD2/01.mp3", 10);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"更多/CD2/{i:00}.mp3", 7000 - i);
+        _storage.Nested = At("专辑", "更多", "CD2");
+        await StageAsync(folder, "我改过的");
+        var (disc, away) = (At("专辑", "其余的", "CD2"), "");
+        MoveFolder(At("专辑", "更多"), At("专辑", "其余的"));
+        _storage.Nested = disc;
+        Task LoseAsync()
+        {
+            if (what.StartsWith("copied")) _storage.Nested = null;
+            else if (!what.StartsWith("attached")) away = Detach(disc);
+            for (var i = 1; i <= 6 && what.EndsWith("retagged"); i++) Fill(disc, $"{i:00}.mp3", 7050 - i);
+            for (var i = 1; i <= 4 && what.EndsWith("deleted"); i++) File.Delete(Path.Combine(disc, $"{i:00}.mp3"));
+            if (what == "removed") Directory.Delete(disc);
+            if (left > 0) Fill(disc, "另一首.mp3", left, "占位");
+            return Task.CompletedTask;
+        }
+        if (isWriting) _beforeWriting = LoseAsync;
+        else await LoseAsync();
+        var result = await CommitAsync(await LoadAsync(folder));
+        _beforeWriting = null;
+        if (what.StartsWith("detached"))
+        {
+            var name = Path.Combine("其余的", "CD2");
+            Assert.Contains(what.EndsWith("ask") ? $"“{name}”原来在另一块存储上，可能没有接上" : NotAttached(name, isWriting), result);
+            Assert.Equal(0, await CountMediasAsync());
+            Attach(disc, away);
+            result = await CommitAsync(await LoadAsync(folder));
+        }
+        Assert.Null(result);
+        Assert.Equal(["专辑 = 我改过的"], await RowsAsync());
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 同上，叫这个名字的文件夹还有别的：第二碟里面还有一层也叫 CD2（解压的时候多了一层），本机上几种格式里各有一个，里面有歌，或者是空的。断开之后要等，说的是改了名的那一个，
+    /// 不能说成本机上好好的那几个，不然用户照着说明把空的删掉，就少了一碟。
+    /// </summary>
+    /// <param name="beside">本机上那几个里面的歌有多大，空的为 0，没有的为 null。</param>
+    [Theory]
+    [InlineData("CD2/", null)]
+    [InlineData("", 0)]
+    [InlineData("", 5000)]
+    [InlineData("", 20000)]
+    public async Task MountPointWhoseOuterFolderWasRenamed_IsToldFromOthersOfItsName(string inner, int? beside)
+    {
+        if (!CanProve) return;
+        var folder = At("专辑");
+        for (var i = 1; i <= 6; i++) Fill(folder, $"CD1/{i:00}.mp3", 9000 - i);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"更多/CD2/{inner}{i:00}.mp3", 7000 - i);
+        foreach (var other in beside == null ? [] : new[] { "FLAC", "WAV", "现场" })
+        {
+            Directory.CreateDirectory(At("专辑", other, "CD2"));
+            for (var i = 1; i <= 3 && beside > 0; i++) Fill(folder, $"{other}/CD2/{other} {i:00}.mp3", beside.Value - i);
+        }
+        _storage.Nested = At("专辑", "更多", "CD2");
+        await StageAsync(folder, "我改过的");
+        MoveFolder(At("专辑", "更多"), At("专辑", "其余的"));
+        var disc = At("专辑", "其余的", "CD2");
+        var away = Detach(disc);
+        Assert.Contains(NotAttached(Path.Combine("其余的", "CD2")), await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(0, await CountMediasAsync());
+        Attach(disc, away);
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 第二碟单独挂载在专辑里面的一层，上面那一层改了名，什么都没有少，不用问：不提供标识的 NAS 重新挂载过，设备号变了，旁边后来又建了一个也叫这个名字的空文件夹；或者拷到了专辑里最上面一层，挂载点删掉了。
+    /// </summary>
+    [Theory]
+    [InlineData("remounted")]
+    [InlineData("remounted, with an empty one beside")]
+    [InlineData("copied to the top")]
+    public async Task DiscWhoseOuterFolderWasRenamed_IsImportedWhenNothingIsMissing(string what)
+    {
+        if (what.StartsWith("remounted")) Mount("none");
+        else if (!CanProve) return;
+        var folder = At("专辑");
+        for (var i = 1; i <= 6; i++) Fill(folder, $"CD1/{i:00}.mp3", 9000 - i);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"更多/CD2/{i:00}.mp3", 7000 - i);
+        _storage.Nested = At("专辑", "更多", "CD2");
+        await StageAsync(folder, "我改过的");
+        MoveFolder(At("专辑", "更多"), At("专辑", "其余的"));
+        if (what.EndsWith("beside")) Directory.CreateDirectory(At("专辑", "FLAC", "CD2"));
+        if (what.StartsWith("remounted")) (_storage.Nested, _storage.NestedDevice) = (At("专辑", "其余的", "CD2"), "78");
+        else
+        {
+            Detach(At("专辑", "其余的", "CD2"));
+            Directory.Delete(At("专辑", "其余的", "CD2"));
+            for (var i = 1; i <= 6; i++) Fill(folder, $"CD2/{i:00}.mp3", 7000 - i);
+        }
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>
+    /// 六首歌一首首链接到 NAS 上。断开之后，挂载点下面正好有其中的几首，别的链接都断了。还有一大半的说不清是换了一块、没有都拷过来，还是没有接上，请用户核对；只有一首特别大的，是没有接上。
+    /// 断了的链接用户都删掉了，剩下的又都和那时一样的，照常入库。十二首里只少了一首的是换了一块、有一首没有拷过来，也照常。
+    /// </summary>
+    /// <param name="kept">还打得开的是前几首。第一首占了一大半。</param>
+    /// <param name="expected">空的是照常入库，deleted 是断了的链接都删掉了，也照常入库。</param>
+    [Theory]
+    [InlineData(1, "wait")]
+    [InlineData(4, "ask")]
+    [InlineData(1, "deleted")]
+    [InlineData(4, "deleted")]
+    [InlineData(11, "", 12)]
+    public async Task SongsOfWhichSomeLinksStillOpen_AreNotQuietlyLeftOut(int kept, string expected, int count = 6)
+    {
+        if (!CanProve) return;
+        var (folder, mount, away) = (At("专辑"), Folder + "-挂载点", Folder + "-NAS");
+        for (var i = 1; i <= 6; i++) Fill(folder, $"CD1/{i:00}.mp3", 90000 - i);
+        var links = Enumerable.Range(1, count).Select(i => At("专辑", $"第二碟 {i:00}.mp3")).ToArray();
+        for (var i = 1; i <= count; i++)
+            if (!TryLink(links[i - 1], Fill(mount, $"{i:00}.mp3", i == 1 ? 60000 : 7000))) return;
+        _storage.Linked = links;
+        await StageAsync(folder, "我改过的");
+        MoveFolder(mount, away);
+        for (var i = 1; i <= kept; i++) Fill(mount, $"{i:00}.mp3", i == 1 ? 60000 : 7000);
+        _storage.Linked = [];
+        if (expected is "" or "deleted")
+        {
+            if (expected == "deleted") foreach (var link in links[kept..]) File.Delete(link);
+            Assert.Null(await CommitAsync(await LoadAsync(folder)));
+            Assert.Equal(1, await CountMediasAsync());
+            return;
+        }
+        var lost = $"第二碟 {kept + 1:00}.mp3";
+        Assert.Contains(expected == "wait" ? NotAttached(lost, isWriting: false) : $"“{lost}”原来在另一块存储上，可能没有接上", await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(0, await CountMediasAsync());
+        DeleteFolder(mount);
+        MoveFolder(away, mount);
+        _storage.Linked = links;
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(["专辑 = 我改过的"], await RowsAsync());
+    }
+
+    /// <summary>漫画的几十页一页页链接到 NAS 上，多得只合起来记着，不知道每一页那时多大。NAS 卸载之后，挂载点下面每一页都有一个同名的占位文件：不能拿现在的当作那时的。</summary>
+    [Theory]
+    [InlineData(20, "wait")]
+    [InlineData(1000, "ask")]
+    [InlineData(3000, "")]
+    public async Task ManyLinkedPagesThatLeadToSmallerOnes_AreWaitedFor(int size, string expected)
+    {
+        if (!CanProve) return;
+        var (folder, mount) = (At("作品"), Folder + "-挂载点");
+        var names = Enumerable.Range(1, 90).Select(i => $"{i:00}.jpg").ToArray();
+        for (var i = 1; i <= 6; i++) Fill(folder, $"第0话 {i}.jpg", 9000 - i);
+        foreach (var name in names)
+            if (!TryLink(At("作品", name), Fill(mount, name, 3000))) return;
+        _storage.Linked = [.. names.Select(name => At("作品", name))];
+        await StageAsync(folder, "我改过的");
+        _storage.Linked = [];
+        DeleteFolder(mount);
+        foreach (var name in names) Fill(mount, name, size, "占位");
+        var result = await CommitAsync(await LoadAsync(folder));
+        if (expected == "") Assert.Null(result);
+        else Assert.Contains(expected == "wait" ? "所在的存储没有接上" : "原来在另一块存储上，可能没有接上", result);
+        Assert.Equal(expected == "" ? 1 : 0, await CountMediasAsync());
     }
 
     /// <summary>专辑里有一首链接到 NAS 上，好好的。另一首链接到同一块盘上、专辑外面的文件，那个文件删掉了：就是删掉了，和 NAS 没有关系，照常入库。</summary>
@@ -1150,6 +1765,23 @@ public sealed partial class OneRecordTests
         if (await LinkThreeSongsAsync() is not var (folder, _)) return;
         _storage.NestedDevice = device;
         foreach (var name in new[] { "07.mp3", "08.mp3" }) File.Delete(Path.Combine(folder, name));
+        Assert.Null(await CommitAsync(await LoadAsync(folder)));
+        Assert.Equal(1, await CountMediasAsync());
+    }
+
+    /// <summary>链接到 NAS 上的几首正好一样大（码率固定、一样长），只改了链接的名字，NAS 不提供标识、又重新挂载过、设备号变了：指着的还是那几首，照常入库。</summary>
+    [Fact]
+    public async Task RenamedLinksToSongsOfTheSameSize_AreNotWaitedFor()
+    {
+        Mount("none");
+        var (folder, away) = (At("专辑"), Folder + "-另一块存储");
+        for (var i = 1; i <= 6; i++) Fill(folder, $"{i:00}.mp3", 9000 - i);
+        for (var i = 7; i <= 9; i++)
+            if (!TryLink(At("专辑", $"{i:00}.mp3"), Fill(away, $"{i:00}.mp3", 7000))) return;
+        (_storage.Linked, _storage.Mounted) = ([.. Enumerable.Range(7, 3).Select(i => At("专辑", $"{i:00}.mp3"))], away);
+        await StageAsync(folder, "我改过的");
+        for (var i = 7; i <= 9; i++) File.Move(At("专辑", $"{i:00}.mp3"), At("专辑", $"第{i}首.mp3"));
+        (_storage.Linked, _storage.NestedDevice) = ([.. Enumerable.Range(7, 3).Select(i => At("专辑", $"第{i}首.mp3"))], "78");
         Assert.Null(await CommitAsync(await LoadAsync(folder)));
         Assert.Equal(1, await CountMediasAsync());
     }
@@ -1300,6 +1932,32 @@ public sealed partial class OneRecordTests
             Assert.True(Stopwatch.GetElapsedTime(since) < TimeSpan.FromSeconds(25), $"用了 {Stopwatch.GetElapsedTime(since).TotalSeconds:0} 秒"); // 每一话都把记录、里面的文件从头过一遍的话，要四十秒到两分钟
         }
         finally { Directory.Delete(away, recursive: true); }
+    }
+
+    /// <summary>漫画的几千页一页页链接到 NAS 上，用户把链接全都改成了指着本机上重新压缩过的一份：请用户核对就行，不能每一话都把所有的链接算一遍，慢得像是存储没有答复。</summary>
+    [Fact]
+    public async Task ThousandsOfLinksPointedElsewhere_AreCountedOnce()
+    {
+        if (!CanProve) return;
+        var (folder, nas, local) = (At("漫画"), Folder + "-NAS", Folder + "-本机的文件夹");
+        var pages = Enumerable.Range(2, 3000).Select(i => Path.Combine($"第{i / 2}话", $"{i % 2}.jpg")).ToArray();
+        for (var i = 0; i < pages.Length; i++)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(folder, pages[i]))!);
+            if (!TryLink(Path.Combine(folder, pages[i]), Fill(nas, pages[i], 1000 + i))) return;
+        }
+        _storage.Alter = (path, found) => (new FileInfo(path).LinkTarget ?? path).StartsWith(nas + Path.DirectorySeparatorChar) && found.Identity?.Split(':') is [var system, _, .. var rest]
+            ? found with { Identity = string.Join(':', [system, "77", .. rest]) } : found;
+        await StageAsync(folder, "我改过的");
+        Assert.Equal(pages.Length / 2, SeenFile.ReadApart((await ReadRowAsync(folder)).FileKey).Count);
+        for (var i = 0; i < pages.Length; i++)
+        {
+            File.Delete(Path.Combine(folder, pages[i]));
+            TryLink(Path.Combine(folder, pages[i]), Fill(local, pages[i], 9000 + i));
+        }
+        var (draft, since) = (await LoadAsync(folder), Stopwatch.GetTimestamp());
+        Assert.Contains("原来在另一块存储上，可能没有接上", await CommitAsync(draft));
+        Assert.True(Stopwatch.GetElapsedTime(since) < TimeSpan.FromSeconds(15), $"用了 {Stopwatch.GetElapsedTime(since).TotalSeconds:0} 秒");
     }
 
     /// <summary>监视的位置是一个链接，里面的专辑用相对路径链接到 NAS 上的歌，照字面算出来的不是那里。用户不要其中两首了，删掉了链接，NAS 一直接着，重新挂载过：照常入库。</summary>

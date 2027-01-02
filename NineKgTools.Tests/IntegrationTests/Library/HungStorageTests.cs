@@ -164,6 +164,10 @@ internal sealed class HungStorage : StorageProbe
 
     internal override bool IsShared(string folder) => IsOnNetwork;
 
+    /// <summary>改名、挪动不记在变更时间里，macOS 上的 exFAT 就是这样。</summary>
+    public bool LeavesNoTrace { get; set; }
+    internal override bool RecordsRenames(string folder) => !LeavesNoTrace && base.RecordsRenames(folder);
+
     /// <summary>编号过一会儿就会变，见 <see cref="StorageProbe.HasFixedNumbers"/>。</summary>
     public bool IsRenumbering { get; set; }
 

@@ -198,5 +198,8 @@ internal sealed class StampMatch
 
     private static ReadOnlySpan<char> ReadExtension(OtherFile file) => file.Name is { Length: > NameLength } name ? name.AsSpan(NameLength) : default;
 
+    /// <summary>名字的散列里扩展名的那一段。</summary>
+    internal static string ReadExtension(string name) => name.Length > NameLength ? name[NameLength..] : "";
+
     private static bool HasSameExtension(OtherFile one, OtherFile other) => ReadExtension(one).SequenceEqual(ReadExtension(other));
 }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using NineKgTools.Core.Models.Categories;
 using NineKgTools.Core.Models.Media.Source;
 using NineKgTools.Core.Services.Files;
@@ -47,7 +48,7 @@ public sealed class SeenFileTests
     [Fact]
     public void FilesOnAnotherStorage_AreReadBackAsTheyWereWritten()
     {
-        ApartFolder[] apart = [new("", "linux:2b", 0, "0A1B2C3D", Root: null), new(Path.Combine("正文 #1+2|a,b@c>d%&", "第1话~"), "linux:2a", 15006, Target: null, "linux:2a:2:60000001:0"), new("CD2", "win:fc27c867", 0)];
+        ApartFolder[] apart = [new("", "linux:2b", default, "0A1B2C3D", Root: null), new(Path.Combine("正文 #1+2|a,b@c>d%&", "第1话~"), "linux:2a", new(15006, 12, uint.MaxValue), Target: null, "linux:2a:2:60000001:0", Twins: "0A1B2C3D.89ABCDEF"), new("CD2", "win:fc27c867", default)];
         HiddenPart[] hidden = [new("07.mp3", new LinkTarget("/别处/07.mp3", "../别处/07.mp3")), new("没有权限", Target: null, IsDenied: true)];
         MainFile[] books = [.. Enumerable.Range(1, 3).Select(i => new MainFile($"{i}.epub", new FileStamp(5000 + i, Time), Song(i)))];
         string See(ApartFolder[] others, HiddenPart[] unread) => SeenFile.Describe(Folder, new(600, new Dictionary<TopCategory, int> { [TopCategory.Audio] = 1 }) { Chosen = TopCategory.Audio, MainFiles = [new("主题曲.mp3", new FileStamp(900, Time), Song(4))], Rest = [.. books, new("封面.jpg", new FileStamp(700, Time), Song(5))], Home = Shelf, Alike = 1, Print = "A1", Apart = others, Hidden = unread })!;
@@ -65,6 +66,33 @@ public sealed class SeenFileTests
         Assert.Equal(now.Hidden, SeenFile.ListHidden(plain, now));
         Assert.Throws<IOException>(() => SeenFile.ListHidden(seen, now with { IsPartial = true })); // 列到一半出错，不知道还有没有
         Assert.True(SeenFile.IsSame(seen, plain));
+    }
+
+    /// <summary>
+    /// 看那时在另一块存储上的还在不在。名字一样、大小差得不多的算，可能改过标签；差得多的不算。外面已经有了的那一个不能再抵一次。
+    /// 漫画有几千话，每一话的第一页都叫一样的名字，又都重新压缩过的，不能每一页都和所有的比一遍。
+    /// </summary>
+    [Fact]
+    public void FilesThatWereThere_AreFoundByTheirNameAndSize()
+    {
+        static MainFile Page(int i, int size) => new(Path.Combine($"第{i}话", "01.jpg"), new FileStamp(size, Time));
+        static SeenFile.Recorded See(MainFile[] pages, params MainFile[] beside) => SeenFile.ReadRecorded(SeenFile.Describe(Folder, new(0, new Dictionary<TopCategory, int> { [TopCategory.Picture] = pages.Length })
+        {
+            Chosen = TopCategory.Picture,
+            MainFiles = pages[..Math.Min(10, pages.Length)],
+            Rest = pages[Math.Min(10, pages.Length)..],
+            Apart = [new("", "linux:2b", default, "0A1B2C3D")]
+        }), beside.Select(file => (file, false)))!;
+        static bool? WasThere(SeenFile.Recorded recorded, int size) => recorded.WasThere(Page(0, size), StampMatch.HashName("01.jpg"));
+
+        var (all, left) = (See([Page(1, 1000), Page(2, 2000), Page(3, 2000)]), See([Page(1, 1000), Page(2, 2000), Page(3, 2000)], Page(1, 1010), Page(2, 2000)));
+        Assert.Equal([true, true, true, false, true, false], new[] { 1000, 960, 1050, 1100, 2090, 2200 }.Select(size => WasThere(all, size)));
+        Assert.Equal([false, true, true, false], new[] { 1000, 2000, 1910, 2200 }.Select(size => WasThere(left, size)));
+
+        const int count = 5000;
+        var (many, since) = (See([.. Enumerable.Range(0, count).Select(i => Page(i, 100000 + i))]), Stopwatch.GetTimestamp());
+        Assert.Equal([count, 0, 0], new[] { 102000, 200000, 300000 }.Select(size => Enumerable.Range(size, count).Count(now => WasThere(many, now) == true)));
+        Assert.True(Stopwatch.GetElapsedTime(since) < TimeSpan.FromSeconds(1), $"用了 {Stopwatch.GetElapsedTime(since).TotalSeconds:0.0} 秒");
     }
 
     /// <summary>链接指着哪里，和它自己放在哪里、叫什么名字没有关系：同样的写法放在两个文件夹里指着的不是一处。整个作品改了名、挪到了别处，里面写相对路径的还是那一处，写完整路径的也是。换了一种写法重新建过的，两种都对得上。</summary>
