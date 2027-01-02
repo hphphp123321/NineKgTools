@@ -26,6 +26,28 @@ public sealed class FileIdentityTests(ITestOutputHelper output) : IDisposable
         foreach (var (from, to) in names) Directory.Move(At(from), At(to));
     }
 
+    /// <summary>放着它的文件夹改了名，里面没有动过的那一首，上次变的时间还是以前。这之后从别处挪进来的，修改时间再早，上次变的时间也晚。FAT 和 exFAT 说不出来。</summary>
+    [Fact]
+    public void FileLeftAloneWhileItsFolderWasRenamed_CanBeTold()
+    {
+        if (!FileIdentity.IsProof(Create("专辑", isFolder: true))) return;
+        var others = new[] { Path.Combine(At("专辑"), "01.mp3"), At("02.mp3") };
+        foreach (var file in others)
+        {
+            File.WriteAllText(file, "歌");
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddHours(-1));
+        }
+        Thread.Sleep(100); // 系统记的时间可能晚几毫秒才走
+        var moment = DateTime.UtcNow;
+        Thread.Sleep(100);
+        Move(("专辑", "改过的名字"));
+        File.Move(others[1], Path.Combine(At("改过的名字"), "02.mp3"));
+        var (kept, moved) = (FileIdentity.ReadChanged(Path.Combine(At("改过的名字"), "01.mp3")), FileIdentity.ReadChanged(Path.Combine(At("改过的名字"), "02.mp3")));
+        output.WriteLine($"{kept:O} < {moment:O} < {moved:O}");
+        Assert.True(kept < moment);
+        Assert.True(moved > moment);
+    }
+
     /// <summary>Linux 上直接问系统放在什么文件系统上。.NET 的 DriveInfo 认不出名字里有空格的挂载点，移动硬盘常常就是，会把 exFAT 说成外面那一块的 ext4，以为文件的编号不会变。</summary>
     [Fact]
     public void LinuxVolume_IsAskedFromTheSystem()

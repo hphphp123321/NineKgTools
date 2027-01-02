@@ -669,7 +669,7 @@ public sealed class MonitorService(TaskProgressService progress, IServiceScopeFa
                 await sources.AlignEntriesAsync(folder, ct);
                 if (context != null) await sources.RespellAsync(folder, ct);
                 return await scope.ServiceProvider.GetRequiredService<UnnoticedRenames>().FollowAsync(folder, path => elsewhere.Any(other => SourcePresence.IsInside(other, path)), ct,
-                    context?.Place.GetDoubts(context.Current), isHomeKnown: context?.HasMoved != true, doubts.Select(doubt => (doubt.OldPath, doubt.Path)));
+                    context?.Place.GetDoubts(context.Current), isHomeKnown: context?.HasMoved != true, doubts.Select(doubt => (doubt.OldPath, doubt.Path)), context?.Current?.QuietAt);
             }
             catch (SqliteException ex) when (ex.SqliteErrorCode == SqliteBusy)
             {

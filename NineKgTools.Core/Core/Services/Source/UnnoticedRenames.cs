@@ -54,7 +54,8 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
     /// <param name="isDoubtful">还要看哪些认不认得出来，见 <see cref="WatchedFolder.GetDoubts"/>。都不用看时为空。</param>
     /// <param name="isHomeKnown">标识说得清是不是登记时的那个文件夹，见 <see cref="FolderMonitor.HasMoved"/>。说不清的，里面换过内容的都当作认不出来。</param>
     /// <param name="last">上一遍还看不出来的，原来的位置和多半是哪里，见 <see cref="Result.Unread"/>。专辑的记录在等的时候移除了，里面单独登记的就只能靠它找到。</param>
-    public async Task<Result> FollowAsync(string folder, Func<string, bool> isElsewhere, CancellationToken ct, Func<string, bool>? isDoubtful = null, bool isHomeKnown = true, IEnumerable<(string From, string To)>? last = null)
+    /// <param name="quietAt">到这一刻为止，文件夹都还叫原来的名字，见 <see cref="Watch.QuietAt"/>。不知道时为空。</param>
+    public async Task<Result> FollowAsync(string folder, Func<string, bool> isElsewhere, CancellationToken ct, Func<string, bool>? isDoubtful = null, bool isHomeKnown = true, IEnumerable<(string From, string To)>? last = null, DateTime? quietAt = null)
     {
         folder = SourceDiscovery.Normalize(folder);
         var all = await SourceService.Inside(db, folder).AsNoTracking().Select(s => new Row(s.Id, s.FullPath, s.IsFolder, s.FileKey)).ToListAsync(ct);
@@ -99,6 +100,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
         var owners = sources.Where(source => !extra.Contains(source.Id)).GroupBy(source => source.Key).ToDictionary(group => group.Key, group => group.Count());
         var at = places.Where(place => place.Value.Length > 0).GroupBy(place => place.Value, place => Locate(place.Key)).ToDictionary(group => group.Key, group => group.Distinct(Paths).ToArray());
         var folders = (last ?? []).ToList(); // 改过名的，还没有读过内容
+        var (waited, saved) = (folders.Select(renamed => renamed.From).ToHashSet(Paths), new Dictionary<int, string>()); // 上一遍就在等的；里面换过内容、照样跟着走的，和那里现在的标识
         foreach (var source in lost)
         {
             if (owners[source.Key] > 1 || at.GetValueOrDefault(source.Key) is not [var place] || Paths.Equals(place, Locate(source.Path))) continue; // 刚才不在、读不到，列文件夹的时候又在原处的，没有改过名
@@ -143,7 +145,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
             respelled.Remove(source.Id);
         }
         foreach (var source in respelled.Values) moves[source] = spell(source.Path);
-        var (gone, toRetry, removed, unread) = moves.Count == 0 ? (new Dictionary<int, string>(), [], [], []) : await MoveAsync(moves, ct);
+        var (gone, toRetry, removed, unread) = moves.Count == 0 ? (new Dictionary<int, string>(), [], [], []) : await MoveAsync(moves, saved, ct);
         return await FinishAsync(gone, toRetry, removed) with { Unread = await FindWaitingAsync(unread) };
 
         // 以前的写法换成监视的写法，说的还是那个位置
@@ -160,10 +162,28 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
                     var place = to + source.Path[from.Length..];
                     if (!places.ContainsKey(place)) await LookAsync([place]);
                     if (places.GetValueOrDefault(place) != source.Key && !(IsHalfKnown(source, identities.GetValueOrDefault(place)) &&
-                        await CheckAsync(place, () => SeenFile.HasWholeContent(source.Known, place, source.IsFolder), ct) != false)) continue;
+                        await CheckAsync(place, () => SeenFile.HasWholeContent(source.Known, place, source.IsFolder), ct) != false) && !await WasThereAsync(source, from, place)) continue;
                     moves[source] = place;
                     break;
                 }
+        }
+
+        // 换过内容的单个文件（改标签的软件另存的），标识、内容都认不出来了。监听的时候改的名，只是通知还没有到（macOS 上可能晚几秒），这里先发现了的，和通知马上就到的时候一样，那时叫这个名字的就是它：
+        // 文件夹还叫原来的名字的时候它就在里面，之后没有动过。改名之后才放进来的、挪进来的，它自己的时间会晚，别的记录说就是它的也不是。专辑走了它不走的话，以后就不知道该到哪里去找。
+        // 只有第一层的改名才有通知，再往里的不知道是什么时候改的，不能这样看。互换过名字的不用看时间：留在原处就指着另一张里的那一首了
+        async Task<bool> WasThereAsync(Registered source, string from, string place)
+        {
+            if (source.IsFolder || identities.GetValueOrDefault(place) is not { } now || FileIdentity.GetTrace(now) is not { } trace) return false;
+            var isAstray = identities.ContainsKey(source.Path); // 原来的名字给了别的文件夹，里面也有一首叫这个名字的
+            if (!isAstray && (quietAt == null || waited.Contains(from) || !Paths.Equals(Path.GetDirectoryName(from), folder) || isDoubtful?.Invoke(source.Path) == true)) return false;
+            // 别的监视文件夹里的、别的专辑里的也算，放着它的专辑不算
+            var others = await db.MediaSources.AsNoTracking().Where(s => s.Id != source.Id && s.FileKey!.Contains(trace)).Select(s => s.FullPath).ToListAsync(ct);
+            if (others.Exists(path => !SourcePresence.MayBeInside(path, source.Path))) return false;
+            // 链接自己的时间看不到，看到的是它指着的
+            if (!await IsAsync(place, () => new FileInfo(place).LinkTarget == null && storage.Identify(Path.GetDirectoryName(place)!) is var home && FileIdentity.IsProof(home) &&
+                SeenFile.IsInSameFolder(source.FileKey, now, home) == true && (isAstray || FileIdentity.ReadChanged(place) < quietAt), ct)) return false;
+            saved[source.Id] = now;
+            return true;
         }
 
         // 那里登记着别的、又不走的，读得了也跟不过去，不用等。没有匹配上、用户也没有动过的会让开。里面的跟着专辑，只说专辑
@@ -401,15 +421,16 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
     /// 现在在这里的是它。文件夹还是那一个，里面的却都换过了的，说不清还是不是这部作品，留在原处，由用户核对。单个文件的标识证明不了时，内容也要没有变。在限时的读取里调用。
     /// </summary>
     /// <param name="known">只是写法变了的，登记的时候是什么样。</param>
+    /// <param name="saved">换过内容、照样跟着走的，刚才看到的是哪一个。别的为空。</param>
     /// <returns>不是它的为空。</returns>
     /// <exception cref="IOException">现在读不到，看不出来。没有权限时是 <see cref="UnauthorizedAccessException"/>。</exception>
-    private FoundFile? Check(Registered source, string place, SourceService.SeenSource? known = null)
+    private FoundFile? Check(Registered source, string place, SourceService.SeenSource? known = null, string? saved = null)
     {
         var file = storage.Inspect(place);
         // 空着的不是它。看的时候正好有东西放了进来的，再看一眼
         if (file.State == PathState.Unknown && !(file.IsFolder && SourcePresence.IsEmpty(place)) && (file = storage.Inspect(place)).State == PathState.Unknown) throw new IOException($"暂时读不到: {place}");
-        var isIt = file.State == PathState.Present && file.IsFolder == source.IsFolder &&
-            (source.Key.Length == 0 ? SourcePresence.Exists(source.Path) && known?.IsStillAt(place, file.Identity, storage) != false : FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.Known, place, file.IsFolder)
+        var isIt = file.State == PathState.Present && file.IsFolder == source.IsFolder && (saved != null ? FileIdentity.IsSurelySame(saved, file.Identity)
+            : source.Key.Length == 0 ? SourcePresence.Exists(source.Path) && known?.IsStillAt(place, file.Identity, storage) != false : FileIdentity.GetKey(file.Identity) != source.Key ? IsHalfKnown(source, file.Identity) ? SeenFile.HasWholeContent(source.Known, place, file.IsFolder)
                     : file.IsFolder && !FileIdentity.IsProof(file.Identity) && SeenFile.IsMovedTo(source.Known, place, storage.Inspect)
                 : file.IsFolder ? storage.FindReplacement(source.Known, file.Identity, place, isMoved: true) == null
                 : FileIdentity.IsProof(file.Identity) || SeenFile.HasSameContent(source.Known, place));
@@ -418,8 +439,9 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
 
     /// <summary>一起改到新的位置上。核对之后又变过的、新的位置上还有别的记录的，留在原处。没有匹配上、用户也没有动过的让开，见 <see cref="SourceService.FindIdleAsync"/>。</summary>
     /// <param name="moves">没有带着标识的还在原来的位置上，只是写法变了。</param>
+    /// <param name="saved">见 <see cref="Check"/>。</param>
     /// <returns>改过的记录和它们原来的位置，还有 <see cref="Result.Renamed"/>，让开了的编号，和现在读不到、看不出是不是它的编号，见 <see cref="Result.Unread"/>。</returns>
-    private async Task<(IReadOnlyDictionary<int, string>, IReadOnlyList<string>, IReadOnlyCollection<int>, IReadOnlyCollection<int>)> MoveAsync(Dictionary<Registered, string> moves, CancellationToken ct)
+    private async Task<(IReadOnlyDictionary<int, string>, IReadOnlyList<string>, IReadOnlyCollection<int>, IReadOnlyCollection<int>)> MoveAsync(Dictionary<Registered, string> moves, IReadOnlyDictionary<int, string> saved, CancellationToken ct)
     {
         var (files, keys, unread) = (new ConcurrentDictionary<int, FoundFile>(), new ConcurrentDictionary<int, PlaceKeys>(), new ConcurrentDictionary<int, bool>());
         var respelled = moves.Keys.Where(source => source.Key.Length == 0).Select(source => source.Id).ToArray();
@@ -432,7 +454,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
             {
                 (var isAnswered, file) = await storage.ListAsync(place, () =>
                 {
-                    var it = Check(source, place, known.GetValueOrDefault(source.Id));
+                    var it = Check(source, place, known.GetValueOrDefault(source.Id), saved.GetValueOrDefault(source.Id));
                     if (it != null && source.Key.Length > 0) keys[source.Id] = storage.ReadKeys(place, source.FileKey, it.Identity, source.Path).Keys; // 只是写法变了的，凭据不动
                     return it;
                 }, token);
@@ -472,11 +494,13 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
         var taken = await db.MediaSources.AsNoTracking().Where(s => targets.Contains(s.FullPath)).Select(s => new { s.Id, s.FullPath }).ToListAsync(ct);
         // 只是写法变了、现在又看不出是不是它的，不能占了别的位置
         var idle = (await SourceService.FindIdleAsync(db, db.MediaSources.Where(s => targets.Contains(s.FullPath)), ct)).Where(other => files[ready[other.Key]].State == PathState.Present).Select(other => other.Value).ToHashSet();
-        // 占着新位置的那一条自己不走，这一条就也走不了，再占着它的位置
+        // 占着新位置的那一条自己不走，这一条就也走不了，再占着它的位置。里面换过内容的只跟着专辑走，专辑看出是另一张、走不了的也留下
         for (var count = -1; count != ready.Count;)
         {
             count = ready.Count;
             var leaving = ready.Values.ToHashSet();
+            foreach (var (source, place) in moves.Where(move => saved.ContainsKey(move.Key.Id)))
+                if (moves.Any(album => album.Key.IsFolder && !leaving.Contains(album.Key.Id) && IsInside(source.Path, place, album.Key.Path, album.Value))) ready.Remove(place);
             foreach (var other in taken.Where(other => !leaving.Contains(other.Id) && !idle.Contains(other.Id))) ready.Remove(other.FullPath);
         }
         if (ready.Count == 0) return (new Dictionary<int, string>(), [], [], [.. unread.Keys]);

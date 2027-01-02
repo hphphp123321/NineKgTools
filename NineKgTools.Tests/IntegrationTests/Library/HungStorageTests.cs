@@ -114,7 +114,11 @@ internal sealed class HungStorage : StorageProbe
     /// <summary>系统说不出监视的是哪个文件夹，旧的内核、受限的容器里没有 statx 时就是这样。</summary>
     public bool HasNoRoots { get; set; }
 
-    internal override WatchRoot? ReadRoot(string folder) => base.ReadRoot(folder) is { } root ? HasNoRoots ? default(WatchRoot) : folder == ReusedRoot ? new(0, 0, 0, Reused) : root : null;
+    /// <summary>看过几次监视的还是不是那个文件夹。开始监视的时候看一次，之后隔 <see cref="StorageProbe.CheckInterval"/> 一次，看完就看里面变过没有。</summary>
+    public int Checks => Volatile.Read(ref _checks);
+    private int _checks;
+
+    internal override WatchRoot? ReadRoot(string folder) => Interlocked.Increment(ref _checks) > 0 && base.ReadRoot(folder) is { } root ? HasNoRoots ? default(WatchRoot) : folder == ReusedRoot ? new(0, 0, 0, Reused) : root : null;
 
     internal override HeldFolder? Hold(string folder) => folder == ReusedRoot ? Held = new(folder, base.Hold(folder)) : base.Hold(folder);
 

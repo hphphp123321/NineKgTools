@@ -121,6 +121,24 @@ internal static class FileIdentity
 
     private static FileStamp ToStamp(long size, long fileTime) => new(size, fileTime >= 0 && fileTime <= DateTime.MaxValue.ToFileTimeUtc() ? DateTime.FromFileTimeUtc(fileTime) : DateTime.MinValue);
 
+    /// <summary>它上次变是什么时候（ctime）：写过、改过名、从别处挪过来都算，和修改时间不一样，不能改回去。放着它的文件夹改名不算。</summary>
+    /// <returns>读不到时为空，FAT 和 exFAT 上没有。</returns>
+    public static DateTime? ReadChanged(string path)
+    {
+        try
+        {
+            if (OperatingSystem.IsLinux()) return LinuxStat.Read(path) is { HasChangeTime: true } s ? Read(s.ChangedSeconds, s.ChangedNanos) : null;
+            if (OperatingSystem.IsMacOS()) return ReadMac(path) is { } stat ? Read(stat.ChangedSeconds, stat.ChangedNanos) : null;
+            if (!OperatingSystem.IsWindows()) return null;
+            using var handle = Hold(path);
+            return !handle.IsInvalid && GetFileInformationByHandleEx(handle, 0, out var times, Marshal.SizeOf<WinFileTimes>()) && times.Changed > 0 ? ToStamp(0, times.Changed).Modified : null;
+        }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException or IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+
+        // 有的文件系统只记到秒，实际的可能晚一点
+        static DateTime Read(long seconds, long nanos) => ToStamp(0, nanos == 0 ? seconds + 1 : seconds, nanos).Modified;
+    }
+
     /// <summary>
     /// 能证明是同一个文件：文件编号和创建时间都一样。设备号在网络盘重新挂载后会变，不比较。
     /// 只有创建时间一样还不够：访达、robocopy 和 rsync -N 拷出来的另一份会保留它，Windows 上刚空出来的名字马上再用时新文件会沿用它，Samba 还可能拿修改时间代替。
@@ -135,6 +153,10 @@ internal static class FileIdentity
     /// </summary>
     public static string? GetKey(string? identity) => Split(identity) is not { } file ? null
         : HasSequence(file.System, file.Index) ? $"{file.System}:{file.Device}:{file.Index}" : $"{file.System}:{file.Index}:{file.Created}";
+
+    /// <summary>记着它的凭据里一定有的一段，在库里找谁记着它的时候用。哪些算一样见 <see cref="GetKey"/>。</summary>
+    public static string? GetTrace(string? identity) => Split(identity) is not { } file ? null
+        : HasSequence(file.System, file.Index) ? $"{file.System}:{file.Device}:{file.Index}:" : $":{file.Index}:{file.Created}";
 
     /// <summary>只有卷和编号，不看创建时间。同一段时间里用来看是不是还是那一个。</summary>
     public static string? GetObject(string? identity) => Split(identity) is { } file ? $"{file.System}:{file.Device}:{file.Index}" : null;
@@ -232,6 +254,16 @@ internal static class FileIdentity
     [DllImport("kernel32.dll")]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out WinFileInfo info);
 
+    // Win32 FILE_BASIC_INFO，只有它带着 ChangeTime
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    private struct WinFileTimes
+    {
+        [FieldOffset(24)] public long Changed;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out WinFileTimes info, int size);
+
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern bool GetVolumeInformationByHandleW(SafeFileHandle file, IntPtr label, int labelSize, IntPtr serial, IntPtr maxNameLength, IntPtr flags, [Out] char[] fileSystem, int fileSystemSize);
 
@@ -244,6 +276,8 @@ internal static class FileIdentity
         [FieldOffset(8)] public ulong Inode;
         [FieldOffset(48)] public long ModifiedSeconds;
         [FieldOffset(56)] public long ModifiedNanos;
+        [FieldOffset(64)] public long ChangedSeconds;
+        [FieldOffset(72)] public long ChangedNanos;
         [FieldOffset(80)] public long BirthSeconds;
         [FieldOffset(88)] public long BirthNanos;
         [FieldOffset(96)] public long Size;
@@ -261,13 +295,15 @@ internal static class FileIdentity
 internal struct LinuxStat
 {
     // 内核 6.8 起可以要一个不会重复使用的挂载 ID。普通的那个，卸载之后马上再挂载常常还是同一个
-    private const uint NamesMask = 0x4, InodeMask = 0x100, BirthMask = 0x800, MountMask = 0x1000 | 0x4000, StampMask = 0x40 | 0x200;
+    private const uint NamesMask = 0x4, InodeMask = 0x100, BirthMask = 0x800, MountMask = 0x1000 | 0x4000, StampMask = 0x40 | 0x200, ChangeMask = 0x80;
     [FieldOffset(0)] private uint _mask;
     [FieldOffset(0x10)] private uint _names; // stx_nlink
     [FieldOffset(0x20)] public ulong Inode;
     [FieldOffset(0x28)] public long Size;
     [FieldOffset(0x50)] public long BirthSeconds;
     [FieldOffset(0x58)] public uint BirthNanos;
+    [FieldOffset(0x60)] public long ChangedSeconds;
+    [FieldOffset(0x68)] public uint ChangedNanos;
     [FieldOffset(0x70)] public long ModifiedSeconds;
     [FieldOffset(0x78)] public uint ModifiedNanos;
     [FieldOffset(0x88)] public ulong Device;
@@ -281,6 +317,7 @@ internal struct LinuxStat
     /// </summary>
     public readonly bool IsOnDisk => (uint)Device != 0;
     public readonly bool HasStamp => (_mask & StampMask) == StampMask;
+    public readonly bool HasChangeTime => (_mask & ChangeMask) != 0;
 
     /// <summary>有几个硬链接，不知道时为空。</summary>
     public readonly uint? Names => (_mask & NamesMask) != 0 ? _names : null;
@@ -291,7 +328,7 @@ internal struct LinuxStat
         try
         {
             const int atFdcwd = -100, forceSync = 0x2000;
-            if (Statx(atFdcwd, path, isFresh ? forceSync : 0, NamesMask | InodeMask | BirthMask | MountMask | StampMask, out var info) == 0 &&
+            if (Statx(atFdcwd, path, isFresh ? forceSync : 0, NamesMask | InodeMask | BirthMask | MountMask | StampMask | ChangeMask, out var info) == 0 &&
                 (info._mask & InodeMask) != 0)
                 return info;
         }

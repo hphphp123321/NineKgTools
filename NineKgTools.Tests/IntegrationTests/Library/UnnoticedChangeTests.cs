@@ -265,7 +265,7 @@ public sealed class UnnoticedChangeTests(ITestOutputHelper output) : RenameFixtu
         Write(At("乙"), "列的时候刚好放进来，通知先到了");
         Change();
         watch.Note(null, At("乙"));
-        watch.Expect(Directory.GetLastWriteTimeUtc(Folder), [At("甲")]);
+        watch.Expect(Directory.GetLastWriteTimeUtc(Folder), [At("甲")], DateTime.UtcNow);
         Assert.False(Look());
         Assert.False(IsChanged()); // 开始时列过一遍，过一会儿又核对了一遍，不用再列了
 
@@ -300,17 +300,77 @@ public sealed class UnnoticedChangeTests(ITestOutputHelper output) : RenameFixtu
         Assert.False(watch.IsVague);
 
         watch = new Watch(Folder, WatchRoot.Read(Folder)!.Value, new TaskCompletionSource<Exception>(), _storage);
-        watch.Expect(Directory.GetLastWriteTimeUtc(Folder), Directory.GetFileSystemEntries(Folder));
+        watch.Expect(Directory.GetLastWriteTimeUtc(Folder), Directory.GetFileSystemEntries(Folder), DateTime.UtcNow);
         Change(); // 名字都还在，也没有通知，可能是互换了名字
         Assert.False(Look());
         Assert.True(Look());
         Assert.True(watch.IsVague);
 
         watch = new Watch(Folder, WatchRoot.Read(Folder)!.Value, new TaskCompletionSource<Exception>(), _storage);
-        watch.Expect(Directory.GetLastWriteTimeUtc(Folder), Directory.GetFileSystemEntries(Folder));
+        watch.Expect(Directory.GetLastWriteTimeUtc(Folder), Directory.GetFileSystemEntries(Folder), DateTime.UtcNow);
         Write(At("辛"), "刚列完就放进来了，没有通知，时间看上去没有变");
         Change(isSameTime: true);
         Assert.False(Look());
         Assert.True(Look());
+    }
+
+    /// <summary>
+    /// 到什么时候为止，第一层的变化都有通知：没有变过、变了的都有通知，就一直往后走。有一个没有通知就停在它之前，重新监听的时候也接着停在那里，之后又都对得上了才往后走。
+    /// 说的早了没有关系，说的比没有通知的那次改名还晚，就会把改名之后放进来的当成早就在那里的。
+    /// </summary>
+    [Theory]
+    [InlineData("renamed")]
+    [InlineData("swapped")]
+    public void MomentUntilWhichNothingWasMissed_StopsBeforeTheUnnoticedChange(string what)
+    {
+        var minutes = 0;
+        void Change() => Directory.SetLastWriteTimeUtc(Folder, DateTime.UtcNow.Date.AddMinutes(++minutes));
+        bool Look(Watch watch)
+        {
+            Thread.Sleep(5);
+            return SpinWait.SpinUntil(watch.IsChanged, 500) && watch.HasUnnoticedChange();
+        }
+        Watch Start(Watch? last, bool isRemote = false)
+        {
+            var watch = new Watch(Folder, WatchRoot.Read(Folder)!.Value, new TaskCompletionSource<Exception>(), _storage) { IsRemote = isRemote };
+            watch.Expect(Directory.GetLastWriteTimeUtc(Folder), Directory.GetFileSystemEntries(Folder), DateTime.UtcNow);
+            watch.Begin(new WatchedFolder(Folder, _storage), last);
+            return watch;
+        }
+        foreach (var name in new[] { "甲", "乙" }) Write(At(name), name);
+        Change();
+        var watch = Start(null);
+        var moment = watch.QuietAt;
+        Assert.InRange((DateTime.UtcNow - moment!.Value).TotalSeconds, 0.9, 60); // 文件上记的时间可能早一点
+        void AssertMoved(bool isLater)
+        {
+            Assert.Equal(isLater, watch.QuietAt > moment);
+            Assert.True(watch.QuietAt >= moment);
+            moment = watch.QuietAt;
+        }
+        Assert.False(Look(watch));
+        AssertMoved(isLater: true);
+        Assert.False(Look(watch)); // 没有变过
+        AssertMoved(isLater: true);
+        File.Move(At("甲"), At("丙"));
+        watch.Note(At("甲"), At("丙"));
+        Change();
+        Assert.False(Look(watch));
+        Assert.False(Look(watch));
+        AssertMoved(isLater: true);
+
+        if (what == "renamed") File.Move(At("乙"), At("丁"));
+        else foreach (var (from, to) in new[] { ("乙", "临时"), ("丙", "乙"), ("临时", "丙") }) File.Move(At(from), At(to));
+        Change();
+        Assert.False(Look(watch));
+        Assert.True(Look(watch));
+        AssertMoved(isLater: false);
+        watch = Start(watch);
+        AssertMoved(isLater: false);
+        Assert.False(Look(watch));
+        AssertMoved(isLater: true);
+        Assert.Null(Start(null, isRemote: true).QuietAt); // 网络盘上的时间是另一台电脑的
+        Assert.False(_storage.IsRemote(Folder));
+        Assert.True(_storage.IsRemote(@"\\NAS\媒体"));
     }
 }

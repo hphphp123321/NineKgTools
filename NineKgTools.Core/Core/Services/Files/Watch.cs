@@ -19,12 +19,16 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     private bool _isSure; // 同一个时间核对过两遍
     private int _notices, _counted; // 收到过几条通知，变化都清楚了的那时有几条
     private (long At, TimeSpan Took) _listing; // 上次核对是什么时候，列了多久
+    private long _quietAt; // 见 QuietAt
 
     public WatchRoot Root => root;
     public TaskCompletionSource<Exception> Fault => fault;
 
     /// <summary>见 <see cref="StorageProbe.IsShared"/>。</summary>
     public bool IsShared { get; init; }
+
+    /// <summary>见 <see cref="StorageProbe.IsRemote"/>。</summary>
+    public bool IsRemote { get; init; }
     public bool IsOver => fault.Task.IsCompleted;
 
     /// <summary>监听着的是哪个文件夹。订阅之后就会收到通知，列完里面有什么才知道，在这之前为空。</summary>
@@ -45,18 +49,26 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     /// </summary>
     public object Span { get; private set; } = new();
 
+    /// <summary>
+    /// 到这一刻为止，第一层的变化都有通知，还没有通知的改名都在它之后。按本机的时钟，往前留了一秒：系统给文件记时间用的时钟十几毫秒才走一格，刚写好的可能记成那么久以前的。
+    /// 里面有变化没有通知、重新监听的，接着上一次的算。网络盘的时间是另一台电脑的，没法比，为空。
+    /// </summary>
+    public DateTime? QuietAt => !IsRemote && Volatile.Read(ref _quietAt) is > TimeSpan.TicksPerSecond and var ticks ? new(ticks - TimeSpan.TicksPerSecond, DateTimeKind.Utc) : null;
+
     /// <param name="last">上一次监听，看着的也是这个文件夹，中间没有换过别的。不是这样时为空。</param>
     public void Begin(WatchedFolder place, Watch? last)
     {
-        if (last != null) Span = last.Span;
+        if (last != null) (Span, _quietAt) = (last.Span, Volatile.Read(ref last._quietAt));
         _place = place;
         _begun.TrySetResult();
     }
 
     /// <summary>已经订阅了，也列出了第一层有什么，从现在起的变化都应该有通知。</summary>
     /// <param name="modified">列之前看到的修改时间。这是第一遍，过一会儿再核对一遍才算数。</param>
-    public void Expect(DateTime modified, IEnumerable<string> entries)
+    /// <param name="listedAt">是什么时候开始列的。</param>
+    public void Expect(DateTime modified, IEnumerable<string> entries, DateTime listedAt)
     {
+        Volatile.Write(ref _quietAt, listedAt.Ticks);
         lock (_gate)
         {
             (_settled, _modified, _known) = (modified, modified, entries.ToHashSet(SourceDiscovery.PathComparer));
@@ -96,7 +108,13 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     }
 
     /// <summary>第一层有过变化，还没有核对过。文件特别多的、很慢的，列一遍就歇得久一点。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
-    public bool IsChanged() => (!_isSure || FileStamp.ReadTime(new DirectoryInfo(folderPath)) != _settled) && Stopwatch.GetElapsedTime(_listing.At) >= _listing.Took * 20;
+    public bool IsChanged()
+    {
+        var now = DateTime.UtcNow.Ticks;
+        if (!_isSure || FileStamp.ReadTime(new DirectoryInfo(folderPath)) != _settled) return Stopwatch.GetElapsedTime(_listing.At) >= _listing.Took * 20;
+        Volatile.Write(ref _quietAt, now);
+        return false;
+    }
 
     /// <summary>
     /// 第一层有什么变了，系统却没有通知。一种是存储卸载之后马上又挂载上，看上去还是原来那个，监听其实已经失效了。
@@ -105,7 +123,7 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
     /// </summary>
     public bool HasUnnoticedChange()
     {
-        var notices = Volatile.Read(ref _notices);
+        var (notices, now) = (Volatile.Read(ref _notices), DateTime.UtcNow.Ticks);
         var (modified, startedAt) = (FileStamp.ReadTime(new DirectoryInfo(folderPath)), Stopwatch.GetTimestamp());
         var differing = storage.List(folderPath).ToHashSet(SourceDiscovery.PathComparer);
         _listing = (Stopwatch.GetTimestamp(), Stopwatch.GetElapsedTime(startedAt));
@@ -118,6 +136,7 @@ internal sealed class Watch(string folderPath, WatchRoot root, TaskCompletionSou
             {
                 IsVague = isUnnoticed = modified != _settled && (_notices == _counted || Place?.IsShared == true);
                 (_settled, _isSure, _counted) = (modified, true, notices);
+                if (!isUnnoticed) Volatile.Write(ref _quietAt, now);
             }
             (_doubtful, _modified) = (differing, modified);
             return isUnnoticed;

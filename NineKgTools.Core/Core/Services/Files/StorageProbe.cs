@@ -115,6 +115,14 @@ public class StorageProbe
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
     }
 
+    /// <summary>文件的时间是另一台电脑记的，和本机的时钟没法比：网络盘，Windows 上的也是，虽然那里别的电脑改了系统也通知。要访问磁盘，通过 <see cref="StorageProbe"/> 调用。</summary>
+    internal bool IsRemote(string folder)
+    {
+        if (IsShared(folder) || folder.StartsWith(@"\\")) return true;
+        try { return OperatingSystem.IsWindows() && new DriveInfo(folder).DriveType == DriveType.Network; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return true; }
+    }
+
     /// <summary>一个文件夹的第一层有什么。在限时的读取里调用。测试用它模拟别的电脑放进来的，系统不会通知。</summary>
     internal virtual IEnumerable<string> List(string folder) => Reporting(Directory.EnumerateFileSystemEntries(folder));
 

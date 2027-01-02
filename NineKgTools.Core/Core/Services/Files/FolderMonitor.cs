@@ -280,9 +280,9 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
             try
             {
                 watcher.EnableRaisingEvents = true;
-                var modified = FileStamp.ReadTime(new DirectoryInfo(FolderPath));
+                var (startedAt, modified) = (DateTime.UtcNow, FileStamp.ReadTime(new DirectoryInfo(FolderPath)));
                 var entries = storage.List(FolderPath).ToHashSet(SourceDiscovery.PathComparer);
-                watch.Expect(modified, entries);
+                watch.Expect(modified, entries, startedAt);
                 var identity = storage.Identify(FolderPath);
                 // 存储可能恰好在这几步之间接上，列出来的和标识不是同一个文件夹的
                 if (!watch.Check()) throw new IOException("监控目录刚刚换成了另一个");
@@ -300,7 +300,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
                 try
                 {
                     var root = storage.ReadRoot(FolderPath) ?? throw new DirectoryNotFoundException($"找不到这个文件夹: {FolderPath}");
-                    return (new(FolderPath, root, fault, storage, held) { IsShared = storage.IsShared(FolderPath) }, storage.Watch(FolderPath));
+                    return (new(FolderPath, root, fault, storage, held) { IsShared = storage.IsShared(FolderPath), IsRemote = storage.IsRemote(FolderPath) }, storage.Watch(FolderPath));
                 }
                 catch
                 {
