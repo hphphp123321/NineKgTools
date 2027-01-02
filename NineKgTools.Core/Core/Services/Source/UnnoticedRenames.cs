@@ -33,7 +33,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
     /// <param name="Strangers">登记的位置上现在认不出是它的，升级之前入库、还说不清的也在里面，见 <see cref="FindStrangersAsync"/>。没有要求看时是空的。</param>
     /// <param name="Replaced">
     /// 第一层的文件换成了别的，原来的那一个还在，只是叫别的名字。可能是改标签的软件留的备份，也可能是用户拿别的换了进来，分不清，记录留在原处，但是也算认不出来。没有要求看时也有。
-    /// 文件夹里面的不算，它们跟着文件夹走，不管叫这个名字的是哪一个。
+    /// 文件夹里面的不算，它们跟着文件夹走，不管叫这个名字的是哪一个。放着它的文件夹改走了、它认不出来没有跟去的算：原来的名字以后再给了谁，都不是它。
     /// </param>
     /// <param name="Skipped">由别处去管、没有看的。</param>
     /// <param name="Recognised">和认不出来的只有大小写不一样，自己认得出来的：同一个位置上登记着两条，另一条已经作废了。</param>
@@ -73,14 +73,15 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
         var places = new ConcurrentDictionary<string, string>(Paths);
         var identities = new ConcurrentDictionary<string, string>(Paths); // 同上，完整的标识
         var unclear = new ConcurrentDictionary<string, bool>(Paths); // 有这个名字，偏偏读不到它的标识。可能换成了别的，自己在旁边找得到的才算换了名字
+        var hollow = new ConcurrentDictionary<string, bool>(Paths); // 没有这个名字，上面的文件夹却是空的，可能是没有接上的挂载点。放着它的文件夹在别处找得到的才算挪走了
         await LookAsync(sources.Select(source => source.Path));
         var displaced = sources.Where(source => places.TryGetValue(source.Path, out var now) ? now != source.Key : unclear.ContainsKey(source.Path) && FileIdentity.IsProof(source.Identity)).ToArray();
-        var moves = new Dictionary<Registered, string>();
+        var (moves, left) = (new Dictionary<Registered, string>(), new List<string>()); // left 见 FindLeftAsync
         // 写法变了的，是不是还是它，写入之前再核对，见 SourceService.SeenSource.IsStillAt
         var paths = rows[false].Select(row => places.GetValueOrDefault(row.Path) != "" ? row.Path : Path.GetDirectoryName(row.Path)!).ToArray();
         var spell = await ReadSpellingsAsync(storage, folder, former.Count == 0 ? paths : paths.Concat(paths.Select(Align)), ct);
         var respelled = rows[false].Where(row => spell(row.Path) != row.Path).ToDictionary(row => row.Id, row => new Registered(row.Id, row.Path, row.IsFolder, row.FileKey, ""));
-        if (displaced.Length == 0 && respelled.Count == 0) return await FinishAsync(new Dictionary<int, string>(), [], []);
+        if (displaced.Length == 0 && hollow.IsEmpty && respelled.Count == 0) return await FinishAsync(new Dictionary<int, string>(), [], []);
 
         // 换到了没有登记过的名字上的，到原来所在的文件夹里去找。登记的有几种写法时只列一遍，不然里面的都像是在两个位置上
         var (found, looked) = (places.Values.ToHashSet(), places.Where(place => place.Value.Length > 0).Select(place => Locate(place.Key)).ToHashSet(Paths));
@@ -94,22 +95,31 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能列出文件夹: {Path}", parent); }
         }
 
+        var (homesFound, homesAt) = await FindHomesAsync();
+        displaced = [.. displaced, .. sources.Where(source => hollow.ContainsKey(source.Path) && homesFound.Exists(moved => SourcePresence.MayBeInside(moved.From, source.Path)))];
+
         // 同一个文件登记过两次，或者在两个位置上都看到（硬链接），认不准是哪一个。没有匹配上的那一条不算，只有大小写不一样的两条看有结果的那一条
         var extra = await FindExtraAsync(sources, displaced, former, folder, ct);
         var lost = displaced.Where(source => !extra.Contains(source.Id)).ToArray();
         var owners = sources.Where(source => !extra.Contains(source.Id)).GroupBy(source => source.Key).ToDictionary(group => group.Key, group => group.Count());
         var at = places.Where(place => place.Value.Length > 0).GroupBy(place => place.Value, place => Locate(place.Key)).ToDictionary(group => group.Key, group => group.Distinct(Paths).ToArray());
+        var (waited, saved) = ((last ?? []).Select(renamed => renamed.From).ToHashSet(Paths), new Dictionary<int, string>()); // 上一遍就在等的；里面换过内容、照样跟着走的，和那里现在的标识
         var folders = (last ?? []).ToList(); // 改过名的，还没有读过内容
-        var (waited, saved) = (folders.Select(renamed => renamed.From).ToHashSet(Paths), new Dictionary<int, string>()); // 上一遍就在等的；里面换过内容、照样跟着走的，和那里现在的标识
+        // 登记的时候哪个文件夹在哪里，单独登记的那些也知道自己放在哪个里面。同一个文件夹在两个位置上都登记过的，说不准
+        var homes = new Lazy<Dictionary<string, string>>(() => sources.Select(source => source.IsFolder ? (Identity: source.Identity, source.Path) : (Identity: SeenFile.ReadHome(source.FileKey), Path: Path.GetDirectoryName(source.Path)!))
+            .Where(home => FileIdentity.IsProof(home.Identity)).Select(home => (Key: FileIdentity.GetKey(home.Identity)!, Path: Align(home.Path))).GroupBy(home => home.Key)
+            .Select(group => (group.Key, Paths: group.Select(home => home.Path).Distinct(Paths).ToArray())).Where(home => home.Paths.Length == 1).ToDictionary(home => home.Key, home => home.Paths[0]));
         foreach (var source in lost)
         {
             if (owners[source.Key] > 1 || at.GetValueOrDefault(source.Key) is not [var place] || Paths.Equals(place, Locate(source.Path))) continue; // 刚才不在、读不到，列文件夹的时候又在原处的，没有改过名
             // 单个文件的名字又给了没有登记过的文件时分不清：改标签的软件会把原文件改名留作备份，再把写好的改成原来的名字，这时记录要留在原处。只有大小写不一样的不是它放回来的
             var isTaken = places.GetValueOrDefault(source.Path) is { Length: > 0 } now ? !owners.ContainsKey(now) : unclear.ContainsKey(source.Path);
-            if (!source.IsFolder && isTaken && Path.GetFileName(spell(source.Path)) == Path.GetFileName(source.Path)) continue;
+            // 整个文件夹都在别处的也不是，它还在登记时的那个文件夹里
+            if (!source.IsFolder && isTaken && Path.GetFileName(spell(source.Path)) == Path.GetFileName(source.Path) && !(ReadHomeKey(source) is { } home && homesAt.GetValueOrDefault(home) is { } there && Paths.Equals(there, Path.GetDirectoryName(place)))) continue;
+            if (await IsPutBackAsync(source, place)) continue;
             moves[source] = place;
             if (source.IsFolder) folders.Add((source.Path, place));
-            else if (FindRenamedFolder(Align(source.Path), place) is { } renamed) folders.Add(renamed);
+            else if (FindRenamedFolder(Align(source.Path), place) is { } renamed) homesFound.Add(renamed);
         }
         await FollowFoldersAsync(); // 先看改了名的文件夹里对应的位置，下面的凭据弱一些，旁边碰巧像它的不能抢先
         // FAT32 上改一次名，文件夹自己的编号就可能变，创建时间和里面的文件不会。只跟里面的走，专辑和它的歌就分开了
@@ -146,44 +156,197 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
         }
         foreach (var source in respelled.Values) moves[source] = spell(source.Path);
         var (gone, toRetry, removed, unread) = moves.Count == 0 ? (new Dictionary<int, string>(), [], [], []) : await MoveAsync(moves, saved, ct);
+        await FindLeftAsync(gone);
         return await FinishAsync(gone, toRetry, removed) with { Unread = await FindWaitingAsync(unread) };
+
+        // 文件夹去了哪里。放着它的不一定登记过（歌手的文件夹、只收藏了里面一首的专辑），改了名、挪到了旁边的架子里，登记过的里面就找不到。照登记时记着的是哪一个，从它原来的旁边开始，一级一级往上，到旁边的里面去找。
+        // 上面的一级改了名、自己也改过的，到上面的那一级现在的位置里找。打开的时候说明的也是这样找到的，见 FileOwners。顺带看到别的只在这里用，是不是它、什么时候改的还要另外看
+        async Task<(List<(string From, string To)> Pairs, Dictionary<string, string> Homes)> FindHomesAsync()
+        {
+            var (pairs, found, looked) = (new List<(string From, string To)>(), new Dictionary<string, string>(), new ConcurrentDictionary<string, string>(Paths)); // found 是哪一个现在在哪里
+            var tried = new HashSet<string>(Paths); // 看过的，读不到的也不再看
+            var (listed, inside, went) = (new Dictionary<string, string[]>(Paths), new ConcurrentDictionary<string, HashSet<string>>(Paths), new Dictionary<string, string>(Paths)); // went 是原来在这里的去了哪里
+            var known = sources.Where(source => source.IsFolder && places.GetValueOrDefault(source.Path) == source.Key).GroupBy(source => source.Key).ToDictionary(group => group.Key, group => Locate(group.First().Path));
+            var astray = displaced.Concat(sources.Where(source => hollow.ContainsKey(source.Path))).Select(source => (Source: source, From: Locate(Path.GetDirectoryName(source.Path)!), Home: ReadHomeKey(source))).ToArray();
+            var wanted = astray.Where(one => one.Home != null).Select(one => (one.From, Key: one.Home!)).Concat(astray.Where(one => one.Source.IsFolder && FileIdentity.IsProof(one.Source.Identity)).Select(one => (From: Locate(one.Source.Path), one.Source.Key)))
+                .Where(one => one.From.Length > folder.Length).Distinct().OrderBy(one => one.From.Length).ToArray();
+            await ReadKeysAsync([.. wanted.Select(one => one.From).Distinct()]); // 可能有几千个，一起看快得多
+            foreach (var (from, key) in wanted)
+            {
+                if (await ReadKeyAsync(from) == key) continue;
+                var place = known.GetValueOrDefault(key); // 登记过的就在它那里
+                for (var level = from; place == null && level.Length > folder.Length; level = Path.GetDirectoryName(level)!)
+                {
+                    var (parent, rest) = (Path.GetDirectoryName(level)!, from[level.Length..]);
+                    if (parent.Length > folder.Length && await ReadKeyAsync(parent) is null or "" && !went.TryGetValue(parent, out parent)) continue;
+                    if (!listed.TryGetValue(parent, out var beside)) listed[parent] = beside = await ListFoldersAsync(parent);
+                    var others = rest == "" ? beside : await FilterAsync(beside, rest);
+                    var keys = await ReadKeysAsync([.. others.Select(other => other + rest)]);
+                    if (others.Where((_, i) => keys[i] == key).ToArray() is [var now]) place = now + rest;
+                }
+                if (place == null) continue;
+                pairs.Add((from, place));
+                (found[key], went[from]) = (place, place);
+            }
+            // 里面的歌也改过名的，不在对应的位置上，标识证明得了。原来的名字上还有的不找：那是改标签的软件存过，标识一样的是它留的备份
+            foreach (var songs in astray.Where(one => !one.Source.IsFolder && one.Home != null && found.ContainsKey(one.Home)).GroupBy(one => found[one.Home!], one => one.Source))
+            {
+                await LookAsync(songs.Select(song => Path.Combine(songs.Key, Path.GetFileName(song.Path))).Where(path => !places.ContainsKey(path)));
+                var missing = songs.Where(song => places.GetValueOrDefault(Path.Combine(songs.Key, Path.GetFileName(song.Path))) == "").Select(song => song.Key).ToHashSet();
+                if (missing.Count == 0) continue;
+                var files = await ListAsync(songs.Key, () => Directory.EnumerateFiles(songs.Key));
+                var keys = await ReadKeysAsync(files);
+                await LookAsync(files.Where((path, i) => keys[i] is { } key && missing.Contains(key) && !places.ContainsKey(path)));
+            }
+            return (pairs, found);
+
+            // 里面没有这个名字的不用去访问：少了几百张的时候，每一张都要把所有的歌手看一遍
+            async Task<string[]> FilterAsync(string[] others, string rest)
+            {
+                await Parallel.ForEachAsync(others.Where(other => !inside.ContainsKey(other)), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
+                    async (other, _) => inside[other] = (await ListAsync(other, () => Directory.EnumerateDirectories(other))).Select(path => Path.GetFileName(path)).ToHashSet(Paths));
+                return Array.FindAll(others, other => inside[other].Contains(rest.Split(Path.DirectorySeparatorChar, 3)[1]));
+            }
+
+            async Task<string?> ReadKeyAsync(string path) => (await ReadKeysAsync(path))[0];
+
+            async Task<string?[]> ReadKeysAsync(params string[] paths)
+            {
+                if (Array.FindAll(paths, path => !places.ContainsKey(path) && tried.Add(path)) is { Length: > 0 } others) await LookAsync(others, looked);
+                return [.. paths.Select(path => places.GetValueOrDefault(path) ?? looked.GetValueOrDefault(path))];
+            }
+        }
+
+        // 链接不算，指着的可能是别处的
+        async Task<string[]> ListFoldersAsync(string parent) => [.. (await ListAsync(parent, () => new DirectoryInfo(parent).EnumerateDirectories().Where(other => other.LinkTarget == null).Select(other => other.FullName))).Where(path => !isElsewhere(path))];
+
+        async Task<string[]> ListAsync(string parent, Func<IEnumerable<string>> list)
+        {
+            try { return (await storage.ListAsync(parent, () => StorageProbe.Reporting(list()).ToArray(), ct)).Value ?? []; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能列出文件夹: {Path}", parent); }
+            return [];
+        }
+
+        // 登记的时候放着它的是哪一个文件夹，证明不了的为空
+        static string? ReadHomeKey(Registered source) => SeenFile.ReadHome(source.FileKey) is var home && FileIdentity.IsProof(home) ? FileIdentity.GetKey(home) : null;
 
         // 以前的写法换成监视的写法，说的还是那个位置
         string Align(string path) => former.Contains(path[..folder.Length]) ? folder + path[folder.Length..] : path;
         // 磁盘上现在是什么写法。同一个位置只有一种
         string Locate(string path) => spell(Align(path));
 
-        // 文件夹改了名，里面的都跟着，不管原来的位置上现在有什么
+        // 文件夹改了名，它自己和里面的都跟着，不管原来的位置上现在有什么
         async Task FollowFoldersAsync()
         {
+            var renamed = IndexRenamed();
             foreach (var source in lost.Where(source => !moves.ContainsKey(source) && owners[source.Key] == 1))
-                foreach (var (from, to) in folders.Where(renamed => SourcePresence.MayBeInside(renamed.From, source.Path)).OrderByDescending(renamed => renamed.From.Length)) // 登记的写法可能不一样，下面看得出是不是它
+                foreach (var (from, to, isNew) in renamed(source.Path))
                 {
                     var place = to + source.Path[from.Length..];
                     if (!places.ContainsKey(place)) await LookAsync([place]);
                     if (places.GetValueOrDefault(place) != source.Key && !(IsHalfKnown(source, identities.GetValueOrDefault(place)) &&
-                        await CheckAsync(place, () => SeenFile.HasWholeContent(source.Known, place, source.IsFolder), ct) != false) && !await WasThereAsync(source, from, place)) continue;
+                        await CheckAsync(place, () => SeenFile.HasWholeContent(source.Known, place, source.IsFolder), ct) != false) && !await WasThereAsync(source, from, to, place, isNew) || await IsPutBackAsync(source, place)) continue;
                     moves[source] = place;
                     break;
                 }
         }
 
+        // 一个位置上改了名的是它自己，还是放着它的哪一级，里面的在前。登记的写法可能不一样，是不是它再看标识。IsNew 是这一次才看出来改了名的，照放着它的文件夹找到的不知道是什么时候改的，可能早就处理过了。
+        // 可能有几千个一起改了名，一级一级往上查，不一个个比
+        Func<string, IEnumerable<(string From, string To, bool IsNew)>> IndexRenamed()
+        {
+            var renamed = folders.Select(moved => (moved.From, moved.To, IsNew: true)).Concat(homesFound.Select(moved => (moved.From, moved.To, IsNew: false))).ToLookup(moved => moved.From, StringComparer.OrdinalIgnoreCase);
+            return Find;
+
+            IEnumerable<(string From, string To, bool IsNew)> Find(string path)
+            {
+                for (var at = path; at.Length > folder.Length; at = Path.GetDirectoryName(at)!)
+                    foreach (var moved in renamed[at]) yield return moved;
+            }
+        }
+
+        // 改错了名字，又从备份里盖了回去：原来的位置上又是登记时的那么大、时间也一样，编号虽然还是那一个的，里面已经换成了别的。收藏指着的就是它，不能跟着编号走
+        async Task<bool> IsPutBackAsync(Registered source, string place) => places.GetValueOrDefault(source.Path) is { Length: > 0 } &&
+            await IsAsync(source.Path, () => SeenFile.HasSameStamp(source.Known, source.Path), ct) && await IsAsync(place, () => !SeenFile.HasSameStamp(source.Known, place), ct);
+
         // 换过内容的单个文件（改标签的软件另存的），标识、内容都认不出来了。监听的时候改的名，只是通知还没有到（macOS 上可能晚几秒），这里先发现了的，和通知马上就到的时候一样，那时叫这个名字的就是它：
         // 文件夹还叫原来的名字的时候它就在里面，之后没有动过。改名之后才放进来的、挪进来的，它自己的时间会晚，别的记录说就是它的也不是。专辑走了它不走的话，以后就不知道该到哪里去找。
-        // 只有第一层的改名才有通知，再往里的不知道是什么时候改的，不能这样看。互换过名字的不用看时间：留在原处就指着另一张里的那一首了
-        async Task<bool> WasThereAsync(Registered source, string from, string place)
+        // 只有第一层的改名才有通知，再往里的不知道是什么时候改的，不能这样看。互换过名字的，留在原处就指着另一张里的那一首了，换之前它就在里面的也算。
+        // 只是原来的名字上又放了别的，说明不了什么：改名之后也可能换成了另一首，留在原处，打开的时候说明，见 FileOwners
+        async Task<bool> WasThereAsync(Registered source, string from, string to, string place, bool isNew)
         {
             if (source.IsFolder || identities.GetValueOrDefault(place) is not { } now || FileIdentity.GetTrace(now) is not { } trace) return false;
-            var isAstray = identities.ContainsKey(source.Path); // 原来的名字给了别的文件夹，里面也有一首叫这个名字的
-            if (!isAstray && (quietAt == null || waited.Contains(from) || !Paths.Equals(Path.GetDirectoryName(from), folder) || isDoubtful?.Invoke(source.Path) == true)) return false;
+            var (isWatched, swaps) = (isNew && quietAt != null && !waited.Contains(from) && Paths.Equals(Path.GetDirectoryName(from), folder) && isDoubtful?.Invoke(source.Path) != true, new List<(string Old, string Now)>());
+            for (var (old, at) = (Path.GetDirectoryName(source.Path)!, Path.GetDirectoryName(place)!); old.Length >= from.Length; (old, at) = (Path.GetDirectoryName(old)!, Path.GetDirectoryName(at)!))
+                if (await IsSwappedAsync(Align(old), at)) swaps.Add((Forward(Align(old)), at));
+            isWatched = isWatched && await IsAsync(to, () => FileIdentity.ReadChanged(to) > quietAt, ct); // 在那之前就改好了名的，里面后来也可能换过
+            if (!isWatched && swaps.Count == 0) return false;
             // 别的监视文件夹里的、别的专辑里的也算，放着它的专辑不算
             var others = await db.MediaSources.AsNoTracking().Where(s => s.Id != source.Id && s.FileKey!.Contains(trace)).Select(s => s.FullPath).ToListAsync(ct);
             if (others.Exists(path => !SourcePresence.MayBeInside(path, source.Path))) return false;
             // 链接自己的时间看不到，看到的是它指着的
-            if (!await IsAsync(place, () => new FileInfo(place).LinkTarget == null && storage.Identify(Path.GetDirectoryName(place)!) is var home && FileIdentity.IsProof(home) &&
-                SeenFile.IsInSameFolder(source.FileKey, now, home) == true && (isAstray || FileIdentity.ReadChanged(place) < quietAt), ct)) return false;
+            if (!await IsAsync(place, () => new FileInfo(place).LinkTarget == null && storage.Identify(Path.GetDirectoryName(place)!) is var home && FileIdentity.IsProof(home) && storage.RecordsRenames(Path.GetDirectoryName(place)!) &&
+                SeenFile.IsInSameFolder(source.FileKey, now, home) == true && (isWatched && FileIdentity.ReadChanged(place) < quietAt || swaps.Exists(swap => IsKept(swap.Old, swap.Now, place))), ct)) return false;
             saved[source.Id] = now;
             return true;
+        }
+
+        // 放着它的文件夹改走了，它认不出来、没有跟去的，不管原来的位置上现在有没有东西
+        async Task FindLeftAsync(IReadOnlyDictionary<int, string> gone)
+        {
+            var renamed = IndexRenamed();
+            foreach (var source in lost.Where(source => !source.IsFolder && !gone.ContainsKey(source.Id) && FileIdentity.IsProof(SeenFile.ReadHome(source.FileKey))))
+                foreach (var (from, to, _) in renamed(source.Path))
+                {
+                    var now = Path.GetDirectoryName(to + source.Path[from.Length..])!;
+                    if (!places.ContainsKey(now)) await LookAsync([now]);
+                    if (!FileIdentity.IsSame(SeenFile.ReadHome(source.FileKey), identities.GetValueOrDefault(now))) continue;
+                    left.Add(source.Path);
+                    break;
+                }
+        }
+
+        // 上面的一级改了名的，原来的这个位置现在是哪里
+        string Forward(string path) => folders.Concat(homesFound).Where(renamed => renamed.From.Length < path.Length && SourcePresence.MayBeInside(renamed.From, path)).OrderByDescending(renamed => renamed.From.Length).FirstOrDefault() is ({ } from, { } to) ? to + path[from.Length..] : path;
+
+        // 原来在 from 的文件夹现在在 to，原来在 to 的是不是也到了 from。几个轮着换的，一个个看下去，要回得到 to。只是上面的一级改了名、自己没有的不算
+        async Task<bool> IsSwappedAsync(string from, string to)
+        {
+            for (var (at, seen) = (Forward(from), new HashSet<string>(Paths) { to }); seen.Add(at);)
+            {
+                if (!places.ContainsKey(at)) await LookAsync([at]);
+                if (identities.GetValueOrDefault(at) is not { } now || !FileIdentity.IsProof(now) || !homes.Value.TryGetValue(FileIdentity.GetKey(now)!, out var before)) return false;
+                at = Forward(before);
+                if (Paths.Equals(at, to)) return true;
+            }
+            return false;
+        }
+
+        // 它换名字之前就在里面了：它和放着它的每一级，变得都比换名字的时候早。看换到它原来名字上的那一个（other）和放着它的这一个（folder）是什么时候改的名，取早的。
+        // 有一个里面后来又动过、说不出来的，看另一个。放着它的这一个说不出来，上次变却比那一个还早的，那一个是后来又单独改过名，不是换名字的时候
+        static bool IsKept(string other, string folder, string place)
+        {
+            var (there, here) = (ReadRenamed(other), ReadRenamed(folder));
+            if (there is not { IsLast: true } && here is not { IsLast: true }) return false;
+            var swappedAt = there is { } one && !(here?.At < one.At) ? one.At : here!.Value.At;
+            if (here == null && FileIdentity.ReadChanged(folder) < swappedAt) return false;
+            // 放进来的时候，文件夹的修改时间也一起变。比它建好的时候还早的，是后来又改回去的，说不出什么时候放进来的
+            if ((FileIdentity.ReadCreated(FileIdentity.Read(place)) ?? FileIdentity.ReadChanged(place)) > FileStamp.ReadTime(new DirectoryInfo(Path.GetDirectoryName(place)!)).AddSeconds(1)) return false;
+            for (var at = place; at.Length > folder.Length; at = Path.GetDirectoryName(at)!)
+                if (!(FileIdentity.ReadChanged(at) < swappedAt)) return false;
+            return true;
+        }
+
+        // 一个文件夹什么时候改的名。往里放、从里面拿走，修改时间和变更时间一起变，只改了自己的名字的，变的只有后一个。改名之后里面又动过的看不出来，为空。
+        // 里里外外一起改过权限的也看不出来，里面的和它差不多同时变过，系统自己放的不算。有的文件系统只记到秒，差一秒以上才算。
+        // 改名的时候，放着它的文件夹的修改时间也一起变：比那还晚的，是后来又改过权限、改过时间（解压的软件最后才改），不是改名。IsLast 是两边对得上的，那之后旁边没有再变过，看得出就是改名
+        static (DateTime At, bool IsLast)? ReadRenamed(string folder)
+        {
+            if (FileIdentity.ReadChanged(folder) is not { } changed || new DirectoryInfo(folder) is not { LinkTarget: null } it || it.LastWriteTimeUtc.AddSeconds(1) >= changed) return null;
+            var outside = FileStamp.ReadTime(new DirectoryInfo(Path.GetDirectoryName(folder)!));
+            if (changed > outside.AddSeconds(1)) return null;
+            var entries = StorageProbe.Reporting(Directory.EnumerateFileSystemEntries(folder)).Where(entry => !SourceContent.IsSystemFile(Path.GetFileName(entry)));
+            return entries.All(entry => FileIdentity.ReadChanged(entry)?.AddSeconds(1) < changed) ? (changed, changed >= outside.AddSeconds(-1)) : null;
         }
 
         // 那里登记着别的、又不走的，读得了也跟不过去，不用等。没有匹配上、用户也没有动过的会让开。里面的跟着专辑，只说专辑
@@ -210,7 +373,7 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
             // 留在以前写法上的不用管：通知说的都是监视的写法，说的不会是它们
             bool IsFormer(string path) => former.Contains(path[..folder.Length]);
             var changed = displaced.Where(source => !gone.ContainsKey(source.Id) && !removed.Contains(source.Id) && !IsFormer(source.Path) && places.GetValueOrDefault(source.Path) is { Length: > 0 }).ToLookup(source => present.Contains(source.Key) && Paths.Equals(Path.GetDirectoryName(source.Path), folder));
-            var replaced = new List<string>();
+            var replaced = left.ToList();
             foreach (var source in changed[true])
                 if (!await IsAsync(source.Path, () => SeenFile.HasSameStamp(source.Known, source.Path) && SeenFile.HasSameSample(source.Known, source.Path) != false, ct)) replaced.Add(source.Path); // 比不了样本的不算换过。列不全、没有答复的算，以后说这个名字的通知，要内容对得上才信
             if (isDoubtful == null) return new(moved, toRetry, [], replaced, skipped, []);
@@ -229,14 +392,14 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
             bool? IsAtHome(string path, string? seen) => SeenFile.IsAtHome(seen, identities.GetValueOrDefault(path), identities.GetValueOrDefault(Path.GetDirectoryName(path)!));
         }
 
-        async Task LookAsync(IEnumerable<string> paths) =>
+        async Task LookAsync(IEnumerable<string> paths, ConcurrentDictionary<string, string>? into = null) =>
             await Parallel.ForEachAsync(paths, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (path, token) =>
             {
                 try
                 {
                     if ((await storage.ReadAsync(path, () => Look(path), token, patient: true)).Value is not { } identity) return;
-                    places[path] = FileIdentity.GetKey(identity) ?? "";
-                    if (identity.Length > 0) identities[path] = identity;
+                    (into ?? places)[path] = FileIdentity.GetKey(identity) ?? "";
+                    if (into == null && identity.Length > 0) identities[path] = identity;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Debug(ex, "没能核对来源: {Path}", path); }
             });
@@ -268,8 +431,11 @@ internal sealed class UnnoticedRenames(MediaDbContext db, StorageProbe storage, 
             if (storage.Identify(path) is { } identity && FileIdentity.GetKey(identity) != null) return identity;
             var state = SourcePresence.Probe(path);
             if (state == PathState.Present && HasIdentities(path)) unclear[path] = true;
+            if (state != PathState.Missing) return null;
             // 单独挂载的存储没有接上时，系统对它上面的文件回答的也是没有这个名字
-            return state == PathState.Missing && !SourcePresence.IsDisconnected(path, folder, isSeparate: true, storage.Inspect) ? "" : null;
+            if (!SourcePresence.IsDisconnected(path, folder, isSeparate: true, storage.Inspect)) return "";
+            hollow[path] = true;
+            return null;
         }
     }
 

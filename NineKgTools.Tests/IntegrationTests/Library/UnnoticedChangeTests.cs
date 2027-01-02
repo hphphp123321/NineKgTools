@@ -195,6 +195,8 @@ public sealed class UnnoticedChangeTests(ITestOutputHelper output) : RenameFixtu
         _storage.IsOnNetwork = isBusy;
         await StartWithoutAsync();
         string Other(string path) => Path.GetRelativePath(Folder, path) is ['A' or 'B', ..] name ? At((name[0] == 'A' ? "B" : "A") + name[1..]) : path;
+        var times = new[] { "A", "B" }.ToDictionary(name => name, name => File.GetLastWriteTimeUtc(At(name, "01.mp3")));
+        foreach (var (name, other) in new[] { ("A", "B"), ("B", "A") }) File.SetLastWriteTimeUtc(Write(At(name, "01.mp3"), $"{other} 里的"), times[other]); // 里面的也换了过来
         _storage.Alter = (path, found) => found.Identity == null ? found : found with { Identity = FileIdentity.Read(Other(path)) }; // 从现在起看到的是换过的
         ChangeTime();
         if (isBusy) Write(At("本机放的.mp3"), "内容");

@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NineKgTools.Core.DbContexts;
 using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Models.Media.Source;
+using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
@@ -796,6 +797,7 @@ public sealed class LooseNoticeTests : RenameFixture
     /// </summary>
     [Theory]
     [InlineData("shelf")]
+    [InlineData("shelf, only the song registered")]
     [InlineData("album")]
     [InlineData("album, song replaced")]
     public async Task AlbumOnAShelf_TakesItsSongOnlyWithTheShelf(string what)
@@ -804,7 +806,7 @@ public sealed class LooseNoticeTests : RenameFixture
         BeSilent();
         Write(At("架子", "专辑", "01.mp3"), "专辑里最大的一首");
         await ImportAsync(Write(At("架子", "专辑", "02.mp3"), "单曲"), "单曲");
-        await ImportAsync(At("架子", "专辑"), "专辑");
+        if (!what.EndsWith("registered")) await ImportAsync(At("架子", "专辑"), "专辑");
         void Save(string folder, string text)
         {
             File.Move(Path.Combine(folder, "02.mp3"), $"{Outside}-{text}.mp3");
@@ -814,20 +816,27 @@ public sealed class LooseNoticeTests : RenameFixture
         Save(At("架子", "专辑"), "单曲，改过标签");
         await StartAsync();
         await UntilQuietAsync();
-        if (what == "shelf") MoveFolder(At("架子"), At("架子 改名"));
+        if (what.StartsWith("shelf")) MoveFolder(At("架子"), At("架子 改名"));
         else MoveFolder(At("架子", "专辑"), At("架子", "专辑 改名"));
         if (what.EndsWith("replaced")) Save(At("架子", "专辑 改名"), "完全不同的另一首");
         await UntilQuietAsync();
-        if (what == "shelf") _storage.Silent!.Rename("架子", "架子 改名"); // 架子没有登记过，核对的时候不知道改成了什么，要等通知
-        if (what == "shelf") await Task.Delay(1500);
+        string[] Rows(string album, string song) => [.. what.EndsWith("registered") ? Array.Empty<string>() : [$"{album} = 专辑"], $"{song}/02.mp3 = 单曲"];
+        var album = what.StartsWith("shelf") ? "架子 改名/专辑" : "架子/专辑 改名";
         await Monitor.AlignAsync(Folder, again: true, default);
-        Assert.Equal(what == "shelf" ? ["架子 改名/专辑 = 专辑", "架子 改名/专辑/02.mp3 = 单曲"] : ["架子/专辑 改名 = 专辑", "架子/专辑/02.mp3 = 单曲"], await RowsAsync());
+        Assert.Equal(Rows(album, "架子/专辑"), await RowsAsync()); // 专辑认得出来，先走了。另存过标签的那一首要等通知
+        if (what.StartsWith("shelf"))
+        {
+            _storage.Silent!.Rename("架子", "架子 改名");
+            await Task.Delay(1500);
+            await Monitor.AlignAsync(Folder, again: true, default);
+            Assert.Equal(Rows(album, album), await RowsAsync());
+        }
         await Monitor.StopAsync(Folder);
     }
 
     /// <summary>
     /// 两碟装在一个盒子里，都登记过，里面单独登记的也都另存过标签。两碟互换了名字，系统不通知里面的，程序没有开着时放在外面的也一样：单曲留在原处就指着另一碟的那一首了，都跟着自己的那一碟走。
-    /// 盒子也改了名、通知来得晚的，核对的时候只认得出盒子，里面的先都留着，等通知到了、再核对一遍也一样。
+    /// 盒子也改了名的，先找到盒子，再到它里面找，通知来得晚也一样。
     /// </summary>
     [Theory]
     [InlineData("discs")]
@@ -848,7 +857,6 @@ public sealed class LooseNoticeTests : RenameFixture
             await ImportAsync(Path.Combine(box, disc), disc);
             File.Move(Path.Combine(box, disc, "02.mp3"), $"{Outside}-{disc}.mp3");
             Write(Path.Combine(box, disc, "02.mp3"), $"{disc}，改过标签");
-            Directory.SetLastWriteTimeUtc(Path.Combine(box, disc), DateTime.UtcNow.AddHours(-1)); // 不是刚刚才存的
         }
         if (box != Folder) await ImportAsync(box, "盒");
         var isClosed = what.EndsWith("closed");
@@ -857,43 +865,756 @@ public sealed class LooseNoticeTests : RenameFixture
             await StartAsync();
             await UntilQuietAsync();
         }
+        await Task.Delay(1500); // 存完过了一会儿才换的
         if (what.StartsWith("the box")) MoveFolder(box, box += " 改名");
         foreach (var (from, to) in new[] { ("甲", "临时"), ("乙", "甲"), ("临时", "乙") }) MoveFolder(Path.Combine(box, from), Path.Combine(box, to));
-        if (box != Folder) Directory.SetLastWriteTimeUtc(box, DateTime.UtcNow.AddHours(-1)); // 也不是刚刚才换的
         if (what.EndsWith("the box")) MoveFolder(box, box += " 改名");
         if (isClosed) await StartAsync();
         await Monitor.AlignAsync(Folder, again: true, default);
         string Row(string place, string title) => $"{Path.GetRelativePath(Folder, Path.Combine(box, place)).Replace(Path.DirectorySeparatorChar, '/')} = {title}";
         var expected = new[] { Row("乙", "甲"), Row("乙/02.mp3", "甲的单曲"), Row("甲", "乙"), Row("甲/02.mp3", "乙的单曲") }.Concat(box == Folder ? [] : [Row("", "盒")]).Order(StringComparer.Ordinal).ToArray();
-        if (box.EndsWith("改名"))
-        {
-            Assert.Equal(["盒 改名 = 盒", "盒/乙 = 乙", "盒/乙/02.mp3 = 乙的单曲", "盒/甲 = 甲", "盒/甲/02.mp3 = 甲的单曲"], (await RowsAsync()).Order(StringComparer.Ordinal));
-            _storage.Silent!.Rename("盒", "盒 改名");
-        }
-        else Assert.Equal(expected, (await RowsAsync()).Order(StringComparer.Ordinal));
+        Assert.Equal(expected, (await RowsAsync()).Order(StringComparer.Ordinal));
+        if (box.EndsWith("改名")) _storage.Silent!.Rename("盒", "盒 改名"); // 通知这时才到
         await Task.Delay(1500);
         await Monitor.AlignAsync(Folder, again: true, default);
         Assert.Equal(expected, (await RowsAsync()).Order(StringComparer.Ordinal));
         await Monitor.StopAsync(Folder);
     }
 
-    /// <summary>程序没有开着的时候专辑改了名，里面单独登记的那一首也换成了另一首：开始监视的时候专辑跟过去，那一首不知道是什么时候换的，留在原处。</summary>
+    /// <summary>
+    /// 通知来得晚，到的时候还没有核对过，里面的歌、改了名的那一首已经换成了另一首，过了一会儿旁边又放进来别的：上一级文件夹是刚刚才变的，说明不了那一首是改名之前就在的，不能跟过去。
+    /// 早就另存过标签、改名之后没有动过的照常一起走。
+    /// </summary>
+    /// <param name="beside">旁边又放进来的：unrelated 是原来的名字上的另一个文件夹，file 是一首别的歌。</param>
+    [Theory]
+    [InlineData("album", "unrelated", true)]
+    [InlineData("album", "file", true)]
+    [InlineData("album", "file", false)]
+    [InlineData("song", "file", true)]
+    [InlineData("song", "file", false)]
+    public async Task SongReplacedBeforeALateNotice_IsNotTakenByIt(string what, string beside, bool isReplaced)
+    {
+        if (!CanProve || what == "song" && isReplaced && OperatingSystem.IsWindows()) return; // NTFS 上刚空出来的名字马上再用，新文件沿用原来的创建时间
+        BeSilent();
+        (_storage.CheckInterval, _storage.Alter) = (TimeSpan.FromMinutes(5), null); // 要看真的是什么时候建的
+        var (from, to) = what == "album" ? ("专辑", "专辑 改名") : ("单曲.mp3", "改了名.mp3");
+        string Song(string name) => what == "album" ? At(name, "02.mp3") : At(name);
+        if (what == "album") Write(At("专辑", "01.mp3"), "专辑里最大的一首");
+        await ImportAsync(Write(Song(from), "单曲"), "单曲");
+        if (what == "album") await ImportAsync(At(from), "专辑");
+        await StartAsync();
+        if (!isReplaced)
+        {
+            Retag(Song(from));
+            await Task.Delay(4000); // 先后差不到三秒的分不清
+        }
+        MoveFolder(At(from), At(to));
+        await Task.Delay(100);
+        if (isReplaced)
+        {
+            File.Move(Song(to), Outside + "-换下来的.mp3");
+            Write(Song(to), "完全不同的另一首");
+        }
+        await Task.Delay(4000);
+        if (beside == "file") Write(At("后来的.mp3"), "旁边又放进来一首");
+        else Write(Song(from), "又是完全不同的第三首，长一些");
+        _storage.Silent!.Rename(from, to);
+        var place = Path.GetRelativePath(Folder, Song(isReplaced ? from : to)).Replace(Path.DirectorySeparatorChar, '/');
+        string[] expected = what == "album" ? [$"{to} = 专辑", $"{place} = 单曲"] : [$"{place} = 单曲"];
+        bool HasArrived(string[] rows) => expected.All(rows.Contains);
+        if (!isReplaced || what == "album") await UntilAsync(async () => HasArrived(await RowsAsync()));
+        await Task.Delay(1500);
+        Assert.True(HasArrived(await RowsAsync()), string.Join("，", await RowsAsync()));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 程序开着的时候专辑改了名，改完名里面那一首马上换成了另一首。记录留在原处，之后不管核对多少遍，都不能再跟到后来换上的那一首上，打开的时候说明专辑现在在哪里。
+    /// 新的名字上登记着早就删掉了的旧版，专辑自己一直跟不过去，等用户移除了旧版才跟过去的也一样。
+    /// </summary>
+    /// <param name="notice">换的时候通知还没有到、刚刚到，或者一直没有通知。</param>
+    /// <param name="taken">旧版什么时候移除的：处理完通知、还没有核对过，或者核对过几遍之后。没有旧版时为空。</param>
+    [Theory]
+    [InlineData("late", true)]
+    [InlineData("late", false)]
+    [InlineData("first", true)]
+    [InlineData("first", false)]
+    [InlineData("never", true)]
+    [InlineData("never", false)]
+    [InlineData("late", true, "before the check")]
+    [InlineData("late", true, "after the checks")]
+    public async Task SongReplacedAfterTheRename_IsNeverFollowed(string notice, bool isAlbumRegistered, string taken = "")
+    {
+        if (!CanProve) return;
+        BeSilent();
+        var isNameTaken = taken != "";
+        if (isNameTaken)
+        {
+            Write(At("专辑 改名", "01.mp3"), "旧版");
+            await ImportAsync(At("专辑 改名"), "旧版");
+            DeleteFolder(At("专辑 改名"));
+        }
+        Write(At("专辑", "01.mp3"), "专辑里最大的一首");
+        await ImportAsync(Write(At("专辑", "02.mp3"), "单曲"), "单曲");
+        if (isAlbumRegistered) await ImportAsync(At("专辑"), "专辑");
+        await StartAsync();
+        await UntilQuietAsync();
+        MoveFolder(At("专辑"), At("专辑 改名"));
+        if (notice == "first") _storage.Silent!.Rename("专辑", "专辑 改名");
+        File.Move(At("专辑 改名", "02.mp3"), $"{Outside}-换下来的.mp3");
+        Write(At("专辑 改名", "02.mp3"), "完全不同的另一首");
+        if (notice == "late") _storage.Silent!.Rename("专辑", "专辑 改名");
+        if (taken == "before the check")
+        {
+            await Task.Delay(500); // 通知还没有处理完的，结果也一样
+            await RemoveOldAsync();
+        }
+        for (var i = 0; i < 3; i++)
+        {
+            await UntilQuietAsync();
+            await Monitor.AlignAsync(Folder, again: true, default);
+            var rows = await RowsAsync();
+            Assert.Contains("专辑/02.mp3 = 单曲", rows);
+            if (isAlbumRegistered) Assert.Contains(taken == "after the checks" ? "专辑 = 专辑" : "专辑 改名 = 专辑", rows);
+        }
+        Assert.Equal((null, new Occupant("", Place: At("专辑 改名"), IsAstray: true, IsGone: true).Describe()), await CheckEntryAsync(isNameTaken ? 2 : 1));
+        if (taken == "after the checks")
+        {
+            await RemoveOldAsync();
+            await Monitor.AlignAsync(Folder, again: true, default);
+            Assert.Equal(["专辑 改名 = 专辑", "专辑/02.mp3 = 单曲"], await RowsAsync());
+        }
+        await Monitor.StopAsync(Folder);
+
+        Task RemoveOldAsync() => Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(s => s.Id == 1).ExecuteDeleteAsync());
+    }
+
+    /// <summary>
+    /// 程序开着的时候专辑改了名，里面那一首早就另存过标签。通知来得晚，里面已经又写进了别的：文件夹是改名之后变的，它自己没有，照样一起走。
+    /// 改名不记在变更时间里的存储上（macOS 上的 exFAT），只看文件夹的，没有再写进别的就一起走。
+    /// </summary>
+    [Theory]
+    [InlineData(".DS_Store", false)]
+    [InlineData("cover.jpg", false)]
+    [InlineData("", true)]
+    public async Task FolderWrittenToBeforeALateNotice_TakesTheSongAlong(string added, bool leavesNoTrace)
+    {
+        if (!CanProve) return;
+        BeSilent();
+        _storage.LeavesNoTrace = leavesNoTrace;
+        Write(At("专辑", "01.mp3"), "专辑里最大的一首");
+        await ImportAsync(Write(At("专辑", "02.mp3"), "单曲"), "单曲");
+        await ImportAsync(At("专辑"), "专辑");
+        await StartAsync();
+        Retag(At("专辑", "02.mp3"));
+        await Task.Delay(4000); // 先后差不到三秒的分不清
+        await UntilQuietAsync();
+        _storage.CheckInterval = TimeSpan.FromMinutes(5);
+        MoveFolder(At("专辑"), At("专辑 改名"));
+        if (added != "")
+        {
+            await Task.Delay(4000);
+            Write(At("专辑 改名", added), "后来写进去的");
+        }
+        _storage.Silent!.Rename("专辑", "专辑 改名");
+        await UntilRowsAsync("专辑 改名 = 专辑", "专辑 改名/02.mp3 = 单曲");
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 只收藏了专辑里的一首，整张没有登记过。程序没有开着的时候专辑改了名，放着专辑的歌手文件夹改了名，或者专辑挪到了旁边的架子里：那一首没有动过的，开始监视的时候就跟过去，旧的名字又给了别的文件夹、旁边有一个链接指着它也一样。
+    /// 另存过标签的证明不了，留在原处，打开时说明原来的文件夹现在叫什么。照说明把名字改回来、重新选择一次入口，以后再改名就一起走，系统不通知的歌手文件夹里面也一样。
+    /// </summary>
+    /// <param name="where">album 是专辑自己改了名（旁边还留着改标签之前的备份的，不能当作它改了名），artist 是上面的歌手文件夹，inside 是歌手文件夹里面的专辑，moved 是专辑从歌手文件夹挪到了旁边的架子里。</param>
+    [Theory]
+    [InlineData("album", false)]
+    [InlineData("album, name taken", false)]
+    [InlineData("album, linked", false)]
+    [InlineData("artist", false)]
+    [InlineData("inside", false)]
+    [InlineData("moved", false)]
+    [InlineData("album", true)]
+    [InlineData("album, backup kept", true)]
+    [InlineData("album, linked", true)]
+    [InlineData("artist", true)]
+    [InlineData("inside", true)]
+    [InlineData("moved", true)]
+    public async Task FolderOfWhichOnlyASongIsRegistered_IsFoundAgain(string where, bool isRetagged)
+    {
+        if (!CanProve) return;
+        BeSilent();
+        var album = where.StartsWith("album") ? "专辑" : Path.Combine("歌手", "专辑");
+        var (from, to) = where.StartsWith("album") ? ("专辑", "专辑 改名") : where == "artist" ? ("歌手", "歌手 改名") : (album, where == "moved" ? Path.Combine("架子", "专辑") : album + " 改名");
+        Write(At("架子", "别的专辑", "01.mp3"), "别的专辑里的");
+        Write(At(album, "01.mp3"), "专辑里最大的一首");
+        await ImportAsync(Write(At(album, "02.mp3"), "单曲"), "单曲");
+        if (where.EndsWith("kept")) // 改标签的软件把原来的留作备份
+        {
+            File.Move(At(album, "02.mp3"), At(album, "02.bak.mp3"));
+            Write(At(album, "02.mp3"), "单曲，新标签");
+        }
+        else if (isRetagged) Retag(At(album, "02.mp3"));
+        MoveFolder(At(from), At(to));
+        if (where.EndsWith("taken")) Write(At(album, "02.mp3"), "又放进来的另一首");
+        if (where.EndsWith("linked")) Directory.CreateSymbolicLink(At("A 指着它的链接"), At(to));
+        await StartAsync();
+        await Monitor.AlignAsync(Folder, again: true, default);
+        string Row(string place) => $"{Path.Combine(place, "02.mp3").Replace(Path.DirectorySeparatorChar, '/')} = 单曲";
+        var moved = to + album[from.Length..];
+        Assert.Contains(Row(isRetagged ? album : moved), await RowsAsync());
+        if (isRetagged)
+        {
+            Assert.Equal((null, new Occupant("", Place: At(moved), IsAstray: true, IsGone: true).Describe()), await CheckEntryAsync(1));
+            MoveFolder(At(to), At(from));
+            await ChooseAsync(1, At(album, "02.mp3"));
+            MoveFolder(At(from), At(to));
+            await Monitor.AlignAsync(Folder, again: true, default);
+            Assert.Contains(Row(moved), await RowsAsync());
+        }
+        Assert.Equal((At(moved, "02.mp3"), null), await CheckEntryAsync(1));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>歌手的文件夹没有登记过，里面的专辑都登记过。程序没有开着的时候它改了名，旧的名字又给了别的，或者里面的专辑也改过名：开始监视的时候都跟过去。</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AlbumsInARenamedArtistFolder_AreFoundAgain(bool isNameTaken, bool isAlbumRenamed)
+    {
+        if (!CanProve) return;
+        BeSilent();
+        foreach (var album in new[] { "甲", "乙" })
+        {
+            Write(At("歌手", album, "01.mp3"), album);
+            await ImportAsync(At("歌手", album), album);
+        }
+        MoveFolder(At("歌手"), At("歌手 改名"));
+        if (isNameTaken) Write(At("歌手", "甲", "01.mp3"), "又放进来的另一张");
+        if (isAlbumRenamed) MoveFolder(At("歌手 改名", "甲"), At("歌手 改名", "甲 改名"));
+        await StartAsync();
+        await Monitor.AlignAsync(Folder, again: true, default);
+        await UntilRowsAsync("歌手 改名/乙 = 乙", isAlbumRenamed ? "歌手 改名/甲 改名 = 甲" : "歌手 改名/甲 = 甲");
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>专辑和里面的一首都登记过，程序没有开着的时候从歌手的文件夹挪到了旁边的架子里，歌手的文件夹空了：一起跟过去。空文件夹平时当作存储没有接上，在别处找得到的不算。</summary>
     [Fact]
-    public async Task SongReplacedWhileNothingWasWatched_IsLeftBehind()
+    public async Task AlbumMovedToAnotherShelf_TakesItsSongAlong()
+    {
+        if (!CanProve) return;
+        BeSilent();
+        Write(At("架子", "别的专辑", "01.mp3"), "别的专辑里的");
+        Write(At("歌手", "专辑", "01.mp3"), "专辑里最大的一首");
+        await ImportAsync(Write(At("歌手", "专辑", "02.mp3"), "单曲"), "单曲");
+        await ImportAsync(At("歌手", "专辑"), "专辑");
+        MoveFolder(At("歌手", "专辑"), At("架子", "专辑"));
+        await StartAsync();
+        await Monitor.AlignAsync(Folder, again: true, default);
+        Assert.Equal(["架子/专辑 = 专辑", "架子/专辑/02.mp3 = 单曲"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>专辑挪进了架子里面，它的记录跟过去了，里面单独登记的一首没有：打开那一首时，说得出专辑现在在哪里。没有另存过标签的，照说明再核对一遍就跟过去。</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SongLeftBehindByAMovedAlbum_IsToldWhereTheAlbumIs(bool isRetagged)
+    {
+        if (!CanProve) return;
+        Write(At("专辑", "01.mp3"), "专辑里最大的一首");
+        await ImportAsync(Write(At("专辑", "02.mp3"), "单曲"), "单曲");
+        await ImportAsync(At("专辑"), "专辑");
+        if (isRetagged) Retag(At("专辑", "02.mp3"));
+        Write(At("架子", "别的专辑", "01.mp3"), "别的专辑里的");
+        MoveFolder(At("专辑"), At("架子", "专辑"));
+        await Use<MediaDbContext>().RunAsync(async db =>
+        {
+            (await db.MediaSources.SingleAsync(s => s.Id == 2)).FullPath = At("架子", "专辑");
+            return await db.SaveChangesAsync();
+        });
+        var place = At("架子", "专辑", "02.mp3");
+        Assert.Equal((null, (isRetagged ? new Occupant("", Place: At("架子", "专辑"), IsAstray: true, IsGone: true) : new("", Place: place, IsMoved: true)).Describe()), await CheckEntryAsync(1));
+        await Monitor.AlignAsync(Folder, again: true, default);
+        if (!isRetagged) Assert.Equal((place, null), await CheckEntryAsync(1));
+    }
+
+    /// <summary>专辑和里面的曲目都改了名，只收藏过其中一首，没有动过：标识证明得了，跟到它现在的名字上。原来的名字又给了别的专辑、里面有同名的一首也一样，不是改标签的时候留的备份。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SongRenamedTogetherWithItsAlbum_IsFoundAgain(bool isNameTaken)
     {
         if (!CanProve) return;
         BeSilent();
         Write(At("专辑", "01.mp3"), "专辑里最大的一首");
         await ImportAsync(Write(At("专辑", "02.mp3"), "单曲"), "单曲");
+        MoveFolder(At("专辑"), At("专辑 改名"));
+        foreach (var track in new[] { "01", "02" }) File.Move(At("专辑 改名", $"{track}.mp3"), At("专辑 改名", $"{track} 曲名.mp3"));
+        var place = At("专辑 改名", "02 曲名.mp3");
+        if (isNameTaken) Write(At("专辑", "02.mp3"), "又放进来的另一首");
+        Assert.Equal((null, new Occupant("", Place: place, IsMoved: true).Describe()), await CheckEntryAsync(1));
+        await StartAsync();
+        await Monitor.AlignAsync(Folder, again: true, default);
+        Assert.Contains("专辑 改名/02 曲名.mp3 = 单曲", await RowsAsync());
+        Assert.Equal((place, null), await CheckEntryAsync(1));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>监视文件夹里面还有一个单独监视的，专辑从旁边挪到了它里面，里面单独收藏的一首不会跟过去：不能叫用户重新扫描，那样也没有用。</summary>
+    [Fact]
+    public async Task SongMovedIntoAnotherWatchedFolder_IsNotToldToScanAgain()
+    {
+        if (!CanProve) return;
+        BeSilent();
+        Root.GetRequiredService<Config>().Source.WatchFolders = [Folder, At("架子")];
+        Write(At("架子", "别的专辑", "01.mp3"), "别的专辑里的");
+        Write(At("歌手", "另一张", "01.mp3"), "另一张里的");
+        Write(At("歌手", "专辑", "01.mp3"), "专辑里最大的一首");
+        await ImportAsync(Write(At("歌手", "专辑", "02.mp3"), "单曲"), "单曲");
+        MoveFolder(At("歌手", "专辑"), At("架子", "专辑"));
+        var (path, problem) = await CheckEntryAsync(1);
+        Assert.Null(path);
+        Assert.DoesNotContain("重新扫描", problem);
+    }
+
+    /// <summary>
+    /// 监视文件夹里有很多歌手，又有很多登记过的找不到了：单独挂载的 NAS 没有接上，或者专辑删掉了。核对的时候每一个只看几次，不能每一个都把所有的歌手找一遍，几百个就要几十秒。
+    /// </summary>
+    [Theory]
+    [InlineData("offline")]
+    [InlineData("deleted")]
+    public async Task ManyThatCannotBeFound_AreCheckedInOnePass(string what)
+    {
+        const int Count = 60;
+        string Lost(int i) => what == "offline" ? At("NAS", $"歌手 {i:00}", $"专辑 {i:00}") : At($"歌手 {i:00}", $"专辑 {i:00}");
+        for (var i = 0; i < Count; i++) Write(At($"歌手 {i:00}", "别的专辑", "01.mp3"), $"{i}");
+        await Use<MediaDbContext>().RunAsync(async db =>
+        {
+            for (var i = 0; i < Count; i++)
+            {
+                var song = Write(Path.Combine(Lost(i), "01.mp3"), $"专辑 {i}");
+                db.MediaSources.Add(new MediaSource(song) { FileKey = await _storage.SeeAsync(song, default) });
+            }
+            return await db.SaveChangesAsync();
+        });
+        if (what == "deleted") for (var i = 0; i < Count; i++) DeleteFolder(Lost(i));
+        else
+        {
+            MoveFolder(At("NAS"), $"{Outside}-NAS");
+            Directory.CreateDirectory(At("NAS"));
+        }
+        var looked = 0;
+        _storage.Alter = (_, found) =>
+        {
+            Interlocked.Increment(ref looked);
+            return found;
+        };
+        await Monitor.AlignAsync(Folder, again: true, default);
+        Assert.InRange(looked, 1, Count * 20);
+    }
+
+    /// <summary>网络盘上的单曲，标识证明不了是哪一个，登记时取过内容的样本。换上了另一首、用户重新选择一次入口之后，记着的是现在这一首的样本，以后大小和时间碰巧一样的又一首也分得清。</summary>
+    [Fact]
+    public async Task SongChosenAgainOnANetworkDrive_KeepsASample()
+    {
+        _storage.IsOnNetwork = true;
+        await ImportAsync(Write(At("单曲.mp3"), new string('甲', 5000)), "单曲");
+        var before = SeenFile.ReadSample((await ReadKeyAsync(1))!);
+        File.Delete(At("单曲.mp3"));
+        Write(At("单曲.mp3"), new string('乙', 4000));
+        await ChooseAsync(1, At("单曲.mp3"));
+        var after = SeenFile.ReadSample((await ReadKeyAsync(1))!);
+        Assert.NotNull(before);
+        Assert.NotNull(after);
+        Assert.NotEqual(before, after);
+        Task<string?> ReadKeyAsync(int id) => Use<MediaDbContext>().RunAsync(db => db.MediaSources.Where(s => s.Id == id).Select(s => s.FileKey).SingleAsync());
+    }
+
+    /// <summary>歌手文件夹里的专辑，程序开着的时候改了名，系统不通知。里面单独收藏的一首没有动过，还没有再核对之前打开它：说得出现在在哪里，核对过之后就打得开。</summary>
+    [Fact]
+    public async Task SongOpenedBeforeAnUnnoticedRenameIsChecked_IsToldWhereItIs()
+    {
+        if (!CanProve) return;
+        BeSilent();
+        Write(At("歌手", "专辑", "01.mp3"), "专辑里最大的一首");
+        await ImportAsync(Write(At("歌手", "专辑", "02.mp3"), "单曲"), "单曲");
+        await StartAsync();
+        _storage.CheckInterval = TimeSpan.FromMinutes(5);
+        MoveFolder(At("歌手", "专辑"), At("歌手", "专辑 改名"));
+        var place = At("歌手", "专辑 改名", "02.mp3");
+        Assert.Equal((null, new Occupant("", Place: place, IsMoved: true).Describe()), await CheckEntryAsync(1));
+        await Monitor.AlignAsync(Folder, again: true, default);
+        Assert.Equal((place, null), await CheckEntryAsync(1));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 程序没有开着的时候几张专辑换过名字，里面单独登记的都另存过标签。轮着换的、歌在里面一层的、另一张里没有同名的、另一张只单独登记过里面一首的，都跟着自己的那一张。
+    /// 换了之后又换成了另一首的，只是一个挨一个往前改名、没有换回来的，证明不了，留在原处，打开的时候说清楚。换了之后只改过权限（文件一遍、文件夹一遍，或者只改了文件夹）、改过时间的，
+    /// 文件夹上次变的时候就不是换名字的时候了，有一张后来又单独改过名的、旁边又放进来过别的专辑的也对不上，都一样留在原处。系统又往里放了自己的文件的不算动过，整个库又改过一遍权限的看不出什么时候换的名字。
+    /// </summary>
+    [Theory]
+    [InlineData("three", true)]
+    [InlineData("nested", true)]
+    [InlineData("no such song", true)]
+    [InlineData("only its song", true)]
+    [InlineData("system file in the other", true)]
+    [InlineData("system files written again", true)]
+    [InlineData("replaced later", false)]
+    [InlineData("nested, replaced later", false)]
+    [InlineData("touched, replaced later", false)]
+    [InlineData("added to the other, replaced later", false)]
+    [InlineData("all changed, replaced later", false)]
+    [InlineData("the other renamed again, replaced later", false)]
+    [InlineData("the other renamed again, time set back, replaced later", false)]
+    [InlineData("it renamed again, replaced later", false)]
+    [InlineData("removed from it, the other renamed again, replaced later", false)]
+    [InlineData("all changed, the other renamed again, replaced later", false)]
+    [InlineData("files, then folders changed, replaced later", false)]
+    [InlineData("folders changed, replaced later", false)]
+    [InlineData("another album added", false)]
+    [InlineData("shifted", false)]
+    public async Task AlbumsSwappedWhileClosed_TakeTheirSongsOnlyWhenItIsProven(string what, bool isFollowed)
+    {
+        if (!CanProve) return;
+        BeSilent();
+        var disc = what.StartsWith("nested") ? "CD1" : "";
+        string Song(string album) => At(album, disc, "02.mp3");
+        foreach (var name in what is "three" or "shifted" ? new[] { "甲", "乙", "丙" } : ["甲", "乙"])
+        {
+            Write(At(name, disc, "01.mp3"), $"{name}里最大的一首，长得多");
+            if (what.StartsWith("removed")) Write(At(name, "03.mp3"), "之后会删掉的");
+            if (what.StartsWith("system files")) Write(At(name, ".DS_Store"), "访达");
+            var isOther = name == "乙" && what is "no such song" or "only its song" && name != "甲";
+            if (!isOther) await ImportAsync(Write(Song(name), name), $"{name}的单曲");
+            else if (what == "only its song") await ImportAsync(Write(At(name, "03.mp3"), "没有改过"), $"{name}的单曲");
+            if (what != "only its song" || !isOther) await ImportAsync(At(name), name);
+            if (!isOther)
+            {
+                File.Move(Song(name), $"{Outside}-{name}.mp3");
+                Write(Song(name), $"{name}，改过标签");
+            }
+        }
+        await Task.Delay(1500);
+        foreach (var (from, to) in what switch
+        {
+            "three" => new[] { ("甲", "临时"), ("丙", "甲"), ("乙", "丙"), ("临时", "乙") },
+            "shifted" => [("甲", "丁"), ("丙", "甲")],
+            _ => [("甲", "临时"), ("乙", "甲"), ("临时", "乙")]
+        }) MoveFolder(At(from), At(to));
+        if (what.EndsWith("replaced later"))
+        {
+            File.Move(Song("乙"), $"{Outside}-又换下来的.mp3");
+            Write(Song("乙"), "完全不同的另一首");
+        }
+        if (what.StartsWith("added")) // 看不出什么时候换的名字了
+        {
+            await Task.Delay(100);
+            Write(At("甲", "03.mp3"), "后来放进另一张里的");
+        }
+        if (what.StartsWith("removed"))
+        {
+            await Task.Delay(1500);
+            File.Delete(At("乙", "03.mp3"));
+        }
+        if (what == "system file in the other") Write(At("甲", ".DS_Store"), "访达打开看过");
+        if (what.StartsWith("system files"))
+        {
+            await Task.Delay(1500);
+            foreach (var name in new[] { "甲", "乙" }) WriteMore(At(name, ".DS_Store"), "又打开看过");
+        }
+        if (what.StartsWith("all changed, the other")) await Task.Delay(1500);
+        if (what.StartsWith("all changed")) // 一个个改过去，换过歌的那一张先改到。有的先改文件夹，有的都放在最后
+            foreach (var path in what.Contains("the other") ? new[] { "乙", "甲" }.SelectMany(name => Directory.GetFiles(At(name))).Concat([At("乙"), At("甲")]).ToArray()
+                : [.. new[] { "乙", "甲" }.SelectMany(name => Directory.GetFiles(At(name)).Prepend(At(name)))])
+            {
+                await Task.Delay(50);
+                Touch(path);
+            }
+        if (what.Contains("folders changed"))
+            foreach (var kind in what.StartsWith("files") ? new[] { "files", "folders" } : ["folders"])
+            {
+                await Task.Delay(1500); // 库很大，改一遍要好一会儿
+                foreach (var name in new[] { "乙", "甲" })
+                    foreach (var path in kind == "files" ? Directory.GetFiles(At(name)) : [At(name)]) Touch(path);
+            }
+        if (what.StartsWith("another"))
+        {
+            await Task.Delay(1500);
+            Write(At("别的专辑", "01.mp3"), "后来放进来的");
+        }
+        if (what.Contains("time set back"))
+        {
+            await Task.Delay(1500);
+            Directory.SetLastWriteTimeUtc(At("乙"), DateTime.UtcNow.AddHours(-1));
+        }
+        if (what.Contains("renamed again"))
+        {
+            await Task.Delay(1500);
+            var again = what.StartsWith("it ") ? "乙" : "甲";
+            foreach (var (from, to) in new[] { (again, "临时"), ("临时", again) }) MoveFolder(At(from), At(to));
+        }
+        if (what.StartsWith("touched")) // rsync、解压的软件会把文件夹的时间改回去，往往过了好一会儿
+        {
+            await Task.Delay(1500);
+            Directory.SetLastWriteTimeUtc(At("乙"), DateTime.UtcNow.AddHours(-1));
+        }
+        await StartAsync();
+        await Monitor.AlignAsync(Folder, again: true, default);
+        string Row(string album, string title) => $"{Path.GetRelativePath(Folder, Song(album)).Replace(Path.DirectorySeparatorChar, '/')} = {title}的单曲";
+        string[] expected = what switch
+        {
+            "three" => ["乙 = 甲", Row("乙", "甲"), "丙 = 乙", Row("丙", "乙"), "甲 = 丙", Row("甲", "丙")],
+            "no such song" => ["乙 = 甲", Row("乙", "甲"), "甲 = 乙"],
+            "only its song" => ["乙 = 甲", Row("乙", "甲"), "甲/03.mp3 = 乙的单曲"],
+            "shifted" => ["丁 = 甲", Row("甲", "甲"), "乙 = 乙", Row("乙", "乙"), "甲 = 丙", Row("丙", "丙")],
+            _ when isFollowed => ["乙 = 甲", Row("乙", "甲"), "甲 = 乙", Row("甲", "乙")],
+            _ => ["乙 = 甲", Row("甲", "甲"), "甲 = 乙", Row("乙", "乙")]
+        };
+        Assert.Equal(expected.Order(StringComparer.Ordinal), (await RowsAsync()).Order(StringComparer.Ordinal));
+        Assert.Equal(isFollowed ? (Song("乙"), null) : (null, new Occupant("甲", Place: At(what == "shifted" ? "丁" : "乙", disc), IsAstray: true).Describe()), await CheckEntryAsync(1));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>程序没有开着的时候专辑改了名，没有和谁互换。里面一碟单独收藏的那一首后来换成了另一首，那一碟自己又改了名、再改回来：改名的是那一碟，不能当作专辑换过名字的时候它就在那里。</summary>
+    [Fact]
+    public async Task SongReplacedBeforeItsDiscWasRenamedBack_IsNotFollowed()
+    {
+        if (!CanProve) return;
+        BeSilent();
+        Write(At("专辑", "CD1", "01.mp3"), "专辑里最大的一首");
+        await ImportAsync(Write(At("专辑", "CD1", "02.mp3"), "单曲"), "单曲");
         await ImportAsync(At("专辑"), "专辑");
         MoveFolder(At("专辑"), At("专辑 改名"));
-        File.Move(At("专辑 改名", "02.mp3"), Outside + "-换下来的.mp3");
-        Write(At("专辑 改名", "02.mp3"), "完全不同的另一首");
+        File.Move(At("专辑 改名", "CD1", "02.mp3"), $"{Outside}-换下来的.mp3");
+        Write(At("专辑 改名", "CD1", "02.mp3"), "完全不同的另一首");
+        await Task.Delay(1500);
+        foreach (var (from, to) in new[] { ("CD1", "临时"), ("临时", "CD1") }) MoveFolder(At("专辑 改名", from), At("专辑 改名", to));
+        await StartAsync();
+        await Monitor.AlignAsync(Folder, again: true, default);
+        Assert.Equal(["专辑 改名 = 专辑", "专辑/CD1/02.mp3 = 单曲"], await RowsAsync());
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 两张专辑的名字弄反了，又从备份里照原来的样子盖了回去：解压的是新写的文件，最后才把文件夹的时间改回去；也有的直接写在原来的文件里（cp -a），文件还是另一张的编号。
+    /// 收藏原来指着的位置上就是对的那一首，大小和时间都没有变，不能跟到另一张里去，照常打得开。
+    /// </summary>
+    /// <param name="how">unpacked 是新写的，in place 是写在原来的文件里。</param>
+    /// <param name="box">两张放在哪个登记过的盒子里。</param>
+    /// <param name="track">第二张里单独收藏的是哪一首。</param>
+    [Theory]
+    [InlineData("unpacked", false)]
+    [InlineData("unpacked", true)]
+    [InlineData("unpacked", false, "盒")]
+    [InlineData("in place", false)]
+    [InlineData("in place", true)]
+    [InlineData("in place", false, "", "02.mp3")]
+    public async Task AlbumsPutBackFromABackup_KeepTheirSongs(string how, bool isRegistered, string box = "", string track = "03.mp3")
+    {
+        if (!CanProve) return;
+        BeSilent();
+        string Song(string album, string name) => At(box, album, name);
+        string Text(string album, string name) => $"{album} {name}{(album == "甲" ? "，长一些" : "")}";
+        DateTime Time(string album) => new(2026, 1, 1, 0, 0, album == "甲" ? 2 : 30, DateTimeKind.Utc);
+        string[] tracks = ["01.mp3", "02.mp3", "03.mp3"];
+        foreach (var album in new[] { "甲", "乙" })
+        {
+            foreach (var name in tracks) File.SetLastWriteTimeUtc(Write(Song(album, name), Text(album, name)), Time(album));
+            await ImportAsync(Song(album, album == "甲" ? "02.mp3" : track), $"{album}的单曲");
+            if (isRegistered) await ImportAsync(At(box, album), album);
+        }
+        if (box != "") await ImportAsync(At(box), box);
+        var before = await RowsAsync();
+        foreach (var (from, to) in new[] { ("甲", "临时"), ("乙", "甲"), ("临时", "乙") }) MoveFolder(At(box, from), At(box, to));
+        await Task.Delay(1500);
+        foreach (var album in new[] { "甲", "乙" })
+            foreach (var name in tracks)
+            {
+                if (how == "unpacked") File.Move(Song(album, name), $"{Outside}-盖掉的 {album} {name}"); // 编号不会马上给新的用
+                File.WriteAllText(Song(album, name), Text(album, name));
+                File.SetLastWriteTimeUtc(Song(album, name), Time(album));
+            }
+        await Task.Delay(1500); // 压缩包里还有别的
+        foreach (var album in new[] { "甲", "乙" }) Directory.SetLastWriteTimeUtc(At(box, album), Time(album));
+        await StartAsync();
+        await Monitor.AlignAsync(Folder, again: true, default);
+        Assert.Equal(before, await RowsAsync());
+        Assert.Equal((Song("甲", "02.mp3"), null), await CheckEntryAsync(1));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 两张专辑互换了名字，其中一张里的单曲另存过标签，换名字之前或者之后。另一张里单独收藏的没有动过，标识证明得了，都跟到现在的位置上，整张没有登记过的也一样。
+    /// 换了名字之后才存的证明不了，留在原处，正好占着另一首该去的位置：那一首打开的时候说得出是被谁占着，照两边的说明把名字改回来，就都打得开。
+    /// </summary>
+    /// <param name="artist">两张放在哪个歌手的文件夹里，直接放在监视文件夹里的为空。</param>
+    [Theory]
+    [InlineData("before", "", true)]
+    [InlineData("before", "", false)]
+    [InlineData("before", "歌手", false)]
+    [InlineData("after", "", true)]
+    [InlineData("after", "歌手", false)]
+    public async Task UntouchedSongsOfSwappedAlbums_AreFoundOrExplained(string saved, string artist, bool isRegistered)
+    {
+        if (!CanProve) return;
+        BeSilent();
+        string Song(string album, string track) => At(artist, album, track);
+        void Swap()
+        {
+            foreach (var (from, to) in new[] { ("甲", "临时"), ("乙", "甲"), ("临时", "乙") }) MoveFolder(At(artist, from), At(artist, to));
+        }
+        foreach (var name in new[] { "甲", "乙" })
+            foreach (var track in new[] { "01.mp3", "02.mp3", "03.mp3" }) Write(Song(name, track), track == "01.mp3" ? $"{name}里最大的一首，长得多" : $"{name} {track}");
+        await ImportAsync(Song("甲", "02.mp3"), "甲的单曲");
+        await ImportAsync(Song("乙", "02.mp3"), "乙的单曲");
+        await ImportAsync(Song("乙", "03.mp3"), "乙的第三首");
+        if (isRegistered) foreach (var name in new[] { "甲", "乙" }) await ImportAsync(At(artist, name), name);
+        if (saved == "before") Retag(Song("甲", "02.mp3"));
+        await Task.Delay(1500);
+        Swap();
+        if (saved == "after") Retag(Song("乙", "02.mp3"));
+        await StartAsync();
+        await Monitor.AlignAsync(Folder, again: true, default);
+        Assert.Equal((Song("甲", "03.mp3"), null), await CheckEntryAsync(3));
+        if (saved == "after")
+        {
+            Assert.Equal((null, new Occupant("", Place: Song("甲", "02.mp3"), IsMoved: true, Blocker: "甲的单曲").Describe()), await CheckEntryAsync(2));
+            Assert.Equal((null, new Occupant("乙的单曲").Describe()), await CheckEntryAsync(1));
+            Swap();
+            await Monitor.AlignAsync(Folder, again: true, default);
+            Assert.Equal((Song("乙", "03.mp3"), null), await CheckEntryAsync(3));
+        }
+        Assert.Equal((Song(saved == "after" ? "甲" : "乙", "02.mp3"), null), await CheckEntryAsync(1));
+        Assert.Equal((Song(saved == "after" ? "乙" : "甲", "02.mp3"), null), await CheckEntryAsync(2));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 专辑改了名，里面单独登记的那一首换成了另一首，原来的名字又给了一个新放进来的文件夹，里面也有一首同名的：谁也没有和谁互换，不能跟到专辑现在的那一首上。
+    /// 留在原处，再扫描一遍也不变，打开的时候说清楚它原来在哪个文件夹里。照说明把名字改回来就打得开了，之后再改名也一起走。
+    /// </summary>
+    /// <param name="when">closed 是程序没有开着的时候，late 是开着、改名的通知来得晚。</param>
+    /// <param name="disc">歌在专辑里面的哪一层。</param>
+    /// <param name="isRegistered">专辑自己也登记过。只收藏了一首的没有。</param>
+    [Theory]
+    [InlineData("closed", "")]
+    [InlineData("closed", "CD1")]
+    [InlineData("closed", "", false)]
+    [InlineData("closed", "CD1", false)]
+    [InlineData("late", "")]
+    [InlineData("late", "CD1")]
+    public async Task OldNameGivenToAnUnrelatedFolder_KeepsTheSongWhereItWas(string when, string disc, bool isRegistered = true)
+    {
+        if (!CanProve) return;
+        BeSilent();
+        string Song(string album) => At(album, disc, "02.mp3");
+        string Row(string album) => $"{Path.GetRelativePath(Folder, Song(album)).Replace(Path.DirectorySeparatorChar, '/')} = 单曲";
+        Write(At("专辑", disc, "01.mp3"), "专辑里最大的一首");
+        await ImportAsync(Write(Song("专辑"), "单曲"), "单曲");
+        if (isRegistered) await ImportAsync(At("专辑"), "专辑");
+        string[] Rows(string album, params string[] others) => [.. isRegistered ? [$"{album} = 专辑"] : Array.Empty<string>(), "作品.mp3 = 作品", .. others];
+        await ImportAsync(Write(At("作品.mp3"), "作品"), "作品");
+        if (when == "late")
+        {
+            await StartAsync();
+            await UntilQuietAsync();
+        }
+        var before = await ReadSourcesAsync(1);
+        MoveFolder(At("专辑"), At("专辑 改名"));
+        File.Move(Song("专辑 改名"), Outside + "-换下来的.mp3");
+        Write(Song("专辑 改名"), "完全不同的另一首");
+        Write(Song("专辑"), "又是完全不同的第三首，长一些");
+        Write(At("专辑", "04.mp3"), "旁边的另一首"); // 第一层就有歌，看得出是一部作品
+        if (when == "closed")
+        {
+            await Task.Delay(1500); // 换的时候比开始监视早，不是刚刚才换的
+            await StartAsync();
+        }
+        await UntilRowsAsync(Rows("专辑 改名", Row("专辑")));
+        if (when == "late") _storage.Silent!.Rename("专辑", "专辑 改名");
+        await Task.Delay(1500);
+        await Monitor.AlignAsync(Folder, again: true, default);
+        if (isRegistered) // 没有登记过的，扫描会把改了名的那一张也登记成新的
+        {
+            await ScanAllAsync();
+            await UntilRowsAsync(Rows("专辑 改名", Row("专辑"), "专辑 = "));
+        }
+        Assert.Equal(before, await ReadSourcesAsync(1));
+        Assert.Equal((null, new Occupant("专辑", Place: At("专辑 改名", disc), IsAstray: true).Describe()), await CheckEntryAsync(1));
+
+        foreach (var (from, to) in new[] { ("专辑", "新放进来的"), ("专辑 改名", "专辑") })
+        {
+            MoveFolder(At(from), At(to));
+            _storage.Silent!.Rename(from, to);
+            await Task.Delay(1500);
+        }
+        await UntilAsync(async () => Rows("专辑", Row("专辑")).All((await RowsAsync()).Contains));
+        Assert.Equal((Song("专辑"), null), await CheckEntryAsync(1));
+        MoveFolder(At("专辑"), At("最后的名字"));
+        _storage.Silent!.Rename("专辑", "最后的名字");
+        await UntilAsync(async () => Rows("最后的名字", Row("最后的名字")).All((await RowsAsync()).Contains));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>
+    /// 旧版的专辑改名留着，原来的位置换上了新版，只收藏过里面的一首，那一首以前另存过标签。打开的时候先请用户核对；确实要用新版里的这一首，重新选择一次入口就行，之后打开、改名都跟着它。
+    /// 整张专辑里的两碟互换了名字、只收藏过其中一首的，也说得出原来的那一碟现在叫什么。
+    /// </summary>
+    [Theory]
+    [InlineData("new version", false)]
+    [InlineData("discs", true)]
+    [InlineData("discs", false)]
+    public async Task SongOfAnotherFolderInItsPlace_IsUsedOnceTheUserChoosesIt(string what, bool isRegistered)
+    {
+        if (!CanProve) return;
+        BeSilent();
+        var (top, disc) = what == "discs" ? ("专辑", Path.Combine("专辑", "CD1")) : ("专辑", "专辑");
+        Write(At(disc, "01.mp3"), "里面最大的一首，长得多");
+        await ImportAsync(Write(At(disc, "02.mp3"), "单曲"), "单曲");
+        if (what == "discs") Write(At("专辑", "CD2", "02.mp3"), "另一碟的第二首");
+        if (isRegistered) await ImportAsync(At(top), "专辑");
+        Retag(At(disc, "02.mp3"));
+        var place = what == "discs" ? Path.Combine("专辑", "CD2") : "专辑 旧版";
+        if (what == "discs") foreach (var (from, to) in new[] { ("CD1", "临时"), ("CD2", "CD1"), ("临时", "CD2") }) MoveFolder(At("专辑", from), At("专辑", to));
+        else
+        {
+            MoveFolder(At("专辑"), At(place));
+            Write(At("专辑", "02.mp3"), "新版里的这一首，音质更好");
+        }
+        await StartAsync();
+        Assert.Equal((null, new Occupant("", Place: At(place), IsAstray: true).Describe()), await CheckEntryAsync(1));
+        await ChooseAsync(1, At(disc, "02.mp3"));
+        Assert.Equal((At(disc, "02.mp3"), null), await CheckEntryAsync(1));
+        Assert.Null(await FindOccupantAsync(1));
+        MoveFolder(At(top), At("改了名"));
+        _storage.Silent!.Rename(top, "改了名");
+        var now = Path.GetRelativePath(Folder, At(disc.Replace(top, "改了名"), "02.mp3")).Replace(Path.DirectorySeparatorChar, '/');
+        await UntilAsync(async () => (await RowsAsync()).Contains($"{now} = 单曲"));
+        await Monitor.StopAsync(Folder);
+    }
+
+    /// <summary>程序没有开着的时候专辑改了名，里面单独登记的那一首也换成了另一首：开始监视的时候专辑跟过去，那一首不知道是什么时候换的，留在原处，打开的时候说得出专辑现在叫什么。</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("CD1")]
+    public async Task SongReplacedWhileNothingWasWatched_IsLeftBehind(string disc)
+    {
+        if (!CanProve) return;
+        BeSilent();
+        Write(At("专辑", "01.mp3"), "专辑里最大的一首");
+        await ImportAsync(Write(At("专辑", disc, "02.mp3"), "单曲"), "单曲");
+        await ImportAsync(At("专辑"), "专辑");
+        MoveFolder(At("专辑"), At("专辑 改名"));
+        File.Move(At("专辑 改名", disc, "02.mp3"), Outside + "-换下来的.mp3");
+        Write(At("专辑 改名", disc, "02.mp3"), "完全不同的另一首");
         await Task.Delay(1500); // 换的时候比开始监视早，不是刚刚才换的
         await StartAsync();
         await UntilQuietAsync();
         await Monitor.AlignAsync(Folder, again: true, default);
-        Assert.Equal(["专辑 改名 = 专辑", "专辑/02.mp3 = 单曲"], await RowsAsync());
+        Assert.Equal(["专辑 改名 = 专辑", $"专辑/{(disc == "" ? "" : disc + "/")}02.mp3 = 单曲"], await RowsAsync());
+        Assert.Equal((null, new Occupant("", Place: At("专辑 改名", disc), IsAstray: true, IsGone: true).Describe()), await CheckEntryAsync(1));
         await Monitor.StopAsync(Folder);
     }
 

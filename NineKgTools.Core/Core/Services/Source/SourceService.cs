@@ -141,7 +141,8 @@ public partial class SourceService
         {
             if ((state = SourcePresence.Probe(place)) != PathState.Present) return null;
             var key = _storage.Identify(place);
-            var renamedAt = look.GetTime(FileStamp.ReadTime(new DirectoryInfo(Path.GetDirectoryName(place)!)));
+            var changed = new FileInfo(place).LinkTarget == null && _storage.RecordsRenames(Path.GetDirectoryName(place)!) ? FileIdentity.ReadChanged(place) : null; // 链接看到的是它指着的
+            var renamedAt = look.GetTime(FileStamp.ReadTime(new DirectoryInfo(Path.GetDirectoryName(place)!)), changed);
             // 按原来的写法也找得到，列出来的却只有新的写法，才是只改了大小写的同一个位置。原来的写法找不到的，区分大小写，那是另一个名字，和别的改名一样核对
             var listed = onlyCase ? SourcePresence.FindSpelling(oldPath) : null;
             var isSamePlace = listed == place;
@@ -1036,10 +1037,20 @@ public partial class SourceService
                 now = new FoundFile(state = PathState.Present, IsFolder: true, _storage.Identify(place));
             if (state == PathState.Unknown || source.FileKey != null && now.IsFolder != source.IsFolder) return null;
             if (isBeside) return (isRenamed = source.IsProvenAt(place, now.Identity, _storage)) ? now : null; // 通知说的不是它，不能相信通知
-            var wasThere = isSameFolder == true && IsUntouched(Path.GetDirectoryName(place)!);
-            isRenamed = IsRenamed(source, now.Identity, place, isSameFolder == true && (source.FileKey == null || look.Recognises?.Invoke(source.FullPath) != false), wasThere, isInside: true);
+            // 上次核对的时候认不出来的，之后放着它的文件夹可能又改回了原来的名字
+            var isCertain = isSameFolder == true && (source.FileKey == null || look.Recognises?.Invoke(source.FullPath) != false) || IsHome(source, place, now.Identity);
+            var wasThere = isSameFolder == true && IsUntouched(Path.GetDirectoryName(place)!) || WasQuiet(source, place, now.Identity);
+            isRenamed = IsRenamed(source, now.Identity, place, isCertain, wasThere, isInside: true);
             return isRenamed || isSameFolder != false && MustProve(source) ? now : null;
         }
+
+        // 放着它的证明得了还是登记时的那个文件夹
+        bool IsHome(SeenSource source, string place, string? identity) =>
+            _storage.Identify(Path.GetDirectoryName(place)!) is var home && FileIdentity.IsProof(home) && SeenFile.IsInSameFolder(source.FileKey, identity, home) == true;
+
+        // 文件夹里后来又放进来过别的，它自己在改名之前就没有再变过，那时也在那里，和核对时一样，见 UnnoticedRenames
+        bool WasQuiet(SeenSource source, string place, string? identity) => look.Renaming.QuietAt is { } quietAt && IsHome(source, place, identity) &&
+            new FileInfo(place).LinkTarget == null && _storage.RecordsRenames(Path.GetDirectoryName(place)!) && FileIdentity.ReadChanged(place) < quietAt;
 
         var (found, keys) = (new FoundFile?[sources.Length], new (PlaceKeys Now, bool IsIt)[sources.Length]);
         var (left, unsure) = (new ConcurrentBag<int>(), new ConcurrentBag<int>());
@@ -1075,7 +1086,9 @@ public partial class SourceService
             foreach (var i in sample)
             {
                 var (source, place, _) = sources[i];
-                if (await _owners.FindOwnerPathAsync(source.ToKnown(), place, ct) is { } home && (home == source.FullPath || !(registered != null && SourcePresence.IsInside(registered, home) || await scope.ContainsAsync(home, ct)))) others++;
+                if (await _owners.FindOwnerPathAsync(source.ToKnown(), place, ct) is not { } home || home != source.FullPath && (registered != null && SourcePresence.IsInside(registered, home) || await scope.ContainsAsync(home, ct))) continue;
+                // 放着它的专辑核对的时候先跟过来了，已经登记在这里，说的就是它自己的那一张
+                if (!SourcePresence.IsInside(home, place) || !(await _storage.ReadAsync(place, () => WasQuiet(source, place, found[i]?.Identity), ct)).Value) others++;
             }
             if (others * 2 >= sample.Length) foreach (var i in unsure) found[i] = null;
         }
@@ -1391,13 +1404,40 @@ public partial class SourceService
     {
         path = await AlignEntryAsync(_storage, snapshot.FullPath, path);
         // 来源就是这个文件时，来源上已经记着
-        var entryKey = SourceDiscovery.PathComparer.Equals(path, snapshot.FullPath) ? null : await ReadEntryKeyAsync(path, CancellationToken.None);
+        var isItself = SourceDiscovery.PathComparer.Equals(path, snapshot.FullPath);
+        var entryKey = isItself ? null : await ReadEntryKeyAsync(path, CancellationToken.None);
+        var own = isItself && !snapshot.IsFolder ? await ReadChosenAsync(snapshot) : null;
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync();
         var changed = await _dbContext.MediaSources
             .Where(s => s.Id == snapshot.Id && s.FullPath == snapshot.FullPath && s.EntryFilePath == snapshot.EntryFilePath)
             .ExecuteUpdateAsync(set => set.SetProperty(s => s.EntryFilePath, path)
                 .SetProperty(s => s.EntryFileKey, entryKey));
         if (changed != 1) throw new MediaConflictException("来源入口已变更，请刷新后重试。");
+        if (own is var (before, now, size) && await _dbContext.MediaSources.Where(s => s.Id == snapshot.Id && s.FileKey == before).ExecuteUpdateAsync(set => set.SetProperty(s => s.FileKey, now)) == 1)
+            await _dbContext.Medias.Where(m => m.Source!.Id == snapshot.Id).ExecuteUpdateAsync(set => set.SetProperty(m => m.Size, size));
+        await transaction.CommitAsync();
         return path;
+    }
+
+    /// <summary>
+    /// 来源就是这个文件，用户又选了它一次：要用的就是现在这里的这一个。换过、认不出来了的记成它，之后打开、改名才认得出来。
+    /// 是登记着的另一部的不算，那要先把名字改回来。等着确认的也不算，入库的时候还要请用户核对。
+    /// </summary>
+    /// <returns>来源上记着的，现在的，和现在多大。不用改、读不到时为空。</returns>
+    private async Task<(string? Before, string Now, long Size)?> ReadChosenAsync(MediaSource source)
+    {
+        if ((await _owners.FindAsync(s => s.Id == source.Id && s.MediaBase != null, default)).SingleOrDefault() is not { } known || await _owners.FindOccupantAsync(known, default) is { IsAstray: false }) return null;
+        try
+        {
+            var (_, file) = await _storage.ListAsync(known.FullPath, () => _storage.Inspect(known.FullPath) is { State: PathState.Present, IsFolder: false } found && _storage.DescribeWithIdentity(known.FullPath).Content is { IsPartial: false } content
+                ? (Key: SeenFile.Describe(found.Identity, _storage.TakePrint(known.FullPath, found.Identity, content)), content.Size) : default, default);
+            return file.Key == null ? null : (known.FileKey, file.Key, file.Size);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Debug(ex, "没能记下现在的是哪个文件: {Path}", known.FullPath);
+            return null;
+        }
     }
 
     /// <summary>入口现在是哪一个文件，见 <see cref="MediaSource.EntryFileKey"/>。</summary>

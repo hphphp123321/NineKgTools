@@ -31,6 +31,9 @@ internal sealed class Renaming(string oldPath, string newPath)
     /// <summary>收到通知的时刻，见 <see cref="SourceDiscovery.Tick"/>。之后才去看过、登记在原来的名字上的，是又放进来的另一个。不是监视收到的不知道，当作没有。</summary>
     public long Moment { get; init; } = long.MaxValue;
 
+    /// <summary>收到通知的时候，到哪一刻为止都还叫原来的名字，见 <see cref="Files.Watch.QuietAt"/>。不知道时为空。</summary>
+    public DateTime? QuietAt { get; init; }
+
     /// <summary>监视收下它的时候是什么样。它可能还在接着写，跟到新的名字上之后要接着看。不是监视收下的时候为空。</summary>
     public FileStabilityChecker.Taken? Taken { get; init; }
 
@@ -142,13 +145,19 @@ internal sealed class Renaming(string oldPath, string newPath)
         /// <summary>
         /// 什么时候改的名，按那个文件系统自己的时间，可以和里面的文件比较。改名会更新上一级文件夹的修改时间，
         /// 但是之后放进别的东西也会，所以减去收到通知以来过了多久。第一次看到的才准，之后都用它。
+        /// 通知来得晚的时候，那之前旁边可能已经又放进了别的，所以还要看改名的那一个自己：改名也算变过，它上次变只会和改名同时，或者更晚。
         /// 上一级文件夹的修改时间很早的，是 Windows 上的 FAT 和 exFAT，它们不更新这个时间，也就分不清先后，当作什么都是改名之后的。
         /// </summary>
         /// <param name="parentModified">上一级文件夹现在的修改时间。</param>
-        public DateTime GetTime(DateTime parentModified)
+        /// <param name="changed">改名的那一个上次变是什么时候，见 <see cref="FileIdentity.ReadChanged"/>。说不准的为空。</param>
+        public DateTime GetTime(DateTime parentModified, DateTime? changed)
         {
             lock (Renaming._gate)
-                return Renaming._renamedAt ??= parentModified > Renaming._noticedAt.AddDays(-1) ? parentModified - (DateTime.UtcNow - Renaming._noticedAt) : DateTime.MinValue;
+            {
+                if (Renaming._renamedAt is { } known) return known;
+                var time = parentModified > Renaming._noticedAt.AddDays(-1) ? parentModified - (DateTime.UtcNow - Renaming._noticedAt) : DateTime.MinValue;
+                return (Renaming._renamedAt = changed < time ? changed : time).Value;
+            }
         }
     }
 }

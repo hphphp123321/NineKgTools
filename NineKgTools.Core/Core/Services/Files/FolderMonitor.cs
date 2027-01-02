@@ -383,7 +383,7 @@ internal sealed class FolderMonitor(string folderPath, string taskId, Identifica
         var earlier = related.Where(r => r.IsOpen && (r.Concerns(gone) || r.Concerns(arrived))).Select(r => (Task)r.Conclusion).ToArray();
         foreach (var other in related.Concat(_doubts.Where(doubt => IsHere(doubt, place)))) other.Note(gone, arrived);
         if (gone == null || arrived == null) return new(gone, arrived, place, earlier, null);
-        var renaming = new Renaming(gone, arrived) { Watch = watch, Taken = taken, Moment = discovery.Tick() };
+        var renaming = new Renaming(gone, arrived) { Watch = watch, Taken = taken, Moment = discovery.Tick(), QuietAt = watch.QuietAt };
         _renamings.Add(renaming);
         if (watch.IsOver) renaming.Miss();
         return new(gone, arrived, place, earlier, renaming);

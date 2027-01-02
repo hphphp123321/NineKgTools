@@ -15,10 +15,20 @@ namespace NineKgTools.Core.Services.Source;
 /// <param name="IsEntryOnly">文件夹还是自己的，只有入口换成了那一部的。</param>
 /// <param name="Place">这里的不知道是谁的，但是登记的那些（只有入口换过时是登记的入口）现在在这个位置上，那里登记着的是那一部。</param>
 /// <param name="IsUnsure">入口的内容和那一部的一样，那边的却没有了。没有标识可以证明，挪过来的和先拷过来、再把那边的删掉的分不清，只说看到了什么。</param>
-public sealed record Occupant(string Title, bool IsEntryOnly = false, string? Place = null, bool IsUnsure = false)
+/// <param name="IsAstray">单独登记的一个文件，登记的时候放着它的那个文件夹，现在是 <paramref name="Place"/>。是那一部的，没有登记过的时候 <paramref name="Title"/> 是它自己。</param>
+/// <param name="IsGone">同上，这里什么都没有了。不是的话，这里的在另一个文件夹里，只是名字一样。</param>
+/// <param name="IsMoved">同上，它自己没有换过，看得出就在那里面，<paramref name="Place"/> 是它现在的位置。</param>
+/// <param name="Blocker">同上，那个位置上登记着的另一条，它要是留在那里，就跟不过去。</param>
+public sealed record Occupant(string Title, bool IsEntryOnly = false, string? Place = null, bool IsUnsure = false, bool IsAstray = false, bool IsGone = false, bool IsMoved = false, string? Blocker = null)
 {
     /// <summary>给用户看的说明，前面接上什么没有做成。</summary>
-    public string Describe() => IsUnsure
+    public string Describe() => IsMoved
+        ? $"放着它的文件夹改过名或者挪过地方，它现在在“{Place}”。请重新扫描一遍，这里就会换成现在的位置{(Blocker == null ? "" : $"。还是没有换的话，是那个位置上还登记着“{Blocker}”，请先打开那一部，照说明核对好，再重新扫描")}"
+        : IsAstray && IsGone
+        ? $"原来放着它的文件夹现在是“{Place}”，可能是存储断开或者程序没有运行的时候改过名、挪过地方。它自己也换过，看不出那里面的还是不是它。请核对之后把文件夹改回原来的名字和位置，重新选择一次入口，以后再改名就会一起跟过去。它已经不在了的话，把它从库中移除，再重新扫描"
+        : IsAstray
+        ? $"原来放着它的文件夹现在是“{Place}”，这里的在另一个文件夹里，只是名字一样，可能是存储断开或者程序没有运行的时候改过名、挪过地方。请核对之后把文件夹改回原来的名字和位置，重新选择一次入口，以后再改名就会一起跟过去。确实要用这里的这个文件的话，现在就重新选择一次入口"
+        : IsUnsure
         ? $"入口文件和“{Title}”登记的入口一模一样，那边的却不见了，可能是从那里拿过来的。请核对一下，确实要用这个文件的话，重新选择一次入口"
         : IsEntryOnly && Place != null
         ? $"登记的入口现在在“{Place}”，那里是“{Title}”的入口，可能是存储断开或者程序没有运行的时候换过。请核对之后把它们换回来。确实要用现在的这个文件的话，重新选择一次入口"
@@ -120,7 +130,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
     /// <param name="entry">刚刚读到的入口，不在了时为空。核对的和接下来要打开的得是同一份，所以这里不再读一遍。</param>
     public async Task<Occupant?> FindOccupantAsync(Known source, FileMark? entry, CancellationToken ct) => Describe(await FindAsync(source, source.FullPath, ct, () => entry));
 
-    private static Occupant? Describe(Finding? found) => found == null ? null : new(found.Owner.Name, found.IsEntryOnly, found.Place, found.IsUnsure);
+    private static Occupant? Describe(Finding? found) => found == null ? null : new(found.Owner.Name, found.IsEntryOnly, found.Place, found.IsUnsure, found.IsAstray, found.IsGone, found.IsMoved, found.Blocker);
 
     /// <summary>
     /// 改了名的那一个现在在 <paramref name="place"/>，它是不是登记过的另一条来源，而不是原来的名字上登记着的。
@@ -139,7 +149,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         }
     }
 
-    private sealed record Finding(Known Owner, bool IsEntryOnly = false, string? Place = null, bool IsUnsure = false);
+    private sealed record Finding(Known Owner, bool IsEntryOnly = false, string? Place = null, bool IsUnsure = false, bool IsAstray = false, bool IsGone = false, bool IsMoved = false, string? Blocker = null);
 
     /// <summary>要看来源自己、它的入口，还有上级文件夹。</summary>
     /// <param name="place">来源现在的位置。刚改了名的，和登记的不一样，这时不看入口。</param>
@@ -176,8 +186,17 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
             if (!isItself && !file.HasSameContent(recorded) && await FindEntryElsewhereAsync(source.Id, path!, recorded, file, ct) is { } holder) return new(holder, IsEntryOnly: true, Place: holder.EntryFilePath);
         }
         if (isOwn || isUnchanged && isItself) return null;
+        // 这里什么都没有了的，先看放着它的文件夹去了哪里，那个文件夹多半也不在这里了，没有上级可看
+        var isAstray = isItself && oldPath == null;
+        return (isAstray && file == null ? await FindAstrayAsync(source, isGone: true, ct) : null) ?? await FindAroundAsync(source, place, oldPath, isPresent, ct) ??
+            (isAstray && file != null ? await FindAstrayAsync(source, isGone: false, ct) : null);
+    }
 
-        // 单看它自己说不清时，上级文件夹换成了另一部作品的，里面的也就是那一部的。没有登记过的上级也要看，登记的可能只是里面的一首
+    /// <summary>单看它自己说不清时，看上级文件夹，再看旁边的。</summary>
+    /// <param name="oldPath">刚从这个名字改过来的，没有改过名时为空。</param>
+    private async Task<Finding?> FindAroundAsync(Known source, string place, string? oldPath, bool isPresent, CancellationToken ct)
+    {
+        // 上级文件夹换成了另一部作品的，里面的也就是那一部的。没有登记过的上级也要看，登记的可能只是里面的一首
         var folders = new List<string>();
         for (var folder = Path.GetDirectoryName(place); folder != null; folder = Path.GetDirectoryName(folder)) folders.Add(folder);
         var registered = (await FindAsync(s => s.IsFolder && folders.Contains(s.FullPath), ct)).ToDictionary(s => s.FullPath, Paths);
@@ -188,7 +207,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
             // 刚改过来的，这一级登记着的不是它原来所在的那一部
             var parent = registered.GetValueOrDefault(folder) is { } found && SourcePresence.IsInside(folder, source.FullPath) ? found : null;
             if (parent == null && (isShelf = isShelf || !isWatched && folders.IndexOf(folder) >= 2 || await IsShelfAsync(folder, ct))) continue; // 没有监视文件夹时不知道到哪里为止，最多看两级
-            (_, isOwn, owner) = await FindOwnerAsync(new Place(folder, IsFolder: true, parent == null ? [source.Id] : [source.Id, parent.Id], parent?.FileKey)
+            var (_, isOwn, owner) = await FindOwnerAsync(new Place(folder, IsFolder: true, parent == null ? [source.Id] : [source.Id, parent.Id], parent?.FileKey)
             {
                 Size = parent?.Size ?? 0,
                 FindThere = FindThere
@@ -211,6 +230,42 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         return isPresent ? await FindExchangedAsync(source, place, ct) : null;
     }
 
+    /// <summary>
+    /// 登记的时候放着它的那个文件夹，现在是不是叫别的名字了。没有在监听的时候改过名，它自己又换过内容、证明不了，就留在了原处，见 <see cref="UnnoticedRenames"/>。
+    /// 这里可能什么都没有了，也可能原来的名字又给了别的文件夹，里面正好也有一个叫这个名字的。
+    /// </summary>
+    /// <param name="isGone">这里什么都没有了。</param>
+    private async Task<Finding?> FindAstrayAsync(Known source, bool isGone, CancellationToken ct)
+    {
+        var folder = Path.GetDirectoryName(source.FullPath)!;
+        if (SeenFile.ReadHome(source.FileKey) is not { } home || !FileIdentity.IsProof(home)) return null;
+        Task<(bool Answered, bool Value)> IsHomeAsync(string place, CancellationToken token) => storage.ReadAsync(place, () => FileIdentity.IsSame(home, storage.Identify(place)), token, patient: place == folder);
+        if (await IsHomeAsync(folder, ct) is not (true, false)) return null;
+
+        // 登记过的就在它那里。没有登记过的多半就在旁边，只是换了名字，也可能是上面的哪一级换了名字、挪到了旁边的架子里，和 UnnoticedRenames 一样找
+        var root = FindWatchFolder(source.FullPath) ?? Path.GetDirectoryName(Path.GetDirectoryName(folder)) ?? folder; // 没有监视文件夹时不知道到哪里为止，最多看两级
+        var works = await FindAsync(SourceService.Inside(db, root).Where(s => s.IsFolder), ct);
+        var (looked, startedAt) = (new HashSet<string>(Paths) { folder }, Stopwatch.GetTimestamp());
+        string? found = null;
+        foreach (var work in works.Where(work => FileIdentity.IsSame(home, SeenFile.ReadIdentity(work.FileKey))))
+            if ((await IsHomeAsync(work.FullPath, ct)).Value) found = work.FullPath;
+        for (var (level, rest) = (folder, ""); found == null && !Paths.Equals(level, root) && Path.GetDirectoryName(level) is { } parent; (level, rest) = (parent, Path.Combine(Path.GetFileName(level), rest)))
+        {
+            // 链接不算，照着它改名就改错了
+            var (_, beside) = await storage.ListAsync(parent, () => Directory.Exists(parent) ? StorageProbe.Reporting(new DirectoryInfo(parent).EnumerateDirectories()).Where(other => other.LinkTarget == null).Select(other => other.FullName).ToArray() : [], ct);
+            var places = (beside ?? []).Select(at => Path.Combine(at, rest)).Where(looked.Add).ToArray();
+            await Parallel.ForEachAsync(places.TakeWhile(_ => found == null && Stopwatch.GetElapsedTime(startedAt) < LookingLimit), new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
+                async (place, token) => { if ((await IsHomeAsync(place, token)).Value) found = place; });
+        }
+        // 里面另外监视着的文件夹由那一个去对，挪进去了的不会跟过去，不能叫用户重新扫描
+        if (found == null || config.Source.WatchFolders.Where(other => !string.IsNullOrWhiteSpace(other)).Select(SourceDiscovery.Normalize).Any(other => SourcePresence.IsNested(other, found) && !SourcePresence.IsNested(other, source.FullPath))) return null;
+        // 它自己也改了名的，标识一样的就是。原来的名字上还有的不是，那是改标签的软件留的备份
+        var now = (await storage.ReadAsync(found, () => (Path.Combine(found, Path.GetFileName(source.FullPath)) is var place && File.Exists(place) ? [place] : StorageProbe.Reporting(Directory.EnumerateFiles(found)))
+            .FirstOrDefault(file => FileIdentity.IsSurelySame(SeenFile.ReadIdentity(source.FileKey), storage.Identify(file))), ct, patient: true)).Value;
+        var blocker = now == null ? null : (await FindAsync(s => s.FullPath == now && s.Id != source.Id, ct)).FirstOrDefault();
+        return new(works.Find(work => Paths.Equals(work.FullPath, found) || SourcePresence.IsInside(work.FullPath, found)) ?? source, Place: now ?? found, IsAstray: true, IsGone: isGone, IsMoved: now != null, Blocker: blocker?.Name);
+    }
+
     /// <summary>一个位置上现在是哪一条来源登记过的，文件夹和单个文件都一样。</summary>
     /// <returns>IsOwn 是能确定就是应该在这里的那一条。Owner 是现在放在这里的另一条。都说不清时两样都没有。</returns>
     private async Task<(bool IsPresent, bool IsOwn, Known? Owner)> FindOwnerAsync(Place place, CancellationToken ct)
@@ -223,7 +278,7 @@ internal sealed class FileOwners(MediaDbContext db, StorageProbe storage, Config
         if (key != null && key == recorded && (isUnchanged || FileIdentity.IsProof(now))) return (true, true, null);
         if (key != null)
             foreach (var other in (await FindByIdentityAsync(own, key, ct)).Where(other => other.IsFolder == place.IsFolder && other.Key == key))
-                if (!FileIdentity.IsProof(now) && !(await storage.ReadAsync(place.Path, () => SeenFile.HasSameStamp(other.FileKey, place.Path), ct)).Value) continue; // 标识说不准的，内容也要没有变
+                if ((!FileIdentity.IsProof(now) || isUnchanged) && !(await storage.ReadAsync(place.Path, () => SeenFile.HasSameStamp(other.FileKey, place.Path), ct)).Value) continue; // 标识说不准的，内容也要没有变。这里又是登记时的样子的（从备份里盖了回来），编号是谁的都不算
                 else if (Paths.Equals(other.FullPath, place.Path) || await HasReplacedAsync(other) || await LookAtHomeAsync(other.FullPath, place.Path, place.IsFolder, () => IsItselfAt(other) ? Home.Kept : IsMineAt(other) ? Home.Swapped : Home.Replaced, ct) is var home &&
                     (home == Home.Swapped || home != Home.Kept && other.Title != null)) return (true, false, other);
 

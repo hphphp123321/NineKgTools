@@ -773,7 +773,11 @@ public sealed class ContentChangeTests : LibraryFixture, IDisposable
         Write(Path.Combine(album, "01.mp3"), 20);
         await ImportAsync(single, "单曲");
         await ImportAsync(album, "专辑");
-        if (change == "saved again") Write(single, 11);
+        if (change == "saved again")
+        {
+            Write(single, 11);
+            await Task.Delay(4000); // 系统自己也记着文件夹什么时候改的名，那个改不了
+        }
         if (change != "identities no longer provided") _storage.Alter = (_, found) => found.Identity is { } identity ? found with { Identity = Change(identity, created: true) } : found;
         else _storage.Alter = (_, found) => found with { Identity = null };
         Directory.Move(before, after);

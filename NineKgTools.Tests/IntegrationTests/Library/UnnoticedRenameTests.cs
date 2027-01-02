@@ -912,18 +912,24 @@ public sealed class UnnoticedRenameTests(ITestOutputHelper output) : RenameFixtu
     }
 
     /// <summary>
-    /// 区分大小写的系统上，没有登记过的架子改成了只有大小写不一样的名字，没有在监视。那是另一个位置，用户点里面的歌时按现在的位置识别，不能去找登记的那个已经没有了的位置。
+    /// 区分大小写的系统上，没有登记过的架子改成了只有大小写不一样的名字，没有在监视。那是另一个位置：用户点里面的歌时，没有动过的先跟过去，找得到它的资料；
+    /// 换过内容、认不出来的按现在的位置识别，不能去找登记的那个已经没有了的位置。
     /// </summary>
-    [Fact]
-    public async Task SongInAShelfThatIsRespelledOnACaseSensitiveStorage_IsFoundWhereItIs()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SongInAShelfThatIsRespelledOnACaseSensitiveStorage_IsFoundWhereItIs(bool isReplaced)
     {
-        await ImportAsync(Write(At("Some shelf", "Song.mp3"), "一首歌"), "单曲");
+        var song = Write(At("Some shelf", "Song.mp3"), "一首歌");
+        await ImportAsync(song, "单曲");
         if (Path.Exists(At("SOME SHELF"))) return;
+        if (isReplaced) Retag(song);
         MoveFolder(At("Some shelf"), At("SOME SHELF"));
         var (title, failure) = await Use<FilesService>().RunAsync(s => PreviewAsync(s, At("SOME SHELF", "Song.mp3")));
-        Assert.Null(title);
-        Assert.DoesNotContain("找不到", failure);
-        Assert.Equal(["SOME SHELF/Song.mp3 = ", "Some shelf/Song.mp3 = 单曲"], (await RowsAsync()).Order(StringComparer.Ordinal));
+        if (isReplaced) Assert.Null(title);
+        else Assert.Equal("单曲", title);
+        Assert.DoesNotContain("找不到", failure ?? "");
+        Assert.Equal(isReplaced ? ["SOME SHELF/Song.mp3 = ", "Some shelf/Song.mp3 = 单曲"] : ["SOME SHELF/Song.mp3 = 单曲"], (await RowsAsync()).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
