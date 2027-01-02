@@ -365,7 +365,7 @@ public sealed class OtherFilesTests
             Chosen = TopCategory.Video,
             MainFiles = [.. others.Where(file => file.Path.EndsWith(".mp4")).Append(new("广告.mp4", new FileStamp(50000, Time.AddDays(1)))).OrderByDescending(file => file.Stamp.Size)],
             Rest = [.. others.Where(file => !file.Path.EndsWith(".mp4"))],
-            HasFewOwn = true
+            CountsPictures = true
         })!;
         var trailer = new MainFile("预告.mp4", new FileStamp(50000, Time), "linux:10:50:60000050:0");
         var (one, other) = (See([.. Enumerable.Range(1, 12).Select(i => new MainFile($"{i:00}{extension}", new FileStamp(5000 + i, Time))), .. now == trailer.Path ? new[] { trailer } : []]),
@@ -384,7 +384,7 @@ public sealed class OtherFilesTests
             Chosen = TopCategory.Video,
             MainFiles = [.. Enumerable.Range(1, count).Select(i => new MainFile($"第 {i} 集.mp4", new FileStamp(900000 - i, Time.AddMinutes(i))))],
             Rest = pages == 1 ? [new("设定集.pdf", new FileStamp(100000, Time))] : [.. Enumerable.Range(1, pages).Select(i => new MainFile($"设定集/{i}.jpg", new FileStamp(1000, Time.AddMinutes(i))))],
-            HasFewOwn = true
+            CountsPictures = true
         })!;
         Assert.True(SeenFile.MayBeSameWork(See(1), See(later), isFirm: false));
         Assert.True(SeenFile.MayBeSameWork(See(later), See(1), isFirm: false));

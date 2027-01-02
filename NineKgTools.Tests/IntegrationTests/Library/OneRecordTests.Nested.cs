@@ -255,6 +255,57 @@ public sealed partial class OneRecordTests
         Assert.Equal(2, await CountMediasAsync());
     }
 
+    /// <summary>正文没有权限看了，正好又放进来一张封面、一页说明：说的是没有权限，不是换过了，不然再点一次就少了正文入了库。又放进来的有一大半那么多，看着就是另一部，请用户核对。</summary>
+    [Theory]
+    [InlineData("封面.jpg", 9000, "没有权限读取作品里面的“正文”")]
+    [InlineData("说明.pdf", 9000, "没有权限读取作品里面的“正文”")]
+    [InlineData("另一部.pdf", 90000, "不一样了")]
+    public async Task BodyThatCannotBeListedBesideWhatWasPutIn_IsExplained(string added, int size, string expected)
+    {
+        if (!CanProve || !CanDeny) return;
+        var folder = At("作品");
+        var body = MountBody(folder);
+        _storage.Nested = null;
+        var draft = await OpenAsync("form", folder);
+        Fill(folder, added, size);
+        SetMode(body, UnixFileMode.UserExecute);
+        try { Assert.Contains(expected, await CommitAsync(draft)); }
+        finally { SetMode(body); }
+    }
+
+    /// <summary>
+    /// 专辑的第一碟没有权限看了，旁边又放进来一段 PV、一套扫描图。大部分还在那个文件夹里：不能照剩下的重新填、重新识别，把记着整张的、用户改过的换掉。没有匹配上过的，后台扫描也不能照剩下的入库。
+    /// </summary>
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("PV.mp4", true)]
+    [InlineData("扫描图", true)]
+    [InlineData("扫描图", false)]
+    [InlineData("扫描图", true, 9000)]
+    public async Task AlbumMostlyInADeniedFolder_IsNotRecordedAgainOnceSomethingIsPutIn(string added, bool isStaged, int size = 1000)
+    {
+        if (!CanProve || !CanDeny) return;
+        var (folder, denied) = (At("专辑"), At("专辑", "CD1"));
+        for (var i = 1; i <= 6; i++) Fill(folder, $"CD1/{i:00}.mp3", 9000 + i);
+        Fill(folder, "序曲.mp3", 1000);
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        if (isStaged) await StageAsync(folder, "我改过的");
+        else await IdentifyAsync(folder);
+        var before = await ReadRowAsync(folder);
+        if (added == "PV.mp4") Fill(folder, added, 3000, "后来的");
+        if (added == "扫描图") for (var i = 1; i <= 12; i++) Fill(folder, $"扫描图/{i:00}.jpg", size + i, "后来的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "站点上的"));
+        SetMode(denied, UnixFileMode.None);
+        try
+        {
+            Assert.Contains("没有权限读取作品里面的“CD1”", (await Assert.ThrowsAsync<MediaConflictException>(() => Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(folder)))).Message);
+            await IdentifyAsync(folder, isScan: !isStaged, isImported: !isStaged);
+        }
+        finally { SetMode(denied); }
+        Assert.Equal((before.FileKey, 0), ((await ReadRowAsync(folder)).FileKey, await CountMediasAsync()));
+        Assert.Equal([isStaged ? "专辑 = 我改过的" : "专辑 = "], await RowsAsync());
+    }
+
     /// <summary>用户给专辑填了编号，排队的时候第一碟没有权限看了，旁边又放进来一套扫描图：说的是没有权限，不是换成了别的、编号不能用了。</summary>
     [Theory]
     [InlineData(1000)]
@@ -287,6 +338,28 @@ public sealed partial class OneRecordTests
         SetMode(denied, UnixFileMode.None);
         try { await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(folder)); }
         finally { SetMode(denied); }
+    }
+
+    /// <summary>用户核对过的漫画，一千多页，入库的时候有一话没有权限看：说没有权限，不能说又变过了，不然他再点一次头，记下的就只有看得到的。</summary>
+    [Theory]
+    [InlineData(900)]
+    [InlineData(1200)]
+    public async Task CheckedComicOfWhichAChapterCannotBeListed_IsNotToBeCheckedAgain(int count)
+    {
+        if (!CanProve || !CanDeny) return;
+        var (folder, denied) = (At("作品"), At("作品", "第2话"));
+        void Draw(string work, int size) { for (var i = 1; i <= count; i++) Fill(folder, $"第{i % 3 + 1}话/{i:0000}.jpg", size + i % 7, work); }
+        Draw("第一套", 20);
+        var draft = await OpenAsync("form", folder);
+        DeleteFolder(folder);
+        Draw("第二套", 30);
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        SetMode(denied, UnixFileMode.None);
+        try { Assert.Contains("没有权限读取作品里面的“第2话”，没有入库", await CommitAsync(draft)); }
+        finally { SetMode(denied); }
+        draft.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(draft));
     }
 
     /// <summary>挂载点自己不让别人看，免得没有接上的时候写到里面去。那一块断开了，说的还是没有接上，改权限没有用。</summary>
@@ -348,9 +421,11 @@ public sealed partial class OneRecordTests
         finally { SetMode(denied); }
     }
 
-    /// <summary>用户核对过的，入库的时候有一部分没有权限看：不能说又变过了、再请他核对一次。恢复之后照常入库。</summary>
-    [Fact]
-    public async Task CheckedWorkOfWhichAPartCannotBeListed_IsNotToBeCheckedAgain()
+    /// <summary>用户核对过的，入库的时候有一部分没有权限看，只是三话里的一话也算：不能说又变过了、再请他核对一次，不然他再点一次头，记下的就只有看得到的那些了。恢复之后照常入库。</summary>
+    [Theory]
+    [InlineData("正文")]
+    [InlineData("正文/第2话")]
+    public async Task CheckedWorkOfWhichAPartCannotBeListed_IsNotToBeCheckedAgain(string denied)
     {
         if (!CanProve || !CanDeny) return;
         var folder = At("作品");
@@ -361,9 +436,9 @@ public sealed partial class OneRecordTests
         _storage.Nested = null;
         Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
         draft.IsFileAccepted = true;
-        SetMode(body, UnixFileMode.UserExecute);
-        try { Assert.Contains("没有权限读取作品里面的“正文”，没有入库", await CommitAsync(draft)); }
-        finally { SetMode(body); }
+        SetMode(Path.Combine(folder, denied), UnixFileMode.UserExecute);
+        try { Assert.Contains($"没有权限读取作品里面的“{denied}”，没有入库", await CommitAsync(draft)); }
+        finally { SetMode(Path.Combine(folder, denied)); }
         Assert.Equal(0, await CountMediasAsync());
         draft.IsFileAccepted = true;
         Assert.Null(await CommitAsync(draft));
@@ -436,24 +511,32 @@ public sealed partial class OneRecordTests
         Assert.Equal(1, await CountMediasAsync());
     }
 
-    /// <summary>等着确认的那一部删掉了，同一个名字放进来另一部，里面有一个没有权限看的文件夹：看得到的照常识别、重新填，不能一直卡在旧的那一份上。</summary>
-    [Fact]
-    public async Task AnotherWorkBesideAFolderThatCannotBeListed_CanBeIdentified()
+    /// <summary>等着确认的那一部删掉了，同一个名字放进来另一部，一张专辑、小得多的一张、只有一首的、一套图、几十篇短文都一样，原来的是几十页漫画、合起来记的也一样，里面有一个没有权限看的文件夹：看得到的照常识别、重新填，不能一直卡在旧的那一份上。</summary>
+    [Theory]
+    [InlineData(".mp3")]
+    [InlineData(".mp3", 3, 3, 2000)]
+    [InlineData(".mp3", 1, 3, 9500)]
+    [InlineData(".jpg")]
+    [InlineData(".txt")]
+    [InlineData(".jpg", 60, 90)]
+    public async Task AnotherWorkBesideAFolderThatCannotBeListed_CanBeIdentified(string extension, int count = 30, int then = 3, int size = 4000)
     {
         if (!CanProve || !CanDeny) return;
         var folder = At("作品");
-        for (var i = 1; i <= 3; i++) Fill(folder, $"{i:00}.mp3", 9000 + i);
+        for (var i = 1; i <= then; i++) Fill(folder, then > 3 ? $"{i:00}.jpg" : $"{i:00}.mp3", 9000 + i);
         await StageAsync(folder, "旧的资料");
         DeleteFolder(folder);
-        for (var i = 1; i <= 4; i++) Fill(folder, $"新 {i:00}.mp3", 8000 + i, "另一张");
+        for (var i = 1; i <= count; i++) Fill(folder, $"新 {i:00}{extension}", size + i, "另一部");
         var denied = Directory.CreateDirectory(At("作品", "私人")).FullName;
         SetMode(denied, UnixFileMode.None);
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "站点上的"));
         try
         {
             await Use<FilesService>().RunAsync(s => s.BeginManualAddAsync(folder));
-            await IdentifyAsync(folder);
-            Assert.Equal(["作品 = 站点上的"], await RowsAsync());
+            var task = await SubmitAsync(folder);
+            await Runner.ExecuteTaskAsync(task, null);
+            Assert.DoesNotContain("没有权限", ReadMessage(task));
+            if (extension == ".mp3") Assert.Equal(["作品 = 站点上的"], await RowsAsync()); // 测试用的站点只认得音声
         }
         finally { SetMode(denied); }
     }
@@ -527,18 +610,20 @@ public sealed partial class OneRecordTests
         Assert.Equal(before + 1, Website.Calls);
     }
 
-    /// <summary>正文有五千多页，多得合起来记，整个没有权限看：同上。</summary>
-    [Fact]
-    public async Task ThousandsOfPagesThatCannotBeListed_AreNotTakenAsRemoved()
+    /// <summary>正文有五千多页，多得合起来记，整个没有权限看：同上。只有一话看不了的，别的还是不是那些看不出来，也要等，不能说换过了。</summary>
+    [Theory]
+    [InlineData("正文")]
+    [InlineData("正文/第2话")]
+    public async Task ThousandsOfPagesThatCannotBeListed_AreNotTakenAsRemoved(string denied)
     {
         if (!CanProve || !CanDeny) return;
         var folder = At("作品");
-        var body = MountBody(folder, OtherFiles.Most + 1);
+        MountBody(folder, OtherFiles.Most + 1);
         _storage.Nested = null;
         await StageAsync(folder, "我改过的");
-        SetMode(body, UnixFileMode.UserExecute);
-        try { Assert.Contains("没有权限读取作品里面的“正文”，没有入库", await CommitAsync(await LoadAsync(folder))); }
-        finally { SetMode(body); }
+        SetMode(Path.Combine(folder, denied), UnixFileMode.UserExecute);
+        try { Assert.Contains($"没有权限读取作品里面的“{denied}”，没有入库", await CommitAsync(await LoadAsync(folder))); }
+        finally { SetMode(Path.Combine(folder, denied)); }
         Assert.Null(await CommitAsync(await LoadAsync(folder)));
     }
 
@@ -1246,6 +1331,8 @@ public sealed partial class OneRecordTests
     [InlineData("disc deleted", false)]
     [InlineData("disc moved", true)]
     [InlineData("disc relinked, moved again", true)]
+    [InlineData("pages", false)]
+    [InlineData("pages deleted", true)]
     public async Task LinkedFolderReplacedOnTheAttachedStorage_IsNotWaitedFor(string what, bool isAsked)
     {
         if (!CanProve) return;
@@ -1336,6 +1423,8 @@ public sealed partial class OneRecordTests
     [Theory]
     [InlineData("linked packs")]
     [InlineData("packs")]
+    [InlineData("pictures")]
+    [InlineData("chapters")]
     public async Task PartThatIsUsuallyNotCompared_IsWaitedForToo(string what)
     {
         if (!CanProve) return;
@@ -1614,21 +1703,79 @@ public sealed partial class OneRecordTests
     }
 
     /// <summary>
-    /// 游戏的语音在里面单独挂载的存储上，断开着。最大的是数据包，看不出是哪一类，平常和存档一样，变了不算。它换成了另一个游戏的，大小和时间都一样，文件夹又改了名：不能跟过去。
+    /// 第二碟断开着，本机上第一碟的歌全没有了，换成了另一部的一套图、几十篇短文，文件夹也改成了那一部的名字：记录和收藏不能跟过去。专辑里原来就有一套扫描图、换上来的还没有它大，或者只有很长的三张的也是。
+    /// </summary>
+    [Theory]
+    [InlineData(".jpg", false)]
+    [InlineData(".jpg", true)]
+    [InlineData(".jpg", false, 12, 30, 2300)]
+    [InlineData(".jpg", false, 0, 3, 30000)]
+    [InlineData(".jpg", false, 0, 30, 5000, 20000)]
+    [InlineData(".txt", false)]
+    public async Task VisibleDiscReplacedByAnotherKindOfWork_DoesNotFollow(string extension, bool isStaged, int scans = 0, int count = 30, int size = 5000, int away = 0)
+    {
+        if (!CanProve) return;
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        var folder = At("专辑");
+        var disc = MountDisc(folder);
+        for (var i = 1; i <= scans; i++) Fill(folder, $"CD1/扫描图/{i:00}.jpg", 6000 + i);
+        for (var i = 1; i <= 6 && away > 0; i++) Fill(disc, $"扫描图/{i:00}.jpg", away + i);
+        if (isStaged) await StageAsync(folder, "我改过的");
+        else await ImportAsync(folder, "我改过的");
+        Detach(disc);
+        DeleteFolder(Path.Combine(folder, "CD1"));
+        for (var i = 1; i <= count; i++) Fill(folder, $"正文/{i:00}{extension}", size + i, "另一部");
+        MoveFolder(folder, At("另一部"));
+        await ScanAllAsync();
+        Assert.Contains("专辑 = 我改过的", await WorksAsync());
+        Assert.DoesNotContain("另一部 = 我改过的", await WorksAsync());
+    }
+
+    /// <summary>第二碟断开着，长的几首都在里面，文件夹只是改了名：看得到的一首没有变，记录和收藏马上跟过去，第一碟有几十首的、又放进来一段 PV、一套扫描图的也是。</summary>
+    [Theory]
+    [InlineData(6, "")]
+    [InlineData(6, "PV.mp4")]
+    [InlineData(6, "扫描图")]
+    [InlineData(60, "")]
+    public async Task AlbumRenamedWhileItsLongDiscWasLost_StillFollows(int count, string added)
+    {
+        if (!CanProve) return;
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        var folder = At("专辑");
+        for (var i = 1; i <= count; i++) Fill(folder, $"{i:00}.mp3", 1000 + i);
+        for (var i = 1; i <= 12; i++) Fill(folder, $"CD2/{i:00}.mp3", 9000 + i);
+        _storage.Nested = At("专辑", "CD2");
+        await ImportAsync(folder, "我收藏的");
+        await FavoriteAllAsync();
+        Detach(At("专辑", "CD2"));
+        if (added == "扫描图") for (var i = 1; i <= 12; i++) Fill(folder, $"扫描图/{i:00}.jpg", 2000 + i, "后来放进来的");
+        else if (added != "") Fill(folder, added, 2000, "后来放进来的");
+        MoveFolder(folder, At("改了名字"));
+        await ScanAllAsync();
+        Assert.Equal(["改了名字 = 我收藏的"], await WorksAsync());
+        Assert.Equal([1], (await FavoritesAsync()).Select(media => media.Favorites));
+    }
+
+    /// <summary>
+    /// 游戏的语音在里面单独挂载的存储上，断开着。最大的是数据包，看不出是哪一类，平常和存档一样，变了不算。它换成了另一个游戏的，大小和时间都一样，文件夹又改了名：不能跟过去。最长的一段语音比数据包还长、数据包不止一个的也是。
     /// 没有换过的、打过补丁还是那个文件的马上跟过去，多出来的存档不算。
     /// </summary>
     [Theory]
-    [InlineData("replaced")]
-    [InlineData("played")]
-    [InlineData("patched")]
-    public async Task VisibleGameDataReplacedWhileItsVoicesWereLost_DoesNotFollow(string what)
+    [InlineData("replaced", 7000)]
+    [InlineData("replaced", 30000)]
+    [InlineData("played", 7000)]
+    [InlineData("played", 30000)]
+    [InlineData("patched", 7000)]
+    public async Task VisibleGameDataReplacedWhileItsVoicesWereLost_DoesNotFollow(string what, int voice)
     {
         if (!CanProve) return;
         Write(At("说明.txt"), "这里还有别的");
         var (folder, renamed) = (At("游戏"), At("改了名字"));
         var data = Fill(folder, "data.xp3", 12000);
         Fill(folder, "Game.exe", 3000);
-        for (var i = 1; i <= 6; i++) Fill(folder, $"voice/{i:00}.ogg", 7000 - i);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"voice/{i:00}.ogg", voice - i);
         _storage.Nested = At("游戏", "voice");
         await StageAsync(folder, "我改过的");
         Detach(At("游戏", "voice"));
@@ -1639,7 +1786,7 @@ public sealed partial class OneRecordTests
             File.SetLastWriteTimeUtc(Fill(folder, "data.xp3", 12000, "另一个"), time);
         }
         else if (what == "patched") File.AppendAllText(data, "补丁");
-        Fill(folder, "存档1.sav", 300);
+        Fill(folder, "存档1.sav", 100);
         MoveFolder(folder, renamed);
         for (var again = 0; again < 2; again++)
         {

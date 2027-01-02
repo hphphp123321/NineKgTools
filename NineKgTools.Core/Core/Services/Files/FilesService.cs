@@ -392,7 +392,7 @@ public partial class FilesService
         }
         var recorded = source.InDatabase ? null : source.FileKey;
         if (!answered || !await _storage.EnsureVisibleAsync(asked, source.FullPath, isStrict: true, ct) || !await _storage.EnsureVisibleAsync(recorded, source.FullPath, isStrict: false, ct)) return null;
-        if (found!.Content is { IsPartial: false } content) foreach (var seen in new[] { asked, recorded }) SeenFile.EnsureVisible(seen, content, isAnew: true);
+        if (found!.Content is { IsPartial: false } content) foreach (var seen in new[] { asked, recorded }) SeenFile.EnsureVisible(seen, content);
         if (source.Id == 0)
         {
             (found.Revision, found.FileKey) = (source.Revision, SeenFile.KeepSample(found.FileKey, asked));

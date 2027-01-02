@@ -204,6 +204,7 @@ public sealed partial class OneRecordTests
     [InlineData("画集.pdf|广告.mp3")]
     [InlineData("70 本.epub|很大的广告.jpg")]
     [InlineData("20 张图|特别大的广告.mp4")]
+    [InlineData("12 张图|特别大的广告.mp4")]
     [InlineData("20 张图|广告 1.mp4;广告 2.mp4;广告 3.mp4;广告 4.mp4;广告 5.mp4")]
     [InlineData("70 本.epub|封面.jpg;封底.jpg;扉页.jpg;彩页.jpg")]
     [InlineData("作品.zip|广告 1.mp4;广告 2.mp4;广告 3.mp4;广告 4.mp4")]
@@ -559,6 +560,514 @@ public sealed partial class OneRecordTests
         Assert.Contains("没有入库", await CommitAsync(draft));
     }
 
+    /// <summary>同上，标识证明不了的存储上：名字一样的，大小差得多就是另一段，要核对；只差一点的多半是改过标签，当作还是它。</summary>
+    [Theory]
+    [InlineData("none", 60000, true)]
+    [InlineData("reused place", 60000, true)]
+    [InlineData("none", 20100, false)]
+    public async Task TrailerOfTheSameNameOnAWeakStorage_IsJudgedByItsSize(string storage, int size, bool isAsked)
+    {
+        Mount(storage);
+        var folder = At("作品");
+        Fill(folder, "广告.mp4", 70000);
+        var trailer = Fill(folder, "预告.mp4", 20000);
+        for (var i = 1; i <= 6; i++) Fill(folder, $"歌/{i:00}.mp3", 30000 + i);
+        var draft = await OpenAsync("staged", folder);
+        File.Move(trailer, Folder + "-原来的预告.mp4");
+        DeleteFolder(Path.Combine(folder, "歌"));
+        Fill(folder, "预告.mp4", size, "另一部");
+        var result = await CommitAsync(draft);
+        if (isAsked) Assert.Contains("不一样了，没有入库", result);
+        else Assert.Null(result);
+    }
+
+    // “12 张图”是十二张，别的是分号隔开的文件名。大小不够的填到 size 那么大
+    private void Put(string folder, string what, int size, string work)
+    {
+        Directory.CreateDirectory(folder);
+        var extension = what.Split(' ')[^1] switch { "张图" => ".jpg", "首歌" => ".mp3", "篇短文" or "本小说" => ".txt", _ => ".cbz" };
+        var names = what.Split(' ') is [var count, _] && int.TryParse(count, out var number) ? Enumerable.Range(1, number).Select(i => $"{i:000}{extension}") : what.Split(';');
+        foreach (var name in names)
+        {
+            File.Delete(Path.Combine(folder, name));
+            Fill(folder, name, size, work);
+        }
+    }
+
+    /// <summary>
+    /// 整部换成了另一部，旁边附带的几个没有动，分类却是照它们定的：一套图、几十篇短文、一叠压缩的漫画旁边放着一首主题曲、几张封面、几段试听、几页说明。表单里填的、等着确认的都不能直接入库，标识证明得了、证明不了的存储上都是。
+    /// </summary>
+    [Theory]
+    [InlineData("12 张图", "主题曲.mp3")]
+    [InlineData("200 张图", "主题曲.mp3")]
+    [InlineData("12 张图", "歌 1.mp3;歌 2.mp3;歌 3.mp3;歌 4.mp3")]
+    [InlineData("70 篇短文", "封面.jpg")]
+    [InlineData("70 篇短文", "主题曲.mp3")]
+    [InlineData("作品.zip", "封面.jpg;封底.jpg;盘面.jpg;内页.jpg")]
+    [InlineData("作品.zip", "1.jpg;2.jpg;3.jpg;4.jpg;5.jpg;6.jpg;7.jpg;8.jpg;9.jpg;10.jpg")]
+    [InlineData("作品.zip", "试听 1.mp3;试听 2.mp3;试听 3.mp3;试听 4.mp3")]
+    [InlineData("作品.zip", "说明.txt;安装.txt;更新.txt;版权.txt")]
+    [InlineData("20 卷", "广告 1.jpg;广告 2.jpg;广告 3.jpg;广告 4.jpg")]
+    public async Task WholeWorkReplacedBesideWhatStayed_IsNotImported(string what, string beside)
+    {
+        foreach (var storage in new[] { "", "none" })
+            foreach (var how in new[] { "form", "staged" })
+            {
+                if (storage == "" && !CanProve) continue;
+                _storage.Alter = null;
+                if (storage != "") Mount(storage);
+                var (folder, size) = (At($"作品{storage}{how}"), what.EndsWith("短文") ? 3000 : 20000);
+                Put(folder, what, size, "第一部");
+                Put(folder, beside, what.EndsWith(".zip") ? 150 : 1000, "一样的"); // 压缩包比试看、试听的大得多
+                var draft = await OpenAsync(how, folder);
+                Put(folder, what, size + 1000, "另一部");
+                Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+            }
+        Assert.Equal(0, await CountMediasAsync());
+    }
+
+    /// <summary>同上，填的编号是给原来那一套的，排队的时候图全换掉了：不能用在换上来的上面。</summary>
+    [Fact]
+    public async Task PicturesBesideASongReplacedWhileQueued_DoNotTakeTheNumber()
+    {
+        if (!CanProve) return;
+        var folder = At("作品");
+        Put(folder, "主题曲.mp3", 1500, "一样的");
+        Put(folder, "12 张图", 9000, "第一部");
+        Write(At("说明.txt"), "这里还有别的");
+        var task = await SubmitAsync(folder, options: PickNumber());
+        Put(folder, "12 张图", 9500, "另一部");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("matched", "用户选的"));
+        await Runner.ExecuteTaskAsync(task, null);
+        Assert.False(IsSuccessful(task));
+        Assert.DoesNotContain("作品 = 用户选的", await RowsAsync());
+    }
+
+    /// <summary>
+    /// 作品就是一两张、三张画，或者一篇很短的小说，整个换成了另一部，旁边的工具、字体、发布说明还一模一样：要核对，不能当作换了封面、说明。入了库的，程序没有开着的时候又给文件夹改了名，收藏不能跟过去。
+    /// </summary>
+    [Theory]
+    [InlineData("插画.png", "工具.zip", 60000)]
+    [InlineData("插画.png", "发布说明.pdf", 6000)]
+    [InlineData("1.jpg;2.jpg;3.jpg", "工具.zip", 60000)]
+    [InlineData("1.jpg;2.jpg;3.jpg", "发布说明.pdf", 6000)]
+    [InlineData("短篇.txt", "字体.zip", 60000)]
+    public async Task SmallWorkReplacedBesideItsTools_IsAnotherWork(string what, string beside, int size)
+    {
+        var (then, now) = what == "短篇.txt" ? (4000, 4300) : (9000, 9900);
+        foreach (var storage in new[] { "", "none" })
+            foreach (var how in new[] { "form", "staged" })
+            {
+                if (storage == "" && !CanProve) continue;
+                _storage.Alter = null;
+                if (storage != "") Mount(storage);
+                var folder = At($"作品{storage}{how}");
+                Put(folder, what, then, "第一部");
+                Put(folder, beside, size, "一样的");
+                var draft = await OpenAsync(how, folder);
+                Put(folder, what, now, "另一部");
+                Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+            }
+        if (!CanProve) return;
+        _storage.Alter = null;
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        Put(At("甲"), what, then, "第一部");
+        Put(At("甲"), beside, size, "一样的");
+        await ImportAsync(At("甲"), "我收藏的");
+        foreach (var name in what.Split(';')) File.Move(At("甲", name), $"{Folder}-换下来的 {name}"); // 编号不会马上给新的用
+        Put(At("甲"), what, now, "另一部");
+        MoveFolder(At("甲"), At("乙"));
+        await ScanAllAsync();
+        Assert.Contains("甲 = 我收藏的", await WorksAsync());
+    }
+
+    /// <summary>一套图旁边的一首歌比所有的图加起来还大一点，无损的常常这样。整套换成了另一部的也要核对，和旁边放着一样大的广告时一样。</summary>
+    [Theory]
+    [InlineData("主题曲.flac")]
+    [InlineData("广告.mp4")]
+    public async Task PicturesReplacedBesideSomethingLarger_AreNotImported(string beside)
+    {
+        foreach (var storage in new[] { "", "none" })
+        {
+            if (storage == "" && !CanProve) continue;
+            if (storage != "") Mount(storage);
+            var folder = At("作品" + storage);
+            Put(folder, "30 张图", 3000, "第一部");
+            Put(folder, beside, 100000, "一样的");
+            var draft = await OpenAsync("form", folder);
+            Put(folder, "30 张图", 3100, "另一部");
+            Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        }
+    }
+
+    /// <summary>歌、图、小说一个没动，旁边附带的特典、原图、说明换成了新的一版：不用核对。移动硬盘上入了库的，程序没有开着的时候又给文件夹改了名，收藏照样跟过去。</summary>
+    [Theory]
+    [InlineData("10 首歌", 8000, "特典.zip", 150000)]
+    [InlineData("5 首歌", 8000, "特典.zip", 150000)]
+    [InlineData("10 首歌", 8000, "特典.zip", 12000)]
+    [InlineData("30 张图", 3000, "原图.zip", 250000)]
+    [InlineData("5 本小说", 20000, "插图.zip", 250000)]
+    [InlineData("8 张图", 9000, "说明.pdf", 8000)]
+    [InlineData("12 张图", 9000, "说明.pdf", 12000)]
+    public async Task ExtraUpdatedBesideTheUntouchedWork_IsStillTheSame(string what, int size, string extra, int large)
+    {
+        void Prepare(string folder)
+        {
+            Put(folder, what, size, "作品");
+            Put(folder, extra, large, "作品");
+        }
+        foreach (var storage in new[] { "", "none" })
+        {
+            if (storage == "" && !CanProve) continue;
+            if (storage != "") Mount(storage);
+            Prepare(At("作品" + storage));
+            var draft = await OpenAsync("form", At("作品" + storage));
+            Put(At("作品" + storage), extra, large + 900, "新的一版");
+            Assert.Null(await CommitAsync(draft));
+            await RemoveAsync(At("作品" + storage));
+        }
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        Mount("renumbered folders");
+        Prepare(At("甲"));
+        await ImportAsync(At("甲"), "我收藏的");
+        Put(At("甲"), extra, large + 900, "新的一版");
+        MoveFolder(At("甲"), At("乙"));
+        await ScanAllAsync();
+        Assert.Contains("乙 = 我收藏的", await WorksAsync());
+    }
+
+    /// <summary>扫描图比歌还大的专辑，扫描图有歌大半那么大的单曲，正文还是歌。用户核对过之后，只放进来一张封面、删掉一张扫描图，不算变过。</summary>
+    [Theory]
+    [InlineData("cover added")]
+    [InlineData("scan deleted")]
+    [InlineData("cover added", "01.flac;02.flac", 30000, 4000)]
+    [InlineData("scan deleted", "01.flac;02.flac", 30000, 4000)]
+    public async Task LargeScansBesideACheckedAlbum_AreStillNotItsBody(string what, string songs = "8 首歌", int size = 9000, int scan = 12000)
+    {
+        if (!CanProve) return;
+        var folder = At("专辑");
+        Put(folder, songs, size, "第一张");
+        Put(At("专辑", "扫描图"), "12 张图", scan, "扫描图");
+        var draft = await OpenAsync("form", folder);
+        Put(folder, songs, size + 700, "另一张");
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        if (what == "cover added") Fill(folder, "封面.jpg", 2000);
+        else File.Delete(At("专辑", "扫描图", "005.jpg"));
+        Assert.Null(await CommitAsync(draft));
+    }
+
+    /// <summary>同上，移动硬盘上入了库的，扫描图转成了别的格式、删掉了大半又放进来一张封面，文件夹又改了名：收藏照样跟过去。</summary>
+    [Theory]
+    [InlineData("converted")]
+    [InlineData("most deleted")]
+    [InlineData("converted", "01.flac;02.flac", 30000, 4000)]
+    public async Task LargeScansTidiedThenRenamedOnAPortableDrive_StillFollow(string what, string songs = "8 首歌", int size = 9000, int scan = 12000)
+    {
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        Mount("renumbered folders");
+        Put(At("甲"), songs, size, "歌");
+        Put(At("甲", "扫描图"), "12 张图", scan, "扫描图");
+        await ImportAsync(At("甲"), "我收藏的");
+        for (var i = 1; i <= (what == "converted" ? 12 : 8); i++) File.Delete(At("甲", "扫描图", $"{i:000}.jpg"));
+        if (what == "converted") for (var i = 1; i <= 12; i++) Fill(At("甲"), $"扫描图/{i:000}.webp", scan / 3 + i, "转换过的");
+        else Fill(At("甲"), "封面.jpg", 2000);
+        MoveFolder(At("甲"), At("乙"));
+        await ScanAllAsync();
+        Assert.Contains("乙 = 我收藏的", await WorksAsync());
+    }
+
+    /// <summary>不提供标识的存储上，三首歌旁边的台本删掉了，最长的一首没有动，另外两首嵌进了封面、大了一两成，名字没有变：只是整理过。</summary>
+    [Theory]
+    [InlineData(300)]
+    [InlineData(6000)]
+    public async Task SongsGivenACoverBesideWhatWasRemoved_AreStillTheSame(int cover)
+    {
+        Mount("none");
+        var folder = At("专辑");
+        foreach (var (name, size) in new[] { ("01.mp3", 40000), ("02.mp3", 30000), ("03.mp3", 29000), ("台本.pdf", 24000) }) Fill(folder, name, size);
+        var draft = await OpenAsync("form", folder);
+        File.Delete(At("专辑", "台本.pdf"));
+        foreach (var song in new[] { "02.mp3", "03.mp3" }) File.AppendAllText(At("专辑", song), new string('封', cover));
+        Assert.Null(await CommitAsync(draft));
+    }
+
+    /// <summary>几张一模一样的广告图、彩页旁边一本小一些的小说，小说才是正文：换掉了要核对。很小的说明、赠品，不到四分之一的不用，十几张图的是一套图，也不用。</summary>
+    [Theory]
+    [InlineData(5, "小说.epub", 15000, true)]
+    [InlineData(10, "小说.epub", 15000, true)]
+    [InlineData(10, "说明.pdf", 9000, false)]
+    [InlineData(16, "说明.pdf", 15000, false)]
+    public async Task SmallerBookBesidePictures_IsStillTheWork(int pictures, string book, int size, bool isAsked)
+    {
+        if (!CanProve) return;
+        var folder = At("作品");
+        Put(folder, $"{pictures} 张图", 48000 / pictures, "一样的");
+        Put(folder, book, size, "第一本");
+        var draft = await OpenAsync("form", folder);
+        Put(folder, book, size + 1000, "另一本");
+        var result = await CommitAsync(draft);
+        if (isAsked) Assert.Contains("不一样了，没有入库", result);
+        else Assert.Null(result);
+    }
+
+    /// <summary>同上，用户核对过现在这一套，点头之后又全换掉了：要再核对。几十篇短文只换掉一篇也是。</summary>
+    [Theory]
+    [InlineData("12 张图", "12 张图", "主题曲.mp3")]
+    [InlineData("70 篇短文", "033.txt", "封面.jpg")]
+    public async Task CheckedPicturesBesideASongReplacedAgain_HaveToBeCheckedAgain(string what, string again, string beside)
+    {
+        if (!CanProve) return;
+        var folder = At("作品");
+        Put(folder, beside, 1500, "一样的");
+        Put(folder, what, 3000, "第一套");
+        var draft = await OpenAsync("form", folder);
+        Put(folder, what, 3500, "第二套");
+        Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        Put(folder, again, 3800, "第三套");
+        Assert.Contains("又变了，没有入库", await CommitAsync(draft));
+        draft.IsFileAccepted = true;
+        Assert.Null(await CommitAsync(draft));
+    }
+
+    /// <summary>不提供标识的存储上，两套图里的主题曲一模一样。程序没有开着的时候互换了名字：打开的时候说得出那里现在是谁的。</summary>
+    [Fact]
+    public async Task SwappedPictureSetsThatShareASong_AreToldApart()
+    {
+        Mount("none");
+        foreach (var (name, size) in new[] { ("甲", 9000), ("乙", 9900) })
+        {
+            File.SetLastWriteTimeUtc(Fill(At(name), "主题曲.mp3", 1500, "一样的"), new DateTime(2026, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+            Put(At(name), "12 张图", size, name);
+            await ImportAsync(At(name), name + "的资料");
+        }
+        Swap(At("甲"), At("乙"));
+        Assert.Equal(("乙的资料", "甲的资料"), (await FindOccupantAsync(1), await FindOccupantAsync(2)));
+    }
+
+    /// <summary>标识证明不了的存储上，一套图、几十篇短文整个换成了另一部，旁边的一首歌、一张封面没有动，文件夹又改了名：收藏不能跟过去。</summary>
+    [Theory]
+    [InlineData("70 张图", "主题曲.mp3")]
+    [InlineData("70 篇短文", "封面.jpg")]
+    public async Task WholeWorkReplacedThenRenamedOnAWeakStorage_DoesNotFollow(string what, string beside)
+    {
+        Mount("renumbered folders");
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        Put(At("甲"), beside, 1500, "一样的");
+        Put(At("甲"), what, 3000, "第一部");
+        await ImportAsync(At("甲"), "我收藏的");
+        Put(At("甲"), what, 4000, "另一部");
+        MoveFolder(At("甲"), At("乙"));
+        await ScanAllAsync();
+        Assert.Contains("甲 = 我收藏的", await WorksAsync());
+    }
+
+    /// <summary>
+    /// 用户只删掉了开头的广告、不要的 PV、说明，换了一张更清楚的封面，又补上了一话，正文一个没动：不用核对。入了库的，程序没有开着的时候又给文件夹改了名，收藏照样跟过去。
+    /// </summary>
+    [Theory]
+    [InlineData("广告.mp4", "12 张图", "deleted")]
+    [InlineData("PV.mp4", "1.mp3;2.mp3;3.mp3;4.mp3;5.mp3;6.mp3", "deleted")]
+    [InlineData("说明.txt", "作品.zip", "deleted")]
+    [InlineData("封面.jpg", "小说.epub", "replaced")]
+    [InlineData("封面.jpg", "小说.epub", "deleted")]
+    [InlineData("广告.mp4", "12 张图", "deleted, added")]
+    public async Task OnlyWhatAccompaniesAWorkWasTidied_IsStillTheSame(string beside, string body, string what)
+    {
+        if (!CanProve) return;
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        void Tidy(string folder)
+        {
+            File.Move(Path.Combine(folder, beside), $"{folder}-换下来的{Path.GetExtension(beside)}");
+            File.Delete($"{folder}-换下来的{Path.GetExtension(beside)}");
+            if (what == "replaced") Put(folder, beside, 2500, "更清楚的");
+            if (what == "deleted, added") for (var i = 13; i <= 16; i++) Fill(folder, $"{i:000}.jpg", 9000, "新的一话");
+        }
+        foreach (var name in new[] { "填着的", "收藏的" })
+        {
+            Put(At(name), beside, 3000, name);
+            Put(At(name), body, 9000, name);
+        }
+        var draft = await OpenAsync("form", At("填着的"));
+        Tidy(At("填着的"));
+        Assert.Null(await CommitAsync(draft));
+        await ImportAsync(At("收藏的"), "我收藏的");
+        Tidy(At("收藏的"));
+        MoveFolder(At("收藏的"), At("改了名字"));
+        await ScanAllAsync();
+        Assert.Contains("改了名字 = 我收藏的", await WorksAsync());
+        Assert.DoesNotContain("收藏的 = 我收藏的", await WorksAsync());
+    }
+
+    /// <summary>
+    /// 唯一的一首歌、一段短片没有了，或者换成了另一个，剩下的只有封面、扫描图、剧照、台本：说不清还是不是这部作品，要核对，不管剩下的有多大。
+    /// </summary>
+    [Theory]
+    [InlineData("单曲.mp3", "封面.jpg")]
+    [InlineData("单曲.mp3", "12 张图")]
+    [InlineData("单曲.mp3", "台本.pdf")]
+    [InlineData("短片.mp4", "封面.jpg;封底.jpg")]
+    [InlineData("短片.mp4", "12 张图")]
+    public async Task OnlyAccompanimentsAreLeft_HasToBeChecked(string work, string beside)
+    {
+        foreach (var storage in new[] { "", "none" })
+            foreach (var what in new[] { "deleted", "replaced" })
+            {
+                if (storage == "" && !CanProve) continue;
+                _storage.Alter = null;
+                if (storage != "") Mount(storage);
+                var folder = At($"作品{storage}{what}");
+                Put(folder, work, 9000, "原来的");
+                Put(folder, beside, beside != "12 张图" ? 15000 : work == "短片.mp4" ? 1400 : 4000, "一样的"); // 比短片大一倍的图，短片才是附带的
+                var draft = await OpenAsync("staged", folder);
+                File.Move(Path.Combine(folder, work), $"{folder}-拿走的{Path.GetExtension(work)}");
+                if (what == "replaced") Put(folder, work, 12000, "另一个");
+                Assert.Contains("没有入库", await CommitAsync(draft));
+            }
+    }
+
+    /// <summary>开头的广告删掉了，正文也没有了一大半，或者又放进来一段有剩下的一半大的视频：说不清还是不是这部作品，要核对。</summary>
+    [Theory]
+    [InlineData("pictures deleted")]
+    [InlineData("film added")]
+    public async Task MoreThanTheAdWasChanged_HasToBeChecked(string what)
+    {
+        if (!CanProve) return;
+        var folder = At("作品");
+        Put(folder, "广告.mp4", 3000, "广告");
+        Put(folder, "12 张图", 9000, "作品");
+        var draft = await OpenAsync("form", folder);
+        File.Delete(Path.Combine(folder, "广告.mp4"));
+        if (what == "film added") Put(folder, "正片.mp4", 60000, "另一部");
+        else for (var i = 1; i <= 8; i++) File.Delete(Path.Combine(folder, $"{i:000}.jpg"));
+        Assert.Contains("没有入库", await CommitAsync(draft));
+    }
+
+    /// <summary>三张画整套换成了另一部的，旁边的说明比它们大一倍还多、一模一样，可能每一部里都是它：要核对，收藏也不能跟过去。小说只换了一张封面的只是整理过。</summary>
+    [Theory]
+    [InlineData(3, true)]
+    [InlineData(1, false)]
+    public async Task PicturesReplacedBesideALargerBook_AreAskedAboutUnlessItIsOneCover(int count, bool isAsked)
+    {
+        if (!CanProve) return;
+        Write(At("说明.txt"), "这里还有别的");
+        Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
+        void Prepare(string folder)
+        {
+            for (var i = 1; i <= count; i++) Fill(folder, $"{i}.jpg", 9000 + i, "原来的");
+            Fill(folder, "书.pdf", 60000, "一样的");
+        }
+        void Replace(string folder)
+        {
+            for (var i = 1; i <= count; i++)
+            {
+                File.Move(Path.Combine(folder, $"{i}.jpg"), $"{folder}-换下来的{i}.bak");
+                Fill(folder, $"{i}.jpg", 9900 + i, "另外的");
+            }
+        }
+        Prepare(At("候选"));
+        await StageAsync(At("候选"), "我改过的");
+        Replace(At("候选"));
+        var result = await CommitAsync(await LoadAsync(At("候选")));
+        if (isAsked) Assert.Contains("没有入库", result);
+        else Assert.Null(result);
+        Prepare(At("甲"));
+        await ImportAsync(At("甲"), "我收藏的");
+        Replace(At("甲"));
+        MoveFolder(At("甲"), At("乙"));
+        await ScanAllAsync();
+        Assert.Contains(isAsked ? "甲 = 我收藏的" : "乙 = 我收藏的", await WorksAsync());
+    }
+
+    /// <summary>平常的整理不用多问：单曲旁边比歌还大的封面换了一张，很大的扫描图删掉了、补上了、少了几张、改了名，一套图旁边差不多大的压缩包删掉了、重新打过包。比歌还大的一整套扫描图全换成了另外扫的，分不清是不是另一部，核对一次。</summary>
+    [Theory]
+    [InlineData("scans deleted", false)]
+    [InlineData("scans added", false)]
+    [InlineData("some scans deleted", false)]
+    [InlineData("scans renamed", false)]
+    [InlineData("zip deleted", false)]
+    [InlineData("zip packed again", false)]
+    [InlineData("large cover replaced", false)]
+    [InlineData("scans replaced", true)]
+    public async Task ScansAndArchivesTidied_AreAskedAboutOnlyWhenTheyAreMostOfIt(string what, bool isAsked)
+    {
+        if (!CanProve) return;
+        var (folder, scans) = (At("作品"), At("作品", "扫描图"));
+        if (what.StartsWith("zip"))
+        {
+            Put(folder, "30 张图", 3000, "作品");
+            Put(folder, "打包.zip", 88000, "作品");
+        }
+        else
+        {
+            Put(folder, "1.mp3;2.mp3", 9000, "作品");
+            if (what == "large cover replaced") Put(folder, "封面.jpg", 30000, "作品");
+            else if (what != "scans added") Put(scans, "12 张图", 6000, "作品");
+        }
+        var draft = await OpenAsync("form", folder);
+        switch (what)
+        {
+            case "scans deleted": DeleteFolder(scans); break;
+            case "scans added": Put(scans, "12 张图", 6000, "后来的"); break;
+            case "some scans deleted": foreach (var i in new[] { 1, 2, 3 }) File.Delete(Path.Combine(scans, $"{i:000}.jpg")); break;
+            case "scans renamed": foreach (var file in Directory.GetFiles(scans)) File.Move(file, Path.Combine(scans, "BK " + Path.GetFileName(file))); break;
+            case "scans replaced": Put(scans, "12 张图", 7000, "另外扫的"); break;
+            case "large cover replaced": Put(folder, "封面.jpg", 36000, "更清楚的"); break;
+            case "zip deleted": File.Delete(Path.Combine(folder, "打包.zip")); break;
+            default: Put(folder, "打包.zip", 88500, "重新打的"); break;
+        }
+        var result = await CommitAsync(draft);
+        if (isAsked) Assert.Contains("不一样了，没有入库", result);
+        else Assert.Null(result);
+    }
+
+    /// <summary>用同一个引擎做的两个游戏，最大的运行库一模一样，大小和时间都是。标识证明不了的存储上，整个换成了另一个：要核对。只是删掉了一些、多出来存档、打过汉化补丁的照常入库。</summary>
+    [Theory]
+    [InlineData("none", "replaced", 40)]
+    [InlineData("none", "replaced", 15)]
+    [InlineData("reused place", "replaced", 40)]
+    [InlineData("none", "voices deleted", 15)]
+    [InlineData("none", "only the engine is left", 15)]
+    [InlineData("none", "translated", 15)]
+    [InlineData("none", "played", 15)]
+    [InlineData("none", "played", 40)]
+    public async Task AnotherGameOfTheSameEngineOnAWeakStorage_IsNotImported(string storage, string what, int count)
+    {
+        Mount(storage);
+        var (folder, time) = (At("游戏"), new DateTime(2024, 1, 2, 3, 4, 6, DateTimeKind.Utc));
+        void PutGame(string work, int size)
+        {
+            foreach (var (name, length) in new[] { ("nw.dll", 50000), ("node.dll", 12000), ("Game.exe", 3000) }) File.SetLastWriteTimeUtc(Fill(folder, name, length, "引擎"), time);
+            for (var i = 1; i <= count; i++) Fill(folder, $"www/audio/{i:00}.ogg", size + i, work);
+            for (var i = 1; i <= count; i++) Fill(folder, $"www/img/{i:00}.png", size + i, work);
+        }
+        PutGame("第一个游戏", 8000);
+        var draft = await OpenAsync("staged", folder);
+        if (what == "replaced")
+        {
+            DeleteFolder(folder);
+            PutGame("另一个游戏", 9000);
+            Assert.Contains("不一样了，没有入库", await CommitAsync(draft));
+            return;
+        }
+        if (what == "voices deleted") DeleteFolder(Path.Combine(folder, "www", "audio"));
+        else if (what == "only the engine is left") DeleteFolder(Path.Combine(folder, "www"));
+        else if (what == "translated") // 图和大半的语音都换了，剩下三分之一
+            for (var i = 1; i <= count; i++)
+            {
+                Put(Path.Combine(folder, "www", "img"), $"{i:00}.png", 11000, "汉化过的");
+                if (i <= 10) Put(Path.Combine(folder, "www", "audio"), $"{i:00}.ogg", 9000, "汉化过的");
+            }
+        else Fill(folder, "www/save/1.rpgsave", 900);
+        Assert.Null(await CommitAsync(draft));
+    }
+
     /// <summary>同上，预告片还是原来的那一个，只是改过标签，在原处写的：只是整理过，照常入库。</summary>
     [Theory]
     [InlineData("form")]
@@ -697,7 +1206,7 @@ public sealed partial class OneRecordTests
         Website.RespondAsync = (_, _) => Task.FromResult(Answer("unmatched"));
         var (one, other) = (At("甲"), At("乙"));
         for (var i = 1; i <= 3; i++) Fill(one, $"{i:00}.mp3", 30000 + i);
-        for (var i = 1; i <= 12; i++) Fill(one, $"扫描图/{i:00}.jpg", 9000 + i);
+        for (var i = 1; i <= 12; i++) Fill(one, $"扫描图/{i:00}.jpg", 7000 + i);
         var booklet = Fill(one, "台本.pdf", 12000);
         await StageAsync(one, "我改过的");
         var key = (await ReadRowAsync(one)).FileKey!;

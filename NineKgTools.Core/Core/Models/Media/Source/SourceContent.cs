@@ -169,7 +169,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         var own = found.Where(f => chosen is TopCategory.Game or TopCategory.Unknown || f.Kind == chosen).Select(f => f.File).ToArray();
         if (chosen == TopCategory.Unknown && own.Any(file => !IsCompanion(file.Path))) own = [.. own.Where(file => !IsCompanion(file.Path))];
         var main = LargestFirst(own.GroupBy(f => Path.GetExtension(f.Path), StringComparer.OrdinalIgnoreCase).SelectMany(kind => LargestFirst(kind).Take(Kept))).Take(MostKept).ToArray();
-        var pictures = found.Where(f => f.Kind == TopCategory.Picture).Select(f => f.File).ToArray();
+        var (pictures, notes) = (found.Where(f => f.Kind == TopCategory.Picture).Select(f => f.File).ToArray(), found.Where(f => f.Kind == TopCategory.Text && IsLoose(f.File)).Select(f => f.File).ToArray());
         return content with
         {
             Chosen = chosen,
@@ -178,7 +178,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
                 .Concat(denied.Select(folder => new HiddenPart(Path.GetRelativePath(path, folder), Target: null, IsDenied: true))).Where(part => !IsSystemFile(part.Path)).OrderBy(part => part.Path, StringComparer.Ordinal)],
             MainFiles = main,
             Rest = [.. found.Select(f => f.File).Except(main)],
-            HasFewOwn = SizeOf(own) * 2 < SizeOf(found.Select(f => f.File)) || main.Length <= Few && pictures.Length >= Kept && SizeOf(pictures) * 4 >= SizeOf(main),
+            CountsPictures = pictures.Length > Few && SizeOf(pictures) >= SizeOf(own) * (own.Length > Few ? 10 : 1) || own.Length <= Few && pictures.Length >= (chosen == TopCategory.Video ? Kept : Many) && SizeOf(pictures) * 4 >= SizeOf(own) ||
+                chosen == TopCategory.Video && SizeOf(own) * 2 < SizeOf(found.Select(f => f.File)),
+            CountsNotes = chosen is not (TopCategory.Game or TopCategory.Text) && SizeOf(notes) is var written && written >= Short && written * 10 >= SizeOf(own),
             Alike = main is [var largest, ..] ? found.Count(f => f.Kind == GetKind(largest.Path) && largest.Stamp.Matches(f.File.Stamp)) : 0
         };
 
@@ -198,10 +200,10 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
 
     /// <summary>
     /// 剩下的里面，要整个都一样的时候才比的，见 <see cref="OtherFiles"/>。同一类里没有挑进去的，还有能单独算一部作品的：程序、视频、声音、压缩包、电子书。封面、扫描图、说明不算。
-    /// 分类是按里面有什么决定的，小说旁边放一张封面就算图片，几十张图旁边放一段广告就算视频，所以不太短的文字也比，视频加起来不大、图片又多的（<see cref="HasFewOwn"/>），图片也比。
+    /// 分类是按里面有什么决定的，小说旁边放一张封面就算图片，几十张图旁边放一段广告就算视频，放一首歌就算音频。所以不太短的文字也比，图片占了大头的（<see cref="CountsPictures"/>）、小说分成很多个很短的文件的（<see cref="CountsNotes"/>）也比。
     /// 游戏里只看程序、图片、声音和视频：存档、日志和设置玩一次就会变，用户打开游戏核对一下，不能就说内容又变了。
     /// </summary>
-    internal bool IsCounted(MainFile file) => MayCount(Chosen, file, HasFewOwn);
+    internal bool IsCounted(MainFile file) => MayCount(Chosen, file) && (Chosen == TopCategory.Game || !IsLoose(file) || GetKind(file.Path) is var kind && (kind == Chosen || (kind == TopCategory.Picture ? CountsPictures : CountsNotes)));
 
     /// <summary>图片和很短的文字，平常当作封面、扫描图、说明，不算在要比的里面。旁边的正文没有了的时候，又有了很多的可能是另一部。</summary>
     internal static bool IsLoose(MainFile file) => GetKind(file.Path) is var kind && (kind == TopCategory.Picture || kind == TopCategory.Text && !IsBook(file.Path) && file.Stamp.Size < Short);
@@ -209,18 +211,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// <summary>可能代表作品的，见 <see cref="MainFiles"/>：决定分类的那一类。</summary>
     internal static bool MayLead(TopCategory chosen, MainFile file) => !IsSystemFile(file.Path) && (chosen == TopCategory.Game || GetKind(file.Path) == chosen && !(chosen == TopCategory.Unknown && IsCompanion(file.Path)));
 
-    /// <summary>可能要比的。</summary>
-    /// <param name="hasFewOwn">见 <see cref="HasFewOwn"/>，不知道时当作是。</param>
-    internal static bool MayCount(TopCategory chosen, MainFile file, bool hasFewOwn = true) => (chosen, GetKind(file.Path)) switch
-    {
-        (TopCategory.Game, var kind) => kind is not (TopCategory.Unknown or TopCategory.Text),
-        _ when IsCompanion(file.Path) || IsSystemFile(file.Path) => false,
-        var (own, kind) when kind == own => true,
-        (TopCategory.Video, TopCategory.Picture) => hasFewOwn,
-        (_, TopCategory.Picture) => false,
-        (_, TopCategory.Text) => IsBook(file.Path) || file.Stamp.Size >= Short,
-        _ => true
-    };
+    /// <summary>可能要比的。图片和很短的文字比不比另外看，见 <see cref="IsLoose"/>。</summary>
+    internal static bool MayCount(TopCategory chosen, MainFile file) =>
+        chosen == TopCategory.Game ? GetKind(file.Path) is not (TopCategory.Unknown or TopCategory.Text) : !IsCompanion(file.Path) && !IsSystemFile(file.Path);
 
     /// <summary>
     /// 多出来的不算变过：封面、扫描图、字幕、歌词、说明、链接，系统和 NAS 自己放的。游戏玩过一次留下的存档、日志和截图也是，新的程序、声音和视频不是玩出来的，存档叫 .bin 的除外。
@@ -242,8 +235,17 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// <summary>决定分类的不超过这么几个，代表作品的可能不是它们。</summary>
     internal const int Few = 3;
 
-    /// <summary>决定分类的加起来不到一半，或者不超过 <see cref="Few"/> 个、旁边有十张以上的图片占到它们的四分之一：几段广告旁边的图集。电影旁边的剧照一般不到。</summary>
-    internal bool HasFewOwn { get; init; }
+    /// <summary>几首歌旁边有这么多张的是一套图，不是扫描图。</summary>
+    internal const int Many = 20;
+
+    /// <summary>
+    /// 图片也要比，正文多半是它们：决定分类的不超过 <see cref="Few"/> 个，旁边的图片不止几张、比它们还大，或者占到它们的四分之一、又有很多张：视频多半是广告，十张以上就算，电影旁边的剧照一般不到四分之一；
+    /// 歌旁边的要有 <see cref="Many"/> 张，单曲的扫描图一般没有这么多。再多的，图片有它们的十倍以上，一张专辑旁边的扫描图常常比歌还大，正文还是歌。视频加起来不到一半的也是。
+    /// </summary>
+    internal bool CountsPictures { get; init; }
+
+    /// <summary>很短的文字也要比：一个个都像说明，加起来却不短，是分成很多章的小说。歌词、说明加起来一般不到。</summary>
+    internal bool CountsNotes { get; init; }
 
     internal static TopCategory GetKind(string path) => MediaSourceExtensions.GetMediaTopCategory(path);
 
