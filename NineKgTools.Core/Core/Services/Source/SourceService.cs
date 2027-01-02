@@ -653,7 +653,7 @@ public partial class SourceService
     internal Task<IReadOnlyCollection<RegisteredSpelling>> EnsureNotKnownAsync(string path, CancellationToken ct, IReadOnlyCollection<RegisteredSpelling>? judged = null, string? seen = null) => EnsureNotKnownAsync(_dbContext, _storage, path, ct, judged, seen);
 
     /// <summary>用户自己识别、添加时，为什么要等一等。</summary>
-    internal const string BeingRenamed = "它可能是登记过的来源改了名，要等原来的记录跟过来。请过几分钟再试，一直这样的话，看看里面的文件有没有访问权限、是不是别的程序占着";
+    internal const string BeingRenamed = "它可能是登记过的来源改了名，要等原来的记录跟过来。请过几分钟再试，一直这样的话，看看里面的文件有没有访问权限、是不是别的程序占着，放在另一块存储上的有没有接上";
 
     /// <summary>登记过的里面，和它一样，或者只有大小写不一样的。SQLite 自己比较时只认得英文字母，所以先找一样长的，取出来再比。</summary>
     private static async Task<List<RegisteredSpelling>> FindSpellingsAsync(MediaDbContext db, string path, CancellationToken ct)

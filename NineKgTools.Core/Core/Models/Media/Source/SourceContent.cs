@@ -31,10 +31,10 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     /// <summary>里面有的在另一块存储上，见 <see cref="ApartFolder"/>。都在一起的没有。</summary>
     internal IReadOnlyList<ApartFolder> Apart { get; init; } = [];
 
-    /// <summary>要比的里面，链接过来的那些。</summary>
-    internal IReadOnlyList<MainFile> Linked { get; init; } = [];
+    /// <summary>链接过来的文件。</summary>
+    internal IReadOnlyList<LinkedFile> Linked { get; init; } = [];
 
-    /// <summary>看得到它，却不知道里面有什么的，见 <see cref="HiddenPart"/>。链接只算要比的，大小和时间是链接自己的。指着作品自己里面的不算，那是里面的没有了。</summary>
+    /// <summary>看得到它，却不知道里面有什么的，见 <see cref="HiddenPart"/>。指着作品自己里面的链接不算，那是里面的没有了。</summary>
     internal IReadOnlyList<HiddenPart> Hidden { get; init; } = [];
 
     /// <summary>最大的那个文件的内容样本，见 <see cref="ContentPrint.ReadBrief"/>。用户点的识别才取，标识就能证明是哪一个的也不取。没有取的为空，没能读到的是空的文字。</summary>
@@ -138,7 +138,7 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
     public static SourceContent Read(string path, bool isFolder, TopCategory? category = null)
     {
         var size = 0L;
-        var (files, linked, hidden, denied) = (new List<(TopCategory Kind, MainFile File)>(), new List<MainFile>(), new List<(MainFile File, string Target, bool IsDenied)>(), new HashSet<string>());
+        var (files, linked, hidden, denied) = (new List<(TopCategory Kind, MainFile File)>(), new List<LinkedFile>(), new List<(MainFile File, LinkTarget Target, bool IsDenied)>(), new HashSet<string>());
         try
         {
             foreach (var entry in isFolder ? List(path, denied) : [new FileInfo(path)])
@@ -146,11 +146,11 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
                 if (!entry.Exists) continue;
                 var (kind, file) = (MediaSourceExtensions.GetMediaTopCategory(entry.Name), Follow(entry));
                 var one = new MainFile(isFolder ? Path.GetRelativePath(path, entry.FullName) : "", FileStamp.Read(file));
-                if (isFolder && entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && entry.LinkTarget is { } target) // 云盘还没有下载下来的也带着这个标记，不是链接
+                if (isFolder && entry.Attributes.HasFlag(FileAttributes.ReparsePoint) && entry.LinkTarget is { } text) // 云盘还没有下载下来的也带着这个标记，不是链接
                 {
-                    var isDenied = ReferenceEquals(file, entry) && IsDenied(entry);
-                    if (!ReferenceEquals(file, entry)) linked.Add(one);
-                    else if (isDenied || !SourcePresence.IsInside(path, Path.GetFullPath(target, entry.DirectoryName!))) hidden.Add((one, target, isDenied));
+                    var (target, isDenied) = (LinkTarget.Of(path, text, ReferenceEquals(file, entry) ? StorageProbe.FindEnd(entry.FullName) : file.FullName), ReferenceEquals(file, entry) && IsDenied(entry));
+                    if (!ReferenceEquals(file, entry)) linked.Add(new(one.Path, target, file.Length));
+                    else if (isDenied || !SourcePresence.IsInside(path, target.In(path))) hidden.Add((one, target, isDenied));
                     if (isDenied) continue; // 不知道指着的是什么，不能把链接自己当成里面的一个文件
                 }
                 size += file.Length;
@@ -173,8 +173,9 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
         return content with
         {
             Chosen = chosen,
-            Linked = [.. linked.Where(file => MayCount(chosen, file))],
-            Hidden = [.. hidden.Where(link => MayCount(chosen, link.File)).Select(link => new HiddenPart(link.File.Path, link.Target, link.IsDenied)), .. denied.Select(folder => Path.GetRelativePath(path, folder)).Where(folder => !IsSystemFile(folder)).Select(folder => new HiddenPart(folder, Target: null, IsDenied: true))],
+            Linked = [.. linked.Where(link => !IsSystemFile(link.Path))],
+            Hidden = [.. hidden.Select(link => new HiddenPart(link.File.Path, link.Target, link.IsDenied))
+                .Concat(denied.Select(folder => new HiddenPart(Path.GetRelativePath(path, folder), Target: null, IsDenied: true))).Where(part => !IsSystemFile(part.Path)).OrderBy(part => part.Path, StringComparer.Ordinal)],
             MainFiles = main,
             Rest = [.. found.Select(f => f.File).Except(main)],
             HasFewOwn = SizeOf(own) * 2 < SizeOf(found.Select(f => f.File)) || main.Length <= Few && pictures.Length >= Kept && SizeOf(pictures) * 4 >= SizeOf(main),
@@ -286,19 +287,60 @@ public sealed record SourceContent(long Size, IReadOnlyDictionary<TopCategory, i
 /// <summary>
 /// 作品里面的这个文件夹在另一块存储上：那一块单独挂载在这里，或者它是一个链接。作品自己的文件夹还读得到、这里面的却没有了的时候，靠它分清是删掉了，还是那一块没有接上，见 <see cref="StorageProbe.FindHidden"/>。
 /// </summary>
-/// <param name="Path">挂载点、链接自己的位置，相对来源的路径。一个个链接过去的文件不分别记，只有一条空的。</param>
+/// <param name="Path">挂载点、链接自己的位置，相对来源的路径。一个个链接过去的文件，指着的放在同一个文件夹里的合成一条，这里为空。</param>
 /// <param name="Device">是哪一块，见 <see cref="FileIdentity.ReadDevice"/>。</param>
 /// <param name="Size">里面一共多大。</param>
-internal readonly record struct ApartFolder(string Path, string Device, long Size);
+/// <param name="Target">链接过去的指着哪里，见 <see cref="LinkTarget.Key"/>，一个个链接过去的文件是 <see cref="LinkTarget.FolderKey"/>。单独挂载的为空。</param>
+/// <param name="Root">那一块最上面一层文件夹的标识，见 <see cref="StorageProbe.FindStorage"/>。不提供标识的为空。</param>
+internal readonly record struct ApartFolder(string Path, string Device, long Size, string? Target = null, string? Root = null);
+
+/// <summary>里面的一个文件链接到了别处。</summary>
+/// <param name="Path">链接自己的位置，相对来源的路径。</param>
+/// <param name="Size">指着的文件多大。</param>
+internal readonly record struct LinkedFile(string Path, LinkTarget Target, long Size);
+
+/// <summary>里面的链接最后指着哪里，和链接自己叫什么名字没有关系。中间经过放链接的文件夹的也看最后，同一个文件夹里的链接可能指着两块存储。</summary>
+/// <param name="Place">写的是相对路径的，从放着链接的文件夹算起，再换成相对来源的：同样的写法放在两个文件夹里，指着的不是一处，来源挪了位置还是那一处。写的是完整路径的照旧。</param>
+/// <param name="Other">换成另一种写法。链接重新建过，原来写的是相对路径、现在写完整的，指着的还是那一处。</param>
+internal readonly record struct LinkTarget(string Place, string Other)
+{
+    /// <param name="text">链接上写的。</param>
+    /// <param name="end">最后指着的位置，见 <see cref="StorageProbe.FindEnd"/>。</param>
+    public static LinkTarget Of(string source, string text, string end)
+    {
+        var relative = Path.GetRelativePath(source, end);
+        return Path.IsPathFullyQualified(text) ? new(end, relative) : new(relative, end);
+    }
+
+    /// <summary>完整的路径。</summary>
+    public string In(string source) => Path.GetFullPath(Place, source);
+
+    /// <summary>记在来源上的，只留散列。</summary>
+    public string Key => StampMatch.Hash(Place);
+
+    /// <summary>放着它的那个文件夹，同上。</summary>
+    public string FolderKey => HashFolder(Place);
+
+    /// <summary>来源上可能记着的，两种写法都算。</summary>
+    public IEnumerable<string> Keys => [Key, StampMatch.Hash(Other)];
+
+    /// <summary>放着它的那个文件夹，同上。</summary>
+    public IEnumerable<string> FolderKeys => [FolderKey, HashFolder(Other)];
+
+    private static string HashFolder(string place) => StampMatch.Hash(Path.GetDirectoryName(place) + Path.DirectorySeparatorChar);
+}
 
 /// <summary>作品里面看得到它、却不知道里面有什么的：没有权限看的文件夹，指向的位置现在没有了、没有权限看的链接，指向文件夹的也是。</summary>
 /// <param name="Path">它自己的位置，相对来源的路径。</param>
-/// <param name="Target">链接上写着指向哪里。不是链接的为空。</param>
+/// <param name="Target">链接指着哪里。不是链接的为空。</param>
 /// <param name="IsDenied">是没有权限。</param>
-internal readonly record struct HiddenPart(string Path, string? Target, bool IsDenied = false)
+internal readonly record struct HiddenPart(string Path, LinkTarget? Target, bool IsDenied = false)
 {
     /// <summary>记在来源上的，只留散列。断开的链接改了名字，指着的还是那里；另外一个刚刚断开的，指着的是别处。</summary>
-    public string Key => StampMatch.Hash(Target ?? Path + System.IO.Path.DirectorySeparatorChar);
+    public string Key => Target?.Key ?? StampMatch.Hash(Path + System.IO.Path.DirectorySeparatorChar);
+
+    /// <summary>来源上可能记着的，见 <see cref="LinkTarget.Keys"/>。</summary>
+    public IEnumerable<string> Keys => Target?.Keys ?? [Key];
 }
 
 /// <param name="Path">相对来源的路径，来源就是单个文件时为空。</param>

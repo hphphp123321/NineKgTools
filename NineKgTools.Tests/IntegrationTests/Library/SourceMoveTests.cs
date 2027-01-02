@@ -979,6 +979,36 @@ public class SourceMoveTests : LibraryFixture
         Assert.Equal(("我改过的标题", staged.MediaSourceId), (media.Title, media.Source!.Id));
         Assert.Equal(0, await Database.RunAsync(db => db.PendingIdentifications.CountAsync()));
     }
+
+    /// <summary>专辑在本机上，只有一首歌链接到共享里。卸载之后链接还打得开，打开的是挂载点下面原来就有的同名小文件，不是那一首：不入库，候选留着，说清是哪一首。接回来再入库，只有一条。</summary>
+    [Fact]
+    public async Task SmbRemount_SongLinkedToTheShare_IsNotTheFileUnderTheMountPoint()
+    {
+        var (album, song) = (Directory.CreateDirectory(Path.Combine(SmbWork, "album")).FullName, Path.Combine(SmbWork, "volume", "07.mp3"));
+        for (var i = 1; i <= 6; i++) await File.WriteAllTextAsync(Path.Combine(album, $"{i:00}.mp3"), new string('x', 9000 + i));
+        await File.WriteAllTextAsync(song, new string('y', 3000));
+        File.CreateSymbolicLink(Path.Combine(album, "07.mp3"), song);
+        var manual = await Files.RunAsync(s => s.BeginManualAddAsync(album));
+        await Files.RunAsync(s => s.SavePendingAsync(manual.CreateDraft("我改过的标题", TopCategory.Audio)));
+        var staged = await Database.RunAsync(db => db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync());
+        async Task<MediaDraft> LoadAsync() => (await Use<PendingIdentificationService>().RunAsync(s => s.LoadDraftAsync(staged.MediaSourceId)))!;
+
+        await RequestAsync("song-detach");
+        Assert.InRange(new FileInfo(song).Length, 1, 100); // 露出来的是另一个
+        var waiting = await LoadAsync();
+        Assert.Contains("作品里面的“07.mp3”所在的存储没有接上", (await Assert.ThrowsAsync<MediaConflictException>(() => Files.RunAsync(s => s.CommitAsync(waiting)))).Message);
+        var kept = await Database.RunAsync(db => db.PendingIdentifications.Include(p => p.MediaSource).SingleAsync());
+        Assert.Equal((staged.Id, staged.MediaBaseJson, staged.MediaSource!.FileKey), (kept.Id, kept.MediaBaseJson, kept.MediaSource!.FileKey));
+        await RequestAsync("song-reattach");
+        Assert.Equal(3000, new FileInfo(song).Length);
+
+        var draft = await LoadAsync();
+        await Files.RunAsync(s => s.CommitAsync(draft));
+        var media = await Database.RunAsync(db => db.Medias.Include(m => m.Source).SingleAsync());
+        Assert.Equal(("我改过的标题", staged.MediaSourceId), (media.Title, media.Source!.Id));
+        Assert.Equal(0, await Database.RunAsync(db => db.PendingIdentifications.CountAsync()));
+        File.Delete(song);
+    }
 #endif
 
     [Theory]

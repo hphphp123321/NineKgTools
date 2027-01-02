@@ -286,41 +286,104 @@ public class StorageProbe
 
     /// <summary>
     /// 作品里面有的放在另一块存储上，那一块现在没有接上。单独断开了的，作品自己的文件夹照样读得到，那一块上的没有了，和删掉了一模一样，要看它原来的位置上现在是什么：
-    /// 还在那一块上的，少了的是真的删掉了。挂载点、链接自己也没有了的，是用户不要了。不再挂载着、差不多还是那么多的，是拷过来了。还挂载着、指着另外一块的，可能是重新启动之后设备号变了，里面还有东西就照里面有什么比。
-    /// 不再挂载着，空的，或者只有一个占位的文件、指向的位置不在了的链接，是没有接上。还接着、却没有权限列出来的也一样，不知道里面的还在不在。在限时的读取里调用。
+    /// 还在那一块上的，少了的是真的删掉了。挂载点、链接自己也没有了的，是用户不要了。不再挂载着、差不多还是那么多的，是拷过来了。还挂载着、换成了另外一块的，里面还有东西就照里面有什么比。
+    /// 不再挂载着，空的，或者只有一个占位的文件，是没有接上，指向的位置不在了的链接也是。还接着、大半却在没有权限看的文件夹里的也一样，不知道里面的还在不在。在限时的读取里调用。
     /// </summary>
     /// <returns>是作品里面的哪一个，相对作品的文件夹。都读得到的为空。IsSure 为 false 的说不清：那里还有几个文件，可能是挂载之前就留在那里的，也可能是不再用那一块、换成了别的。</returns>
     /// <exception cref="IOException">列到一半出错。</exception>
     internal (string Name, bool IsSure, bool IsDenied)? FindHidden(string? seen, string path)
     {
         if (SeenFile.ReadApart(seen) is not { Count: > 0 } apart) return null;
-        var unclear = default((string, bool, bool)?);
-        foreach (var (name, device, size) in apart)
-        {
-            var folder = Path.Combine(path, name);
-            if (name.Length == 0 || Inspect(folder).State == PathState.Missing) continue;
-            var (now, outside) = (ReadDevice(folder), ReadDevice(Path.GetDirectoryName(folder)!));
-            if (now == device && now != outside)
-            {
-                if (SourcePresence.IsDenied(folder)) return (name, true, true);
-                continue;
-            }
-            var (content, isApart) = (SourceContent.Read(folder, isFolder: true, SeenFile.ReadCategory(seen)), now != null && now != outside);
-            var there = content.MainFiles.Concat(content.Rest).Sum(file => file.Stamp.Size);
-            // 容器里挂载进来的文件夹，宿主机上的存储没有接上时，挂载进来的是宿主机上的空文件夹。链接指着的挂载点也可能在第三块盘上，所以要多一些才算
-            if (isApart ? there * (new DirectoryInfo(folder).LinkTarget != null ? 2 : 100) >= size : there * 10 >= size * 9) continue;
-            if (!isApart && there * 100 < size) return (name, true, IsDeniedLink(folder));
-            unclear ??= (name, false, false);
-        }
-        // 一个个链接过来的没有分别记，改过名字的文件夹链接也找不到原来的位置，看有没有那时还读得到、现在读不到了的
-        return SeenFile.ListHidden(seen, SourceContent.Read(path, isFolder: true, SeenFile.ReadCategory(seen))).FirstOrDefault(part => part.Target != null) is { Path: { } link, IsDenied: var isDenied } ? (link, true, isDenied) : unclear;
+        var content = SourceContent.Read(path, isFolder: true, SeenFile.ReadCategory(seen));
+        var hidden = SeenFile.ListHidden(seen, content).ToArray();
+        // 可能有几千个，散列、每个文件夹里一共多大都只算一遍
+        var (broken, linked, sums) = (hidden.Where(part => part.Target != null).ToArray(), content.Linked, new Dictionary<string, long>());
+        foreach (var file in content.MainFiles.Concat(content.Rest))
+            for (var at = Path.GetDirectoryName(file.Path)!; at != ""; at = Path.GetDirectoryName(at)!) sums[at] = sums.GetValueOrDefault(at) + file.Stamp.Size;
+        var (brokenAt, brokenIn) = (Index(broken, part => part.Target!.Value.Keys), Index(broken, part => part.Target!.Value.FolderKeys));
+        var linkedIn = Index(linked, link => link.Target.FolderKeys);
+        // 登记之后改成指着别处的，又断了
+        var known = apart.Select(one => one.Target).ToHashSet();
+        var stray = broken.FirstOrDefault(part => !part.Target!.Value.Keys.Concat(part.Target.Value.FolderKeys).Any(known.Contains));
+        var sizes = new Lazy<ILookup<string, long>>(() => SeenFile.ReadSizes(seen));
+        var found = apart.Select(one => one.Path.Length == 0 ? CheckFiles(one) : CheckFolder(one)).Where(one => one != null).ToArray();
+        return found.FirstOrDefault(one => one!.Value.IsSure) ?? found.FirstOrDefault();
 
-        // 链接指着的位置进不去。挂载点自己没有权限的还是没有接上：有人故意这样设，免得没有接上的时候写到里面去
-        static bool IsDeniedLink(string folder)
+        // 单独挂载、链接过去的文件夹。链接改过名字的，指着的还是那里
+        (string Name, bool IsSure, bool IsDenied)? CheckFolder(ApartFolder one)
         {
-            try { return new DirectoryInfo(folder).LinkTarget != null && SourcePresence.IsDenied(folder); }
-            catch (IOException) { return false; }
+            var size = sums.GetValueOrDefault(one.Path);
+            if (size >= one.Size) return null; // 没有少，不用一个个去访问
+            if (one.Target != null && brokenAt[one.Target].Concat(broken.Where(part => part.Path == one.Path)).FirstOrDefault() is { Path: not null } part) return CheckBroken(one, part);
+            if (Inspect(Path.Combine(path, one.Path)).State == PathState.Missing) return null;
+            if (!IsAttached(one, one.Path)) return Judge(one, one.Path, size, one.Size);
+            return size * 2 < one.Size && hidden.FirstOrDefault(part => part is { Target: null, IsDenied: true } && (part.Path == one.Path || IsIn(one.Path, part.Path))).Path is { } denied ? (denied, true, true) : null;
         }
+
+        // 一个个链接过去的文件
+        (string Name, bool IsSure, bool IsDenied)? CheckFiles(ApartFolder one)
+        {
+            var (lost, there) = (brokenIn[one.Target!].OrderByDescending(part => part.IsDenied).ToArray(), linkedIn[one.Target!].ToArray());
+            var size = there.Sum(link => link.Size);
+            if (lost is [var first, ..]) return size * 2 >= one.Size ? null : CheckBroken(one, first); // 大半都还打得开的，是换了一块，少了的没有拷过来
+            if (size >= one.Size) return null;
+            // 都打得开，少了的链接是用户不要了，也可能改成了指着别处的
+            if (stray.Path != null && CheckBroken(one, stray) is { } found) return found;
+            // 只看还有的那些和那时是不是一样大，没有记着的照现在的算
+            var then = there.Sum(link => sizes.Value[StampMatch.HashName(link.Path)].DefaultIfEmpty(link.Size).MinBy(size => Math.Abs(size - link.Size)));
+            return size >= then || IsAttached(one, there[0].Path) ? null : Judge(one, there[0].Path, size, then);
+        }
+
+        // 链接断了。那一块还接着、放着它的文件夹也还在的，是真的删掉了。文件夹也不在了的说不清，可能一起删掉、挪走了，也可能那里面另外挂载的没有接上
+        (string Name, bool IsSure, bool IsDenied)? CheckBroken(ApartFolder one, HiddenPart link)
+        {
+            if (!IsAttached(one, link.Path)) return (link.Path, true, link.IsDenied);
+            return IsThere(Path.GetDirectoryName(FindEnd(Path.Combine(path, link.Path)))!) == true ? null : (link.Path, false, false);
+        }
+
+        static ILookup<string, T> Index<T>(IEnumerable<T> parts, Func<T, IEnumerable<string>> read) => parts.SelectMany(part => read(part).Select(key => (Key: key, Part: part))).ToLookup(part => part.Key, part => part.Part);
+
+        static bool IsIn(string folder, string file) => file.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+
+        // 还是那一块，那里的没有了就是真的删掉了。不提供标识的只能看设备号
+        bool IsAttached(ApartFolder one, string name) => FindStorage(Path.Combine(path, name)) is ({ } now, var root) && now != ReadOutside(name) &&
+            (FileIdentity.IsSurelySame(one.Root, root) || now == one.Device && !FileIdentity.IsSurelyAnother(one.Root, root));
+
+        // 不在那一块上了，那时有这么大（then）的，现在有这么大
+        (string Name, bool IsSure, bool IsDenied)? Judge(ApartFolder one, string name, long size, long then)
+        {
+            var isMounted = ReadDevice(Path.Combine(path, name)) is { } now && now != ReadOutside(name);
+            // 容器里挂载进来的文件夹，宿主机上的存储没有接上时，挂载进来的是宿主机上的空文件夹。链接指着的挂载点也可能在第三块盘上，所以要多一些才算
+            if (isMounted ? size * (one.Target != null ? 2 : 100) >= then : size * 10 >= then * 9) return null;
+            return (name, !isMounted && size * 100 < then, false);
+        }
+
+        string? ReadOutside(string name) => ReadDevice(Path.GetDirectoryName(Path.Combine(path, name))!);
+    }
+
+    /// <summary>
+    /// 在哪一块存储上，链接看它最后指着哪里。除了设备号，还有那一块最上面一层文件夹的标识：重新启动、重新挂载之后设备号会变，它还是原来的；拔掉之后接上的另一块，设备号常常还是刚空出来的那一个，它却不是。
+    /// 已经没有了的从还在的上一级看起：还在那一块上的是删掉了，没有接上的时候看到的是外面那一块。读取出错的不知道还在不在，都为空。
+    /// </summary>
+    /// <param name="read">同 <see cref="ReadDevice"/>，看很多个的时候看过的不用再看。</param>
+    internal (string? Device, string? Root) FindStorage(string path, Func<string, string?>? read = null)
+    {
+        read ??= ReadDevice;
+        var at = FindEnd(path);
+        while (IsThere(at) == false && Path.GetDirectoryName(at) is { } outer) at = outer;
+        if (IsThere(at) != true || read(at) is not { } device) return default;
+        while (Path.GetDirectoryName(at) is { } outer && read(outer) == device) at = outer;
+        return (device, Identify(at));
+    }
+
+    // 有没有它，空着的文件夹也有。读取出错的不知道，为空
+    private bool? IsThere(string path) => Inspect(path) is var found && (found.IsFolder || found.State == PathState.Present) ? true : found.State == PathState.Missing ? false : null;
+
+    /// <summary>链接指着的又是一个链接的，最后指着哪里。已经断开的，是断开的那一处。不是链接的就是它自己。</summary>
+    internal static string FindEnd(string path)
+    {
+        try { return new FileInfo(path).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return path; }
     }
 
     /// <summary>见 <see cref="FindHidden"/>。</summary>
@@ -465,19 +528,36 @@ public class StorageProbe
         MainFile[] IdentifyAll(IReadOnlyList<MainFile> files, Func<MainFile, bool>? isNeeded = null) => [.. Reporting(files).Select(file => isNeeded?.Invoke(file) == false ? file : IdentifyInside(source.FullPath, file))];
     }
 
-    /// <summary>里面哪些在另一块存储上：单独挂载的、链接过去的文件夹，一个个链接过来的文件。有几千个的也都看一遍，不然最小的那几个断开了看不出来。</summary>
+    /// <summary>
+    /// 里面哪些在另一块存储上：单独挂载的、链接过去的文件夹，一个个链接过来的文件。有几千个的也都看一遍，不然最小的那几个断开了看不出来。
+    /// 那里只有封面、歌词这些平常不比的，断开了也不影响，不记。游戏的数据包看不出是哪一类，也是平常不比的，占不到全部的百分之一才不记。
+    /// </summary>
     private SourceContent FindApart(string path, SourceContent content)
     {
         if (ReadDevice(path) is not { } own) return content;
-        var (devices, apart) = (new Dictionary<string, string?> { [""] = own }, new SortedDictionary<string, string>(StringComparer.Ordinal));
-        foreach (var folder in Reporting(content.MainFiles.Concat(content.Rest.Where(content.IsCounted)).Select(file => Path.GetDirectoryName(file.Path)!).Distinct()))
-            for (var at = folder; at != ""; at = Path.GetDirectoryName(at)!)
-                if (IsApart(at)) apart[at] = Find(at)!;
-        if (Reporting(content.Linked).FirstOrDefault(file => IsApart(file.Path)) is { } linked) apart[""] = Find(linked.Path)!;
-        return content with { Apart = [.. apart.Select(folder => new ApartFolder(folder.Key, folder.Value, content.MainFiles.Concat(content.Rest).Where(file => file.Path.StartsWith(folder.Key + Path.DirectorySeparatorChar, StringComparison.Ordinal)).Sum(file => file.Stamp.Size)))] };
+        var (devices, storages, folders) = (new Dictionary<string, string?> { [""] = own }, new Dictionary<string, string?>(), new Dictionary<string, List<MainFile>>());
+        foreach (var part in Reporting(content.MainFiles.Concat(content.Rest).GroupBy(file => Path.GetDirectoryName(file.Path)!)))
+            for (var at = part.Key; at != ""; at = Path.GetDirectoryName(at)!)
+                if (IsApart(at)) (folders.TryGetValue(at, out var inside) ? inside : folders[at] = []).AddRange(part);
+        var groups = content.Linked.GroupBy(link => link.Target.FolderKey).Select(group => group.ToArray()); // 指着的放在一起的，就在一块上
+        return content with
+        {
+            Apart = [.. Reporting(groups).Where(group => IsApart(group[0].Path) && IsNeeded([.. group.Select(link => new MainFile(link.Path, new(link.Size, default)))]))
+                .Select(group => new ApartFolder("", Find(group[0].Path)!, group.Sum(link => link.Size), group[0].Target.FolderKey, FindStorage(Path.Combine(path, group[0].Path), Read).Root))
+                .Concat(Reporting(folders).Where(folder => IsNeeded(folder.Value)).Select(folder => Describe(folder.Key, folder.Value))).OrderBy(one => one.Path, StringComparer.Ordinal).ThenBy(one => one.Target, StringComparer.Ordinal)]
+        };
+
+        bool IsNeeded(IReadOnlyCollection<MainFile> part) => part.Any(content.IsCounted) || content.Chosen == TopCategory.Game && part.Sum(file => file.Stamp.Size) * 100 >= content.Size;
 
         bool IsApart(string at) => Find(at) is { } device && Find(Path.GetDirectoryName(at)!) is { } outside && device != outside;
         string? Find(string at) => devices.TryGetValue(at, out var device) ? device : devices[at] = ReadDevice(Path.Combine(path, at));
+        string? Read(string at) => storages.TryGetValue(at, out var device) ? device : storages[at] = ReadDevice(at);
+
+        ApartFolder Describe(string at, IEnumerable<MainFile> part)
+        {
+            var folder = new DirectoryInfo(Path.Combine(path, at));
+            return new(at, Find(at)!, part.Sum(file => file.Stamp.Size), folder.LinkTarget is { } text ? LinkTarget.Of(path, text, FindEnd(folder.FullName)).Key : null, FindStorage(folder.FullName, Read).Root);
+        }
     }
 
     /// <summary>

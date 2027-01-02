@@ -47,13 +47,13 @@ public sealed class SeenFileTests
     [Fact]
     public void FilesOnAnotherStorage_AreReadBackAsTheyWereWritten()
     {
-        ApartFolder[] apart = [new("", "linux:2b", 0), new(Path.Combine("正文 #1+2|a,b@c>d%&", "第1话~"), "linux:2a", 15006), new("CD2", "win:fc27c867", 0)];
-        HiddenPart[] hidden = [new("07.mp3", "/别处/07.mp3"), new("没有权限", Target: null, IsDenied: true)];
+        ApartFolder[] apart = [new("", "linux:2b", 0, "0A1B2C3D", Root: null), new(Path.Combine("正文 #1+2|a,b@c>d%&", "第1话~"), "linux:2a", 15006, Target: null, "linux:2a:2:60000001:0"), new("CD2", "win:fc27c867", 0)];
+        HiddenPart[] hidden = [new("07.mp3", new LinkTarget("/别处/07.mp3", "../别处/07.mp3")), new("没有权限", Target: null, IsDenied: true)];
         MainFile[] books = [.. Enumerable.Range(1, 3).Select(i => new MainFile($"{i}.epub", new FileStamp(5000 + i, Time), Song(i)))];
         string See(ApartFolder[] others, HiddenPart[] unread) => SeenFile.Describe(Folder, new(600, new Dictionary<TopCategory, int> { [TopCategory.Audio] = 1 }) { Chosen = TopCategory.Audio, MainFiles = [new("主题曲.mp3", new FileStamp(900, Time), Song(4))], Rest = [.. books, new("封面.jpg", new FileStamp(700, Time), Song(5))], Home = Shelf, Alike = 1, Print = "A1", Apart = others, Hidden = unread })!;
         var (seen, plain) = (See(apart, hidden), See([], []));
         Assert.Equal((false, false, true, true, false), (SeenFile.HasApart(plain), SeenFile.HasApart(null), SeenFile.HasApart(seen), SeenFile.HasApart(See(apart[..1], [])), SeenFile.HasApart(See([], hidden))));
-        var now = new SourceContent(0, new Dictionary<TopCategory, int>()) { MainFiles = [.. books.Take(2)], Hidden = [new("第 7 首.mp3", "/别处/07.mp3"), new("08.mp3", "/别处/08.mp3"), .. hidden, new(Path.Combine("CD1", "没有权限"), Target: null, IsDenied: true)] };
+        var now = new SourceContent(0, new Dictionary<TopCategory, int>()) { MainFiles = [.. books.Take(2)], Hidden = [new("第 7 首.mp3", new LinkTarget("../别处/07.mp3", "/别处/07.mp3")), new("08.mp3", new LinkTarget("/别处/08.mp3", "../别处/08.mp3")), .. hidden, new(Path.Combine("CD1", "没有权限"), Target: null, IsDenied: true)] };
         foreach (var later in new[] { seen, SeenFile.Accept(seen), SeenFile.Distrust(seen), SeenFile.Trust(SeenFile.Accept(seen)), SeenFile.Follow(seen, new(Folder, OtherShelf)) })
         {
             Assert.Equal(apart, SeenFile.ReadApart(later));
@@ -65,6 +65,32 @@ public sealed class SeenFileTests
         Assert.Equal(now.Hidden, SeenFile.ListHidden(plain, now));
         Assert.Throws<IOException>(() => SeenFile.ListHidden(seen, now with { IsPartial = true })); // 列到一半出错，不知道还有没有
         Assert.True(SeenFile.IsSame(seen, plain));
+    }
+
+    /// <summary>链接指着哪里，和它自己放在哪里、叫什么名字没有关系：同样的写法放在两个文件夹里指着的不是一处。整个作品改了名、挪到了别处，里面写相对路径的还是那一处，写完整路径的也是。换了一种写法重新建过的，两种都对得上。</summary>
+    [Fact]
+    public void LinkTargets_AreToldApartByWhereTheyLead()
+    {
+        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "库"));
+        var (work, moved, share) = (Path.Combine(root, "架子", "专辑"), Path.Combine(root, "别处", "又一层", "改了名字"), Path.Combine(root, "NAS", "track.mp3"));
+        LinkTarget At(string source, string link, string text) => LinkTarget.Of(source, text, Path.GetFullPath(text, Path.GetDirectoryName(Path.Combine(source, link))!));
+        var up = Path.Combine("..", "..", "NAS", "track.mp3");
+        Assert.NotEqual(At(work, "09.mp3", up).Key, At(work, Path.Combine("CD", "08.mp3"), up).Key);
+        Assert.Equal(At(work, "09.mp3", up).Key, At(work, "第 9 首.mp3", up).Key);
+        Assert.Equal(At(work, "09.mp3", up).Key, At(work, Path.Combine("CD", "09.mp3"), Path.Combine("..", up)).Key);
+        foreach (var text in new[] { up, share })
+        {
+            Assert.Equal(At(work, "09.mp3", text).Key, At(moved, "09.mp3", text).Key);
+            Assert.Equal(At(work, "09.mp3", text).FolderKey, At(work, "08.mp3", Path.Combine(Path.GetDirectoryName(text)!, "别的.mp3")).FolderKey);
+        }
+        foreach (var (then, now) in new[] { (up, share), (share, up) })
+        {
+            Assert.NotEqual(At(work, "09.mp3", then).Key, At(work, "09.mp3", now).Key);
+            Assert.Contains(At(work, "09.mp3", then).Key, At(work, "09.mp3", now).Keys);
+            Assert.Contains(At(work, "09.mp3", then).FolderKey, At(work, "09.mp3", now).FolderKeys);
+        }
+        Assert.Equal(share, At(work, "09.mp3", share).In(moved));
+        Assert.Equal(Path.GetFullPath(Path.Combine(moved, up)), At(work, "09.mp3", up).In(moved));
     }
 
     /// <summary>改了名、挪了位置的，记下现在的标识和放着它的文件夹。整个库拷到了新硬盘上的，里面的标识也都换了，以前记的不能留着，不然会当成里面都换过了。FAT 上只是文件夹自己的编号变了，里面的没有变。</summary>

@@ -9,6 +9,7 @@ body="$SMB_WORK/work/body" # 作品在本机上，只有正文在共享里
 mkdir -p "$volume" "$SMB_WORK/share" "$body" "$SMB_WORK/body"
 chmod 777 "$SMB_WORK/share" "$SMB_WORK/body"
 touch "$volume/README.txt"
+echo 'not the song on the share' > "$volume/07.mp3" # 挂载之后就看不到了，卸载之后露出来
 
 sudo apt-get update -qq
 sudo apt-get install --no-install-recommends -y cifs-utils
@@ -80,6 +81,15 @@ for attempt in {1..3000}; do
         mount_share
         echo 'Unmounted and mounted again at once.'
         touch "$SMB_WORK/remount.done"
+    fi
+    if taken song-detach; then
+        sudo umount "$volume"
+        [[ -f $volume/07.mp3 && $(stat -c %s "$volume/07.mp3") -lt 100 && $(stat -c %s "$SMB_WORK/share/07.mp3") -eq 3000 ]]
+        echo 'Detached the share a song is linked to. The link now opens the small file under the mount point.'
+        touch "$SMB_WORK/song-detach.done"
+    elif taken song-reattach; then
+        mount_share
+        touch "$SMB_WORK/song-reattach.done"
     fi
     for request in body-attach body-reattach; do
         if taken "$request"; then

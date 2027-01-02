@@ -88,13 +88,25 @@ internal sealed class HungStorage : StorageProbe
     /// <summary>单独挂载在作品里面的另一块存储。断开之后露出来的挂载点和外面的在一起，那时为空。</summary>
     public string? Nested { get; set; }
 
-    /// <summary>也在那一块上的，一个个链接过去的文件、文件夹。</summary>
+    /// <summary>也在那一块上的，一个个链接过去的文件、文件夹。指着的那个文件夹也在那一块上。</summary>
     public string[] Linked { get; set; } = [];
+
+    /// <summary>那一块最上面的一层在哪里，链接指着的都在它里面。不设置的，各自指着的那个文件夹就是。</summary>
+    public string? Mounted { get; set; }
 
     /// <summary>它的设备号。重新启动、重新挂载之后可能会变。</summary>
     public string NestedDevice { get; set; } = "77";
 
-    private bool IsNested(string path) => Nested is { } folder && SourcePresence.IsInside(folder, path) || Linked.Any(link => SourcePresence.IsInside(link, path));
+    private bool IsNested(string path) => Nested is { } folder && SourcePresence.IsInside(folder, path) || Mounted is { } top && SourcePresence.IsInside(top, path) || Linked.Any(link => SourcePresence.IsInside(link, path) || FindLinked(link) is { } away && SourcePresence.IsInside(away, path));
+
+    // 链接指着的文件夹，链接到一个文件的是放着它的那一个
+    private static string? FindLinked(string link)
+    {
+        if (new FileInfo(link).LinkTarget is not { } text) return null;
+        var target = Path.GetFullPath(text, Path.GetDirectoryName(link)!);
+        var away = Directory.Exists(target) ? target : Path.GetDirectoryName(target)!;
+        return SourcePresence.IsInside(away, link) ? null : away;
+    }
 
     private string? Separate(string? identity) => identity?.Split(':') is [var system, _, .. var rest] ? string.Join(':', [system, NestedDevice, .. rest]) : null;
 
@@ -709,15 +721,18 @@ public sealed class HungStorageTests : LibraryFixture, IDisposable
     {
         var album = Directory.CreateDirectory(Path.Combine(Folder, "专辑")).FullName;
         var disc = Path.Combine(album, inside.Split('/')[0]);
-        _storage.Alter = (at, found) => found.Identity is { } identity && SourcePresence.IsInside(disc, at) // 是另一个设备
+        FoundFile OnAnotherDevice(string at, FoundFile found) => found.Identity is { } identity && SourcePresence.IsInside(disc, at)
             ? found with { Identity = string.Join(':', identity.Split(':').Select((part, i) => i == 1 ? "7f" : part)) } : found;
+        _storage.Alter = OnAnotherDevice;
         await File.WriteAllTextAsync(Path.Combine(Directory.CreateDirectory(Path.Combine(album, inside)).FullName, "01.mp3"), "第一张专辑");
         await File.WriteAllTextAsync(Path.Combine(album, "cover.jpg"), "封面");
         var draft = await StageAsync(album, "专辑", Page);
         Directory.Move(disc, Path.Combine(Folder, "拆下来的"));
         Directory.CreateDirectory(disc);
-        Assert.StartsWith("暂时读不到要入库的文件", Assert.Single((await Batch.ApproveAsync([draft])).Items).Message);
+        _storage.Alter = null; // 露出来的挂载点在外面那一块上
+        Assert.StartsWith($"作品里面的“{Path.GetFileName(disc)}”所在的存储没有接上，没有入库", Assert.Single((await Batch.ApproveAsync([draft])).Items).Message);
         Assert.Empty(await PathsAsync());
+        _storage.Alter = OnAnotherDevice;
         Directory.Delete(disc);
         Directory.Move(Path.Combine(Folder, "拆下来的"), disc);
         Assert.Equal(1, (await Batch.ApproveAsync([draft])).Succeeded);

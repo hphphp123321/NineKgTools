@@ -63,7 +63,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     // 里面的文件名。Windows 上只改了大小写的还算那一个
     private static readonly StringComparer Names = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    // 用户核对过的，类别后面有一个 !，看出换过一次的是 ?。那时有不知道里面有什么的接着 > 和它们，用逗号隔开。有的在另一块存储上的，每一个再接着 > 和它的位置，@ 后面是哪一块、一共多大。除了最大的几个还有剩下的，接着 + 和它们，见 OtherFiles，还有 Loose 的用 & 隔开。取过样本的再接着 # 和样本，还有一样长的有几个，用 ~ 隔开
+    // 用户核对过的，类别后面有一个 !，看出换过一次的是 ?。那时有不知道里面有什么的接着 > 和它们，用逗号隔开。有的在另一块存储上的，每一个再接着 > 和它的位置，@ 后面是哪一块、一共多大、链接指着哪里、那个文件夹的标识。除了最大的几个还有剩下的，接着 + 和它们，见 OtherFiles，还有 Loose 的用 & 隔开。取过样本的再接着 # 和样本，还有一样长的有几个，用 ~ 隔开
     private static SeenFile? Parse(string? seen) => seen?.Split('|', 7) is [var identity, var main, var category, var size, var files, var home, var name] &&
         category.Split('#', 2) is [var whole, .. var extra] && whole.Split('+', 2) is [var head, .. var others] && head.Split('>') is [var type, .. var apart] && Enum.TryParse<TopCategory>(type.TrimEnd('!', '?'), out var kind) && long.TryParse(size, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var length) &&
         OtherFiles.ReadAll(files, kind) is { } parts
@@ -72,7 +72,8 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
                 Labels = parts.Select(file => (file.Kind, file.Name)).ToArray(),
                 IsAccepted = type.EndsWith('!'),
                 IsDoubtful = type.EndsWith('?'),
-                Apart = [.. apart.Select(folder => folder.Split('@')).Where(folder => folder.Length == 3).Select(folder => new ApartFolder(Uri.UnescapeDataString(folder[0]), folder[1], long.TryParse(folder[2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var bytes) ? bytes : 0))],
+                Apart = [.. apart.Select(folder => folder.Split('@')).Where(folder => folder.Length == 5).Select(folder => new ApartFolder(Uri.UnescapeDataString(folder[0]), folder[1],
+                    long.TryParse(folder[2], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var bytes) ? bytes : 0, folder[3] is "" ? null : folder[3], folder[4] is "" ? null : folder[4]))],
                 Hidden = apart.FirstOrDefault(part => !part.Contains('@'))?.Split(',') ?? [],
                 Others = OtherFiles.Parse(others.FirstOrDefault()?.Split('&')[0]),
                 Loose = others.FirstOrDefault()?.Split('&').ElementAtOrDefault(1) is { } loose ? OtherFiles.Parse(loose) ?? new([], null) : null,
@@ -80,7 +81,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
             } : null;
 
     /// <summary>保存的样子，和 <see cref="Parse"/> 对应。</summary>
-    public override string ToString() => string.Join('|', Identity, MainIdentity, $"{Category}{(IsAccepted ? "!" : IsDoubtful ? "?" : "")}{(Hidden.Count == 0 ? "" : $">{string.Join(',', Hidden)}")}{string.Concat(Apart.Select(folder => $">{Uri.EscapeDataString(folder.Path)}@{folder.Device}@{folder.Size:x}"))}{(Others == null ? "" : $"+{Others}")}{(Loose == null ? "" : $"&{Loose}")}{(Extra == null ? "" : $"#{Extra.Print}~{Extra.Alike:x}")}", $"{Size:x}",
+    public override string ToString() => string.Join('|', Identity, MainIdentity, $"{Category}{(IsAccepted ? "!" : IsDoubtful ? "?" : "")}{(Hidden.Count == 0 ? "" : $">{string.Join(',', Hidden)}")}{string.Concat(Apart.Select(folder => $">{Uri.EscapeDataString(folder.Path)}@{folder.Device}@{folder.Size:x}@{folder.Target}@{folder.Root}"))}{(Others == null ? "" : $"+{Others}")}{(Loose == null ? "" : $"&{Loose}")}{(Extra == null ? "" : $"#{Extra.Print}~{Extra.Alike:x}")}", $"{Size:x}",
         Name.Length == 0 ? OtherFiles.Write(Files.Zip(Identities)) : string.Join(',', ListMain().Select((file, i) => file with { Identity = Identities[i] })), Home, Name);
 
     /// <summary>来源就是单个文件时，看到的是哪个文件。</summary>
@@ -105,6 +106,9 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <summary>看到的时候里面一共多大，不知道时为空。</summary>
     public static long? ReadSize(string? seen) => Parse(seen)?.Size;
 
+    /// <summary>一个个记着的各有多大，照名字（<see cref="StampMatch.HashName"/>）找。几张碟里的名字可能一样。</summary>
+    public static ILookup<string, long> ReadSizes(string? seen) => (Parse(seen)?.ListAll() ?? []).Where(file => file.Name != null).ToLookup(file => file.Name!, file => file.Stamp.Size);
+
     /// <summary>一个个记着的，不知道时没有。</summary>
     public static IEnumerable<FileStamp> ReadStamps(string? seen) => Parse(seen)?.ListAll().Select(file => file.Stamp) ?? [];
 
@@ -118,7 +122,7 @@ internal sealed record SeenFile(string Identity, string MainIdentity, TopCategor
     /// <exception cref="IOException">列到一半出错，不知道还有没有。</exception>
     public static IEnumerable<HiddenPart> ListHidden(string? seen, SourceContent now) => now.IsPartial ? throw new IOException("没能读全里面的内容") : Parse(seen)?.ListHidden(now) ?? [];
 
-    private IEnumerable<HiddenPart> ListHidden(SourceContent now) => now.Hidden.Where(part => !Hidden.Contains(part.Key));
+    private IEnumerable<HiddenPart> ListHidden(SourceContent now) => now.Hidden.Where(part => !part.Keys.Any(Hidden.Contains));
 
     /// <summary>那时看到的大部分没有了，又没有别的，和删掉了一模一样，现在却有文件夹没有权限看：多半就在它里面。又有了别的，是换成了另一部。</summary>
     /// <param name="isAnew">用户要照现在的重新识别、重新填。代表作品的都还在就行，旁边的没有了也不拦着他。</param>
