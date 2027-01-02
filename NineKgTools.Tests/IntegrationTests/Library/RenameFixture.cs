@@ -12,6 +12,7 @@ using NineKgTools.Core.Models.Identification;
 using NineKgTools.Core.Services;
 using NineKgTools.Core.Services.Configs;
 using NineKgTools.Core.Services.Files;
+using NineKgTools.Core.Services.Media;
 using NineKgTools.Core.Services.Source;
 using NineKgTools.Core.Services.Tasks;
 using NineKgTools.Core.Services.Tasks.IdentificationTasks;
@@ -79,11 +80,23 @@ public abstract class RenameFixture(double patience, double settle = 2, double c
         return path;
     }
 
-    private protected async Task ImportAsync(string path, string title) =>
-        await Use<FilesService>().RunAsync(async s => await s.CommitAsync((await s.BeginManualAddAsync(path)).CreateDraft(title, TopCategory.Audio)));
+    private protected Task ImportAsync(string path, string title) =>
+        PrepareAsync(async s => await s.CommitAsync((await s.BeginManualAddAsync(path)).CreateDraft(title, TopCategory.Audio)));
 
-    private protected async Task StageAsync(string path, string title) =>
-        await Use<FilesService>().RunAsync(async s => await s.SavePendingAsync((await s.BeginManualAddAsync(path)).CreateDraft(title, TopCategory.Audio)));
+    private protected Task StageAsync(string path, string title) =>
+        PrepareAsync(async s => await s.SavePendingAsync((await s.BeginManualAddAsync(path)).CreateDraft(title, TopCategory.Audio)));
+
+    // 忙着的机器上偶尔赶不上很短的时限，准备数据的时候多试几次
+    private async Task PrepareAsync(Func<FilesService, Task> add)
+    {
+        for (var left = 3; ; left--)
+            try
+            {
+                await Use<FilesService>().RunAsync(add);
+                return;
+            }
+            catch (MediaConflictException ex) when (left > 1 && ex.Message.Contains("没有答复")) { await Task.Delay(500); }
+    }
 
     /// <summary>登记的位置和标题，待入库的候选也算。</summary>
     private protected Task<string[]> RowsAsync() => Use<MediaDbContext>().RunAsync(async db =>
