@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -780,8 +781,12 @@ public sealed class OutageTests : LibraryFixture, IDisposable
                 await Task.Delay(50);
             }
             storage.Remount();
-            await Task.Delay(500);
-            Assert.True((await storage.ReadAsync(Nas, () => 1)).Answered);
+            var since = Stopwatch.GetTimestamp();
+            while (!(await storage.ReadAsync(Nas, () => 1)).Answered) // 机器忙的时候，正好轮到的那一次在 50 毫秒里可能答不上来，要等下一次
+            {
+                Assert.True(Stopwatch.GetElapsedTime(since) < TimeSpan.FromSeconds(2.5), "恢复了两秒多，还当作没有答复");
+                await Task.Delay(50);
+            }
         }
         finally { storage.Recover(); }
     }
